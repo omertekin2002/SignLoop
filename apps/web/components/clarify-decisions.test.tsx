@@ -576,6 +576,185 @@ describe("BeforeYouSign decisions", () => {
   });
 });
 
+/** A fetch answer the test settles later, so a write can still be in flight across a remount. */
+function deferredResponse() {
+  let answer: (response: Response) => void = () => {};
+  let fail: (error: unknown) => void = () => {};
+  const promise = new Promise<Response>((resolve, reject) => {
+    answer = resolve;
+    fail = reject;
+  });
+  return { promise, answer, fail };
+}
+
+/** Remounts the report as the contract page does when an analysis finishes; the cache stays. */
+function remount(queryClient: QueryClient) {
+  cleanup();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <BeforeYouSign
+        contractId={CONTRACT_ID}
+        extractionWarning={null}
+        result={RESULT}
+        askAnalysisId={null}
+        analysisId={ANALYSIS_ID}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+const TERM_KEY = unstatedDecisionKey("Term");
+const termDecision = (overrides: Partial<StoredClarifyDecision> = {}) =>
+  decision({
+    itemKey: TERM_KEY,
+    itemLabel: "Term: Not specified",
+    state: "accepted",
+    reason: "Fixed term confirmed.",
+    ...overrides,
+  });
+
+describe("BeforeYouSign decisions written across a remount", () => {
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  /** Opens a new decision on Term, starts its save with an unanswered PUT, then remounts. */
+  async function saveTermThenRemount(stored: StoredClarifyDecision[] = []) {
+    fetchMock.mockResolvedValueOnce(json({ decisions: stored }));
+    const { user, queryClient } = renderCard();
+    await user.click(await screen.findByRole("button", { name: "Record decision on Term" }));
+    await user.click(screen.getByRole("radio", { name: "Accepted" }));
+    await user.type(screen.getByLabelText("Reason for your decision on Term"), "Fixed term confirmed.");
+    const put = deferredResponse();
+    fetchMock.mockReturnValueOnce(put.promise);
+    await user.click(screen.getByRole("button", { name: "Save decision on Term" }));
+    await waitFor(() => expect(requests(fetchMock, "PUT")).toHaveLength(1));
+
+    remount(queryClient);
+    // The remounted editor still shows the draft, waiting for the write.
+    expect(screen.getByLabelText("Reason for your decision on Term")).toHaveValue(
+      "Fixed term confirmed.",
+    );
+    expect(screen.getByRole("button", { name: "Save decision on Term" })).toBeDisabled();
+    return { user, queryClient, put };
+  }
+
+  /** Starts removing the stored decision on question 1 with an unanswered DELETE, then remounts. */
+  async function removeQuestionThenRemount() {
+    fetchMock.mockResolvedValueOnce(json({ decisions: [decision()] }));
+    const { user, queryClient } = renderCard();
+    const pending = deferredResponse();
+    fetchMock.mockReturnValueOnce(pending.promise);
+    await user.click(await screen.findByRole("button", { name: "Remove decision on question 1" }));
+    await waitFor(() => expect(requests(fetchMock, "DELETE")).toHaveLength(1));
+
+    remount(queryClient);
+    expect(screen.getByText("The club confirmed it in writing.")).toBeInTheDocument();
+    return { user, queryClient, pending };
+  }
+
+  it("closes the draft and shows the saved decision when a save succeeds after a remount", async () => {
+    const { user, put } = await saveTermThenRemount();
+    const saved = termDecision();
+    await act(async () => put.answer(json(saved)));
+
+    const item = within(region()).getByText("Term:").closest("li")!;
+    expect(await within(item).findByRole("button", { name: "Edit decision on Term" })).toBeInTheDocument();
+    expect(within(item).getByText("Fixed term confirmed.")).toBeInTheDocument();
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // A later edit starts from the saved revision, so it is not refused as a conflict.
+    await user.click(within(item).getByRole("button", { name: "Edit decision on Term" }));
+    await user.type(screen.getByLabelText("Reason for your decision on Term"), " Checked.");
+    fetchMock.mockResolvedValueOnce(
+      json(termDecision({ reason: "Fixed term confirmed. Checked.", updatedAt: SECOND_SAVE })),
+    );
+    await user.click(screen.getByRole("button", { name: "Save decision on Term" }));
+    expect(requests(fetchMock, "PUT")[1]!.body).toMatchObject({
+      reason: "Fixed term confirmed. Checked.",
+      expectedUpdatedAt: FIRST_SAVE,
+    });
+    expect(await within(item).findByText("Fixed term confirmed. Checked.")).toBeInTheDocument();
+  });
+
+  it("shows the conflict and its reload action when a save is refused after a remount", async () => {
+    const { user, put } = await saveTermThenRemount();
+    const other = termDecision({ state: "open", reason: "Saved in another tab.", updatedAt: SECOND_SAVE });
+    await act(async () => put.answer(json({ error: "Changed elsewhere.", decision: other }, 409)));
+
+    expect(await screen.findByText("This decision was changed elsewhere")).toBeInTheDocument();
+    expect(screen.getByText("Saved in another tab.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Reason for your decision on Term")).toHaveValue(
+      "Fixed term confirmed.",
+    );
+    expect(screen.queryByRole("button", { name: "Save decision on Term" })).toBeNull();
+    expect(requests(fetchMock, "PUT")).toHaveLength(1);
+
+    fetchMock.mockResolvedValueOnce(json({ decisions: [other] }));
+    await user.click(screen.getByRole("button", { name: "Reload the saved decision" }));
+    expect(screen.queryByRole("form")).toBeNull();
+    const item = within(region()).getByText("Term:").closest("li")!;
+    expect(within(item).getByText("Saved in another tab.")).toBeInTheDocument();
+    expect(requests(fetchMock, "PUT")).toHaveLength(1);
+  });
+
+  it("shows the message and keeps the text when a save fails after a remount", async () => {
+    const { put } = await saveTermThenRemount();
+    await act(async () => put.fail(new TypeError("Failed to fetch")));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not be saved");
+    expect(screen.getByLabelText("Reason for your decision on Term")).toHaveValue(
+      "Fixed term confirmed.",
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save decision on Term" })).toBeEnabled(),
+    );
+  });
+
+  it("explains a 422 that lands after a remount", async () => {
+    const { put } = await saveTermThenRemount();
+    fetchMock.mockImplementation(async () => json({ decisions: [] }));
+    await act(async () => put.answer(json({ error: "That item is not on this analysis." }, 422)));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This item is no longer on the analysis shown",
+    );
+    expect(screen.queryByRole("form")).toBeNull();
+  });
+
+  it("shows the item without a decision when a remove succeeds after a remount", async () => {
+    const { pending } = await removeQuestionThenRemount();
+    await act(async () => pending.answer(json({ success: true })));
+
+    expect(await screen.findByRole("button", { name: "Record decision on question 1" })).toBeInTheDocument();
+    expect(screen.queryByText("The club confirmed it in writing.")).toBeNull();
+  });
+
+  it("shows the conflict when a remove is refused after a remount", async () => {
+    const { pending } = await removeQuestionThenRemount();
+    const newer = decision({ reason: "Changed in another tab.", updatedAt: SECOND_SAVE });
+    await act(async () => pending.answer(json({ error: "Changed elsewhere.", decision: newer }, 409)));
+
+    expect(await screen.findByText("This decision was changed elsewhere")).toBeInTheDocument();
+    expect(screen.getByText(/so yours was not removed/)).toBeInTheDocument();
+    expect(screen.getByText("Changed in another tab.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reload the saved decision" })).toBeInTheDocument();
+    expect(requests(fetchMock, "DELETE")).toHaveLength(1);
+  });
+
+  it("shows the message when a remove fails after a remount", async () => {
+    const { pending } = await removeQuestionThenRemount();
+    await act(async () => pending.answer(json({ error: "boom" }, 500)));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("could not be removed");
+    expect(screen.getByText("The club confirmed it in writing.")).toBeInTheDocument();
+  });
+});
+
 describe("decisionItemLabel", () => {
   it("trims, collapses whitespace, drops NUL and caps the label at the limit", () => {
     expect(decisionItemLabel("  Notice\u0000 period:\n 30 days ", "x")).toBe("Notice period: 30 days");
