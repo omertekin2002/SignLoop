@@ -314,7 +314,8 @@ describe("POST /api/contracts/[id]/upload", () => {
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({
-      error: "Could not extract any text from the file",
+      error:
+        "Could not extract any text from the file. If it is a scanned PDF, upload a copy with selectable text, for example an export from the app that created it or a copy run through an OCR tool.",
     });
     expect(saveContractUploadForUser).not.toHaveBeenCalled();
   });

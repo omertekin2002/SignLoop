@@ -156,6 +156,25 @@ describe("POST /api/internal/parse", () => {
     });
   });
 
+  it("returns the unread pages of a scanned PDF that OCR could not read", async () => {
+    processValidatedFile.mockResolvedValue({
+      text: "",
+      method: "pdf_scanned",
+      confidence: 0,
+      sparseTextPages: [1, 2, 3],
+    });
+
+    const response = await POST(parseRequest(signed()));
+
+    expect(await response.json()).toEqual({
+      ok: true,
+      text: "",
+      method: "pdf_scanned",
+      confidence: 0,
+      sparseTextPages: [1, 2, 3],
+    });
+  });
+
   it("streams a result larger than Vercel's buffered response limit", async () => {
     const text = "ş".repeat(1_999_999);
     processValidatedFile.mockResolvedValue({ text, method: "plain_text" });
