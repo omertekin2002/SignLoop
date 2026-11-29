@@ -1,7 +1,16 @@
 "use client";
 
-import { useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  hashKey,
   useIsMutating,
   useMutation,
   useQuery,
@@ -327,31 +336,50 @@ type Draft = {
 };
 
 type Conflict = { stored: StoredClarifyDecision | null; verb: "saved" | "removed" };
-type EditorState = { draft: Draft | null; conflict: Conflict | null };
+/** `message` is the last write's error or stale-item line, kept here so it survives a remount. */
+type EditorState = { draft: Draft | null; conflict: Conflict | null; message: string | null };
 
 /**
- * An item's open editor and unresolved conflict. The contract page remounts the report when an
- * analysis finishes or another one is shown, and the person's unsaved draft must survive that, as
- * the notes card's does, so every change is also written to the query cache, keyed by the contract,
- * the source revision and the item: it returns only on the same item of the same text. Component
- * state stays the source while mounted, because a cache update reaches observers a tick later and
- * a controlled input would first snap back. A write that finishes after an unmount still updates
- * the cached copy.
+ * An item's open editor, unresolved conflict and last write's message. The contract page remounts
+ * the report when an analysis finishes or another one is shown, and the person's unsaved draft must
+ * survive that, as the notes card's does, so every change is written to the query cache, keyed by
+ * the contract, the source revision and the item: it returns only on the same item of the same text.
+ *
+ * The cache entry is the source of truth and component state mirrors it. Every change is computed
+ * from the cache and set in both at once, so a controlled input never waits on a notification to
+ * keep what was typed and cannot snap back. The editor also subscribes to its entry, so a write
+ * started before a remount, whose callbacks belong to the unmounted editor, still shows its outcome
+ * (saved, conflict or message) on the editor mounted now. A notification always reads the entry's
+ * latest value, so it can only repeat what typing already set, never undo it.
  */
 function useEditorState(contractId: string, sourceRevision: string, itemKey: string) {
   const queryClient = useQueryClient();
-  const key = ["clarify-decisions", contractId, "editor", sourceRevision, itemKey] as const;
-  const [state, setState] = useState<EditorState | null>(
-    () => queryClient.getQueryData<EditorState | null>(key) ?? null,
+  const key = useMemo(
+    () => ["clarify-decisions", contractId, "editor", sourceRevision, itemKey] as const,
+    [contractId, sourceRevision, itemKey],
   );
+  const read = useCallback(
+    () => queryClient.getQueryData<EditorState | null>(key) ?? null,
+    [queryClient, key],
+  );
+  const [state, setState] = useState<EditorState | null>(read);
+
+  useEffect(() => {
+    const hash = hashKey(key);
+    const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
+      if (event.query.queryHash === hash) setState(read());
+    });
+    // Anything written between the first render and this subscription.
+    setState(read());
+    return unsubscribe;
+  }, [queryClient, key, read]);
+
   const update = (change: Partial<EditorState>) => {
-    const next = (previous: EditorState | null | undefined): EditorState | null => {
-      const merged = { draft: null, conflict: null, ...previous, ...change };
-      return merged.draft || merged.conflict ? merged : null;
-    };
+    const merged = { draft: null, conflict: null, message: null, ...read(), ...change };
+    const next = merged.draft || merged.conflict || merged.message ? merged : null;
     setState(next);
-    // Nothing fetches or observes these entries, and they must outlive the default five-minute
-    // collection, so they are created with no collection at all.
+    // Nothing fetches these entries, and they must outlive the default five-minute collection, so
+    // they are created with no collection at all.
     queryClient.setQueryDefaults(["clarify-decisions", contractId, "editor"], { gcTime: Infinity });
     queryClient.setQueryData<EditorState | null>(key, next);
   };
@@ -379,9 +407,9 @@ function DecisionControl({
   const editor = useEditorState(contractId, sourceRevision, itemKey);
   const draft = editor.state?.draft ?? null;
   const conflict = editor.state?.conflict ?? null;
+  const message = editor.state?.message ?? null;
   const setDraft = (next: Draft | null) => editor.update({ draft: next });
-  const setConflict = (next: Conflict | null) => editor.update({ conflict: next });
-  const [message, setMessage] = useState<string | null>(null);
+  const setMessage = (next: string | null) => editor.update({ message: next });
   const writeKey = ["clarify-decisions", contractId, "write", sourceRevision, itemKey];
 
   const write = useMutation({
@@ -397,18 +425,20 @@ function DecisionControl({
             expectedUpdatedAt: action.draft.base?.updatedAt ?? null,
           })
         : deleteDecision(contractId, action.decision),
+    // These callbacks belong to the editor that started the write, which may have unmounted by the
+    // time it finishes; they change only the cached editor state, which the mounted editor shows.
     onSuccess: async (result, action) => {
       // The stale case refetches in the background; the message shows at once.
       const applied = apply(result, action.kind === "remove" ? action.decision.id : undefined);
       if (result.status !== "stale") await applied;
       if (result.status === "conflict") {
-        setConflict({ stored: result.decision, verb: action.kind === "save" ? "saved" : "removed" });
+        editor.update({
+          conflict: { stored: result.decision, verb: action.kind === "save" ? "saved" : "removed" },
+        });
       } else if (result.status === "stale") {
-        setDraft(null);
-        setMessage(result.message);
+        editor.update({ draft: null, message: result.message });
       } else {
-        setDraft(null);
-        setMessage(null);
+        editor.update({ draft: null, message: null });
       }
     },
     onError: (error, action) => {
@@ -421,17 +451,16 @@ function DecisionControl({
   const busy = useIsMutating({ mutationKey: writeKey }) > 0;
 
   const startEditing = () => {
-    setMessage(null);
     editor.update({
       conflict: null,
+      message: null,
       draft: decision
         ? { state: decision.state, reason: decision.reason, base: decision }
         : { state: null, reason: "", base: null },
     });
   };
   const cancel = () => {
-    editor.update({ draft: null, conflict: null });
-    setMessage(null);
+    editor.update({ draft: null, conflict: null, message: null });
     write.reset();
   };
   const reloadStored = () => {
