@@ -13,6 +13,7 @@ import {
   prepareUpload,
   storeUploadedFile,
 } from "@/lib/upload-pipeline";
+import { SCANNED_PDF_RECOVERY } from "@/lib/upload-constants";
 import { isUuid } from "@/lib/utils";
 
 // The parse-only function runs the parsers, but this route waits for it: image OCR budgets 60s for
@@ -100,7 +101,9 @@ async function executePost(
 
   if (!extracted.text.trim()) {
     return NextResponse.json(
-      { error: "Could not extract any text from the file" },
+      {
+        error: `Could not extract any text from the file. If it is a scanned PDF, ${SCANNED_PDF_RECOVERY}.`,
+      },
       { status: 400 },
     );
   }

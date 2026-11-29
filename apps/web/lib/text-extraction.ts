@@ -682,7 +682,8 @@ function visiblePdfAnnotationText(
  * Pages without usable text are OCR'd from their largest raster within bounds (ocrPdfPages); when
  * any is read the method is pdf_ocr, the OCR'd pages are listed in ocrPages, and only the pages
  * still unread in sparseTextPages. Otherwise, if the PDF appears to be scanned (low text density),
- * returns the extracted text with method pdf_scanned, or else lists the individual pages with
+ * returns the extracted text with method pdf_scanned and the unread pages in sparseTextPages, or
+ * else lists the individual pages with
  * little or no selectable text in sparseTextPages; their text, if any, stays in the result.
  * Callers turn each of these into a warning.
  */
@@ -873,10 +874,12 @@ export async function extractTextFromPdf(
       // Empty text is rejected by the callers' "no text extracted" check. Sparse non-empty text is
       // kept and flagged pdf_scanned, and upload-pipeline turns that flag into a persisted warning.
       // Stamps or page headers can be the only text, so for them the warning is the only guard.
+      // OCR read none of the candidates, so all of them are unread and the warning names them.
       return {
         text: extractedText,
         method: "pdf_scanned",
         confidence: 0,
+        ...(ocrCandidates.length > 0 ? { sparseTextPages: ocrCandidates } : {}),
       };
     }
 

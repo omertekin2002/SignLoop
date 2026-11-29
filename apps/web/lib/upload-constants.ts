@@ -21,3 +21,9 @@ export const DIRECT_UPLOAD_PATHNAME =
 
 // The most extracted text an upload may store, enforced by the parsers and by their callers.
 export const MAX_EXTRACTED_TEXT_LENGTH = 2_000_000;
+
+// How to recover from a scanned PDF whose text could not be read, as a clause that follows "or"
+// or "If it is a scanned PDF,". Shared by the scanned-PDF extraction warning and the upload
+// routes' "no text" errors; it never quotes the file.
+export const SCANNED_PDF_RECOVERY =
+  "upload a copy with selectable text, for example an export from the app that created it or a copy run through an OCR tool";

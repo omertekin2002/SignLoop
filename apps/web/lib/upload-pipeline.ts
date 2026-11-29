@@ -25,6 +25,7 @@ import {
   MAX_DIRECT_UPLOAD_FILE_SIZE_MB,
   MAX_MULTIPART_UPLOAD_FILE_SIZE,
   MAX_MULTIPART_UPLOAD_FILE_SIZE_MB,
+  SCANNED_PDF_RECOVERY,
 } from "@/lib/upload-constants";
 
 const MAX_MULTIPART_OVERHEAD = 64 * 1024;
@@ -122,6 +123,20 @@ function describeOcrPages(
   return `${subject}${measured} and ${pages.length === 1 ? "its" : "their"} text is included in the analysis. OCR can misread names, numbers and dates, so check ${pronoun} against the original.`;
 }
 
+/**
+ * A scanned PDF that OCR could not read: name its unread pages when they are known, and say how
+ * to recover. A stored or older result without pages keeps the whole-document wording.
+ */
+function describeScannedPdf(pages: readonly number[] | undefined): string {
+  if (!pages?.length) {
+    return `This PDF appears to be scanned and may have an incomplete text layer. Verify the extracted text before relying on the analysis, or ${SCANNED_PDF_RECOVERY}.`;
+  }
+  const list = formatPageList(pages);
+  return pages.length === 1
+    ? `This PDF appears to be scanned, and page ${list} could not be read, so its content may be missing from the analysis. Check that page against the original, or ${SCANNED_PDF_RECOVERY}.`
+    : `This PDF appears to be scanned, and pages ${list} could not be read, so their content may be missing from the analysis. Check those pages against the original, or ${SCANNED_PDF_RECOVERY}.`;
+}
+
 export function getExtractionWarning(input: {
   method: ExtractionMethod | null;
   confidence: number | null;
@@ -130,7 +145,7 @@ export function getExtractionWarning(input: {
   ocrConfidence?: number | null;
 }): string | null {
   if (input.method === "pdf_scanned") {
-    return "This PDF appears to be scanned and may have an incomplete text layer. Verify the extracted text before relying on the analysis.";
+    return describeScannedPdf(input.sparseTextPages);
   }
 
   const warnings: string[] = [];
