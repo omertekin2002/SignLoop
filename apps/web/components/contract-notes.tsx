@@ -5,6 +5,7 @@ import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/
 import { CircleCheck, Loader2, NotebookPen, RefreshCw } from "lucide-react";
 import { ApiRequestError } from "@/lib/api-client";
 import {
+  CONTRACT_NOTE_FIELD_LABELS,
   CONTRACT_NOTE_MAX_CHARACTERS,
   type ContractNotes as ContractNotesText,
 } from "@/lib/contract-notes";
@@ -39,8 +40,8 @@ const SAVE_ERROR = "Your notes could not be saved. Your text is still here, so t
 const COUNT_FROM = Math.floor(CONTRACT_NOTE_MAX_CHARACTERS * 0.8);
 
 const FIELDS = [
-  { key: "acceptanceReasons", label: "Why I'd accept" },
-  { key: "openQuestions", label: "Open questions" },
+  { key: "acceptanceReasons", label: CONTRACT_NOTE_FIELD_LABELS.acceptanceReasons },
+  { key: "openQuestions", label: CONTRACT_NOTE_FIELD_LABELS.openQuestions },
 ] as const;
 
 const notesKey = (contractId: string) => ["contract-notes", contractId] as const;

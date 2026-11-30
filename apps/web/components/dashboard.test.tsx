@@ -300,7 +300,7 @@ describe("filtering contracts on the dashboard", () => {
     const user = await openContracts();
 
     const field = screen.getByRole("searchbox", { name: "Search contracts" });
-    expect(field).toHaveAttribute("placeholder", "Search titles and contract text, including in projects");
+    expect(field).toHaveAttribute("placeholder", "Search titles, contract text and your notes and decisions");
     await user.type(field, "notice");
     expect(await screen.findByText("2 contracts match “notice”")).toBeInTheDocument();
     expect(filtered.at(-1)!.get("q")).toBe("notice");
@@ -321,6 +321,32 @@ describe("filtering contracts on the dashboard", () => {
     // Clearing the search restores the standalone list, whose cards carry no match.
     await user.click(screen.getByRole("button", { name: "Clear search" }));
     expect(await screen.findByRole("button", { name: "Delete Lease draft" })).toBeInTheDocument();
+    expect(screen.queryByText("Matched in contract text")).not.toBeInTheDocument();
+  });
+
+  it("shows a match in the owner's decisions or notes under a label saying whose words matched", async () => {
+    const decisionHit = {
+      id: "d",
+      title: "Flat lease",
+      match: { in: "decision", snippet: "I accepted the late fee because it is capped.", state: "accepted" },
+    };
+    const notesHit = {
+      id: "n",
+      title: "Gym membership",
+      match: { in: "notes", snippet: "…can I pause the late fee while travelling?…", field: "open_questions" },
+    };
+    serveContracts(() => page([decisionHit, notesHit]));
+    const user = await openContracts();
+
+    await user.type(screen.getByRole("searchbox", { name: "Search contracts" }), "late fee");
+    expect(await screen.findByText("2 contracts match “late fee”")).toBeInTheDocument();
+
+    const decisionCard = screen.getByText("Flat lease").closest("a")!;
+    expect(within(decisionCard).getByText("Matched in your decision · Accepted")).toBeInTheDocument();
+    expect(decisionCard.querySelector("mark")).toHaveTextContent("late fee");
+    const notesCard = screen.getByText("Gym membership").closest("a")!;
+    expect(within(notesCard).getByText("Matched in your notes · Open questions")).toBeInTheDocument();
+    expect(notesCard.querySelector("mark")).toHaveTextContent("late fee");
     expect(screen.queryByText("Matched in contract text")).not.toBeInTheDocument();
   });
 

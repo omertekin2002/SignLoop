@@ -289,7 +289,7 @@ for (const theme of THEMES) {
     await openSidebarSection(page, "Contracts");
     const main = page.getByRole("main");
     const search = page.getByRole("searchbox", { name: "Search contracts" });
-    await expect(search).toHaveAttribute("placeholder", "Search titles and contract text, including in projects");
+    await expect(search).toHaveAttribute("placeholder", "Search titles, contract text and your notes and decisions");
     await search.fill(phrase);
     const card = main.getByRole("link").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
     await expect(card.getByText("Matched in contract text")).toBeVisible();

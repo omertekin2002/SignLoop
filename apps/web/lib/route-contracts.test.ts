@@ -76,6 +76,31 @@ describe("GET /api/contracts", () => {
     );
   });
 
+  it("returns decision and notes matches as the list gives them, with no new parameters", async () => {
+    const page = {
+      ...emptyPage,
+      data: [
+        { ...contractSummary, match: { in: "decision", snippet: "Accepted the late fee", state: "accepted" } },
+        { ...contractSummary, id: "c2", match: { in: "notes", snippet: "late fee?", field: "open_questions" } },
+      ],
+      total: 2,
+    };
+    auth.mockResolvedValue({ userId: "owner" });
+    listContractsByUserId.mockResolvedValue(page);
+
+    const response = await GET(new Request(`${contractsUrl}?q=late%20fee&standalone=true`));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(page);
+    expect(listContractsByUserId).toHaveBeenCalledExactlyOnceWith(
+      "owner",
+      { limit: undefined, offset: undefined },
+      true,
+      "late fee",
+      noFilters,
+    );
+  });
+
   it("forwards limit and offset query params as numbers", async () => {
     auth.mockResolvedValue({ userId: "owner" });
     listContractsByUserId.mockResolvedValue({

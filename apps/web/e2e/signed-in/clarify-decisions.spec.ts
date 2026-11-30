@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { expectNoA11yViolations, startInTheme } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
 import { STUB_ANALYSIS_FLAGS, STUB_CONTRACT_FIXTURE } from "../stub-model-server";
-import { uploadThroughDashboard } from "./dashboard";
+import { openDashboard, openSidebar, uploadThroughDashboard } from "./dashboard";
 import { SIGNED_IN_ORIGIN } from "./env";
 
 // Its own project, after the workspace project, because it adds an analysed contract with a
@@ -178,5 +178,88 @@ test("a decision on a Before you sign item survives a reload and a re-analysis, 
   ).toBeVisible();
 
   expectNoCspViolations(violations, "a contract page with decisions");
+  expect(pageErrors).toEqual([]);
+});
+
+test("the dashboard search finds a contract by a decision's reason or a note, labelled as the owner's words", async ({
+  page,
+}) => {
+  const pageErrors = collectPageErrors(page);
+  const violations = await recordCspViolations(page);
+  await startInTheme(page, "dark");
+  const stamp = Date.now();
+  // Words no title, contract text or analysis holds, so only the owner's own words can match them.
+  const decisionWord = `quokkadecided${stamp}`;
+  const noteWord = `wombatnoted${stamp}`;
+  const title = `E2E own words agreement ${stamp}`;
+  const id = await uploadThroughDashboard(
+    page,
+    title,
+    `${FIXTURE_TEXT}\n\nAgreement reference: E2E-OWN-WORDS-${stamp}.\n`,
+  );
+
+  await page.goto(`/contracts/${id}`);
+  await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+  const analysed = analyzeResponse(page, id);
+  await page.getByRole("button", { name: "Start Analysis" }).click();
+  expect((await analysed).status()).toBe(200);
+  const checklist = page.getByRole("region", { name: "Before you sign: what to clarify" });
+  await expect(checklist).toBeVisible({ timeout: 30_000 });
+  const [flag] = STUB_ANALYSIS_FLAGS;
+  const name = `finding: ${flag.type}`;
+  await checklist.getByRole("button", { name: `Record decision on ${name}`, exact: true }).click();
+  const form = checklist.getByRole("form", { name: `Your decision on ${name}` });
+  await form.getByRole("radio", { name: "Still open" }).check();
+  await form.getByLabel(`Reason for your decision on ${name}`).fill(`Waiting on the ${decisionWord} answer.`);
+  const saved = decisionsResponse(page, id, "PUT");
+  await form.getByRole("button", { name: `Save decision on ${name}` }).click();
+  expect((await saved).status()).toBe(200);
+  const notes = await page.request.put(`/api/contracts/${id}/notes`, {
+    data: { acceptanceReasons: "", openQuestions: `Ask about the ${noteWord} clause.`, expectedUpdatedAt: null },
+  });
+  expect(notes.status()).toBe(200);
+
+  // The API labels each match and returns only a short excerpt of the owner's words.
+  const byDecision = await page.request.get(`/api/contracts?standalone=true&q=${decisionWord}`);
+  expect(await byDecision.json()).toMatchObject({
+    total: 1,
+    data: [{ id, match: { in: "decision", state: "open", snippet: `Waiting on the ${decisionWord} answer.` } }],
+  });
+  const byNote = await page.request.get(`/api/contracts?standalone=true&q=${noteWord}`);
+  expect(await byNote.json()).toMatchObject({
+    total: 1,
+    data: [{ id, match: { in: "notes", field: "open_questions", snippet: `Ask about the ${noteWord} clause.` } }],
+  });
+
+  const searchFor = async (term: string) => {
+    await openDashboard(page);
+    await openSidebar(page);
+    await page.getByRole("button", { name: "Contracts", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Contracts" })).toBeVisible();
+    await page.getByRole("searchbox", { name: "Search contracts" }).fill(term);
+    await expect(page.getByRole("status").filter({ hasText: "1 contract matches" })).toBeVisible();
+    return page
+      .getByRole("main")
+      .getByRole("link")
+      .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  };
+
+  const decisionCard = await searchFor(decisionWord);
+  await expect(decisionCard.getByText("Matched in your decision · Still open")).toBeVisible();
+  await expect(decisionCard.locator("mark")).toHaveText(decisionWord);
+  await expect(decisionCard.getByText("Matched in contract text")).toHaveCount(0);
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  await startInTheme(page, "light");
+  const noteCard = await searchFor(noteWord);
+  await expect(noteCard.getByText("Matched in your notes · Open questions")).toBeVisible();
+  await expect(noteCard.locator("mark")).toHaveText(noteWord);
+  await expectNoA11yViolations(page, { theme: "light" });
+  // The light theme with a decision match on screen too.
+  await page.getByRole("searchbox", { name: "Search contracts" }).fill(decisionWord);
+  await expect(decisionCard.getByText("Matched in your decision · Still open")).toBeVisible();
+  await expectNoA11yViolations(page, { theme: "light" });
+
+  expectNoCspViolations(violations, "the dashboard search of the owner's words");
   expect(pageErrors).toEqual([]);
 });
