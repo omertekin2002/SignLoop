@@ -252,10 +252,15 @@ function useDecisionWrites(contractId: string) {
     change();
     if (inFlight || refetch) await invalidateAfterWrite(queryClient, key);
   };
+  // Contract searches match decisions' reasons and labels, so a cached search would show an
+  // outdated excerpt or state once a decision changes.
+  const refreshSearches = () => void invalidateAfterWrite(queryClient, ["contracts"]);
   const apply = async (result: WriteResult, removedId?: string) => {
     if (result.status === "saved") {
+      refreshSearches();
       await writeThrough(() => storeInCache(queryClient, contractId, result.decision), false);
     } else if (result.status === "removed" && removedId) {
+      refreshSearches();
       await writeThrough(() => dropFromCache(queryClient, contractId, removedId), false);
     } else if (result.status === "stale") {
       // The analysis shown was replaced elsewhere: reload it and the decisions.
@@ -263,11 +268,14 @@ function useDecisionWrites(contractId: string) {
     }
   };
   /** Shows what a 409 returned as stored, then refetches the whole list. */
-  const reload = (stored: StoredClarifyDecision | null, replacedId: string | null) =>
+  const reload = (stored: StoredClarifyDecision | null, replacedId: string | null) => {
+    // The decision changed elsewhere, so this tab's searches may hold the old one.
+    refreshSearches();
     void writeThrough(() => {
       if (stored) storeInCache(queryClient, contractId, stored);
       else if (replacedId) dropFromCache(queryClient, contractId, replacedId);
     }, true);
+  };
   return { apply, reload };
 }
 
