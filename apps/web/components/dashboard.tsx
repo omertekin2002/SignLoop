@@ -80,7 +80,7 @@ import {
   ContractFilterControls,
   ContractSearchField,
   ContractSearchResults,
-  ContractTextMatch,
+  ContractMatchExcerpt,
   ProjectSearchField,
   ProjectSearchResults,
   useContractFilters,
@@ -812,12 +812,10 @@ const Dashboard = ({
               </CardTitle>
             </CardHeader>
             <CardContent>
-              {contract.match?.in === "text" ? (
-                <ContractTextMatch
-                  snippet={contract.match.snippet}
-                  search={contractSearch.search}
-                />
-              ) : null}
+              <ContractMatchExcerpt
+                match={contract.match}
+                search={contractSearch.search}
+              />
               {contract.projectTitle ? (
                 <div className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground">
                   <FolderOpen className="h-3.5 w-3.5 shrink-0" />

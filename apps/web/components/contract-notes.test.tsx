@@ -86,6 +86,23 @@ describe("ContractNotes", () => {
     expect(fetchMock).toHaveBeenCalledWith(NOTES_URL, expect.objectContaining({ cache: "no-store" }));
   });
 
+  it("marks cached contract searches stale once a save lands, since they match notes", async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(stored()))
+      .mockResolvedValueOnce(json(stored({ openQuestions: "Pets allowed?", updatedAt: FIRST_SAVE })));
+    const queryClient = newClient();
+    const search = ["contracts", "/contracts?standalone=true", "pets"];
+    queryClient.setQueryData(search, { pages: [], pageParams: [] });
+    const { user } = renderNotes(queryClient);
+    await waitFor(() => expect(acceptField()).toBeEnabled());
+    await user.type(questionsField(), "Pets allowed?");
+    expect(queryClient.getQueryState(search)?.isInvalidated).toBe(false);
+
+    await user.click(saveButton());
+    await waitFor(() => expect(status()).toHaveTextContent(/^Saved /));
+    expect(queryClient.getQueryState(search)?.isInvalidated).toBe(true);
+  });
+
   it("saves edits with the revision it read, and a later load shows them", async () => {
     fetchMock
       .mockResolvedValueOnce(json(stored()))

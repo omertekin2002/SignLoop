@@ -8,6 +8,12 @@ export type ContractNotes = {
   openQuestions: string;
 };
 
+/** Each note field's name, as the notes card labels it and the dashboard search names a match. */
+export const CONTRACT_NOTE_FIELD_LABELS: Record<keyof ContractNotes, string> = {
+  acceptanceReasons: "Why I'd accept",
+  openQuestions: "Open questions",
+};
+
 const NoteSchema = z
   .string()
   .refine((value) => !value.includes("\u0000"), "Notes cannot contain NUL characters")

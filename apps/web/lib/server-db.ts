@@ -40,6 +40,7 @@ import {
   hasContractListFilters,
   searchesContractText,
   type ContractListFilters,
+  type ContractNotesSearchField,
   type ContractSearchMatch,
 } from "@/lib/contract-search";
 import {
@@ -699,9 +700,29 @@ export type ContractListItemRecord = ContractSummaryRecord & {
 };
 
 type ContractListRow = Omit<ContractListItemRecord, "match"> & {
-  matchIn: "title" | "text" | null;
+  matchIn: ContractSearchMatch["in"] | null;
   snippet: string | null;
+  /** The matched decision's state, for a decision match. */
+  decisionState: ClarifyDecisionState | null;
+  /** The matched notes field, for a notes match. */
+  notesField: ContractNotesSearchField | null;
 };
+
+function contractSearchMatch(row: ContractListRow): ContractSearchMatch | undefined {
+  const snippet = row.snippet ?? "";
+  switch (row.matchIn) {
+    case null:
+      return undefined;
+    case "title":
+      return { in: "title" };
+    case "decision":
+      return { in: "decision", snippet, state: row.decisionState ?? "open" };
+    case "notes":
+      return { in: "notes", snippet, field: row.notesField ?? "acceptance_reasons" };
+    case "text":
+      return { in: "text", snippet };
+  }
+}
 
 export async function listContractsByUserId(
   userId: string,
@@ -714,7 +735,8 @@ export async function listContractsByUserId(
 
   const { limit, offset } = clampPagination(pagination);
   // A search or a filter covers every contract the owner has, so either ignores the standalone
-  // filter. A search matches titles, and contract text too once it is long enough.
+  // filter. A search matches titles; once it is long enough, it also matches the owner's own words
+  // about a contract (decisions on its "Before you sign" items and its notes) and its text.
   const pattern = search ? `%${escapeLikePattern(search)}%` : null;
   const searchText = search !== null && searchesContractText(search);
   const standaloneOnly = standalone && pattern === null && !hasContractListFilters(filters);
@@ -722,11 +744,16 @@ export async function listContractsByUserId(
   const status = filters.status ? CONTRACT_STATUS_FILTERS[filters.status].status : null;
   const addedDays = filters.added ? CONTRACT_ADDED_FILTERS[filters.added].days : null;
 
+  // Both queries share one predicate. `own` says whether the owner's decisions or notes on a
+  // contract match; every subquery is scoped by owner as well as contract, and decisions from
+  // earlier analyses count, because they are still the owner's words. The owner's words are checked
+  // before the contract text, so a contract they match skips the text scan.
   const [{ rows }, { rows: countRows }] = await Promise.all([
-    // The page is chosen first; only then is an excerpt cut from each text match, so text is read
-    // for at most one page of rows and only the bounded excerpt leaves the database. The excerpt
-    // finds the match with lower() on both sides, as ILIKE compares, and is widened only when the
-    // search itself is longer than the usual excerpt.
+    // The page is chosen first; only then is the text that matched picked for each row (the
+    // decision, the notes field or the contract text) and one excerpt cut from it, so long text is
+    // read for at most one page of rows and only the bounded excerpt leaves the database. The
+    // excerpt finds the match with lower() on both sides, as ILIKE compares, and is widened only
+    // when the search itself is longer than the usual excerpt.
     sql<ContractListRow>`
       select
         page.id,
@@ -738,10 +765,12 @@ export async function listContractsByUserId(
         page."updatedAt",
         page."projectTitle",
         page."matchIn",
-        case when page."matchIn" = 'text' then (
+        hit.state as "decisionState",
+        hit.field as "notesField",
+        case when hit.source is not null then (
           select
             case when w.start > 1 then '…' else '' end
-            || btrim(regexp_replace(substring(page.text_content from w.start for w.width), '[[:space:]]+', ' ', 'g'))
+            || btrim(regexp_replace(substring(hit.source from w.start for w.width), '[[:space:]]+', ' ', 'g'))
             || case when w.start + w.width <= w.total then '…' else '' end
           from (
             select
@@ -750,10 +779,10 @@ export async function listContractsByUserId(
               m.total
             from (
               select
-                strpos(lower(page.text_content), lower(${search}::text)) as pos,
+                strpos(lower(hit.source), lower(${search}::text)) as pos,
                 char_length(${search}::text) as term_length,
                 greatest(${CONTRACT_SEARCH_EXCERPT_LENGTH}::integer, char_length(${search}::text)) as width,
-                char_length(page.text_content) as total
+                char_length(hit.source) as total
             ) m
           ) w
         ) end as snippet
@@ -771,15 +800,32 @@ export async function listContractsByUserId(
           case
             when ${pattern}::text is null then null
             when c.title ilike ${pattern}::text escape '\\' then 'title'
+            when own.in_decision then 'decision'
+            when own.in_notes then 'notes'
             else 'text'
           end as "matchIn"
         from contracts c
         left join projects p on p.id = c.project_id and p.user_id = ${userId}
+        cross join lateral (
+          select
+            ${searchText}::boolean and exists (
+              select 1 from clarify_decisions d
+              where d.user_id = ${userId} and d.contract_id = c.id
+                and (d.reason ilike ${pattern}::text escape '\\' or d.item_label ilike ${pattern}::text escape '\\')
+            ) as in_decision,
+            ${searchText}::boolean and exists (
+              select 1 from contract_notes n
+              where n.user_id = ${userId} and n.contract_id = c.id
+                and (n.acceptance_reasons ilike ${pattern}::text escape '\\' or n.open_questions ilike ${pattern}::text escape '\\')
+            ) as in_notes
+        ) own
         where c.user_id = ${userId}
           and (${standaloneOnly} = false or c.project_id is null)
           and (
             ${pattern}::text is null
             or c.title ilike ${pattern}::text escape '\\'
+            or own.in_decision
+            or own.in_notes
             or (${searchText}::boolean and c.text_content ilike ${pattern}::text escape '\\')
           )
           and (${status}::text is null or c.status = ${status}::text)
@@ -787,16 +833,58 @@ export async function listContractsByUserId(
         order by c.created_at desc, c.id desc
         limit ${limit} offset ${offset}
       ) page
+      -- The text an excerpt is cut from: the most recently updated matching decision (its reason
+      -- when that matched, else its saved item label), the matching notes field (reasons first), or
+      -- the contract text. At most one branch applies to a row.
+      left join lateral (
+        (
+          select
+            d.state,
+            null::text as field,
+            case when d.reason ilike ${pattern}::text escape '\\' then d.reason else d.item_label end as source
+          from clarify_decisions d
+          where page."matchIn" = 'decision'
+            and d.user_id = ${userId} and d.contract_id = page.id
+            and (d.reason ilike ${pattern}::text escape '\\' or d.item_label ilike ${pattern}::text escape '\\')
+          order by d.updated_at desc, d.id desc
+          limit 1
+        )
+        union all
+        select
+          null::text,
+          case when n.acceptance_reasons ilike ${pattern}::text escape '\\' then 'acceptance_reasons' else 'open_questions' end,
+          case when n.acceptance_reasons ilike ${pattern}::text escape '\\' then n.acceptance_reasons else n.open_questions end
+        from contract_notes n
+        where page."matchIn" = 'notes' and n.user_id = ${userId} and n.contract_id = page.id
+        union all
+        select null::text, null::text, page.text_content
+        where page."matchIn" = 'text'
+      ) hit on true
       order by page."createdAt" desc, page.id desc
     `,
     sql<{ count: number }>`
       select count(*)::integer as count
       from contracts c
+      cross join lateral (
+        select
+          ${searchText}::boolean and exists (
+            select 1 from clarify_decisions d
+            where d.user_id = ${userId} and d.contract_id = c.id
+              and (d.reason ilike ${pattern}::text escape '\\' or d.item_label ilike ${pattern}::text escape '\\')
+          ) as in_decision,
+          ${searchText}::boolean and exists (
+            select 1 from contract_notes n
+            where n.user_id = ${userId} and n.contract_id = c.id
+              and (n.acceptance_reasons ilike ${pattern}::text escape '\\' or n.open_questions ilike ${pattern}::text escape '\\')
+          ) as in_notes
+      ) own
       where c.user_id = ${userId}
         and (${standaloneOnly} = false or c.project_id is null)
         and (
           ${pattern}::text is null
           or c.title ilike ${pattern}::text escape '\\'
+          or own.in_decision
+          or own.in_notes
           or (${searchText}::boolean and c.text_content ilike ${pattern}::text escape '\\')
         )
         and (${status}::text is null or c.status = ${status}::text)
@@ -805,11 +893,11 @@ export async function listContractsByUserId(
   ]);
 
   return {
-    data: rows.map(({ matchIn, snippet, ...row }): ContractListItemRecord =>
-      matchIn === null
-        ? row
-        : { ...row, match: matchIn === "title" ? { in: "title" } : { in: "text", snippet: snippet ?? "" } },
-    ),
+    data: rows.map((row): ContractListItemRecord => {
+      const { matchIn, snippet, decisionState, notesField, ...item } = row;
+      const match = contractSearchMatch(row);
+      return match ? { ...item, match } : item;
+    }),
     total: countRows[0]?.count ?? 0,
     limit,
     offset,

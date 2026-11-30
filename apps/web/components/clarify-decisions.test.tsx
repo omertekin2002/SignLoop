@@ -332,6 +332,29 @@ describe("BeforeYouSign decisions", () => {
     expect(screen.queryByText("The club confirmed it in writing.")).toBeNull();
   });
 
+  it("marks cached contract searches stale after a save and a remove, since they match decisions", async () => {
+    const search = ["contracts", "/contracts?standalone=true", "exit"];
+    fetchMock.mockResolvedValueOnce(json({ decisions: [] }));
+    const { user, queryClient } = renderCard();
+    queryClient.setQueryData(search, { pages: [], pageParams: [] });
+    await user.click(await screen.findByRole("button", { name: "Record decision on question 1" }));
+    const form = screen.getByRole("form", { name: "Your decision on question 1" });
+    await user.click(within(form).getByRole("radio", { name: "Accepted" }));
+    expect(queryClient.getQueryState(search)?.isInvalidated).toBe(false);
+    const saved = decision({ state: "accepted", reason: "" });
+    fetchMock.mockResolvedValueOnce(json(saved));
+    await user.click(within(form).getByRole("button", { name: "Save decision on question 1" }));
+    expect(await screen.findByRole("button", { name: "Remove decision on question 1" })).toBeInTheDocument();
+    expect(queryClient.getQueryState(search)?.isInvalidated).toBe(true);
+
+    queryClient.setQueryData(search, { pages: [], pageParams: [] });
+    expect(queryClient.getQueryState(search)?.isInvalidated).toBe(false);
+    fetchMock.mockResolvedValueOnce(json({ success: true }));
+    await user.click(screen.getByRole("button", { name: "Remove decision on question 1" }));
+    expect(await screen.findByRole("button", { name: "Record decision on question 1" })).toBeInTheDocument();
+    expect(queryClient.getQueryState(search)?.isInvalidated).toBe(true);
+  });
+
   it("is keyboard-operable", async () => {
     fetchMock.mockResolvedValueOnce(json({ decisions: [] }));
     const { user } = renderCard();

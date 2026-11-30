@@ -5,7 +5,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ContractSearchField,
   ContractSearchResults,
+  ContractMatchExcerpt,
   ContractTextMatch,
+  ownWordsMatchLabel,
   useContractSearch,
   type SearchableContract,
 } from "@/components/contract-search";
@@ -289,5 +291,69 @@ describe("ContractTextMatch", () => {
     expect([...document.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual([
       "5% (net_30)",
     ]);
+  });
+});
+
+describe("ContractMatchExcerpt", () => {
+  it("labels a decision match with its state and a notes match with its field, apart from contract text", () => {
+    expect(ownWordsMatchLabel({ in: "decision", snippet: "", state: "open" })).toBe(
+      "Matched in your decision · Still open",
+    );
+    expect(ownWordsMatchLabel({ in: "decision", snippet: "", state: "resolved" })).toBe(
+      "Matched in your decision · Resolved",
+    );
+    expect(ownWordsMatchLabel({ in: "decision", snippet: "", state: "accepted" })).toBe(
+      "Matched in your decision · Accepted",
+    );
+    expect(ownWordsMatchLabel({ in: "notes", snippet: "", field: "acceptance_reasons" })).toBe(
+      "Matched in your notes · Why I'd accept",
+    );
+    expect(ownWordsMatchLabel({ in: "notes", snippet: "", field: "open_questions" })).toBe(
+      "Matched in your notes · Open questions",
+    );
+  });
+
+  it("highlights the search in the owner's words, set apart from the contract text label", () => {
+    const { container } = render(
+      <ContractMatchExcerpt
+        match={{ in: "decision", snippet: "I accepted the LATE FEE; a late fee is capped.", state: "accepted" }}
+        search="late fee"
+      />,
+    );
+
+    expect(screen.getByText("Matched in your decision · Accepted")).toBeInTheDocument();
+    expect(screen.queryByText("Matched in contract text")).not.toBeInTheDocument();
+    expect([...container.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual([
+      "LATE FEE",
+      "late fee",
+    ]);
+    // Styled like the notes card, so it reads as the owner's writing rather than the contract.
+    expect(container.firstElementChild).toHaveClass("bg-secondary/40");
+  });
+
+  it("shows a notes match's excerpt as text, never as markup", () => {
+    const { container } = render(
+      <ContractMatchExcerpt
+        match={{ in: "notes", snippet: "<b>Ask</b> about parking", field: "open_questions" }}
+        search="parking"
+      />,
+    );
+
+    expect(screen.getByText("Matched in your notes · Open questions")).toBeInTheDocument();
+    expect(container.querySelector("b")).toBeNull();
+    expect(container).toHaveTextContent("<b>Ask</b> about parking");
+    expect(container.querySelector("mark")).toHaveTextContent("parking");
+  });
+
+  it("shows the contract text excerpt for a text match, and nothing for a title match or no search", () => {
+    const { container, rerender } = render(
+      <ContractMatchExcerpt match={{ in: "text", snippet: "…a 60-day notice…" }} search="notice" />,
+    );
+    expect(screen.getByText("Matched in contract text")).toBeInTheDocument();
+
+    rerender(<ContractMatchExcerpt match={{ in: "title" }} search="notice" />);
+    expect(container).toBeEmptyDOMElement();
+    rerender(<ContractMatchExcerpt match={undefined} search="" />);
+    expect(container).toBeEmptyDOMElement();
   });
 });
