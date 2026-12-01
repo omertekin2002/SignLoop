@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { expectNoA11yViolations, startInTheme } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
-import { STUB_ANALYSIS_FLAGS, STUB_CONTRACT_FIXTURE } from "../stub-model-server";
+import { STUB_ANALYSIS_FLAGS, STUB_CONTRACT_FIXTURE, STUB_QUESTION } from "../stub-model-server";
 import { openDashboard, openSidebar, uploadThroughDashboard } from "./dashboard";
 import { SIGNED_IN_ORIGIN } from "./env";
 
@@ -261,6 +261,80 @@ test("the dashboard search finds a contract by a decision's reason or a note, la
   await expectNoA11yViolations(page, { theme: "light" });
 
   expectNoCspViolations(violations, "the dashboard search of the owner's words");
+  expect(pageErrors).toEqual([]);
+});
+
+test("the dashboard search finds a contract by what its analysis flagged, labelled as the analysis", async ({
+  page,
+}) => {
+  const pageErrors = collectPageErrors(page);
+  const violations = await recordCspViolations(page);
+  await startInTheme(page, "dark");
+  const stamp = Date.now();
+  const title = `E2E analysis search agreement ${stamp}`;
+  // Words only the stub's second finding and its question hold: never the fixture contract's text.
+  const findingWords = "compounds quickly";
+  const questionWords = "interest be reduced";
+  expect(STUB_ANALYSIS_FLAGS[1].explanation).toContain(findingWords);
+  expect(STUB_QUESTION).toContain(questionWords);
+  expect(FIXTURE_TEXT.toLowerCase()).not.toContain(findingWords);
+  expect(FIXTURE_TEXT.toLowerCase()).not.toContain(questionWords);
+  const id = await uploadThroughDashboard(
+    page,
+    title,
+    `${FIXTURE_TEXT}\n\nAgreement reference: E2E-ANALYSIS-SEARCH-${stamp}.\n`,
+  );
+
+  // Before any analysis, nothing but the contract's text can match: the words find nothing here.
+  const before = await page.request.get(`/api/contracts?q=${encodeURIComponent(findingWords)}&limit=100`);
+  expect(((await before.json()) as { data: Array<{ id: string }> }).data.map((row) => row.id)).not.toContain(id);
+
+  await page.goto(`/contracts/${id}`);
+  await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+  const analysed = analyzeResponse(page, id);
+  await page.getByRole("button", { name: "Start Analysis" }).click();
+  expect((await analysed).status()).toBe(200);
+  await expect(page.getByRole("region", { name: "Before you sign: what to clarify" })).toBeVisible({
+    timeout: 30_000,
+  });
+
+  // The API labels each match and returns only a short excerpt of the analysis's words. Every
+  // contract the stub analysed says the same, so look for this one among them.
+  const matchFor = async (term: string) => {
+    const response = await page.request.get(`/api/contracts?q=${encodeURIComponent(term)}&limit=100`);
+    expect(response.status()).toBe(200);
+    const body = (await response.json()) as { data: Array<{ id: string; match?: unknown }> };
+    return body.data.find((row) => row.id === id)?.match;
+  };
+  expect(await matchFor(findingWords)).toEqual({ in: "finding", snippet: STUB_ANALYSIS_FLAGS[1].explanation });
+  expect(await matchFor(questionWords)).toEqual({ in: "question", snippet: STUB_QUESTION });
+
+  const searchFor = async (term: string) => {
+    await openDashboard(page);
+    await openSidebar(page);
+    await page.getByRole("button", { name: "Contracts", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Contracts" })).toBeVisible();
+    await page.getByRole("searchbox", { name: "Search contracts" }).fill(term);
+    await expect(page.getByRole("status").filter({ hasText: /contracts? match/ })).toBeVisible();
+    return page
+      .getByRole("main")
+      .getByRole("link")
+      .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  };
+
+  const findingCard = await searchFor(findingWords);
+  await expect(findingCard.getByText("Matched in the analysis · Finding")).toBeVisible();
+  await expect(findingCard.locator("mark")).toHaveText(findingWords);
+  await expect(findingCard.getByText("Matched in contract text")).toHaveCount(0);
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  await startInTheme(page, "light");
+  const questionCard = await searchFor(questionWords);
+  await expect(questionCard.getByText("Matched in the analysis · Question to ask")).toBeVisible();
+  await expect(questionCard.locator("mark")).toHaveText(questionWords);
+  await expectNoA11yViolations(page, { theme: "light" });
+
+  expectNoCspViolations(violations, "the dashboard search of an analysis");
   expect(pageErrors).toEqual([]);
 });
 

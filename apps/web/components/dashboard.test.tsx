@@ -344,7 +344,7 @@ describe("filtering contracts on the dashboard", () => {
     const user = await openContracts();
 
     const field = screen.getByRole("searchbox", { name: "Search contracts" });
-    expect(field).toHaveAttribute("placeholder", "Search titles, contract text and your notes and decisions");
+    expect(field).toHaveAttribute("placeholder", "Search titles, text, analyses, notes and decisions");
     await user.type(field, "notice");
     expect(await screen.findByText("2 contracts match “notice”")).toBeInTheDocument();
     expect(filtered.at(-1)!.get("q")).toBe("notice");
@@ -392,6 +392,33 @@ describe("filtering contracts on the dashboard", () => {
     expect(within(notesCard).getByText("Matched in your notes · Open questions")).toBeInTheDocument();
     expect(notesCard.querySelector("mark")).toHaveTextContent("late fee");
     expect(screen.queryByText("Matched in contract text")).not.toBeInTheDocument();
+  });
+
+  it("shows a match in the latest analysis under its own label, apart from the owner's words and contract text", async () => {
+    const findingHit = {
+      id: "f",
+      title: "Software licence",
+      match: { in: "finding", snippet: "…an auto-renewal trap: the licence renews each year unless…" },
+    };
+    const questionHit = {
+      id: "q",
+      title: "Hosting agreement",
+      match: { in: "question", snippet: "Can the auto-renewal be switched off?" },
+    };
+    serveContracts(() => page([findingHit, questionHit]));
+    const user = await openContracts();
+
+    await user.type(screen.getByRole("searchbox", { name: "Search contracts" }), "auto-renewal");
+    expect(await screen.findByText("2 contracts match “auto-renewal”")).toBeInTheDocument();
+
+    const findingCard = screen.getByText("Software licence").closest("a")!;
+    expect(within(findingCard).getByText("Matched in the analysis · Finding")).toBeInTheDocument();
+    expect(findingCard.querySelector("mark")).toHaveTextContent("auto-renewal");
+    const questionCard = screen.getByText("Hosting agreement").closest("a")!;
+    expect(within(questionCard).getByText("Matched in the analysis · Question to ask")).toBeInTheDocument();
+    expect(questionCard.querySelector("mark")).toHaveTextContent("auto-renewal");
+    expect(screen.queryByText("Matched in contract text")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Matched in your/)).not.toBeInTheDocument();
   });
 
   it("shows the load-error state, not an empty result, when a filtered load fails", async () => {
