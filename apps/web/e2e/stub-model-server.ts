@@ -29,10 +29,19 @@ const MAX_RECORDED_REQUESTS = 200;
 const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_RECORDED_SYSTEM_CHARACTERS = 32_000;
 
-/** The fixed reply, with some Markdown, quoting the question so a test can see it arrived. */
+/** A question's first line: all the stub's reply quotes and its title names. */
+function firstLine(question: string): string {
+  return question.split("\n", 1)[0]!;
+}
+
+/**
+ * The fixed reply, with some Markdown, quoting the question's first line so a test can see it
+ * arrived. Later lines are not quoted, so words only there are held by the question alone (the
+ * chat search test finds a chat by them).
+ */
 export function stubReply(question: string): string {
   return [
-    `Stub reply to: ${question}`,
+    `Stub reply to: ${firstLine(question)}`,
     "",
     "- **Notice period:** sixty days",
     "- **Renewal:** automatic",
@@ -223,10 +232,13 @@ export function stubAnalysis() {
   };
 }
 
-/** The fixed title for a conversation that starts with `question`, as the app stores it. */
+/**
+ * The fixed title for a conversation that starts with `question`, as the app stores it. It names
+ * only the question's first line, as the reply quotes only that.
+ */
 export function stubTitle(question: string): string {
   // The app drops a title's ending punctuation (lib/chat-title.ts).
-  return `Stub chat ${question.trim().replace(/[.!?]+$/, "")}`;
+  return `Stub chat ${firstLine(question.trim()).trim().replace(/[.!?]+$/, "")}`;
 }
 
 // A deterministic local stand-in for an OpenAI-compatible endpoint, for the signed-in suite's

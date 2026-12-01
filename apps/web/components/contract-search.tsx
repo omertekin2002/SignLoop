@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ClipboardCheck, NotebookPen, Search, X } from "lucide-react";
+import { Bot, ClipboardCheck, MessageSquare, NotebookPen, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,6 +25,7 @@ import {
   isContractDecisionFilter,
   isContractStatusFilter,
   splitExcerptMatches,
+  type ChatSearchMatch,
   type ContractAddedFilter,
   type ContractDecisionFilter,
   type ContractListFilters,
@@ -60,6 +61,8 @@ export type SearchableProject = {
 export type SearchableChatThread = {
   id: string;
   title: string;
+  /** Where a searched chat matched; absent when the list was not searched. */
+  match?: ChatSearchMatch;
 };
 
 /** The search box's text, and the trimmed term it settles on after typing pauses. Clearing is immediate. */
@@ -187,7 +190,7 @@ export function ChatSearchField(props: SearchFieldProps) {
   return (
     <WorkspaceSearchField
       label="Search chats"
-      placeholder="Search chats by title"
+      placeholder="Search chat titles and messages"
       compact
       {...props}
     />
@@ -493,13 +496,22 @@ function HighlightedExcerpt({
   snippet,
   search,
   className,
+  as: Element = "p",
 }: {
   snippet: string;
   search: string;
   className?: string;
+  /** `span` (shown as a block) where a paragraph is not allowed, e.g. inside a button. */
+  as?: "p" | "span";
 }) {
   return (
-    <p className={cn("mt-1 break-words leading-relaxed", className)}>
+    <Element
+      className={cn(
+        "mt-1 break-words leading-relaxed",
+        Element === "span" && "block",
+        className,
+      )}
+    >
       {splitExcerptMatches(snippet, search).map((part, index) =>
         part.match ? (
           <mark
@@ -512,7 +524,7 @@ function HighlightedExcerpt({
           <Fragment key={index}>{part.text}</Fragment>
         ),
       )}
-    </p>
+    </Element>
   );
 }
 
@@ -710,7 +722,53 @@ export function ProjectSearchResults<T extends SearchableProject>({
   );
 }
 
-/** Title-search results across every page of the owner's saved chats, sized for the sidebar. */
+/** Whose message a chat search matched: the owner's question or the assistant's answer. */
+export function chatMessageMatchLabel(
+  match: Extract<ChatSearchMatch, { in: "message" }>,
+): string {
+  return match.role === "user"
+    ? "Matched in your message"
+    : "Matched in the answer";
+}
+
+/**
+ * What a searched sidebar chat shows about where it matched: for a message match, a label saying
+ * whose words they are and a compact excerpt with the search highlighted; nothing for a title or
+ * no search. The excerpt is plain text, never rendered as Markdown, so a cut-off Markdown token in
+ * an answer cannot break the layout or add markup. The owner's words sit in a filled panel, as
+ * their notes do on the dashboard, and the assistant's in a dashed outline, as the analysis's do.
+ */
+export function ChatMatchExcerpt({
+  match,
+  search,
+}: {
+  match: ChatSearchMatch | undefined;
+  search: string;
+}) {
+  if (match?.in !== "message") return null;
+  const Icon = match.role === "user" ? MessageSquare : Bot;
+  return (
+    <span
+      className={cn(
+        "mt-1.5 block rounded-md border px-2 py-1 text-[11px]",
+        match.role === "user" ? "bg-secondary/40" : "border-dashed",
+      )}
+    >
+      <span className="flex items-center gap-1 text-muted-foreground">
+        <Icon className="h-3 w-3 shrink-0" aria-hidden />
+        {chatMessageMatchLabel(match)}
+      </span>
+      <HighlightedExcerpt
+        snippet={match.snippet}
+        search={search}
+        className="mt-0.5 font-normal text-foreground"
+        as="span"
+      />
+    </span>
+  );
+}
+
+/** Search results across every page of the owner's saved chats, sized for the sidebar. */
 export function ChatSearchResults<T extends SearchableChatThread>({
   renderThreads,
   ...props
@@ -721,7 +779,7 @@ export function ChatSearchResults<T extends SearchableChatThread>({
       listKey="chat-threads"
       path="/chat/threads"
       noun={{ one: "chat", many: "chats" }}
-      emptyHint="Search looks at chat titles. Try a shorter or different word."
+      emptyHint="Search looks at chat titles and, for 3 or more characters, your messages and the answers in each chat. Try a different word or phrase."
       renderItems={renderThreads}
       compact
     />

@@ -41,6 +41,8 @@ import {
   hasContractListFilters,
   searchesContractText,
   type ContractListFilters,
+  type ChatSearchMatch,
+  type ChatSearchMessageRole,
   type ContractNotesSearchField,
   type ContractSearchMatch,
 } from "@/lib/contract-search";
@@ -2949,24 +2951,89 @@ export async function createChatThreadForUser(input: {
   return created;
 }
 
+/** A saved-chat list row; `match` says where a searched chat matched, and is absent otherwise. */
+export type ChatThreadListItemRecord = ChatThreadSummaryRecord & {
+  match?: ChatSearchMatch;
+};
+
 /**
- * The owner's saved chats, most recently active first. A search matches titles; a contract id keeps
- * only the chats about that contract by the same rule as `getChatThreadFocusForUser`, and only
- * while the owner has that contract, so another user's contract id lists nothing.
+ * A chat message's text as search sees it: Markdown images (a generated image's link, or a legacy
+ * inline base64 image) are dropped, so a search never matches an image's address or data. Only
+ * messages holding an image pay for the regular expression.
+ */
+function searchableChatContentSql(content: string): string {
+  return `(case when strpos(${content}, '![') > 0
+    then regexp_replace(${content}, '!\\[[^]]*\\]\\([^)]*\\)', ' ', 'g')
+    else ${content} end)`;
+}
+
+/**
+ * A bounded plain-text excerpt of `source` around the first case-insensitive match of the search
+ * parameter, the way the contracts list cuts one: CONTRACT_SEARCH_EXCERPT_LENGTH code points,
+ * widened only for a longer search, whitespace collapsed, and cut ends marked with an ellipsis.
+ */
+function searchExcerptSql(source: string, searchParam: string): string {
+  return `(
+    select
+      case when w.start > 1 then '…' else '' end
+      || btrim(regexp_replace(substring(${source} from w.start for w.width), '[[:space:]]+', ' ', 'g'))
+      || case when w.start + w.width <= w.total then '…' else '' end
+    from (
+      select
+        greatest(1, least(m.pos - (m.width - m.term_length) / 2, m.total - m.width + 1)) as start,
+        m.width,
+        m.total
+      from (
+        select
+          strpos(lower(${source}), lower(${searchParam}::text)) as pos,
+          char_length(${searchParam}::text) as term_length,
+          greatest(${CONTRACT_SEARCH_EXCERPT_LENGTH}::integer, char_length(${searchParam}::text)) as width,
+          char_length(${source}) as total
+      ) m
+    ) w
+  )`;
+}
+
+type ChatThreadListRow = ChatThreadSummaryRecord & {
+  matchIn: ChatSearchMatch["in"] | null;
+  matchRole: ChatSearchMessageRole | null;
+  snippet: string | null;
+};
+
+/**
+ * The owner's saved chats, most recently active first. A search matches titles and, once it is
+ * long enough, what the owner asked and the assistant answered: only `user` and `assistant`
+ * message text, never `system` messages or anything in a message's metadata (agent state, tool
+ * activity, web sources, contract evidence). A contract id keeps only the chats about that contract
+ * by the same rule as `getChatThreadFocusForUser`, and only while the owner has that contract, so
+ * another user's contract id lists nothing.
  */
 export async function listChatThreadsByUserId(
   userId: string,
   pagination?: PaginationOptions,
   search: string | null = null,
   contractId: string | null = null,
-): Promise<PaginatedResult<ChatThreadSummaryRecord>> {
+): Promise<PaginatedResult<ChatThreadListItemRecord>> {
   await ensureSchema();
 
   const { limit, offset } = clampPagination(pagination);
   const pattern = search ? `%${escapeLikePattern(search)}%` : null;
+  const searchMessages = search !== null && searchesContractText(search);
+  const content = searchableChatContentSql("m.content");
+  // Messages are reached only through the owner's own threads (`t.user_id = $1`), so another
+  // user's messages never match.
   const filters = `
     where t.user_id = $1
-      and ($2::text is null or t.title ilike $2::text escape '\\')
+      and (
+        $2::text is null
+        or t.title ilike $2::text escape '\\'
+        or ($4::boolean and exists (
+          select 1 from chat_messages m
+          where m.thread_id = t.id
+            and m.role in ('user', 'assistant')
+            and ${content} ilike $2::text escape '\\'
+        ))
+      )
       and (
         $3::text is null
         or (
@@ -2974,26 +3041,57 @@ export async function listChatThreadsByUserId(
           and ${threadFocusContractIdSql("t.id")} = $3::text
         )
       )`;
-  const params = [userId, pattern, contractId];
+  const params = [userId, pattern, contractId, searchMessages];
 
   const [{ rows }, { rows: countRows }] = await Promise.all([
-    sql.query<ChatThreadSummaryRecord>(
+    // The page is chosen first; only then is the most recent matching message picked for each
+    // message-matched row and one excerpt cut from it, so only the bounded excerpt leaves the
+    // database, never a whole message.
+    sql.query<ChatThreadListRow>(
       `select
-        t.id,
-        t.user_id as "userId",
-        t.title,
-        t.created_at as "createdAt",
-        t.updated_at as "updatedAt",
-        (
-          select count(*)::integer
-          from chat_messages m
-          where m.thread_id = t.id
-        ) as "messageCount"
-      from chat_threads t
-      ${filters}
-      order by t.updated_at desc
-      limit $4 offset $5`,
-      [...params, limit, offset],
+        page.id,
+        page."userId",
+        page.title,
+        page."createdAt",
+        page."updatedAt",
+        page."messageCount",
+        page."matchIn",
+        hit.role as "matchRole",
+        case when hit.source is not null then ${searchExcerptSql("hit.source", "$7")} end as snippet
+      from (
+        select
+          t.id,
+          t.user_id as "userId",
+          t.title,
+          t.created_at as "createdAt",
+          t.updated_at as "updatedAt",
+          (
+            select count(*)::integer
+            from chat_messages m
+            where m.thread_id = t.id
+          ) as "messageCount",
+          case
+            when $2::text is null then null
+            when t.title ilike $2::text escape '\\' then 'title'
+            else 'message'
+          end as "matchIn"
+        from chat_threads t
+        ${filters}
+        order by t.updated_at desc, t.id desc
+        limit $5 offset $6
+      ) page
+      left join lateral (
+        select m.role, ${content} as source
+        from chat_messages m
+        where page."matchIn" = 'message'
+          and m.thread_id = page.id
+          and m.role in ('user', 'assistant')
+          and ${content} ilike $2::text escape '\\'
+        order by m.position desc, m.created_at desc, m.id desc
+        limit 1
+      ) hit on true
+      order by page."updatedAt" desc, page.id desc`,
+      [...params, limit, offset, search],
     ),
     sql.query<{ count: number }>(
       `select count(*)::integer as count
@@ -3003,7 +3101,17 @@ export async function listChatThreadsByUserId(
     ),
   ]);
 
-  return { data: rows, total: countRows[0]?.count ?? 0, limit, offset };
+  const data = rows.map(({ matchIn, matchRole, snippet, ...thread }): ChatThreadListItemRecord => {
+    if (matchIn === "title") return { ...thread, match: { in: "title" } };
+    if (matchIn === "message") {
+      return {
+        ...thread,
+        match: { in: "message", role: matchRole === "user" ? "user" : "assistant", snippet: snippet ?? "" },
+      };
+    }
+    return thread;
+  });
+  return { data, total: countRows[0]?.count ?? 0, limit, offset };
 }
 
 async function currentContractRevisions(

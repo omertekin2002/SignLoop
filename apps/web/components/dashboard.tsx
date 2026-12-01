@@ -75,6 +75,7 @@ import { UploadDialog } from "@/components/upload-dialog";
 import { NewProjectDialog } from "@/components/new-project-dialog";
 import { ChatPanel } from "@/components/chat-panel";
 import {
+  ChatMatchExcerpt,
   ChatSearchField,
   ChatSearchResults,
   ContractFilterControls,
@@ -87,7 +88,10 @@ import {
   useContractSearch,
   useWorkspaceSearch,
 } from "@/components/contract-search";
-import type { ContractSearchMatch } from "@/lib/contract-search";
+import type {
+  ChatSearchMatch,
+  ContractSearchMatch,
+} from "@/lib/contract-search";
 
 type DashboardTab = "contracts" | "projects" | "chat";
 
@@ -119,6 +123,8 @@ interface ChatThreadSummary {
   title: string;
   updatedAt: string;
   messageCount: number;
+  /** Where a searched chat matched; absent outside a search. */
+  match?: ChatSearchMatch;
 }
 
 type SidebarOpenState = Record<DashboardTab, boolean>;
@@ -855,8 +861,9 @@ const Dashboard = ({
     }));
   };
 
-  // One sidebar row, shared by the saved-chat list and its title search.
-  const renderChatThread = (thread: ChatThreadSummary) => (
+  // One sidebar row, shared by the saved-chat list and its search, which passes its term so a
+  // message match shows where it matched.
+  const renderChatThread = (thread: ChatThreadSummary, search = "") => (
     <div
       key={thread.id}
       className={cn(
@@ -880,6 +887,9 @@ const Dashboard = ({
           {thread.messageCount} msg
           {thread.messageCount !== 1 ? "s" : ""}
         </p>
+        {search ? (
+          <ChatMatchExcerpt match={thread.match} search={search} />
+        ) : null}
       </button>
       <Button
         type="button"
@@ -1176,7 +1186,9 @@ const Dashboard = ({
                         enabled={canUseSavedWorkspace}
                         onClear={chatSearch.clear}
                         renderThreads={(threads) =>
-                          threads.map(renderChatThread)
+                          threads.map((thread) =>
+                            renderChatThread(thread, chatSearch.search),
+                          )
                         }
                         renderLoadError={(retry) => (
                           <button
@@ -1205,7 +1217,7 @@ const Dashboard = ({
                         No chats yet
                       </p>
                     ) : (
-                      chatThreads.map(renderChatThread)
+                      chatThreads.map((thread) => renderChatThread(thread))
                     )}
                     {chatSearch.search ? null : renderLoadMore(threadList)}
                   </CollapsibleContent>
