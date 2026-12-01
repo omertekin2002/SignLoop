@@ -13,7 +13,10 @@ import {
   prepareUpload,
   storeUploadedFile,
 } from "@/lib/upload-pipeline";
-import { SCANNED_PDF_RECOVERY } from "@/lib/upload-constants";
+import {
+  CONTRACT_HAS_TEXT_ERROR,
+  SCANNED_PDF_RECOVERY,
+} from "@/lib/upload-constants";
 import { isUuid } from "@/lib/utils";
 
 // The parse-only function runs the parsers, but this route waits for it: image OCR budgets 60s for
@@ -45,6 +48,14 @@ async function executePost(
   const contract = await getContractMetaForUser(userId, id);
   if (!contract) {
     return NextResponse.json({ error: "Contract not found" }, { status: 404 });
+  }
+  // A contract's text is write-once: refuse before reading, storing or parsing the file. A JSON
+  // finalize refused here leaves its upload intent unclaimed, so the outbox deletes the blob.
+  if (contract.hasText) {
+    return NextResponse.json(
+      { error: CONTRACT_HAS_TEXT_ERROR },
+      { status: 409 },
+    );
   }
 
   progress?.("uploading");
@@ -129,10 +140,17 @@ async function executePost(
       extractionMethod: extracted.method,
       extractionConfidence: extracted.confidence,
     });
-    if (!saved) {
+    if (saved === "not_found") {
       return NextResponse.json(
         { error: "Contract not found" },
         { status: 404 },
+      );
+    }
+    // Another upload filled the contract after the early check.
+    if (saved === "has_text") {
+      return NextResponse.json(
+        { error: CONTRACT_HAS_TEXT_ERROR },
+        { status: 409 },
       );
     }
 

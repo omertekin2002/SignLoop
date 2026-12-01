@@ -57,7 +57,7 @@ beforeEach(() => {
   vi.stubEnv("BLOB_READ_WRITE_TOKEN", "vercel_blob_rw_teststore_secret");
   vi.stubEnv("BLOB_ACCESS", "");
   auth.mockResolvedValue({ userId: "owner" });
-  getContractMetaForUser.mockResolvedValue({ id: CONTRACT_ID });
+  getContractMetaForUser.mockResolvedValue({ id: CONTRACT_ID, hasText: false });
   isProjectOwnedByUser.mockResolvedValue(true);
   blobHead.mockRejectedValue(new BlobNotFoundError());
   createDirectUploadIntent.mockResolvedValue({ id: INTENT_ID });
@@ -159,6 +159,7 @@ describe("POST /api/uploads", () => {
 
     expect(response.status).toBe(200);
     expect(isProjectOwnedByUser).toHaveBeenCalledExactlyOnceWith("owner", PROJECT_ID);
+    expect(getContractMetaForUser).not.toHaveBeenCalled();
     expect(createDirectUploadIntent).toHaveBeenCalledWith(
       expect.objectContaining({ target: { kind: "project", id: PROJECT_ID } }),
     );
@@ -208,6 +209,19 @@ describe("POST /api/uploads", () => {
 
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error });
+    expect(blobHead).not.toHaveBeenCalled();
+    expect(createDirectUploadIntent).not.toHaveBeenCalled();
+  });
+
+  it("refuses a token for a contract that already has text without recording an intent", async () => {
+    getContractMetaForUser.mockResolvedValue({ id: CONTRACT_ID, hasText: true });
+
+    const response = await POST(tokenRequest());
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "This contract already has its text. Upload a revised draft as a new contract.",
+    });
     expect(blobHead).not.toHaveBeenCalled();
     expect(createDirectUploadIntent).not.toHaveBeenCalled();
   });

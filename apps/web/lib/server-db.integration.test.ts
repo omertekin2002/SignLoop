@@ -63,6 +63,7 @@ import {
   getChatTurnByTurnId,
   getContractAnalysisGateForUser,
   getContractByIdForUser,
+  getContractMetaForUser,
   getContractTextForUser,
   getContractWithLatestAnalysisForUser,
   getProjectByIdForUser,
@@ -307,16 +308,18 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect(detail).not.toHaveProperty("text");
     expect(await getContractByIdForUser("intruder", item.id)).toBeNull();
 
-    // The warning follows the active text: a clean re-upload clears it.
-    await saveContractUploadForUser({
-      ...upload,
-      storageKey: `${upload.storageKey}-clean`,
-      text: "Replacement clause text.",
-      extractionWarning: null,
-    });
+    // The text is write-once, so a clean re-upload is refused and the warning stays with it.
+    expect(
+      await saveContractUploadForUser({
+        ...upload,
+        storageKey: `${upload.storageKey}-clean`,
+        text: "Replacement clause text.",
+        extractionWarning: null,
+      }),
+    ).toBe("has_text");
     expect(
       (await getContractByIdForUser("owner", item.id))?.extractionWarning,
-    ).toBeNull();
+    ).toBe(warning);
   });
 
   it("returns analysis coverage counts in contract detail without the text, in code points", async () => {
@@ -500,20 +503,11 @@ describe.skipIf(!connectionString)("database integration", () => {
       "owner",
       item.id,
     );
-    await saveContractUploadForUser({
-      userId: "owner",
-      contractId: item.id,
-      projectId: project.id,
-      title: "Replacement",
-      fileName: "replacement.txt",
-      storageKey: "source-test-replacement",
-      bucket: "test",
-      contentType: "text/plain",
-      sizeBytes: 20,
-      extractionMethod: "test",
-      extractionConfidence: 1,
-      text: "Replacement fee clause.",
-    });
+    // Uploads no longer replace text; this is a contract overwritten before they were write-once.
+    await pool.current!.query(
+      "UPDATE contracts SET text_content = $1, status = 'DRAFT', updated_at = clock_timestamp() WHERE id = $2",
+      ["Replacement fee clause.", item.id],
+    );
     const changed = await getContractSourceForUser(input);
     expect(changed?.text).toBeNull();
     expect(changed?.highlightMatches).toBe(false);
@@ -3096,6 +3090,89 @@ describe.skipIf(!connectionString)("database integration", () => {
     ).toBe(0);
   });
 
+  it("saves an upload only into a contract without text and leaves an analysed contract untouched", async () => {
+    const upload = (contractId: string, text: string, storageKey = `write-once-${crypto.randomUUID()}`) => ({
+      userId: "owner", contractId, projectId: null, title: "Test", fileName: "lease.txt", storageKey,
+      bucket: "test", contentType: "text/plain", sizeBytes: text.length, extractionMethod: null,
+      extractionConfidence: null, text, extractionWarning: null,
+    });
+    const files = async (contractId: string) =>
+      (await pool.current!.query("SELECT storage_key FROM contract_files WHERE contract_id = $1", [contractId])).rows;
+    const intentExists = async (id: string) =>
+      (await pool.current!.query("SELECT 1 FROM storage_deletions WHERE id = $1", [id])).rowCount;
+    const state = async (contractId: string) =>
+      (
+        await pool.current!.query(
+          `SELECT text_content, status, updated_at, extraction_warning,
+             (SELECT count(*)::integer FROM analyses WHERE contract_id = $1) AS analyses
+           FROM contracts WHERE id = $1`,
+          [contractId],
+        )
+      ).rows[0];
+
+    // Empty and whitespace-only contracts take an upload as before.
+    const empty = await contract();
+    expect(await getContractMetaForUser("owner", empty.id)).toMatchObject({ hasText: false });
+    expect(await saveContractUploadForUser(upload(empty.id, "First lease."))).toBe("saved");
+    expect((await getContractTextForUser("owner", empty.id))?.text).toBe("First lease.");
+    expect(await getContractMetaForUser("owner", empty.id)).toMatchObject({ hasText: true });
+    const blank = await contract();
+    await pool.current!.query("UPDATE contracts SET text_content = $1 WHERE id = $2", [" \n\t ", blank.id]);
+    expect(await getContractMetaForUser("owner", blank.id)).toMatchObject({ hasText: false });
+    expect(await saveContractUploadForUser(upload(blank.id, "Blank lease."))).toBe("saved");
+    expect((await getContractTextForUser("owner", blank.id))?.text).toBe("Blank lease.");
+
+    // An analysed contract refuses a second upload and keeps everything it had.
+    const analysed = await contract();
+    await saveContractUploadForUser({ ...upload(analysed.id, "Original lease."), extractionWarning: "Verify page 2" });
+    const snapshot = await getContractWithLatestAnalysisForUser("owner", analysed.id);
+    await createAnalysisForContract({
+      userId: "owner", contractId: analysed.id, expectedRevision: snapshot!.revision, riskBadge: "LOW",
+      resultJson: { summary: "Fine" }, llmProvider: "test", llmModel: "test",
+    });
+    const before = await state(analysed.id);
+    const beforeFiles = await files(analysed.id);
+    const storageKey = `write-once-${crypto.randomUUID()}`;
+    const intent = await createUploadCleanupIntent(storageKey);
+    expect(
+      await saveContractUploadForUser({ ...upload(analysed.id, "Replacement lease.", storageKey), storageIntentId: intent }),
+    ).toBe("has_text");
+    expect(await state(analysed.id)).toEqual(before);
+    expect(before).toMatchObject({ text_content: "Original lease.", status: "ANALYZED", analyses: 1 });
+    expect(await files(analysed.id)).toEqual(beforeFiles);
+    // The intent is left for the cleanup outbox, which deletes the refused file.
+    expect(await intentExists(intent)).toBe(1);
+
+    // Another owner's contract is not found, whether or not it has text.
+    expect(await getContractMetaForUser("intruder", analysed.id)).toBeNull();
+    expect(
+      await saveContractUploadForUser({ ...upload(analysed.id, "Stolen."), userId: "intruder" }),
+    ).toBe("not_found");
+    const unfilled = await contract();
+    expect(
+      await saveContractUploadForUser({ ...upload(unfilled.id, "Stolen."), userId: "intruder" }),
+    ).toBe("not_found");
+    expect((await getContractTextForUser("owner", unfilled.id))?.text).toBeNull();
+    expect(await files(unfilled.id)).toEqual([]);
+  });
+
+  it("lets only one of two concurrent uploads fill an empty contract", async () => {
+    const item = await contract();
+    const upload = (text: string) =>
+      saveContractUploadForUser({
+        userId: "owner", contractId: item.id, projectId: null, title: "Test", fileName: "lease.txt",
+        storageKey: `race-${crypto.randomUUID()}`, bucket: "test", contentType: "text/plain",
+        sizeBytes: text.length, extractionMethod: null, extractionConfidence: null, text,
+      });
+    const results = await Promise.all([upload("First racer."), upload("Second racer.")]);
+    expect([...results].sort()).toEqual(["has_text", "saved"]);
+    const winner = results[0] === "saved" ? "First racer." : "Second racer.";
+    expect((await getContractTextForUser("owner", item.id))?.text).toBe(winner);
+    expect(
+      (await pool.current!.query("SELECT 1 FROM contract_files WHERE contract_id = $1", [item.id])).rowCount,
+    ).toBe(1);
+  });
+
   it("consumes upload intents with persistence and rolls back writes if cleanup already claimed them", async () => {
     await pool.current!.query("TRUNCATE storage_deletions CASCADE");
     const item = await contract();
@@ -3117,7 +3194,7 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect(await claimStorageDeletions()).toEqual([]);
     expect(
       await saveContractUploadForUser({ ...input, storageIntentId: intent }),
-    ).toBe(true);
+    ).toBe("saved");
     expect(
       (
         await pool.current!.query(
@@ -3132,9 +3209,11 @@ describe.skipIf(!connectionString)("database integration", () => {
       [conflicted],
     );
     await claimStorageDeletions();
+    const empty = await contract();
     await expect(
       saveContractUploadForUser({
         ...input,
+        contractId: empty.id,
         text: "must rollback",
         storageKey: "uploads/conflict",
         storageIntentId: conflicted,
@@ -3143,6 +3222,7 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect((await getContractTextForUser("owner", item.id))?.text).toBe(
       "saved",
     );
+    expect((await getContractTextForUser("owner", empty.id))?.text).toBeNull();
     expect(
       (
         await pool.current!.query(
@@ -3218,7 +3298,7 @@ describe.skipIf(!connectionString)("database integration", () => {
         extractionMethod: "pdf_parse",
         extractionConfidence: 100,
       }),
-    ).toBe(true);
+    ).toBe("saved");
     expect(await intents(cleanupKey)).toEqual([]);
     expect(await findDirectUploadIntent({ userId: "owner", pathname, target })).toBeNull();
     expect(
@@ -3504,10 +3584,12 @@ describe.skipIf(!connectionString)("database integration", () => {
       const contract = await createContractForUser({ userId, title: "Lease", projectId: project.id });
       await setContractJurisdictionForUser({ userId, contractId: contract.id, jurisdiction: `Ontario ${tag}` });
       const uploads: Buffer[] = [];
-      // Two uploads with one name: both originals are exported, the second renamed.
+      // Two uploads with one name: both originals are exported, the second renamed. Uploads are
+      // write-once now, so clearing the text stands in for a contract re-uploaded before that.
       for (const text of ["First lease.", "Second lease."]) {
         const bytes = Buffer.from(text);
         uploads.push(bytes);
+        await pool.current!.query("UPDATE contracts SET text_content = NULL WHERE id = $1", [contract.id]);
         await saveContractUploadForUser({
           userId, contractId: contract.id, projectId: project.id, title: "Lease", fileName: "lease.txt",
           storageKey: await store("export-file", bytes), bucket: "test", contentType: "text/plain",

@@ -27,3 +27,8 @@ export const MAX_EXTRACTED_TEXT_LENGTH = 2_000_000;
 // routes' "no text" errors; it never quotes the file.
 export const SCANNED_PDF_RECOVERY =
   "upload a copy with selectable text, for example an export from the app that created it or a copy run through an OCR tool";
+
+// A contract's text is write-once (its analyses, decisions and chats quote it), so the upload
+// routes refuse a contract that already has text with 409 and this message.
+export const CONTRACT_HAS_TEXT_ERROR =
+  "This contract already has its text. Upload a revised draft as a new contract.";
