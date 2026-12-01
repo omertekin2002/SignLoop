@@ -1012,15 +1012,21 @@ export async function getContractByIdForUser(
   };
 }
 
+export type ContractMetaRecord = ContractSummaryRecord & {
+  /** Whether the stored text has a non-whitespace character; uploads refuse such a contract. */
+  hasText: boolean;
+};
+
 // Lightweight read for callers that need only contract metadata (e.g. the upload route reads
-// projectId/title). Avoids transferring text_content and scanning/hydrating every analysis row.
+// projectId/title and whether it already has text). Avoids transferring text_content and
+// scanning/hydrating every analysis row.
 export async function getContractMetaForUser(
   userId: string,
   contractId: string,
-): Promise<ContractSummaryRecord | null> {
+): Promise<ContractMetaRecord | null> {
   await ensureSchema();
 
-  const { rows } = await sql<ContractSummaryRecord>`
+  const { rows } = await sql<ContractMetaRecord>`
     select
       id,
       user_id as "userId",
@@ -1028,7 +1034,8 @@ export async function getContractMetaForUser(
       title,
       status,
       created_at as "createdAt",
-      updated_at as "updatedAt"
+      updated_at as "updatedAt",
+      (text_content ~ '[^[:space:]]') is true as "hasText"
     from contracts
     where id = ${contractId}
       and user_id = ${userId}
@@ -1741,12 +1748,18 @@ export async function deleteClarifyDecisionForUser(
   }
 }
 
+/**
+ * "has_text": the contract already holds text. A contract's text is write-once, so its analyses,
+ * decisions and chats never quote text that's gone; a revised draft is a new contract.
+ */
+export type ContractUploadSaveResult = "saved" | "has_text" | "not_found";
+
 export async function saveContractUploadForUser(
   input: UploadedContractFileInput & {
     text: string;
     extractionWarning?: string | null;
   },
-): Promise<boolean> {
+): Promise<ContractUploadSaveResult> {
   await ensureSchema();
 
   // Commit extracted text, file metadata, and cancellation of the cleanup intent atomically.
@@ -1754,10 +1767,13 @@ export async function saveContractUploadForUser(
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
+    // Only an empty or whitespace-only contract takes the text. A concurrent upload into the same
+    // contract waits on the row lock and then re-checks this condition against the committed text.
     const { rowCount } = await client.query(
       `UPDATE contracts
        SET text_content = $1, status = 'DRAFT', updated_at = clock_timestamp(), extraction_warning = $4
-       WHERE id = $2 AND user_id = $3`,
+       WHERE id = $2 AND user_id = $3
+         AND (text_content ~ '[^[:space:]]') IS NOT TRUE`,
       [
         input.text,
         input.contractId,
@@ -1767,8 +1783,13 @@ export async function saveContractUploadForUser(
     );
 
     if (!rowCount) {
+      // Roll back without consuming the upload intent, so the cleanup outbox deletes the file.
+      const { rowCount: ownedCount } = await client.query(
+        `SELECT 1 FROM contracts WHERE id = $1 AND user_id = $2`,
+        [input.contractId, input.userId],
+      );
       await client.query("ROLLBACK");
-      return false;
+      return ownedCount ? "has_text" : "not_found";
     }
 
     // storage_key is canonical; blob_path remains null for new rows while legacy reads coalesce.
@@ -1794,7 +1815,7 @@ export async function saveContractUploadForUser(
 
     await consumeUploadIntent(client, input.storageIntentId);
     await client.query("COMMIT");
-    return true;
+    return "saved";
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;

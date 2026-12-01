@@ -16,6 +16,7 @@ import {
 } from "@/lib/server-db";
 import { DECLARABLE_UPLOAD_MIME_TYPES } from "@/lib/file-types";
 import {
+  CONTRACT_HAS_TEXT_ERROR,
   DIRECT_UPLOAD_PATHNAME,
   MAX_DIRECT_UPLOAD_FILE_SIZE,
   MAX_MULTIPART_UPLOAD_FILE_SIZE,
@@ -103,15 +104,13 @@ export async function POST(req: Request) {
           throw new TokenRefusal(400, "Invalid upload request");
         }
 
-        const owned =
-          target.kind === "contract"
-            ? Boolean(await getContractMetaForUser(userId, target.id))
-            : await isProjectOwnedByUser(userId, target.id);
-        if (!owned) {
-          throw new TokenRefusal(
-            404,
-            target.kind === "contract" ? "Contract not found" : "Project not found",
-          );
+        if (target.kind === "contract") {
+          const contract = await getContractMetaForUser(userId, target.id);
+          if (!contract) throw new TokenRefusal(404, "Contract not found");
+          // A contract's text is write-once, so don't let the browser upload bytes it can't save.
+          if (contract.hasText) throw new TokenRefusal(409, CONTRACT_HAS_TEXT_ERROR);
+        } else if (!(await isProjectOwnedByUser(userId, target.id))) {
+          throw new TokenRefusal(404, "Project not found");
         }
         // allowOverwrite: false stops the upload from replacing an existing blob, but an intent
         // for a taken pathname would later delete that blob, so refuse the token instead.

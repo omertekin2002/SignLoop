@@ -258,7 +258,7 @@ describe.skipIf(!connectionString)("contract notes database integration", () => 
     );
   });
 
-  it("keeps notes through re-uploads and analyses, and deletes them with the contract or its project", async () => {
+  it("keeps notes through uploads, refused re-uploads and analyses, and deletes them with the contract or its project", async () => {
     const userId = await owner();
     const project = await createProjectForUser({ userId, title: "Office" });
     const contract = await createContractForUser({ userId, title: "Lease", projectId: project.id });
@@ -280,9 +280,9 @@ describe.skipIf(!connectionString)("contract notes database integration", () => 
         resultJson: { summary: "Fine" }, llmProvider: "test", llmModel: "test",
       });
     };
-    expect(await upload("First lease.")).toBe(true);
+    expect(await upload("First lease.")).toBe("saved");
     const analysis = await analyse();
-    expect(await upload("Second lease.")).toBe(true);
+    expect(await upload("Second lease.")).toBe("has_text");
     await analyse();
     expect(await deleteAnalysisForContract({ userId, contractId: contract.id, analysisId: analysis.id })).toBe(true);
     expect(await getContractNotesForUser(userId, contract.id)).toEqual(saved.notes);
