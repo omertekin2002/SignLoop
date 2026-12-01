@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 import {
+  ChatMatchExcerpt,
   ChatSearchField,
   ChatSearchResults,
   useWorkspaceSearch,
@@ -58,6 +59,7 @@ function Harness({ onSelect = () => {} }: { onSelect?: (id: string) => void }) {
                 onClick={() => onSelect(thread.id)}
               >
                 {thread.title}
+                <ChatMatchExcerpt match={thread.match} search={search.search} />
               </button>
             ))
           }
@@ -87,7 +89,7 @@ beforeEach(() => {
   mocks.get.mockReset();
 });
 
-describe("chat title search", () => {
+describe("chat search", () => {
   it("searches saved chats after typing pauses, with a count", async () => {
     const user = userEvent.setup();
     mocks.get.mockResolvedValue(
@@ -99,7 +101,10 @@ describe("chat title search", () => {
     renderWithClient(<Harness />);
 
     const field = screen.getByRole("searchbox", { name: "Search chats" });
-    expect(field).toHaveAttribute("placeholder", "Search chats by title");
+    expect(field).toHaveAttribute(
+      "placeholder",
+      "Search chat titles and messages",
+    );
     // The field caps its value in code points itself; a native maxLength counts UTF-16 code units.
     expect(field).not.toHaveAttribute("maxLength");
     await user.type(field, "  lease ");
@@ -187,7 +192,7 @@ describe("chat title search", () => {
     );
     expect(
       screen.getByText(
-        "Search looks at chat titles. Try a shorter or different word.",
+        "Search looks at chat titles and, for 3 or more characters, your messages and the answers in each chat. Try a different word or phrase.",
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText("No chats yet")).not.toBeInTheDocument();
@@ -400,5 +405,78 @@ describe("chat title search", () => {
       "1 chat matches “lease”",
     );
     expect(client.getQueryData(["chat-threads", { q: "lease" }])).toBeDefined();
+  });
+
+  it("labels a chat matched in the owner's message or in the answer, with the search highlighted", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    mocks.get.mockResolvedValue(
+      page([
+        {
+          id: "asked",
+          title: "Office lease",
+          match: {
+            in: "message",
+            role: "user",
+            snippet: "…can they raise the FEE mid-term?",
+          },
+        },
+        {
+          id: "answered",
+          title: "Supplier terms",
+          match: {
+            in: "message",
+            role: "assistant",
+            snippet: "The fee rises **only** once a year, and the fee is capped…",
+          },
+        },
+        { id: "titled", title: "Fee schedule", match: { in: "title" } },
+      ]),
+    );
+    renderWithClient(<Harness onSelect={onSelect} />);
+
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search chats" }),
+      "fee",
+    );
+
+    const asked = await screen.findByRole("button", { name: /^Office lease/ });
+    expect(asked).toHaveTextContent("Matched in your message");
+    expect(asked).not.toHaveTextContent("Matched in the answer");
+    expect(
+      [...asked.querySelectorAll("mark")].map((mark) => mark.textContent),
+    ).toEqual(["FEE"]);
+    expect(asked).toHaveTextContent("…can they raise the FEE mid-term?");
+
+    const answered = screen.getByRole("button", { name: /^Supplier terms/ });
+    expect(answered).toHaveTextContent("Matched in the answer");
+    expect(
+      [...answered.querySelectorAll("mark")].map((mark) => mark.textContent),
+    ).toEqual(["fee", "fee"]);
+    // An answer's excerpt is plain text: Markdown in it is shown as written, never rendered.
+    expect(answered).toHaveTextContent(
+      "The fee rises **only** once a year, and the fee is capped…",
+    );
+    expect(answered.querySelector("strong")).toBeNull();
+
+    // A title match shows nothing extra.
+    const titled = screen.getByRole("button", { name: "Fee schedule" });
+    expect(titled).toHaveTextContent(/^Fee schedule$/);
+    expect(titled.querySelector("mark")).toBeNull();
+
+    // Selecting a matched chat opens it as from the list.
+    await user.click(answered);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith("answered");
+  });
+
+  it("shows no excerpt outside a search or for a title match", () => {
+    const { container: unsearched } = render(
+      <ChatMatchExcerpt match={undefined} search="fee" />,
+    );
+    expect(unsearched).toBeEmptyDOMElement();
+    const { container: titled } = render(
+      <ChatMatchExcerpt match={{ in: "title" }} search="fee" />,
+    );
+    expect(titled).toBeEmptyDOMElement();
   });
 });

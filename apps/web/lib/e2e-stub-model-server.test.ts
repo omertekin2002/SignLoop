@@ -134,6 +134,16 @@ describe("the end-to-end stub model", () => {
     ]);
   });
 
+  it("quotes and titles only a question's first line, so later lines are the question's alone", () => {
+    const question = "Can the fee rise mid-term?\nSee clause zebra-17 too.";
+    expect(stubReply(question)).toContain("Stub reply to: Can the fee rise mid-term?\n");
+    expect(stubReply(question)).not.toContain("zebra-17");
+    expect(stubTitle(question)).toBe("Stub chat Can the fee rise mid-term");
+    // A one-line question is quoted and titled whole, as before.
+    expect(stubReply("Does E2E-7 renew?")).toContain("Stub reply to: Does E2E-7 renew?\n");
+    expect(stubTitle("Does E2E-7 renew?")).toBe("Stub chat Does E2E-7 renew");
+  });
+
   it("matches the analysis schema exactly, without the parser's normalization", async () => {
     const { AnalysisResultSchema } = await import("@/lib/schemas");
     const parsed = AnalysisResultSchema.safeParse(stubAnalysis());

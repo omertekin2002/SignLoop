@@ -106,6 +106,7 @@ if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
 const TEST_OWNERS = [
   "analysis-search-intruder", "analysis-search-owner", "analysis-search-paging-owner",
   "analysis-search-scale-owner", "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
+  "chat-message-search-intruder", "chat-message-search-owner", "chat-message-search-scale-owner",
   "chat-search-intruder", "chat-search-owner", "chat-search-paging-owner",
   "content-receipt-owner", "contract-chats-intruder", "contract-chats-owner",
   "contract-chats-scale-owner", "empty-lookup-intruder", "empty-lookup-owner", "file-owner",
@@ -3181,6 +3182,225 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect(new Set(titles).size).toBe(55);
     expect(titles[0]).toBe("Paged chat 2");
     expect(titles.at(-1)).toBe("Paged chat 110");
+  });
+
+  it("searches the owner's chat messages, owner-scoped, with the most recent match's excerpt", async () => {
+    const owner = "chat-message-search-owner";
+    const intruder = "chat-message-search-intruder";
+    let minutesAgo = 100;
+    type Stored = { role: string; content: string; metadata?: Record<string, unknown> };
+    const thread = async (title: string, messages: Stored[], userId = owner) => {
+      const created = await createChatThreadForUser({ userId, title });
+      for (const [position, message] of messages.entries())
+        await pool.current!.query(
+          `insert into chat_messages (thread_id, role, content, position, metadata_json)
+           values ($1, $2, $3, $4, $5::jsonb)`,
+          [created.id, message.role, message.content, position, JSON.stringify(message.metadata ?? {})],
+        );
+      await pool.current!.query(
+        "update chat_threads set updated_at = now() - $2 * interval '1 minute' where id = $1",
+        [created.id, minutesAgo--],
+      );
+      return created;
+    };
+    const search = async (term: string, userId = owner, contractId: string | null = null) => {
+      const page = await listChatThreadsByUserId(userId, {}, term, contractId);
+      return { total: page.total, rows: page.data.map(({ id, match }) => ({ id, match })) };
+    };
+
+    const asked = await thread("Office lease", [
+      { role: "user", content: "Can they raise the fee mid-term?" },
+      { role: "assistant", content: "Only with notice." },
+    ]);
+    // Both messages match; the most recent one is reported.
+    const answered = await thread("Supplier", [
+      { role: "user", content: "Is the fee mid-term clause fair?" },
+      { role: "assistant", content: "The supplier can raise the FEE MID-TERM with notice." },
+      { role: "user", content: "Thanks" },
+    ]);
+    // A title match wins over a message match.
+    const titled = await thread("Fee mid-term review", [
+      { role: "user", content: "What does the fee mid-term clause say?" },
+    ]);
+    // System messages and metadata never match.
+    const hidden = await thread("Secret", [
+      { role: "system", content: "fee mid-term" },
+      { role: "user", content: "Look it up", metadata: { note: "fee mid-term" } },
+      {
+        role: "assistant",
+        content: "Done.",
+        metadata: {
+          toolActivity: [{ name: "read_contract", output: "fee mid-term" }],
+          webSources: [{ title: "fee mid-term", url: "https://example.test/fee-mid-term" }],
+          agentMessages: [{ role: "tool", content: [{ type: "tool-result", output: "fee mid-term" }] }],
+          contractEvidence: [{ id: crypto.randomUUID(), title: "fee mid-term" }],
+        },
+      },
+    ]);
+    // Another user's chat never matches the owner's search.
+    const foreign = await thread("Intruder", [{ role: "user", content: "Can they raise the fee mid-term?" }], intruder);
+
+    expect(await search("fee MID-term")).toEqual({
+      total: 3,
+      rows: [
+        { id: titled.id, match: { in: "title" } },
+        {
+          id: answered.id,
+          match: { in: "message", role: "assistant", snippet: "The supplier can raise the FEE MID-TERM with notice." },
+        },
+        { id: asked.id, match: { in: "message", role: "user", snippet: "Can they raise the fee mid-term?" } },
+      ],
+    });
+    expect((await search("fee mid-term")).rows.map((row) => row.id)).not.toContain(hidden.id);
+    expect((await search("read_contract")).total).toBe(0);
+    expect((await search("example.test")).total).toBe(0);
+    expect((await search("fee mid-term", intruder)).rows).toEqual([
+      { id: foreign.id, match: { in: "message", role: "user", snippet: "Can they raise the fee mid-term?" } },
+    ]);
+
+    // A search of one or two code points matches titles only.
+    expect(await search("on")).toEqual({ total: 0, rows: [] });
+    expect(await search("id")).toEqual({ total: 1, rows: [{ id: titled.id, match: { in: "title" } }] });
+    expect((await search("Onl")).rows).toEqual([
+      { id: asked.id, match: { in: "message", role: "assistant", snippet: "Only with notice." } },
+    ]);
+
+    // LIKE wildcards in a search match literally.
+    const percent = await thread("Discount", [{ role: "assistant", content: "They offer 50% off." }]);
+    await thread("Discount 2", [{ role: "assistant", content: "They offer 500 off." }]);
+    const underscore = await thread("Plans", [{ role: "user", content: "What is plan_b?" }]);
+    await thread("Plans 2", [{ role: "user", content: "What is planxb?" }]);
+    const backslash = await thread("Paths", [{ role: "user", content: "Saved in C:\\deals today" }]);
+    await thread("Paths 2", [{ role: "user", content: "Saved in C:deals today" }]);
+    expect((await search("0% o")).rows.map((row) => row.id)).toEqual([percent.id]);
+    expect((await search("n_b")).rows.map((row) => row.id)).toEqual([underscore.id]);
+    expect((await search(":\\d")).rows.map((row) => row.id)).toEqual([backslash.id]);
+
+    // An image's address or data is never searched, only the words around it.
+    const imaged = await thread("Picture", [
+      { role: "assistant", content: `Here it is: ![Generated image](/api/chat/threads/${crypto.randomUUID()}/images/${crypto.randomUUID()}) enjoy` },
+      { role: "assistant", content: "Legacy ![Generated image](data:image/png;base64,UVpYZ2xvYmJ5) picture" },
+    ]);
+    expect((await search("api/chat")).total).toBe(0);
+    expect((await search("UVpY")).total).toBe(0);
+    expect((await search("Generated image")).total).toBe(0);
+    expect((await search("enjoy")).rows).toEqual([
+      { id: imaged.id, match: { in: "message", role: "assistant", snippet: "Here it is: enjoy" } },
+    ]);
+
+    // Only a bounded excerpt of a long message leaves the database, cut around its first match.
+    const long = await thread("Long", [
+      { role: "assistant", content: `${"Background text. ".repeat(200)}\n\nThe deposit is non-refundable.\n${" More text.".repeat(200)}` },
+    ]);
+    const [longMatch] = (await search("NON-REFUNDABLE")).rows;
+    expect(longMatch?.id).toBe(long.id);
+    const snippet = longMatch?.match?.in === "message" ? longMatch.match.snippet : "";
+    expect(snippet).toContain("The deposit is non-refundable.");
+    expect(snippet.startsWith("…") && snippet.endsWith("…")).toBe(true);
+    expect(snippet).not.toContain("\n");
+    expect([...snippet].length).toBeLessThanOrEqual(CONTRACT_SEARCH_EXCERPT_LENGTH + 2);
+    // A search longer than the usual excerpt widens it just enough to hold the search.
+    const longSearch = "Background text. ".repeat(10).trim();
+    const [wide] = (await search(longSearch)).rows;
+    const wideSnippet = wide?.match?.in === "message" ? wide.match.snippet : "";
+    expect(wideSnippet).toContain(longSearch);
+    expect([...wideSnippet].length).toBeLessThanOrEqual([...longSearch].length + 2);
+
+    // A contract filter composes with a message search.
+    const lease = await createContractForUser({ userId: owner, title: "Lease" });
+    const aboutLease = await thread("About the lease", [
+      { role: "user", content: "Does the fee mid-term clause apply?", metadata: { focusContractId: lease.id } },
+      { role: "assistant", content: "Yes, it does." },
+    ]);
+    expect(await search("fee mid-term", owner, lease.id)).toEqual({
+      total: 1,
+      rows: [
+        { id: aboutLease.id, match: { in: "message", role: "user", snippet: "Does the fee mid-term clause apply?" } },
+      ],
+    });
+    expect((await search("fee mid-term")).total).toBe(4);
+    expect(await search("fee mid-term", intruder, lease.id)).toEqual({ total: 0, rows: [] });
+
+    // Paging keeps each row's match, and an unsearched list carries none.
+    const second = await listChatThreadsByUserId(owner, { limit: 1, offset: 1 }, "fee mid-term");
+    expect([second.total, second.data.map(({ id, match }) => ({ id, match }))]).toEqual([
+      4,
+      [{ id: titled.id, match: { in: "title" } }],
+    ]);
+    const unsearched = await listChatThreadsByUserId(owner, {});
+    expect(unsearched.data.length).toBeGreaterThan(0);
+    expect(unsearched.data.every((row) => !("match" in row))).toBe(true);
+  });
+
+  it("searches messages quickly for an owner with 200 chats of 20 messages", async () => {
+    const owner = "chat-message-search-scale-owner";
+    // 200 threads of 20 messages of a few hundred characters each; one message in one thread holds
+    // the needle, and every assistant message holds a common phrase.
+    await pool.current!.query(
+      `with threads as (
+         insert into chat_threads (user_id, title, updated_at)
+         select $1, 'Scale chat ' || n, now() - n * interval '1 minute'
+         from generate_series(1, 200) as n
+         returning id, title
+       )
+       insert into chat_messages (thread_id, role, content, position, metadata_json)
+       select t.id,
+              case when p % 2 = 1 then 'user' else 'assistant' end,
+              case
+                when p % 2 = 1 then 'Question ' || p || ' about clause ' || k.n || ': can the supplier change the service levels or the price during the term, and what notice must they give?'
+                  || case when k.n = 137 and p = 7 then ' Mention zqneedle here.' else '' end
+                else 'Answer ' || p || '. ' || repeat('Under clause ' || k.n || ', the supplier may change the service levels with thirty days written notice to the client. ', 5)
+                  || 'This is not legal advice.'
+              end,
+              p,
+              '{}'::jsonb
+       from threads t
+       cross join lateral (select substring(t.title from '[0-9]+$')::int as n) k
+       cross join generate_series(1, 20) as p`,
+      [owner],
+    );
+    const counted = await pool.current!.query(
+      `select count(*)::int as count, avg(char_length(m.content))::int as average
+       from chat_messages m join chat_threads t on t.id = m.thread_id where t.user_id = $1`,
+      [owner],
+    );
+    expect(counted.rows[0].count).toBe(4_000);
+
+    const measure = async (term: string) => {
+      await listChatThreadsByUserId(owner, {}, term);
+      const timings: number[] = [];
+      let page: Awaited<ReturnType<typeof listChatThreadsByUserId>> | null = null;
+      for (let run = 0; run < 10; run++) {
+        const started = performance.now();
+        page = await listChatThreadsByUserId(owner, {}, term);
+        timings.push(performance.now() - started);
+      }
+      timings.sort((a, b) => a - b);
+      return { page: page!, median: timings[5]!, max: timings.at(-1)! };
+    };
+    // Title-only (two code points) against message searches: a rare word, a word in no message (a
+    // full scan), and a phrase every chat holds.
+    const titleOnly = await measure("ch");
+    const rare = await measure("zqneedle");
+    const none = await measure("no such words anywhere");
+    const common = await measure("not legal advice");
+    expect(titleOnly.page.total).toBe(200);
+    expect(rare.page.total).toBe(1);
+    expect(rare.page.data[0]).toMatchObject({ title: "Scale chat 137", match: { in: "message", role: "user" } });
+    expect(none.page.total).toBe(0);
+    expect(common.page.total).toBe(200);
+    expect(common.page.data).toHaveLength(50);
+    expect(common.page.data.every((row) => row.match?.in === "message" && row.match.role === "assistant")).toBe(true);
+    // The measured numbers go in the pull request.
+    console.info(
+      `chat search over 200 chats x 20 messages (average ${counted.rows[0].average} characters), median/max ms: ` +
+        `title-only ${titleOnly.median.toFixed(1)}/${titleOnly.max.toFixed(1)}, ` +
+        `rare word ${rare.median.toFixed(1)}/${rare.max.toFixed(1)}, ` +
+        `no match ${none.median.toFixed(1)}/${none.max.toFixed(1)}, ` +
+        `every chat ${common.median.toFixed(1)}/${common.max.toFixed(1)}`,
+    );
+    // Generous enough for a busy CI runner.
+    for (const { median } of [titleOnly, rare, none, common]) expect(median).toBeLessThan(1000);
   });
 
   it("exposes contract text to chat tools for the owner only", async () => {

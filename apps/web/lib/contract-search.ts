@@ -36,6 +36,18 @@ export type ContractSearchMatch =
   | { in: "question"; snippet: string }
   | { in: "text"; snippet: string };
 
+/** Who wrote a chat message a search matched: the owner, or the assistant answering them. */
+export type ChatSearchMessageRole = "user" | "assistant";
+
+/**
+ * Where a searched chat matched: its title; else, once the search is long enough, the most recent
+ * of the owner's questions or the assistant's answers that matched, with a short plain-text excerpt
+ * around the first match in it. List items carry a match only when the list was searched.
+ */
+export type ChatSearchMatch =
+  | { in: "title" }
+  | { in: "message"; role: ChatSearchMessageRole; snippet: string };
+
 /** True when a search is long enough to look in contract text as well as titles. */
 export function searchesContractText(search: string): boolean {
   return [...search.trim()].length >= MIN_CONTRACT_TEXT_SEARCH_LENGTH;
