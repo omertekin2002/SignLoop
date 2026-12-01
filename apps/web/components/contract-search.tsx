@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Search, X } from "lucide-react";
+import { NotebookPen, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,9 +25,12 @@ import {
   splitExcerptMatches,
   type ContractAddedFilter,
   type ContractListFilters,
+  type ContractNotesSearchField,
   type ContractSearchMatch,
   type ContractStatusFilter,
 } from "@/lib/contract-search";
+import { CLARIFY_DECISION_STATE_LABELS } from "@/lib/clarify-decisions";
+import { CONTRACT_NOTE_FIELD_LABELS } from "@/lib/contract-notes";
 import { cn } from "@/lib/utils";
 import {
   useWorkspaceList,
@@ -161,7 +164,7 @@ export function ContractSearchField(
   return (
     <WorkspaceSearchField
       label="Search contracts"
-      placeholder="Search titles and contract text, including in projects"
+      placeholder="Search titles, contract text and your notes and decisions"
       {...props}
     />
   );
@@ -450,6 +453,34 @@ export function WorkspaceSearchResults<T>({
   );
 }
 
+/** An excerpt with every match of the search in it highlighted. */
+function HighlightedExcerpt({
+  snippet,
+  search,
+  className,
+}: {
+  snippet: string;
+  search: string;
+  className?: string;
+}) {
+  return (
+    <p className={cn("mt-1 break-words leading-relaxed", className)}>
+      {splitExcerptMatches(snippet, search).map((part, index) =>
+        part.match ? (
+          <mark
+            key={index}
+            className="rounded-sm bg-highlight/20 px-0.5 text-foreground"
+          >
+            {part.text}
+          </mark>
+        ) : (
+          <Fragment key={index}>{part.text}</Fragment>
+        ),
+      )}
+    </p>
+  );
+}
+
 /**
  * An excerpt of the contract text a search matched, with the search highlighted, under a label
  * saying where it matched. Title matches show none.
@@ -464,22 +495,73 @@ export function ContractTextMatch({
   return (
     <div className="mb-3 text-xs">
       <p className="text-muted-foreground">Matched in contract text</p>
-      <p className="mt-1 break-words leading-relaxed text-subtle-foreground">
-        {splitExcerptMatches(snippet, search).map((part, index) =>
-          part.match ? (
-            <mark
-              key={index}
-              className="rounded-sm bg-highlight/20 px-0.5 text-foreground"
-            >
-              {part.text}
-            </mark>
-          ) : (
-            <Fragment key={index}>{part.text}</Fragment>
-          ),
-        )}
-      </p>
+      <HighlightedExcerpt
+        snippet={snippet}
+        search={search}
+        className="text-subtle-foreground"
+      />
     </div>
   );
+}
+
+const NOTES_FIELD_LABELS: Record<ContractNotesSearchField, string> = {
+  acceptance_reasons: CONTRACT_NOTE_FIELD_LABELS.acceptanceReasons,
+  open_questions: CONTRACT_NOTE_FIELD_LABELS.openQuestions,
+};
+
+/** Where in the owner's own words a search matched, e.g. "Matched in your decision · Still open". */
+export function ownWordsMatchLabel(
+  match: Extract<ContractSearchMatch, { in: "decision" | "notes" }>,
+): string {
+  return match.in === "decision"
+    ? `Matched in your decision · ${CLARIFY_DECISION_STATE_LABELS[match.state]}`
+    : `Matched in your notes · ${NOTES_FIELD_LABELS[match.field]}`;
+}
+
+/**
+ * An excerpt of the owner's own words a search matched (a decision's reason or item, or a note),
+ * with the search highlighted. It is set apart like the notes card, under a label saying whose
+ * words they are, so it is never mistaken for the contract's text.
+ */
+export function ContractOwnWordsMatch({
+  match,
+  search,
+}: {
+  match: Extract<ContractSearchMatch, { in: "decision" | "notes" }>;
+  search: string;
+}) {
+  return (
+    <div className="mb-3 rounded-card border bg-secondary/40 px-3 py-2 text-xs">
+      <p className="flex items-center gap-1.5 text-muted-foreground">
+        <NotebookPen className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        {ownWordsMatchLabel(match)}
+      </p>
+      <HighlightedExcerpt
+        snippet={match.snippet}
+        search={search}
+        className="text-foreground"
+      />
+    </div>
+  );
+}
+
+/** What a searched contract card shows about where it matched; nothing for a title or no search. */
+export function ContractMatchExcerpt({
+  match,
+  search,
+}: {
+  match: ContractSearchMatch | undefined;
+  search: string;
+}) {
+  switch (match?.in) {
+    case "text":
+      return <ContractTextMatch snippet={match.snippet} search={search} />;
+    case "decision":
+    case "notes":
+      return <ContractOwnWordsMatch match={match} search={search} />;
+    default:
+      return null;
+  }
 }
 
 /**
@@ -517,8 +599,8 @@ export function ContractSearchResults<T extends SearchableContract>({
         ) : (
           <>
             Search looks at contract titles and, for 3 or more characters,
-            contract text, including contracts inside projects. Try a
-            different word or phrase.
+            contract text and your own notes and decisions, including
+            contracts inside projects. Try a different word or phrase.
           </>
         )
       }

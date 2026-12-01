@@ -14,6 +14,7 @@ import {
   prepareUpload,
   storeUploadedFile,
 } from "@/lib/upload-pipeline";
+import { SCANNED_PDF_RECOVERY } from "@/lib/upload-constants";
 import { ProjectNotFoundError } from "@/lib/errors";
 import { isUuid } from "@/lib/utils";
 
@@ -133,7 +134,9 @@ async function executePost(
   }
   if (!extracted.text.trim()) {
     return NextResponse.json(
-      { error: "Could not extract any text from the context document" },
+      {
+        error: `Could not extract any text from the context document. If it is a scanned PDF, ${SCANNED_PDF_RECOVERY}.`,
+      },
       { status: 422 },
     );
   }

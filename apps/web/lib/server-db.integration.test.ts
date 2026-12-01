@@ -105,9 +105,10 @@ if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
 const TEST_OWNERS = [
   "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
   "chat-search-intruder", "chat-search-owner", "chat-search-paging-owner",
-  "content-receipt-owner", "empty-lookup-intruder", "empty-lookup-owner", "file-owner",
+  "content-receipt-owner", "contract-chats-intruder", "contract-chats-owner",
+  "contract-chats-scale-owner", "empty-lookup-intruder", "empty-lookup-owner", "file-owner",
   "filter-intruder", "filter-owner", "filter-paging-owner", "focus-intruder", "focus-owner",
-  "interrupted-turn-owner", "intruder", "late-reply-owner", "legacy-receipt-owner", "other", "owner", "OWNER",
+  "interrupted-turn-owner", "intruder", "own-words-intruder", "own-words-owner", "own-words-paging-owner", "late-reply-owner", "legacy-receipt-owner", "other", "owner", "OWNER",
   "project-analysis-owner", "project-search-intruder", "project-search-owner",
   "project-search-paging-owner", "quota-owner", "replay-failure-owner", "replay-intruder",
   "replay-owner", "replay-project-owner", "revision-chat-owner", "scope-user", "search-intruder",
@@ -2200,6 +2201,193 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect(textRow.match).toEqual({ in: "text", snippet: "Clause 1 is PAGED here." });
   });
 
+  it("finds a contract by the owner's decisions and notes, labels whose words matched, and never another owner's", async () => {
+    const owner = "own-words-owner";
+    const intruder = "own-words-intruder";
+    const revision = (digit: string) => `sha256:${digit.repeat(64)}`;
+    const contract = async (title: string, text: string | null, status = "DRAFT", minutesAgo = 0) => {
+      const { rows } = await pool.current!.query<{ id: string }>(
+        `insert into contracts (user_id, title, text_content, status, created_at)
+         values ($1, $2, $3, $4, now() - $5 * interval '1 minute') returning id`,
+        [owner, title, text, status, minutesAgo],
+      );
+      return rows[0]!.id;
+    };
+    const decide = async (
+      contractId: string,
+      { state, reason = "", label = "An item", key = "v1:finding:item", rev = "a", userId = owner, minutesAgo = 0 }:
+        { state: string; reason?: string; label?: string; key?: string; rev?: string; userId?: string; minutesAgo?: number },
+    ) =>
+      pool.current!.query(
+        // analysis_id is null: the decision outlived its analysis, and is still the owner's words.
+        `insert into clarify_decisions (contract_id, user_id, item_key, source_revision, state, reason, item_label, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, date_trunc('milliseconds', now()) - $8 * interval '1 minute')`,
+        [contractId, userId, key, revision(rev), state, reason, label, minutesAgo],
+      );
+    const note = async (contractId: string, acceptanceReasons: string, openQuestions: string, userId = owner) =>
+      pool.current!.query(
+        `insert into contract_notes (contract_id, user_id, acceptance_reasons, open_questions) values ($1, $2, $3, $4)`,
+        [contractId, userId, acceptanceReasons, openQuestions],
+      );
+
+    const lateFee = await contract("Flat lease", "Rent is due monthly. A late fee applies after five days.", "ANALYZED", 1);
+    await decide(lateFee, { state: "accepted", reason: "I accepted the LATE FEE because it is capped at 20." });
+    const longNote = await contract("Gym membership", "Membership terms.", "DRAFT", 2);
+    // A 10,000-character note with the match in the middle returns one bounded excerpt.
+    await note(longNote, "", `NOTE-START ${"blah ".repeat(990)}zephyrword ${"blah ".repeat(980)}NOTE-END`);
+    const reasonsFirst = await contract("Quiet office", "Office terms.", "ANALYZED", 3);
+    await note(reasonsFirst, "Cheap, quiet and quokka-approved.", "Is it quokka-proof?");
+    const byLabel = await contract("Phone plan", "Plan terms.", "DRAFT", 4);
+    // Saved on an earlier revision of the text: still searchable, by its saved item label too.
+    await decide(byLabel, { state: "open", label: "Early termination charge applies", rev: "b" });
+    const newest = await contract("Storage unit", "Unit terms.", "DRAFT", 5);
+    await decide(newest, { state: "resolved", reason: "Deposit returned in full.", key: "v1:finding:old", minutesAgo: 10 });
+    await decide(newest, { state: "open", reason: "Deposit timing still unclear.", key: "v1:finding:new", minutesAgo: 1 });
+    // Precedence: title, then decision, then notes, then contract text.
+    await decide(await contract("Late fee schedule", "Schedule.", "DRAFT", 6), { state: "open", reason: "The late fee is fine." });
+    const overText = await contract("Agency agreement", "The brokerage fee is 3% and parking is included.", "DRAFT", 7);
+    await decide(overText, { state: "resolved", reason: "Brokerage fee negotiated down." });
+    await note(overText, "", "Parking for pets?");
+    const notesOverText = await contract("Parking permit", null, "DRAFT", 8);
+    await note(notesOverText, "Covered parking", "");
+    await contract("Garage rental", "Covered parking bay 4.", "DRAFT", 9);
+    const literal = await contract("Refunds", "Refund terms.", "DRAFT", 10);
+    await note(literal, "It is 100% refundable.", "");
+    await note(await contract("Lookalike refunds", "Refund terms.", "DRAFT", 11), "It is 1000 refundable.", "");
+
+    // Another owner's words never match, even rows pointing at this owner's contracts.
+    const plain = await contract("Plain contract", "Nothing to see.", "DRAFT", 12);
+    await decide(plain, { state: "open", reason: "intrudersecret late fee", userId: intruder });
+    await note(plain, "intrudernote zephyrword", "", intruder);
+    const { rows: [intruderContract] } = await pool.current!.query<{ id: string }>(
+      `insert into contracts (user_id, title, text_content) values ($1, 'Intruder lease', 'Nothing.') returning id`,
+      [intruder],
+    );
+    await decide(intruderContract!.id, { state: "open", reason: "My own late fee, intrudersecret.", userId: intruder });
+    await note(intruderContract!.id, "zephyrword intrudernote", "", intruder);
+
+    const search = async (term: string, filters: Parameters<typeof listContractsByUserId>[4] = {}) => {
+      const page = await listContractsByUserId(owner, {}, true, term, filters);
+      expect(page.data.every((row) => row.userId === owner)).toBe(true);
+      expect(page.total).toBe(page.data.length);
+      const serialized = JSON.stringify(page);
+      expect(serialized).not.toContain("intruder");
+      expect(serialized).not.toContain("NOTE-START");
+      expect(serialized).not.toContain("NOTE-END");
+      return page;
+    };
+    const matches = async (term: string, filters: Parameters<typeof listContractsByUserId>[4] = {}) =>
+      (await search(term, filters)).data.map((row) => [row.title, row.match]);
+
+    // A decision's reason, labelled with its state; the excerpt keeps the owner's own case.
+    expect(await matches("late fee")).toEqual([
+      ["Flat lease", { in: "decision", state: "accepted", snippet: "I accepted the LATE FEE because it is capped at 20." }],
+      ["Late fee schedule", { in: "title" }],
+    ]);
+    // Only the saved item label matches, on a decision from an earlier text revision.
+    expect(await matches("termination charge")).toEqual([
+      ["Phone plan", { in: "decision", state: "open", snippet: "Early termination charge applies" }],
+    ]);
+    // Of two matching decisions, the most recently updated one is shown.
+    expect(await matches("deposit")).toEqual([
+      ["Storage unit", { in: "decision", state: "open", snippet: "Deposit timing still unclear." }],
+    ]);
+    // A note only: its field, and an excerpt from why the owner would accept before open questions.
+    expect(await matches("quokka")).toEqual([
+      ["Quiet office", { in: "notes", field: "acceptance_reasons", snippet: "Cheap, quiet and quokka-approved." }],
+    ]);
+    expect(await matches("quokka-proof")).toEqual([
+      ["Quiet office", { in: "notes", field: "open_questions", snippet: "Is it quokka-proof?" }],
+    ]);
+    const long = (await search("zephyrword")).data;
+    expect(long.map((row) => [row.title, row.match?.in, row.match?.in === "notes" && row.match.field])).toEqual([
+      ["Gym membership", "notes", "open_questions"],
+    ]);
+    const longSnippet = long[0]!.match?.in === "notes" ? long[0]!.match.snippet : "";
+    expect(longSnippet).toMatch(/^…(blah )+zephyrword( blah)+…$/);
+    expect([...longSnippet].length).toBeLessThanOrEqual(CONTRACT_SEARCH_EXCERPT_LENGTH + 2);
+
+    // The owner's words win over contract text: a decision over notes and text, notes over text.
+    expect(await matches("brokerage")).toEqual([
+      ["Agency agreement", { in: "decision", state: "resolved", snippet: "Brokerage fee negotiated down." }],
+    ]);
+    expect(await matches("pets")).toEqual([
+      ["Agency agreement", { in: "notes", field: "open_questions", snippet: "Parking for pets?" }],
+    ]);
+    expect(await matches("covered parking")).toEqual([
+      ["Parking permit", { in: "notes", field: "acceptance_reasons", snippet: "Covered parking" }],
+      ["Garage rental", { in: "text", snippet: "Covered parking bay 4." }],
+    ]);
+    expect((await matches("parking")).map(([title, match]) => [title, (match as { in: string }).in])).toEqual([
+      ["Agency agreement", "notes"],
+      ["Parking permit", "title"],
+      ["Garage rental", "text"],
+    ]);
+
+    // LIKE wildcards match literally in notes too.
+    expect((await matches("100%")).map(([title]) => title)).toEqual(["Refunds"]);
+
+    // Shorter than 3 code points matches titles only, never the owner's words.
+    expect(await matches("qu")).toEqual([["Quiet office", { in: "title" }]]);
+    expect(await matches("20")).toEqual([]);
+
+    // Filters still combine with a search of the owner's words.
+    expect((await matches("late fee", { status: "analyzed" })).map(([title]) => title)).toEqual(["Flat lease"]);
+    expect((await matches("quokka", { status: "draft" })).map(([title]) => title)).toEqual([]);
+
+    // Another owner's rows never match, and they find only their own contract.
+    expect(await matches("intrudersecret")).toEqual([]);
+    expect(await matches("intrudernote")).toEqual([]);
+    const theirs = await listContractsByUserId(intruder, {}, false, "zephyrword");
+    expect(theirs.data.map((row) => [row.title, row.match?.in])).toEqual([["Intruder lease", "notes"]]);
+    expect(theirs.total).toBe(1);
+    expect(JSON.stringify(theirs)).not.toContain("blah");
+  });
+
+  it("pages through notes and decision matches with the matching total and no duplicates or gaps", async () => {
+    const owner = "own-words-paging-owner";
+    // 90 contracts a minute apart: every third has a matching decision, the next a matching note.
+    const { rows: created } = await pool.current!.query<{ id: string; n: number }>(
+      `insert into contracts (user_id, title, text_content, created_at)
+       select $1, 'Contract ' || n, 'Nothing here.', now() - n * interval '1 minute'
+       from generate_series(1, 90) as n
+       returning id, (regexp_replace(title, '\\D', '', 'g'))::integer as n`,
+      [owner],
+    );
+    for (const { id, n } of created) {
+      if (n % 3 === 0) {
+        await pool.current!.query(
+          `insert into clarify_decisions (contract_id, user_id, item_key, source_revision, state, reason, item_label)
+           values ($1, $2, 'v1:finding:x', $3, 'open', $4, 'Item')`,
+          [id, owner, `sha256:${"c".repeat(64)}`, `Decided ${n}: wombat clause.`],
+        );
+      } else if (n % 3 === 1) {
+        await pool.current!.query(
+          `insert into contract_notes (contract_id, user_id, acceptance_reasons) values ($1, $2, $3)`,
+          [id, owner, `Wombat note ${n}`],
+        );
+      }
+    }
+
+    const first = await listContractsByUserId(owner, { offset: 0, limit: 25 }, true, "wombat");
+    const second = await listContractsByUserId(owner, { offset: 25, limit: 25 }, true, "wombat");
+    const third = await listContractsByUserId(owner, { offset: 50, limit: 25 }, true, "wombat");
+    expect([first.total, second.total, third.total]).toEqual([60, 60, 60]);
+    expect([first.data.length, second.data.length, third.data.length]).toEqual([25, 25, 10]);
+    const rows = [...first.data, ...second.data, ...third.data];
+    expect(new Set(rows.map((row) => row.id)).size).toBe(60);
+    const expected = Array.from({ length: 90 }, (_, index) => index + 1)
+      .filter((n) => n % 3 !== 2)
+      .map((n) => [`Contract ${n}`, n % 3 === 0 ? "decision" : "notes"]);
+    expect(rows.map((row) => [row.title, row.match?.in])).toEqual(expected);
+    expect(rows.find((row) => row.title === "Contract 3")!.match).toEqual({
+      in: "decision", state: "open", snippet: "Decided 3: wombat clause.",
+    });
+    expect(rows.find((row) => row.title === "Contract 1")!.match).toEqual({
+      in: "notes", field: "acceptance_reasons", snippet: "Wombat note 1",
+    });
+  });
+
   it("filters every owned contract by analysis status and added date, alone or with a title search", async () => {
     const owner = "filter-owner";
     const project = await createProjectForUser({ userId: owner, title: "Property" });
@@ -2382,6 +2570,144 @@ describe.skipIf(!connectionString)("database integration", () => {
     // Without a search the list is unchanged.
     expect((await listChatThreadsByUserId(owner, {})).total).toBe(9);
     expect((await listChatThreadsByUserId(owner, {}, null)).total).toBe(9);
+  });
+
+  it("lists a contract's chats by the earliest focused user turn, owner-scoped, agreeing with the thread's focus", async () => {
+    const owner = "contract-chats-owner";
+    const intruder = "contract-chats-intruder";
+    const lease = await createContractForUser({ userId: owner, title: "Lease" });
+    const loan = await createContractForUser({ userId: owner, title: "Loan" });
+    const foreign = await createContractForUser({ userId: intruder, title: "Not yours" });
+    let minutesAgo = 100;
+    const thread = async (
+      title: string,
+      turns: (string | null)[],
+      userId = owner,
+    ) => {
+      const created = await createChatThreadForUser({ userId, title });
+      for (const focus of turns)
+        await appendChatMessagesToThread({ userId, threadId: created.id, messages: [
+          { role: "user", content: "Question", metadata: focus ? { focusContractId: focus } : {} },
+          // An assistant message naming a contract never decides the focus.
+          { role: "assistant", content: "Answer", metadata: { focusContractId: loan.id } },
+        ] });
+      await pool.current!.query(
+        "update chat_threads set updated_at = now() - $2 * interval '1 minute' where id = $1",
+        [created.id, minutesAgo--],
+      );
+      return created;
+    };
+    const first = await thread("Lease: notice period", [lease.id]);
+    // Started unscoped, focused later: it belongs to the contract its first focused turn named.
+    const laterFocused = await thread("Lease: deposit", [null, lease.id]);
+    // Refocused later: it stays with the contract it was first about.
+    const refocused = await thread("Lease, then loan", [lease.id, loan.id]);
+    const aboutLoan = await thread("Loan: rate", [loan.id, lease.id]);
+    const unscoped = await thread("General question", [null, null]);
+    const empty = await thread("Empty", []);
+    // A stored focus naming another user's contract is never that contract's chat for anyone.
+    const forged = await thread("Forged", [foreign.id]);
+    // Another user's chat naming the owner's contract never reaches the owner's list.
+    await thread("Intruder about lease", [lease.id], intruder);
+    await thread("Intruder about own", [foreign.id], intruder);
+
+    const ids = async (contractId: string, userId = owner, search: string | null = null) => {
+      const page = await listChatThreadsByUserId(userId, {}, search, contractId);
+      return { total: page.total, ids: page.data.map((row) => row.id) };
+    };
+    // Newest activity first, with the list's usual summary fields.
+    expect(await ids(lease.id)).toEqual({
+      total: 3,
+      ids: [refocused.id, laterFocused.id, first.id],
+    });
+    const [summary] = (await listChatThreadsByUserId(owner, {}, null, lease.id)).data;
+    expect(summary).toMatchObject({ id: refocused.id, userId: owner, title: "Lease, then loan", messageCount: 4 });
+    expect(await ids(loan.id)).toEqual({ total: 1, ids: [aboutLoan.id] });
+
+    // The list and the thread's restored focus apply one rule.
+    for (const contract of [lease, loan]) {
+      const listed = new Set((await ids(contract.id)).ids);
+      for (const candidate of [first, laterFocused, refocused, aboutLoan, unscoped, empty, forged]) {
+        const focus = await getChatThreadFocusForUser(owner, candidate.id);
+        expect(listed.has(candidate.id), candidate.title).toBe(focus?.contractId === contract.id);
+      }
+    }
+
+    // Another user's contract, a missing one, and the owner's contract asked for by someone else
+    // all list nothing.
+    expect(await ids(foreign.id)).toEqual({ total: 0, ids: [] });
+    expect(await ids(crypto.randomUUID())).toEqual({ total: 0, ids: [] });
+    expect(await ids(lease.id, intruder)).toEqual({ total: 0, ids: [] });
+
+    // A title search and paging compose with the filter; the count follows both.
+    expect(await ids(lease.id, owner, "deposit")).toEqual({ total: 1, ids: [laterFocused.id] });
+    expect(await ids(loan.id, owner, "deposit")).toEqual({ total: 0, ids: [] });
+    const second = await listChatThreadsByUserId(owner, { limit: 1, offset: 1 }, null, lease.id);
+    expect([second.total, second.limit, second.offset, second.data.map((row) => row.id)])
+      .toEqual([3, 1, 1, [laterFocused.id]]);
+
+    // Without the filter the list is unchanged.
+    expect((await listChatThreadsByUserId(owner, {})).total).toBe(7);
+
+    // Deleting a chat takes it off the contract's list; deleting the contract leaves its chats.
+    await deleteChatThreadForUser({ userId: owner, threadId: laterFocused.id });
+    expect(await ids(lease.id)).toEqual({ total: 2, ids: [refocused.id, first.id] });
+    await deleteContractForUser({ userId: owner, contractId: lease.id });
+    expect(await ids(lease.id)).toEqual({ total: 0, ids: [] });
+    expect((await listChatThreadsByUserId(owner, {})).total).toBe(6);
+    expect(await getChatThreadFocusForUser(owner, first.id)).toEqual({ contractId: lease.id, contract: null });
+  });
+
+  it("lists a contract's chats quickly for an owner with 200 chats and 5,000 messages", async () => {
+    const owner = "contract-chats-scale-owner";
+    const contracts = await Promise.all(
+      [1, 2, 3, 4].map((n) => createContractForUser({ userId: owner, title: `Scale ${n}` })),
+    );
+    // 200 threads of 25 messages: every fifth unscoped, the rest focused on one of four contracts
+    // from their first user turn, and every user turn after that naming the next contract.
+    await pool.current!.query(
+      `with threads as (
+         insert into chat_threads (user_id, title, updated_at)
+         select $1, 'Scale chat ' || n, now() - n * interval '1 minute'
+         from generate_series(1, 200) as n
+         returning id, title
+       )
+       insert into chat_messages (thread_id, role, content, position, metadata_json)
+       select t.id,
+              case when p % 2 = 1 then 'user' else 'assistant' end,
+              'Message ' || p,
+              p,
+              case
+                when p % 2 = 0 or n % 5 = 0 then '{}'::jsonb
+                else jsonb_build_object('focusContractId', ($2::text[])[1 + (n + (p > 1)::int) % 4])
+              end
+       from threads t
+       cross join lateral (select substring(t.title from '[0-9]+$')::int as n) k
+       cross join generate_series(1, 25) as p`,
+      [owner, contracts.map((contract) => contract.id)],
+    );
+    const counted = await pool.current!.query(
+      "select count(*)::int as count from chat_messages m join chat_threads t on t.id = m.thread_id where t.user_id = $1",
+      [owner],
+    );
+    expect(counted.rows[0].count).toBe(5_000);
+
+    const target = contracts[1]!;
+    await listChatThreadsByUserId(owner, { limit: 10 }, null, target.id);
+    const timings: number[] = [];
+    let page: Awaited<ReturnType<typeof listChatThreadsByUserId>> | null = null;
+    for (let run = 0; run < 10; run++) {
+      const started = performance.now();
+      page = await listChatThreadsByUserId(owner, { limit: 10 }, null, target.id);
+      timings.push(performance.now() - started);
+    }
+    timings.sort((a, b) => a - b);
+    // Threads n with n % 5 != 0 and 1 + n % 4 === 2 (n % 4 === 1): 40 threads.
+    expect(page!.total).toBe(40);
+    expect(page!.data).toHaveLength(10);
+    expect(page!.data.every((row) => row.messageCount === 25)).toBe(true);
+    // Generous enough for a busy CI runner; the measured numbers go in the pull request.
+    expect(timings[5]).toBeLessThan(500);
   });
 
   it("pages through more than one page of chat search results with the filtered total", async () => {
@@ -3024,6 +3350,11 @@ describe.skipIf(!connectionString)("database integration", () => {
         });
         expect(await saveContractNotesForUser(userId, item.id, { acceptanceReasons: "Fair", openQuestions: "Deposit?" }, null))
           .toMatchObject({ status: "saved" });
+        await pool.current!.query(
+          `INSERT INTO clarify_decisions(contract_id, user_id, item_key, source_revision, state, item_label)
+           VALUES ($1, $2, 'v1:unstated:term', $3, 'accepted', 'Term')`,
+          [item.id, userId, `sha256:${"a".repeat(64)}`],
+        );
       }
       // A legacy file row: no contract, and its object key in blob_path.
       const legacyKey = `account-legacy-${crypto.randomUUID()}`;
@@ -3073,6 +3404,7 @@ describe.skipIf(!connectionString)("database integration", () => {
       analyses: await count("analyses", "contract_id = ANY($1::uuid[])", [account.contractIds]),
       contractFiles: await count("contract_files", "user_id = $1", [account.userId]),
       contractNotes: await count("contract_notes", "contract_id = ANY($1::uuid[])", [account.contractIds]),
+      clarifyDecisions: await count("clarify_decisions", "contract_id = ANY($1::uuid[])", [account.contractIds]),
       contextDocuments: await count("context_documents", "project_id = ANY($1::uuid[])", [account.projectIds]),
       threads: await count("chat_threads", "user_id = $1", [account.userId]),
       messages: await count("chat_messages", "thread_id = ANY($1::uuid[])", [account.threadIds]),
@@ -3189,6 +3521,11 @@ describe.skipIf(!connectionString)("database integration", () => {
       });
       const notes = { acceptanceReasons: `Accept ${tag}`, openQuestions: `Ask ${tag}` };
       expect(await saveContractNotesForUser(userId, contract.id, notes, null)).toMatchObject({ status: "saved" });
+      await pool.current!.query(
+        `INSERT INTO clarify_decisions(contract_id, user_id, item_key, source_revision, state, reason, item_label)
+         VALUES ($1, $2, 'v1:unstated:term', $3, 'accepted', $4, 'Term')`,
+        [contract.id, userId, `sha256:${"a".repeat(64)}`, `Decided ${tag}`],
+      );
       // A contract without notes exports null.
       const unnoted = await createContractForUser({ userId, title: "Unnoted" });
       const thread = await createChatThreadForUser({ userId, title: "Questions" });
@@ -3230,6 +3567,9 @@ describe.skipIf(!connectionString)("database integration", () => {
       expect(data.contractNotes).toEqual([
         { contractId: owner.contract.id, ...owner.notes, createdAt: expect.any(Date), updatedAt: expect.any(Date) },
       ]);
+      expect(data.clarifyDecisions.map((row) => [row.contractId, row.reason])).toEqual([
+        [owner.contract.id, `Decided ${owner.tag}`],
+      ]);
       expect(data.analyses.map((row) => [row.contractId, row.resultJson])).toEqual([
         [owner.contract.id, { summary: `Analysis ${owner.tag}` }],
       ]);
@@ -3257,10 +3597,15 @@ describe.skipIf(!connectionString)("database integration", () => {
         id: string;
         files: Array<{ path: string }>;
         notes: Record<string, unknown> | null;
+        decisions: Array<Record<string, unknown>>;
       }>;
       expect(contractsJson.map((row) => [row.id, row.notes])).toEqual([
         [owner.contract.id, { ...owner.notes, createdAt: expect.any(String), updatedAt: expect.any(String) }],
         [owner.unnoted.id, null],
+      ]);
+      expect(contractsJson.map((row) => row.decisions.map((decision) => decision.reason))).toEqual([
+        [`Decided ${owner.tag}`],
+        [],
       ]);
       expect(contractsJson[0]!.files.map((file) => file.path)).toEqual([
         `files/contracts/${owner.contract.id}/lease.txt`,
@@ -3281,7 +3626,7 @@ describe.skipIf(!connectionString)("database integration", () => {
       // An account with nothing in it exports empty collections.
       const empty = await getAccountExportForUser(await resolveWorkOSUserId({ id: `user_${crypto.randomUUID()}` }));
       expect(empty).toEqual({
-        contracts: [], contractFiles: [], contractNotes: [], analyses: [], projects: [], contextDocuments: [],
+        contracts: [], contractFiles: [], contractNotes: [], clarifyDecisions: [], analyses: [], projects: [], contextDocuments: [],
         chatThreads: [], chatMessages: [], chatFiles: [], chatImages: [], settings: null,
       });
     } finally {

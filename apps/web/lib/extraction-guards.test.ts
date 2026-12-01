@@ -368,6 +368,7 @@ describe("extraction resource guards", () => {
       text: CLAUSE.trim(),
       method: "pdf_scanned",
       confidence: 0,
+      sparseTextPages: [1, 3, 4, 5],
     });
   });
 

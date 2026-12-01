@@ -361,7 +361,12 @@ describe("real PDF extraction", () => {
 
     const result = await extractTextFromPdf(Buffer.from(await document.save()));
 
-    expect(result).toEqual({ text: "", method: "pdf_scanned", confidence: 0 });
+    expect(result).toEqual({
+      text: "",
+      method: "pdf_scanned",
+      confidence: 0,
+      sparseTextPages: [1],
+    });
   });
 
   it("does not OCR a raster that the page's crop box cuts off and keeps the page flagged", async () => {
@@ -375,7 +380,12 @@ describe("real PDF extraction", () => {
 
     const result = await extractTextFromPdf(Buffer.from(await document.save()));
 
-    expect(result).toEqual({ text: "", method: "pdf_scanned", confidence: 0 });
+    expect(result).toEqual({
+      text: "",
+      method: "pdf_scanned",
+      confidence: 0,
+      sparseTextPages: [1],
+    });
   });
 
   it("does not OCR text under a thick line drawn over it and keeps the page flagged", async () => {
@@ -394,7 +404,12 @@ describe("real PDF extraction", () => {
 
     const result = await extractTextFromPdf(Buffer.from(await document.save()));
 
-    expect(result).toEqual({ text: "", method: "pdf_scanned", confidence: 0 });
+    expect(result).toEqual({
+      text: "",
+      method: "pdf_scanned",
+      confidence: 0,
+      sparseTextPages: [1],
+    });
   });
 
   it("does not OCR a raster painted with no opacity and keeps the page flagged", async () => {
@@ -418,7 +433,12 @@ describe("real PDF extraction", () => {
 
     const result = await extractTextFromPdf(Buffer.from(await document.save()));
 
-    expect(result).toEqual({ text: "", method: "pdf_scanned", confidence: 0 });
+    expect(result).toEqual({
+      text: "",
+      method: "pdf_scanned",
+      confidence: 0,
+      sparseTextPages: [1],
+    });
   });
 
   it("keeps a page flagged when its scan is over the image pixel limit, even beside a readable raster", async () => {
@@ -451,7 +471,12 @@ describe("real PDF extraction", () => {
 
     const result = await extractTextFromPdf(Buffer.from(await document.save()));
 
-    expect(result).toEqual({ text: "", method: "pdf_scanned", confidence: 0 });
+    expect(result).toEqual({
+      text: "",
+      method: "pdf_scanned",
+      confidence: 0,
+      sparseTextPages: [1],
+    });
   });
 
   it("keeps a scanned page's own selectable text, such as a stamp, with its OCR text", async () => {

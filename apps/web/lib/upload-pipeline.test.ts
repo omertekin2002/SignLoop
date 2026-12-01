@@ -260,6 +260,37 @@ describe("prepareUpload then parseUpload", () => {
     expect(result.extractionWarning).not.toMatch(/not read|omitted|skipped/i);
   });
 
+  it("names every page of a scanned PDF that could not be read in the stored warning", async () => {
+    // Three pages with neither text nor a raster: scanned, and nothing for OCR to read.
+    const document = await PDFDocument.create();
+    for (let page = 0; page < 3; page++) document.addPage();
+    const formData = new FormData();
+    formData.set(
+      "file",
+      new File([Buffer.from(await document.save())], "scan.pdf", {
+        type: "application/pdf",
+      }),
+    );
+
+    const result = await prepareAndParse(
+      new Request("http://localhost/upload", {
+        method: "POST",
+        body: formData,
+      }),
+    );
+
+    if (!result.ok) throw new Error("expected a prepared upload");
+    expect(result).toMatchObject({
+      text: "",
+      method: "pdf_scanned",
+      confidence: 0,
+      extractionError: null,
+    });
+    expect(result.extractionWarning).toMatch(
+      /^This PDF appears to be scanned, and pages 1–3 could not be read, so their content may be missing from the analysis\. .*upload a copy with selectable text/,
+    );
+  });
+
   it("reads a scanned page by OCR and names it in the warning without calling it missing", async () => {
     // Synthetic PDF whose only page is a raster of known text (fixtures/README.md).
     const pdf = await fs.readFile(
@@ -337,6 +368,58 @@ describe("getExtractionWarning", () => {
     expect(
       getExtractionWarning({ ...digital, sparseTextPages: [] }),
     ).toBeNull();
+  });
+
+  it("names a scanned PDF's unread pages and says how to recover", () => {
+    expect(
+      getExtractionWarning({
+        method: "pdf_scanned",
+        confidence: 0,
+        sparseTextPages: [1, 2, 3],
+      }),
+    ).toBe(
+      "This PDF appears to be scanned, and pages 1–3 could not be read, so their content may be missing from the analysis. Check those pages against the original, or upload a copy with selectable text, for example an export from the app that created it or a copy run through an OCR tool.",
+    );
+    expect(
+      getExtractionWarning({
+        method: "pdf_scanned",
+        confidence: 0,
+        sparseTextPages: [4],
+      }),
+    ).toBe(
+      "This PDF appears to be scanned, and page 4 could not be read, so its content may be missing from the analysis. Check that page against the original, or upload a copy with selectable text, for example an export from the app that created it or a copy run through an OCR tool.",
+    );
+  });
+
+  it("caps a long scan's unread pages like the sparse-page list", () => {
+    const everyOtherPage = Array.from(
+      { length: 20 },
+      (_, index) => index * 2 + 1,
+    );
+
+    expect(
+      getExtractionWarning({
+        method: "pdf_scanned",
+        confidence: 0,
+        sparseTextPages: everyOtherPage,
+      }),
+    ).toMatch(
+      /^This PDF appears to be scanned, and pages 1, 3, 5, 7, 9, 11, and 14 more pages could not be read, .* upload a copy with selectable text, /,
+    );
+  });
+
+  it("keeps a generic scanned warning with recovery guidance when no pages are known", () => {
+    for (const sparseTextPages of [undefined, []]) {
+      expect(
+        getExtractionWarning({
+          method: "pdf_scanned",
+          confidence: 0,
+          sparseTextPages,
+        }),
+      ).toBe(
+        "This PDF appears to be scanned and may have an incomplete text layer. Verify the extracted text before relying on the analysis, or upload a copy with selectable text, for example an export from the app that created it or a copy run through an OCR tool.",
+      );
+    }
   });
 
   it("names pages read by OCR and asks for a check without calling them missing", () => {

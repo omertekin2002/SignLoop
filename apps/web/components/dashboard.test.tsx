@@ -300,7 +300,7 @@ describe("filtering contracts on the dashboard", () => {
     const user = await openContracts();
 
     const field = screen.getByRole("searchbox", { name: "Search contracts" });
-    expect(field).toHaveAttribute("placeholder", "Search titles and contract text, including in projects");
+    expect(field).toHaveAttribute("placeholder", "Search titles, contract text and your notes and decisions");
     await user.type(field, "notice");
     expect(await screen.findByText("2 contracts match “notice”")).toBeInTheDocument();
     expect(filtered.at(-1)!.get("q")).toBe("notice");
@@ -321,6 +321,32 @@ describe("filtering contracts on the dashboard", () => {
     // Clearing the search restores the standalone list, whose cards carry no match.
     await user.click(screen.getByRole("button", { name: "Clear search" }));
     expect(await screen.findByRole("button", { name: "Delete Lease draft" })).toBeInTheDocument();
+    expect(screen.queryByText("Matched in contract text")).not.toBeInTheDocument();
+  });
+
+  it("shows a match in the owner's decisions or notes under a label saying whose words matched", async () => {
+    const decisionHit = {
+      id: "d",
+      title: "Flat lease",
+      match: { in: "decision", snippet: "I accepted the late fee because it is capped.", state: "accepted" },
+    };
+    const notesHit = {
+      id: "n",
+      title: "Gym membership",
+      match: { in: "notes", snippet: "…can I pause the late fee while travelling?…", field: "open_questions" },
+    };
+    serveContracts(() => page([decisionHit, notesHit]));
+    const user = await openContracts();
+
+    await user.type(screen.getByRole("searchbox", { name: "Search contracts" }), "late fee");
+    expect(await screen.findByText("2 contracts match “late fee”")).toBeInTheDocument();
+
+    const decisionCard = screen.getByText("Flat lease").closest("a")!;
+    expect(within(decisionCard).getByText("Matched in your decision · Accepted")).toBeInTheDocument();
+    expect(decisionCard.querySelector("mark")).toHaveTextContent("late fee");
+    const notesCard = screen.getByText("Gym membership").closest("a")!;
+    expect(within(notesCard).getByText("Matched in your notes · Open questions")).toBeInTheDocument();
+    expect(notesCard.querySelector("mark")).toHaveTextContent("late fee");
     expect(screen.queryByText("Matched in contract text")).not.toBeInTheDocument();
   });
 
@@ -454,6 +480,48 @@ describe("opening a chat about a contract", () => {
     await user.click(screen.getByRole("button", { name: "New chat" }));
 
     await waitFor(() => expect(savedPanel()?.focusContract).toBeNull());
+  });
+});
+
+describe("opening a saved chat from a contract page", () => {
+  const threadId = "55555555-5555-4555-8555-555555555555";
+  const contractId = "33333333-3333-4333-8333-333333333333";
+
+  const savedPanel = () =>
+    mocks.chatPanel.mock.calls
+      .map(([props]) => props as Record<string, unknown>)
+      .filter((props) => !props.temporary)
+      .at(-1);
+
+  it("selects the named thread, not the newest one, and clears the URL", async () => {
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    mocks.get.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url, "https://app.test");
+      if (pathname === "/settings")
+        return { data: { primaryModel: "model", availablePrimaryModels: ["model"] } };
+      // The named thread is not on the sidebar's first page; it must stay selected anyway.
+      if (pathname === "/chat/threads") return page([draft, renewal]);
+      return page([]);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        {/* A thread wins over a contract in the same URL. */}
+        <Dashboard focusThreadId={threadId} focusContractId={contractId} />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(savedPanel()?.selectedThreadId).toBe(threadId));
+    expect(savedPanel()?.focusContract).toBeNull();
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/dashboard");
+    await waitFor(() =>
+      expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/^\/chat\/threads/), expect.anything()),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(savedPanel()?.selectedThreadId).toBe(threadId);
+    // No new chat about the contract was started, so its detail was never read.
+    expect(mocks.get).not.toHaveBeenCalledWith(`/contracts/${contractId}`, expect.anything());
+    replaceState.mockRestore();
   });
 });
 

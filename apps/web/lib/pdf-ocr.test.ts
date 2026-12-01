@@ -200,6 +200,7 @@ describe("scanned PDF page OCR", () => {
       text: "SCAN",
       method: "pdf_scanned",
       confidence: 0,
+      sparseTextPages: [1, 2, 3],
     });
     expect(mocks.largestPageRaster).not.toHaveBeenCalled();
     expect(mocks.createWorker).not.toHaveBeenCalled();
@@ -402,6 +403,7 @@ describe("scanned PDF page OCR", () => {
       text: "SCAN",
       method: "pdf_scanned",
       confidence: 0,
+      sparseTextPages: [1, 2, 3],
     });
   });
 
@@ -429,6 +431,38 @@ describe("scanned PDF page OCR", () => {
     await expect(
       extractTextFromPdf(Buffer.from("%PDF-1.7")),
     ).resolves.toMatchObject({ method: "pdf_parse", sparseTextPages: [2] });
+  });
+
+  it("names every unread page of a scanned PDF whose pages have no usable raster", async () => {
+    mocks.getDocumentProxy.mockResolvedValue(
+      pdfPages(["", "SCAN", "", "", ""]),
+    );
+    rasters({});
+    const { extractTextFromPdf } = await loadExtraction();
+
+    await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
+      text: "SCAN",
+      method: "pdf_scanned",
+      confidence: 0,
+      sparseTextPages: [1, 2, 3, 4, 5],
+    });
+    expect(mocks.createWorker).not.toHaveBeenCalled();
+  });
+
+  it("names every page of a scanned PDF whose OCR yields no text", async () => {
+    mocks.getDocumentProxy.mockResolvedValue(pdfPages(["", "", ""]));
+    rasters({ 1: PAGE, 2: PAGE, 3: PAGE });
+    mocks.createWorker.mockResolvedValueOnce(
+      fakeWorker(read("", 0), read(" \n", 0), read("", 0)),
+    );
+    const { extractTextFromPdf } = await loadExtraction();
+
+    await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
+      text: "",
+      method: "pdf_scanned",
+      confidence: 0,
+      sparseTextPages: [1, 2, 3],
+    });
   });
 
   it("takes one OCR queue slot for all of a PDF's pages", async () => {
@@ -489,6 +523,7 @@ describe("scanned PDF page OCR", () => {
       text: "",
       method: "pdf_scanned",
       confidence: 0,
+      sparseTextPages: [1, 2],
     });
 
     finishImage(read("Active image."));

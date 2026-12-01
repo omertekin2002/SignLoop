@@ -407,7 +407,8 @@ describe("POST /api/projects/[id]/context", () => {
 
     expect(response.status).toBe(422);
     expect(await response.json()).toEqual({
-      error: "Could not extract any text from the context document",
+      error:
+        "Could not extract any text from the context document. If it is a scanned PDF, upload a copy with selectable text, for example an export from the app that created it or a copy run through an OCR tool.",
     });
     expect(addContextDocumentToProject).not.toHaveBeenCalled();
   });
