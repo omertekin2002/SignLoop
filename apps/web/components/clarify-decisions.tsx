@@ -352,7 +352,8 @@ type EditorState = { draft: Draft | null; conflict: Conflict | null; message: st
  * An item's open editor, unresolved conflict and last write's message. The contract page remounts
  * the report when an analysis finishes or another one is shown, and the person's unsaved draft must
  * survive that, as the notes card's does, so every change is written to the query cache, keyed by
- * the contract, the source revision and the item: it returns only on the same item of the same text.
+ * the contract and `scope`: the source revision and the item for a checklist item, so it returns only
+ * on the same item of the same text, or `["earlier", <decision id>]` for an earlier decision's row.
  *
  * The cache entry is the source of truth and component state mirrors it. Every change is computed
  * from the cache and set in both at once, so a controlled input never waits on a notification to
@@ -361,11 +362,12 @@ type EditorState = { draft: Draft | null; conflict: Conflict | null; message: st
  * (saved, conflict or message) on the editor mounted now. A notification always reads the entry's
  * latest value, so it can only repeat what typing already set, never undo it.
  */
-function useEditorState(contractId: string, sourceRevision: string, itemKey: string) {
+function useEditorState(contractId: string, scope: readonly [string, string]) {
   const queryClient = useQueryClient();
+  const [first, second] = scope;
   const key = useMemo(
-    () => ["clarify-decisions", contractId, "editor", sourceRevision, itemKey] as const,
-    [contractId, sourceRevision, itemKey],
+    () => ["clarify-decisions", contractId, "editor", first, second] as const,
+    [contractId, first, second],
   );
   const read = useCallback(
     () => queryClient.getQueryData<EditorState | null>(key) ?? null,
@@ -413,7 +415,7 @@ function DecisionControl({
 }) {
   const fieldId = useId();
   const { apply, reload } = useDecisionWrites(contractId);
-  const editor = useEditorState(contractId, sourceRevision, itemKey);
+  const editor = useEditorState(contractId, [sourceRevision, itemKey]);
   const draft = editor.state?.draft ?? null;
   const conflict = editor.state?.conflict ?? null;
   const message = editor.state?.message ?? null;
@@ -628,7 +630,12 @@ function DecisionControl({
   );
 }
 
-/** One decision under "Decisions from earlier analyses", with its Remove action. */
+/**
+ * One decision under "Decisions from earlier analyses", with its Remove action. Its conflict and
+ * message live in the cached editor state and its remove is counted by key, as `DecisionControl`'s
+ * are, so a remove that ends after the report remounts still shows its outcome, and Remove stays
+ * disabled while it is in flight.
+ */
 function EarlierDecision({
   contractId,
   decision,
@@ -637,29 +644,43 @@ function EarlierDecision({
   decision: StoredClarifyDecision;
 }) {
   const { apply, reload } = useDecisionWrites(contractId);
-  const [conflict, setConflict] = useState<StoredClarifyDecision | null | undefined>(undefined);
-  const [message, setMessage] = useState<string | null>(null);
+  // Decision ids are UUIDs and source revisions start with "sha256:", so this cannot name an item.
+  const editor = useEditorState(contractId, ["earlier", decision.id]);
+  const conflict = editor.state?.conflict ?? null;
+  const message = editor.state?.message ?? null;
+  const removeKey = ["clarify-decisions", contractId, "remove-earlier", decision.id];
   const remove = useMutation({
+    mutationKey: removeKey,
     mutationFn: () => deleteDecision(contractId, decision),
+    // These callbacks may run after the row that started the remove has unmounted; they change only
+    // the cached editor state, which the mounted row shows.
     onSuccess: async (result) => {
       await apply(result, decision.id);
-      if (result.status === "conflict") setConflict(result.decision);
-      else setMessage(null);
+      if (result.status === "conflict") {
+        editor.update({ conflict: { stored: result.decision, verb: "removed" }, message: null });
+      } else {
+        // Removed (the row is gone) or anything else: nothing is left to show.
+        editor.update({ conflict: null, message: null });
+      }
     },
     onError: (error) =>
-      setMessage(error instanceof DecisionRequestError ? error.message : REMOVE_ERROR),
+      editor.update({
+        message: error instanceof DecisionRequestError ? error.message : REMOVE_ERROR,
+      }),
   });
+  // Counts a remove started before a remount too.
+  const busy = useIsMutating({ mutationKey: removeKey }) > 0;
 
   return (
     <li className="space-y-2 rounded-card bg-secondary/40 px-3 py-2">
       <p className="font-medium">{decision.itemLabel}</p>
-      {conflict !== undefined ? (
+      {conflict ? (
         <ConflictBox
-          stored={conflict}
+          stored={conflict.stored}
           verb="removed"
           onReload={() => {
-            reload(conflict, decision.id);
-            setConflict(undefined);
+            reload(conflict.stored, decision.id);
+            editor.update({ conflict: null, message: null });
           }}
         />
       ) : (
@@ -671,12 +692,13 @@ function EarlierDecision({
             size="sm"
             className="-ml-3"
             onClick={() => {
-              setMessage(null);
+              if (busy) return;
+              editor.update({ message: null });
               remove.mutate();
             }}
-            disabled={remove.isPending}
+            disabled={busy}
           >
-            {remove.isPending ? <Loader2 className="animate-spin" aria-hidden /> : null}
+            {busy ? <Loader2 className="animate-spin" aria-hidden /> : null}
             Remove{" "}<span className="sr-only">earlier decision on {decision.itemLabel}</span>
           </Button>
         </>
