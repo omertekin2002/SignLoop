@@ -776,6 +776,107 @@ describe("BeforeYouSign decisions written across a remount", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("could not be removed");
     expect(screen.getByText("The club confirmed it in writing.")).toBeInTheDocument();
   });
+
+  /** Opens the earlier group, which a remount closes again. */
+  async function openEarlier(user: ReturnType<typeof userEvent.setup>) {
+    const summary = await within(region()).findByText(/^Decisions from earlier analyses/);
+    await user.click(summary);
+    return summary.closest("details")!;
+  }
+  const earlierRemove = () =>
+    screen.getByRole("button", { name: `Remove earlier decision on ${QUESTION}` });
+  const earlierDecision = (overrides: Partial<StoredClarifyDecision> = {}) =>
+    decision({ sourceRevision: OTHER_REVISION, reason: "From the old text.", ...overrides });
+
+  /** Starts removing an earlier decision with an unanswered DELETE, then remounts. */
+  async function removeEarlierThenRemount() {
+    fetchMock.mockResolvedValueOnce(json({ decisions: [earlierDecision()] }));
+    const { user, queryClient } = renderCard();
+    await openEarlier(user);
+    const pending = deferredResponse();
+    fetchMock.mockReturnValueOnce(pending.promise);
+    await user.click(earlierRemove());
+    await waitFor(() => expect(requests(fetchMock, "DELETE")).toHaveLength(1));
+
+    remount(queryClient);
+    const details = await openEarlier(user);
+    expect(within(details).getByText("From the old text.")).toBeVisible();
+    return { user, queryClient, pending, details };
+  }
+
+  it("keeps an earlier decision's Remove disabled while its remove is in flight across a remount", async () => {
+    const { user, pending } = await removeEarlierThenRemount();
+
+    // The remounted row knows the remove is still running, so it cannot send a second DELETE.
+    expect(earlierRemove()).toBeDisabled();
+    expect(earlierRemove().querySelector(".animate-spin")).not.toBeNull();
+    await user.click(earlierRemove());
+    expect(requests(fetchMock, "DELETE")).toHaveLength(1);
+
+    await act(async () => pending.answer(json({ success: true })));
+    await waitFor(() =>
+      expect(within(region()).queryByText(/Decisions from earlier analyses/)).toBeNull(),
+    );
+    expect(screen.queryByText("From the old text.")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows an earlier decision's conflict and its reload action when its remove is refused after a remount", async () => {
+    const { user, pending } = await removeEarlierThenRemount();
+    const newer = earlierDecision({ reason: "Changed in another tab.", updatedAt: SECOND_SAVE });
+    await act(async () => pending.answer(json({ error: "Changed elsewhere.", decision: newer }, 409)));
+
+    expect(await screen.findByText("This decision was changed elsewhere")).toBeInTheDocument();
+    expect(screen.getByText(/so yours was not removed/)).toBeInTheDocument();
+    expect(screen.getByText("Changed in another tab.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Remove earlier decision/ })).toBeNull();
+
+    fetchMock.mockResolvedValueOnce(json({ decisions: [newer] }));
+    await user.click(screen.getByRole("button", { name: "Reload the saved decision" }));
+    await waitFor(() => expect(screen.queryByText("This decision was changed elsewhere")).toBeNull());
+    expect(screen.getByText("Changed in another tab.")).toBeInTheDocument();
+    expect(earlierRemove()).toBeEnabled();
+    expect(requests(fetchMock, "DELETE")).toHaveLength(1);
+  });
+
+  it("shows an earlier decision's conflict when it was removed elsewhere, and drops it on reload", async () => {
+    const { user, pending } = await removeEarlierThenRemount();
+    await act(async () => pending.answer(json({ error: "Changed elsewhere.", decision: null }, 409)));
+
+    expect(await screen.findByText(/It was removed, perhaps in another tab/)).toBeInTheDocument();
+    fetchMock.mockResolvedValueOnce(json({ decisions: [] }));
+    await user.click(screen.getByRole("button", { name: "Reload the saved decision" }));
+    await waitFor(() =>
+      expect(within(region()).queryByText(/Decisions from earlier analyses/)).toBeNull(),
+    );
+  });
+
+  it.each([
+    ["the server's message", () => json({ error: "Unauthorized" }, 401), "Your session has ended."],
+    ["its own message for a network failure", () => new TypeError("Failed to fetch"), "could not be removed"],
+  ])(
+    "shows %s when an earlier decision's remove fails after a remount, and clears it on retry",
+    async (_name, outcome, text) => {
+      const { user, pending } = await removeEarlierThenRemount();
+      const answer = outcome();
+      await act(async () =>
+        answer instanceof Response ? pending.answer(answer) : pending.fail(answer),
+      );
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(text);
+      expect(screen.getByText("From the old text.")).toBeInTheDocument();
+      await waitFor(() => expect(earlierRemove()).toBeEnabled());
+
+      // Trying again clears the message, and a successful remove takes the row away.
+      const retry = deferredResponse();
+      fetchMock.mockReturnValueOnce(retry.promise);
+      await user.click(earlierRemove());
+      expect(screen.queryByRole("alert")).toBeNull();
+      await act(async () => retry.answer(json({ success: true })));
+      await waitFor(() => expect(screen.queryByText("From the old text.")).toBeNull());
+      expect(requests(fetchMock, "DELETE")).toHaveLength(2);
+    },
+  );
 });
 
 describe("decisionItemLabel", () => {

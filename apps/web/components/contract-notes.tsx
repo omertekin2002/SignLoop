@@ -31,6 +31,12 @@ type Editor = {
   draft: ContractNotesText;
   /** Newer notes another save stored (a 409). The draft stays until the user picks a version. */
   conflict: StoredNotes | null;
+  /**
+   * The last save's error, kept here rather than read from the mutation so a save that fails after
+   * the card remounts still explains itself on the card mounted now. Cleared by the next save, a
+   * successful one, or taking the saved version.
+   */
+  error: string | null;
 };
 
 type SaveResult = { status: "saved" | "conflict"; notes: StoredNotes };
@@ -59,7 +65,7 @@ function toStored(value: StoredNotes): StoredNotes {
 
 function fresh(stored: StoredNotes): Editor {
   const { acceptanceReasons, openQuestions } = stored;
-  return { base: stored, draft: { acceptanceReasons, openQuestions }, conflict: null };
+  return { base: stored, draft: { acceptanceReasons, openQuestions }, conflict: null, error: null };
 }
 
 function sameText(a: ContractNotesText, b: ContractNotesText): boolean {
@@ -153,9 +159,10 @@ export function ContractNotes({ contractId }: { contractId: string }) {
       const current = previous ?? (stored ? fresh(stored) : null);
       if (!current) return previous;
       const next = update(current);
-      // Clean edits collapse back to the stored notes, except while a save is in flight: its
-      // result must land on the text the user sees now, not on what it submitted.
-      return keep || next.conflict || !sameText(next.draft, next.base) ? next : null;
+      // Clean edits collapse back to the stored notes, except while a save is in flight (its
+      // result must land on the text the user sees now, not on what it submitted) or while a
+      // conflict or a save's error still has to be shown.
+      return keep || next.conflict || next.error || !sameText(next.draft, next.base) ? next : null;
     });
   };
 
@@ -163,18 +170,26 @@ export function ContractNotes({ contractId }: { contractId: string }) {
     mutationKey: saveKey(contractId),
     mutationFn: ({ draft, expectedUpdatedAt }: { draft: ContractNotesText; expectedUpdatedAt: string | null }) =>
       putNotes(contractId, draft, expectedUpdatedAt),
+    // Like the editor, these callbacks may run after the card that started the save has
+    // unmounted; they change only the cached editor, which the mounted card shows.
+    onMutate: () => updateEditor((current) => ({ ...current, error: null }), { keep: true }),
     onSuccess: (result) => {
       // The editor first, so a collapsed one is rebuilt from the notes the user was looking at.
       updateEditor((current) =>
         // Text typed while the save was in flight stays in the draft.
         result.status === "saved" || sameText(result.notes, current.draft)
-          ? { base: result.notes, draft: current.draft, conflict: null }
-          : { ...current, conflict: result.notes },
+          ? { base: result.notes, draft: current.draft, conflict: null, error: null }
+          : { ...current, conflict: result.notes, error: null },
       );
       queryClient.setQueryData(notesKey(contractId), result.notes);
       // Contract searches match notes, so a cached search would show an outdated excerpt. A
       // conflict means the notes changed elsewhere, which this tab's searches have not seen either.
       void invalidateAfterWrite(queryClient, ["contracts"]);
+    },
+    onError: (error) => {
+      // A network failure is a TypeError with the browser's wording; show ours instead.
+      const message = error instanceof ApiRequestError ? error.message : SAVE_ERROR;
+      updateEditor((current) => ({ ...current, error: message }));
     },
   });
 
@@ -197,7 +212,6 @@ export function ContractNotes({ contractId }: { contractId: string }) {
   };
   const takeStoredVersion = () => {
     if (!conflict || saving) return;
-    save.reset();
     updateEditor(() => fresh(conflict));
   };
   const keepMyVersion = () => {
@@ -210,11 +224,7 @@ export function ContractNotes({ contractId }: { contractId: string }) {
   else if (!editor) status = { text: "Loading your notes…", tone: "muted" };
   else if (saving) status = { text: "Saving…", tone: "muted" };
   else if (conflict) status = { text: "Not saved: these notes were changed elsewhere.", tone: "error" };
-  else if (save.isError) {
-    // A network failure is a TypeError with the browser's wording; show ours instead.
-    const text = save.error instanceof ApiRequestError ? save.error.message : SAVE_ERROR;
-    status = { text, tone: "error" };
-  }
+  else if (editor.error) status = { text: editor.error, tone: "error" };
   else if (tooLong) {
     status = {
       text: `Not saved: each note can be at most ${CONTRACT_NOTE_MAX_CHARACTERS.toLocaleString("en-US")} characters.`,
