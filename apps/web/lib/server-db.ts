@@ -720,6 +720,10 @@ function contractSearchMatch(row: ContractListRow): ContractSearchMatch | undefi
       return { in: "decision", snippet, state: row.decisionState ?? "open" };
     case "notes":
       return { in: "notes", snippet, field: row.notesField ?? "acceptance_reasons" };
+    case "finding":
+      return { in: "finding", snippet };
+    case "question":
+      return { in: "question", snippet };
     case "text":
       return { in: "text", snippet };
   }
@@ -737,7 +741,8 @@ export async function listContractsByUserId(
   const { limit, offset } = clampPagination(pagination);
   // A search or a filter covers every contract the owner has, so either ignores the standalone
   // filter. A search matches titles; once it is long enough, it also matches the owner's own words
-  // about a contract (decisions on its "Before you sign" items and its notes) and its text.
+  // about a contract (decisions on its "Before you sign" items and its notes), what its latest
+  // analysis flagged (its findings and the questions it said to ask) and its text.
   const pattern = search ? `%${escapeLikePattern(search)}%` : null;
   const searchText = search !== null && searchesContractText(search);
   const standaloneOnly = standalone && pattern === null && !hasContractListFilters(filters);
@@ -751,13 +756,16 @@ export async function listContractsByUserId(
   // Both queries share one predicate. `own` says whether the owner's decisions or notes on a
   // contract match; every subquery is scoped by owner as well as contract, and decisions from
   // earlier analyses count, because they are still the owner's words. The owner's words are checked
-  // before the contract text, so a contract they match skips the text scan.
+  // before the contract text, so a contract they match skips the text scan. `ana` says whether the
+  // latest analysis's findings (type or explanation) or questions to ask match: only those
+  // human-readable strings, never quotations, locations or other JSON, and only in arrays, so an
+  // older or malformed analysis simply doesn't match. A contract it matches skips the text scan too.
   const [{ rows }, { rows: countRows }] = await Promise.all([
     // The page is chosen first; only then is the text that matched picked for each row (the
-    // decision, the notes field or the contract text) and one excerpt cut from it, so long text is
-    // read for at most one page of rows and only the bounded excerpt leaves the database. The
-    // excerpt finds the match with lower() on both sides, as ILIKE compares, and is widened only
-    // when the search itself is longer than the usual excerpt.
+    // decision, the notes field, the analysis's finding or question, or the contract text) and one
+    // excerpt cut from it, so long text is read for at most one page of rows and only the bounded
+    // excerpt leaves the database. The excerpt finds the match with lower() on both sides, as ILIKE
+    // compares, and is widened only when the search itself is longer than the usual excerpt.
     sql<ContractListRow>`
       select
         page.id,
@@ -806,6 +814,8 @@ export async function listContractsByUserId(
             when c.title ilike ${pattern}::text escape '\\' then 'title'
             when own.in_decision then 'decision'
             when own.in_notes then 'notes'
+            when ana.in_finding then 'finding'
+            when ana.in_question then 'question'
             else 'text'
           end as "matchIn"
         from contracts c
@@ -823,6 +833,37 @@ export async function listContractsByUserId(
                 and (n.acceptance_reasons ilike ${pattern}::text escape '\\' or n.open_questions ilike ${pattern}::text escape '\\')
             ) as in_notes
         ) own
+        left join lateral (
+          select
+            exists (
+              select 1
+              from jsonb_array_elements(
+                case when jsonb_typeof(latest.result_json -> 'red_flags') = 'array'
+                  then latest.result_json -> 'red_flags' else '[]'::jsonb end
+              ) f
+              where jsonb_typeof(f) = 'object'
+                and (
+                  (jsonb_typeof(f -> 'type') = 'string' and f ->> 'type' ilike ${pattern}::text escape '\\')
+                  or (jsonb_typeof(f -> 'explanation') = 'string' and f ->> 'explanation' ilike ${pattern}::text escape '\\')
+                )
+            ) as in_finding,
+            exists (
+              select 1
+              from jsonb_array_elements(
+                case when jsonb_typeof(latest.result_json -> 'next_actions' -> 'questions_to_ask') = 'array'
+                  then latest.result_json -> 'next_actions' -> 'questions_to_ask' else '[]'::jsonb end
+              ) q
+              where jsonb_typeof(q) = 'string' and q #>> '{}' ilike ${pattern}::text escape '\\'
+            ) as in_question
+          from (
+            select a.result_json
+            from analyses a
+            where a.contract_id = c.id
+            order by a.created_at desc, a.id desc
+            limit 1
+          ) latest
+          where ${searchText}::boolean
+        ) ana on true
         where c.user_id = ${userId}
           and (${standaloneOnly} = false or c.project_id is null)
           and (
@@ -830,6 +871,8 @@ export async function listContractsByUserId(
             or c.title ilike ${pattern}::text escape '\\'
             or own.in_decision
             or own.in_notes
+            or ana.in_finding
+            or ana.in_question
             or (${searchText}::boolean and c.text_content ilike ${pattern}::text escape '\\')
           )
           and (${status}::text is null or c.status = ${status}::text)
@@ -856,8 +899,10 @@ export async function listContractsByUserId(
         limit ${limit} offset ${offset}
       ) page
       -- The text an excerpt is cut from: the most recently updated matching decision (its reason
-      -- when that matched, else its saved item label), the matching notes field (reasons first), or
-      -- the contract text. At most one branch applies to a row.
+      -- when that matched, else its saved item label), the matching notes field (reasons first), the
+      -- latest analysis's first matching finding in stored order (its explanation when that matched,
+      -- else its type) or first matching question, or the contract text. At most one branch applies
+      -- to a row.
       left join lateral (
         (
           select
@@ -878,6 +923,50 @@ export async function listContractsByUserId(
           case when n.acceptance_reasons ilike ${pattern}::text escape '\\' then n.acceptance_reasons else n.open_questions end
         from contract_notes n
         where page."matchIn" = 'notes' and n.user_id = ${userId} and n.contract_id = page.id
+        union all
+        (
+          select
+            null::text,
+            null::text,
+            case when jsonb_typeof(f.value -> 'explanation') = 'string' and f.value ->> 'explanation' ilike ${pattern}::text escape '\\'
+              then f.value ->> 'explanation' else f.value ->> 'type' end
+          from (
+            select a.result_json
+            from analyses a
+            where page."matchIn" = 'finding' and a.contract_id = page.id
+            order by a.created_at desc, a.id desc
+            limit 1
+          ) latest
+          cross join lateral jsonb_array_elements(
+            case when jsonb_typeof(latest.result_json -> 'red_flags') = 'array'
+              then latest.result_json -> 'red_flags' else '[]'::jsonb end
+          ) with ordinality as f(value, position)
+          where jsonb_typeof(f.value) = 'object'
+            and (
+              (jsonb_typeof(f.value -> 'type') = 'string' and f.value ->> 'type' ilike ${pattern}::text escape '\\')
+              or (jsonb_typeof(f.value -> 'explanation') = 'string' and f.value ->> 'explanation' ilike ${pattern}::text escape '\\')
+            )
+          order by f.position
+          limit 1
+        )
+        union all
+        (
+          select null::text, null::text, q.value #>> '{}'
+          from (
+            select a.result_json
+            from analyses a
+            where page."matchIn" = 'question' and a.contract_id = page.id
+            order by a.created_at desc, a.id desc
+            limit 1
+          ) latest
+          cross join lateral jsonb_array_elements(
+            case when jsonb_typeof(latest.result_json -> 'next_actions' -> 'questions_to_ask') = 'array'
+              then latest.result_json -> 'next_actions' -> 'questions_to_ask' else '[]'::jsonb end
+          ) with ordinality as q(value, position)
+          where jsonb_typeof(q.value) = 'string' and q.value #>> '{}' ilike ${pattern}::text escape '\\'
+          order by q.position
+          limit 1
+        )
         union all
         select null::text, null::text, page.text_content
         where page."matchIn" = 'text'
@@ -900,6 +989,37 @@ export async function listContractsByUserId(
               and (n.acceptance_reasons ilike ${pattern}::text escape '\\' or n.open_questions ilike ${pattern}::text escape '\\')
           ) as in_notes
       ) own
+      left join lateral (
+        select
+          exists (
+            select 1
+            from jsonb_array_elements(
+              case when jsonb_typeof(latest.result_json -> 'red_flags') = 'array'
+                then latest.result_json -> 'red_flags' else '[]'::jsonb end
+            ) f
+            where jsonb_typeof(f) = 'object'
+              and (
+                (jsonb_typeof(f -> 'type') = 'string' and f ->> 'type' ilike ${pattern}::text escape '\\')
+                or (jsonb_typeof(f -> 'explanation') = 'string' and f ->> 'explanation' ilike ${pattern}::text escape '\\')
+              )
+          ) as in_finding,
+          exists (
+            select 1
+            from jsonb_array_elements(
+              case when jsonb_typeof(latest.result_json -> 'next_actions' -> 'questions_to_ask') = 'array'
+                then latest.result_json -> 'next_actions' -> 'questions_to_ask' else '[]'::jsonb end
+            ) q
+            where jsonb_typeof(q) = 'string' and q #>> '{}' ilike ${pattern}::text escape '\\'
+          ) as in_question
+        from (
+          select a.result_json
+          from analyses a
+          where a.contract_id = c.id
+          order by a.created_at desc, a.id desc
+          limit 1
+        ) latest
+        where ${searchText}::boolean
+      ) ana on true
       where c.user_id = ${userId}
         and (${standaloneOnly} = false or c.project_id is null)
         and (
@@ -907,6 +1027,8 @@ export async function listContractsByUserId(
           or c.title ilike ${pattern}::text escape '\\'
           or own.in_decision
           or own.in_notes
+          or ana.in_finding
+          or ana.in_question
           or (${searchText}::boolean and c.text_content ilike ${pattern}::text escape '\\')
         )
         and (${status}::text is null or c.status = ${status}::text)

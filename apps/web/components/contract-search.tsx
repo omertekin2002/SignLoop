@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { NotebookPen, Search, X } from "lucide-react";
+import { ClipboardCheck, NotebookPen, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -167,7 +167,7 @@ export function ContractSearchField(
   return (
     <WorkspaceSearchField
       label="Search contracts"
-      placeholder="Search titles, contract text and your notes and decisions"
+      placeholder="Search titles, text, analyses, notes and decisions"
       {...props}
     />
   );
@@ -580,6 +580,43 @@ export function ContractOwnWordsMatch({
   );
 }
 
+/** Where in the latest analysis a search matched, e.g. "Matched in the analysis · Finding". */
+export function analysisMatchLabel(
+  match: Extract<ContractSearchMatch, { in: "finding" | "question" }>,
+): string {
+  return match.in === "finding"
+    ? "Matched in the analysis · Finding"
+    : "Matched in the analysis · Question to ask";
+}
+
+/**
+ * An excerpt of what the contract's latest analysis said (a finding or a question it said to ask),
+ * with the search highlighted. Its dashed outline sets it apart from both the owner's own words
+ * (the notes card's filled panel) and the contract's text (no panel), and its label says it is
+ * the analysis's wording, not the contract's or the owner's.
+ */
+export function ContractAnalysisMatch({
+  match,
+  search,
+}: {
+  match: Extract<ContractSearchMatch, { in: "finding" | "question" }>;
+  search: string;
+}) {
+  return (
+    <div className="mb-3 rounded-card border border-dashed px-3 py-2 text-xs">
+      <p className="flex items-center gap-1.5 text-muted-foreground">
+        <ClipboardCheck className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        {analysisMatchLabel(match)}
+      </p>
+      <HighlightedExcerpt
+        snippet={match.snippet}
+        search={search}
+        className="text-foreground"
+      />
+    </div>
+  );
+}
+
 /** What a searched contract card shows about where it matched; nothing for a title or no search. */
 export function ContractMatchExcerpt({
   match,
@@ -594,6 +631,9 @@ export function ContractMatchExcerpt({
     case "decision":
     case "notes":
       return <ContractOwnWordsMatch match={match} search={search} />;
+    case "finding":
+    case "question":
+      return <ContractAnalysisMatch match={match} search={search} />;
     default:
       return null;
   }
@@ -642,7 +682,8 @@ export function ContractSearchResults<T extends SearchableContract>({
         ) : (
           <>
             Search looks at contract titles and, for 3 or more characters,
-            contract text and your own notes and decisions, including
+            contract text, the findings and questions of each contract&apos;s
+            latest analysis, and your own notes and decisions, including
             contracts inside projects. Try a different word or phrase.
           </>
         )

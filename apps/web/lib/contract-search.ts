@@ -21,15 +21,19 @@ export type ContractNotesSearchField = "acceptance_reasons" | "open_questions";
 /**
  * Where a searched contract matched, in this order of precedence: its title; else one of the
  * owner's decisions on its "Before you sign" items (the most recently updated that matched, by its
- * reason or saved item label), with that decision's state; else the owner's notes on it; else its
- * extracted text. Every kind but a title carries a short excerpt around the first match. The owner's
- * own words come before contract text, so the label says whose words matched. List items carry a
- * match only when the list was searched.
+ * reason or saved item label), with that decision's state; else the owner's notes on it; else a
+ * finding of its latest analysis (the first that matched, by its explanation or type); else a
+ * question its latest analysis said to ask; else its extracted text. Every kind but a title carries
+ * a short excerpt around the first match. The owner's own words come first, then what the analysis
+ * said, then the contract text, so the label says whose words matched. List items carry a match
+ * only when the list was searched.
  */
 export type ContractSearchMatch =
   | { in: "title" }
   | { in: "decision"; snippet: string; state: ClarifyDecisionState }
   | { in: "notes"; snippet: string; field: ContractNotesSearchField }
+  | { in: "finding"; snippet: string }
+  | { in: "question"; snippet: string }
   | { in: "text"; snippet: string };
 
 /** True when a search is long enough to look in contract text as well as titles. */

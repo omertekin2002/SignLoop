@@ -104,7 +104,8 @@ if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
   );
 
 const TEST_OWNERS = [
-  "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
+  "analysis-search-intruder", "analysis-search-owner", "analysis-search-paging-owner",
+  "analysis-search-scale-owner", "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
   "chat-search-intruder", "chat-search-owner", "chat-search-paging-owner",
   "content-receipt-owner", "contract-chats-intruder", "contract-chats-owner",
   "contract-chats-scale-owner", "empty-lookup-intruder", "empty-lookup-owner", "file-owner",
@@ -2381,6 +2382,206 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect(rows.find((row) => row.title === "Contract 1")!.match).toEqual({
       in: "notes", field: "acceptance_reasons", snippet: "Wombat note 1",
     });
+  });
+
+  it("finds a contract by its latest analysis's findings and questions, labelled as the analysis, and never another owner's", async () => {
+    const owner = "analysis-search-owner";
+    const intruder = "analysis-search-intruder";
+    let inserted = 0;
+    const contract = async (title: string, text: string | null, { status = "ANALYZED", userId = owner } = {}) => {
+      const { rows } = await pool.current!.query<{ id: string }>(
+        `insert into contracts (user_id, title, text_content, status, created_at)
+         values ($1, $2, $3, $4, now() - $5 * interval '1 minute') returning id`,
+        [userId, title, text, status, inserted++],
+      );
+      return rows[0]!.id;
+    };
+    const flag = (type: unknown, explanation: unknown, quote = "Quoted contract wording.") => ({
+      type, severity: 4, explanation, where: "Clause 9 marmotwhere", confidence: 80,
+      evidence: { quote, segment: "Section marmotsegment" },
+    });
+    const analyse = async (contractId: string, resultJson: unknown, minutesAgo = 0) =>
+      pool.current!.query(
+        `insert into analyses (contract_id, result_json, created_at) values ($1, $2::jsonb, now() - $3 * interval '1 minute')`,
+        [contractId, JSON.stringify(resultJson), minutesAgo],
+      );
+    const result = (red_flags: unknown, questions_to_ask: unknown, extra: Record<string, unknown> = {}) => ({
+      summary: { one_liner: "A summary mentioning marmotsummary." },
+      red_flags,
+      next_actions: { questions_to_ask, email_template: "Dear marmotemail," },
+      ...extra,
+    });
+
+    // A finding's explanation; its excerpt is cut from the explanation, in the analysis's case.
+    const byExplanation = await contract("Software licence", "The licence renews each year.");
+    await analyse(byExplanation, result(
+      [flag("Payment terms", "Fees are due upfront."), flag("Renewal", "An Auto-Renewal TRAP: the licence renews unless cancelled.")],
+      ["Can fees be paid monthly?"],
+    ));
+    // Only a finding's type matches: the excerpt is the type.
+    const byType = await contract("Gym membership", "Membership terms.");
+    await analyse(byType, result([flag("Cancellation lock-in", "Leaving costs three months' fees.")], []));
+    // Only a question matches.
+    const byQuestion = await contract("Design agreement", "The designer delivers drafts.");
+    await analyse(byQuestion, result([flag("Scope", "Scope is vague.")], ["Who owns the IP clause output?", "Is the ip clause negotiable?"]));
+    // Of two matching findings, the first in stored order is shown.
+    const twoFindings = await contract("Hosting contract", "Hosting terms.");
+    await analyse(twoFindings, result(
+      [flag("Uptime", "First wallabyterm: uptime is not guaranteed."), flag("Support", "Second wallabyterm: support is email only.")],
+      ["Is there a wallabyterm credit?"],
+    ));
+    // A long explanation returns one bounded excerpt around the match.
+    const longFinding = await contract("Long analysis", "Short text.");
+    await analyse(longFinding, result(
+      [flag("Liability", `FLAG-START ${"blah ".repeat(990)}numbatword ${"blah ".repeat(980)}FLAG-END`)], [],
+    ));
+    // Only an earlier analysis said it: no match.
+    const earlier = await contract("Re-analysed lease", "Rent is due monthly.");
+    await analyse(earlier, result([flag("Quokkaflag", "Quokkaflag explanation.")], ["Ask about quokkaquestion?"]), 10);
+    await analyse(earlier, result([flag("Deposit", "Deposit is high.")], ["Is the deposit refundable?"]));
+    // Only quotations, locations, segments, the summary and the email template say it: no match.
+    const quoted = await contract("Quoted lease", "Nothing relevant here.");
+    await analyse(quoted, result([flag("Notice", "Notice is short.", "The marmotquote clause applies.")], []));
+    // Malformed or older analyses: no error and no match, even when other JSON holds the term.
+    const malformed: Array<[string, unknown]> = [
+      ["Missing arrays", { summary: "kiwiterm" }],
+      ["Null arrays", { red_flags: null, next_actions: null, note: "kiwiterm" }],
+      ["Object flags", { red_flags: { type: "kiwiterm", explanation: "kiwiterm" }, next_actions: { questions_to_ask: "kiwiterm?" } }],
+      ["String next actions", { red_flags: [], next_actions: "kiwiterm" }],
+      ["Odd elements", { red_flags: ["kiwiterm", 5, null, { type: 7, explanation: { text: "kiwiterm" } }], next_actions: { questions_to_ask: [{ text: "kiwiterm" }, 3, null] } }],
+      ["Array result", ["kiwiterm"]],
+    ];
+    for (const [title, json] of malformed) await analyse(await contract(title, "No match in text."), json);
+    // A string element beside malformed ones still matches.
+    const mixed = await contract("Mixed questions", "Mixed.");
+    await analyse(mixed, { red_flags: [null, "x", { type: "Kiwi-adjacent", explanation: 5 }], next_actions: { questions_to_ask: [null, 4, "Ask about kiwiterm?"] } });
+
+    // Precedence: notes over a finding; a finding over a question; a finding over the text.
+    const notesOverFinding = await contract("Notes first", "Contract mentions platypus.");
+    await analyse(notesOverFinding, result([flag("Platypus", "Platypus clause.")], ["Platypus?"]));
+    await pool.current!.query(
+      `insert into contract_notes (contract_id, user_id, acceptance_reasons, open_questions) values ($1, $2, 'Platypus is fine by me.', '')`,
+      [notesOverFinding, owner],
+    );
+    const findingOverQuestion = await contract("Finding first", "Echidna in the text too.");
+    await analyse(findingOverQuestion, result([flag("Echidna risk", "Echidna explanation.")], ["Echidna question?"]));
+    const questionOverText = await contract("Question first", "Echidna in the text.");
+    await analyse(questionOverText, result([], ["What about the echidna?"]));
+    await contract("Text only", "An echidna appears only here.");
+    await contract("Echidna title", "Nothing.");
+
+    // Another owner's analyses never match, even one on this owner's contract.
+    const plain = await contract("Plain contract", "Nothing to see.");
+    await analyse(plain, result([flag("Other", "Other.")], []), 5);
+    const theirs = await contract("Intruder licence", "Nothing.", { userId: intruder });
+    await analyse(theirs, result([flag("intruderflag auto-renewal trap", "auto-renewal trap")], ["intruderquestion ip clause?"]));
+
+    const search = async (term: string, filters: Parameters<typeof listContractsByUserId>[4] = {}) => {
+      const page = await listContractsByUserId(owner, {}, true, term, filters);
+      expect(page.data.every((row) => row.userId === owner)).toBe(true);
+      expect(page.total).toBe(page.data.length);
+      const serialized = JSON.stringify(page);
+      expect(serialized).not.toContain("intruder");
+      expect(serialized).not.toContain("FLAG-START");
+      expect(serialized).not.toContain("FLAG-END");
+      return page;
+    };
+    const matches = async (term: string, filters: Parameters<typeof listContractsByUserId>[4] = {}) =>
+      (await search(term, filters)).data.map((row) => [row.title, row.match]);
+
+    expect(await matches("auto-renewal trap")).toEqual([
+      ["Software licence", { in: "finding", snippet: "An Auto-Renewal TRAP: the licence renews unless cancelled." }],
+    ]);
+    expect(await matches("lock-in")).toEqual([["Gym membership", { in: "finding", snippet: "Cancellation lock-in" }]]);
+    expect(await matches("ip clause")).toEqual([
+      ["Design agreement", { in: "question", snippet: "Who owns the IP clause output?" }],
+    ]);
+    expect(await matches("wallabyterm")).toEqual([
+      ["Hosting contract", { in: "finding", snippet: "First wallabyterm: uptime is not guaranteed." }],
+    ]);
+    const long = (await search("numbatword")).data;
+    expect(long.map((row) => [row.title, row.match?.in])).toEqual([["Long analysis", "finding"]]);
+    const longSnippet = long[0]!.match?.in === "finding" ? long[0]!.match.snippet : "";
+    expect(longSnippet).toMatch(/^…(blah )+numbatword( blah)+…$/);
+    expect([...longSnippet].length).toBeLessThanOrEqual(CONTRACT_SEARCH_EXCERPT_LENGTH + 2);
+
+    // Only the latest analysis counts.
+    expect(await matches("quokkaflag")).toEqual([]);
+    expect(await matches("quokkaquestion")).toEqual([]);
+    expect(await matches("refundable")).toEqual([
+      ["Re-analysed lease", { in: "question", snippet: "Is the deposit refundable?" }],
+    ]);
+    // Never quotations, locations, segments, the summary or other JSON.
+    for (const term of ["marmotquote", "marmotwhere", "marmotsegment", "marmotsummary", "marmotemail", "severity", "red_flags"]) {
+      expect(await matches(term)).toEqual([]);
+    }
+    // Malformed analyses neither error nor match; a string question beside them still does.
+    expect(await matches("kiwiterm")).toEqual([
+      ["Mixed questions", { in: "question", snippet: "Ask about kiwiterm?" }],
+    ]);
+
+    // Precedence: title, then notes, then a finding, then a question, then contract text.
+    expect(await matches("platypus")).toEqual([
+      ["Notes first", { in: "notes", field: "acceptance_reasons", snippet: "Platypus is fine by me." }],
+    ]);
+    expect(await matches("echidna")).toEqual([
+      ["Finding first", { in: "finding", snippet: "Echidna explanation." }],
+      ["Question first", { in: "question", snippet: "What about the echidna?" }],
+      ["Text only", { in: "text", snippet: "An echidna appears only here." }],
+      ["Echidna title", { in: "title" }],
+    ]);
+
+    // Shorter than 3 code points matches titles only, never the analysis.
+    expect(await matches("ip")).toEqual([["Gym membership", { in: "title" }]]);
+
+    // Filters still combine with an analysis search.
+    await pool.current!.query(`update contracts set status = 'DRAFT', created_at = now() - interval '40 days' where id = $1`, [questionOverText]);
+    expect((await matches("echidna", { status: "analyzed" })).map(([title]) => title)).toEqual([
+      "Finding first", "Text only", "Echidna title",
+    ]);
+    expect((await matches("echidna", { added: "30d" })).map(([title]) => title)).toEqual([
+      "Finding first", "Text only", "Echidna title",
+    ]);
+    expect((await matches("echidna", { status: "draft" })).map(([title]) => title)).toEqual(["Question first"]);
+    expect(await matches("auto-renewal", { decisions: "open" })).toEqual([]);
+
+    // The other owner finds only their own contract.
+    const theirPage = await listContractsByUserId(intruder, {}, false, "auto-renewal trap");
+    expect(theirPage.data.map((row) => [row.title, row.match?.in])).toEqual([["Intruder licence", "finding"]]);
+    expect(theirPage.total).toBe(1);
+  });
+
+  it("pages through analysis matches with the matching total and no duplicates or gaps", async () => {
+    const owner = "analysis-search-paging-owner";
+    // 90 contracts a minute apart: every third has a matching finding, the next a matching question.
+    const { rows: created } = await pool.current!.query<{ id: string; n: number }>(
+      `insert into contracts (user_id, title, text_content, created_at)
+       select $1, 'Contract ' || n, 'Nothing here.', now() - n * interval '1 minute'
+       from generate_series(1, 90) as n
+       returning id, (regexp_replace(title, '\\D', '', 'g'))::integer as n`,
+      [owner],
+    );
+    for (const { id, n } of created) {
+      const finding = n % 3 === 0 ? `Finding ${n}: bilby clause.` : "Unrelated finding.";
+      const question = n % 3 === 1 ? `Question ${n}: bilby?` : "Unrelated question?";
+      await pool.current!.query(
+        `insert into analyses (contract_id, result_json) values ($1, $2::jsonb)`,
+        [id, JSON.stringify({ red_flags: [{ type: "Risk", explanation: finding }], next_actions: { questions_to_ask: [question] } })],
+      );
+    }
+
+    const pages = await Promise.all(
+      [0, 25, 50].map((offset) => listContractsByUserId(owner, { offset, limit: 25 }, true, "bilby")),
+    );
+    expect(pages.map((page) => [page.total, page.data.length])).toEqual([[60, 25], [60, 25], [60, 10]]);
+    const rows = pages.flatMap((page) => page.data);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(60);
+    const expected = Array.from({ length: 90 }, (_, index) => index + 1)
+      .filter((n) => n % 3 !== 2)
+      .map((n) => [`Contract ${n}`, n % 3 === 0 ? "finding" : "question"]);
+    expect(rows.map((row) => [row.title, row.match?.in])).toEqual(expected);
+    expect(rows.find((row) => row.title === "Contract 3")!.match).toEqual({ in: "finding", snippet: "Finding 3: bilby clause." });
+    expect(rows.find((row) => row.title === "Contract 1")!.match).toEqual({ in: "question", snippet: "Question 1: bilby?" });
   });
 
   it("filters every owned contract by analysis status and added date, alone or with a title search", async () => {
