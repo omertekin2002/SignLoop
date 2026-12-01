@@ -31,7 +31,7 @@ const contractSummary = {
 };
 
 const emptyPage = { data: [], total: 0, limit: 20, offset: 0 };
-const noFilters = { status: null, added: null };
+const noFilters = { status: null, added: null, decisions: null };
 
 const postRequest = (body?: string) =>
   new Request(contractsUrl, {
@@ -314,8 +314,8 @@ describe("GET /api/contracts", () => {
   });
 
   it.each([
-    ["analyzed", { status: "analyzed", added: null }],
-    ["draft", { status: "draft", added: null }],
+    ["analyzed", { status: "analyzed", added: null, decisions: null }],
+    ["draft", { status: "draft", added: null, decisions: null }],
   ])("passes status=%s through as a filter", async (value, filters) => {
     auth.mockResolvedValue({ userId: "owner" });
     listContractsByUserId.mockResolvedValue(emptyPage);
@@ -348,18 +348,36 @@ describe("GET /api/contracts", () => {
         expect.any(Object),
         false,
         null,
-        { status: null, added: value },
+        { status: null, added: value, decisions: null },
       );
     },
   );
 
-  it("combines status, added, the title search and paging", async () => {
+  it("passes decisions=open through as a filter", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    listContractsByUserId.mockResolvedValue(emptyPage);
+
+    const response = await GET(
+      new Request(`${contractsUrl}?standalone=true&decisions=open`),
+    );
+
+    expect(response.status).toBe(200);
+    expect(listContractsByUserId).toHaveBeenCalledExactlyOnceWith(
+      "owner",
+      expect.any(Object),
+      true,
+      null,
+      { status: null, added: null, decisions: "open" },
+    );
+  });
+
+  it("combines status, added, decisions, the title search and paging", async () => {
     auth.mockResolvedValue({ userId: "owner" });
     listContractsByUserId.mockResolvedValue(emptyPage);
 
     const response = await GET(
       new Request(
-        `${contractsUrl}?standalone=true&q=lease&status=draft&added=30d&limit=50&offset=50`,
+        `${contractsUrl}?standalone=true&q=lease&status=draft&added=30d&decisions=open&limit=50&offset=50`,
       ),
     );
 
@@ -369,9 +387,26 @@ describe("GET /api/contracts", () => {
       { limit: 50, offset: 50 },
       true,
       "lease",
-      { status: "draft", added: "30d" },
+      { status: "draft", added: "30d", decisions: "open" },
     );
   });
+
+  it.each(["", "OPEN", "Open", "resolved", "accepted", "open ", "toString", "open' or '1'='1"])(
+    "returns 400 without touching the database for decisions=%j",
+    async (value) => {
+      auth.mockResolvedValue({ userId: "owner" });
+
+      const response = await GET(
+        new Request(`${contractsUrl}?decisions=${encodeURIComponent(value)}`),
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: "Decisions must be one of: open",
+      });
+      expect(listContractsByUserId).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["", "ANALYZED", "Draft", "pending", "analyzed ", "analyzed' or '1'='1"])(
     "returns 400 without touching the database for status=%j",

@@ -17,13 +17,16 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   capContractSearch,
   CONTRACT_ADDED_FILTERS,
+  CONTRACT_DECISION_FILTERS,
   CONTRACT_STATUS_FILTERS,
   describeContractListFilters,
   hasContractListFilters,
   isContractAddedFilter,
+  isContractDecisionFilter,
   isContractStatusFilter,
   splitExcerptMatches,
   type ContractAddedFilter,
+  type ContractDecisionFilter,
   type ContractListFilters,
   type ContractNotesSearchField,
   type ContractSearchMatch,
@@ -191,19 +194,26 @@ export function ChatSearchField(props: SearchFieldProps) {
   );
 }
 
-/** The contracts list's status and added-date filters. They apply at once; there is nothing to debounce. */
+/**
+ * The contracts list's status, added-date and decision filters. They apply at once; there is
+ * nothing to debounce.
+ */
 export function useContractFilters() {
   const [status, setStatus] = useState<ContractStatusFilter | null>(null);
   const [added, setAdded] = useState<ContractAddedFilter | null>(null);
+  const [decisions, setDecisions] = useState<ContractDecisionFilter | null>(
+    null,
+  );
 
   const clear = useCallback(() => {
     setStatus(null);
     setAdded(null);
+    setDecisions(null);
   }, []);
 
   const filters = useMemo<ContractListFilters>(
-    () => ({ status, added }),
-    [status, added],
+    () => ({ status, added, decisions }),
+    [status, added, decisions],
   );
 
   return {
@@ -211,6 +221,7 @@ export function useContractFilters() {
     active: hasContractListFilters(filters),
     setStatus,
     setAdded,
+    setDecisions,
     clear,
   };
 }
@@ -220,20 +231,23 @@ const ANY_FILTER = "";
 const filterSelectClassName =
   "h-10 w-full rounded-button border border-input bg-background px-4 py-2 text-sm text-foreground ring-offset-background focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring";
 
-/** Labelled status and added-date selects, with an action that clears both. */
+/** Labelled status, added-date and decision selects, with an action that clears them all. */
 export function ContractFilterControls({
   filters,
   onStatusChange,
   onAddedChange,
+  onDecisionsChange,
   onClear,
 }: {
   filters: ContractListFilters;
   onStatusChange: (status: ContractStatusFilter | null) => void;
   onAddedChange: (added: ContractAddedFilter | null) => void;
+  onDecisionsChange: (decisions: ContractDecisionFilter | null) => void;
   onClear: () => void;
 }) {
   const statusId = useId();
   const addedId = useId();
+  const decisionsId = useId();
 
   return (
     <div className="flex flex-wrap items-end gap-3">
@@ -273,6 +287,27 @@ export function ContractFilterControls({
               {label}
             </option>
           ))}
+        </select>
+      </div>
+      <div className="w-full sm:w-56">
+        <Label htmlFor={decisionsId}>Decisions</Label>
+        <select
+          id={decisionsId}
+          className={cn(filterSelectClassName, "mt-2")}
+          value={filters.decisions ?? ANY_FILTER}
+          onChange={(event) => {
+            const value = event.target.value;
+            onDecisionsChange(isContractDecisionFilter(value) ? value : null);
+          }}
+        >
+          <option value={ANY_FILTER}>Any decisions</option>
+          {Object.entries(CONTRACT_DECISION_FILTERS).map(
+            ([value, { label }]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ),
+          )}
         </select>
       </div>
       {hasContractListFilters(filters) ? (
@@ -578,8 +613,12 @@ export function ContractSearchResults<T extends SearchableContract>({
 }) {
   const filterLabel = describeContractListFilters(filters);
   const filterParams = useMemo<WorkspaceListFilters>(
-    () => ({ status: filters.status, added: filters.added }),
-    [filters.status, filters.added],
+    () => ({
+      status: filters.status,
+      added: filters.added,
+      decisions: filters.decisions,
+    }),
+    [filters.status, filters.added, filters.decisions],
   );
   return (
     <WorkspaceSearchResults<T>
@@ -593,7 +632,11 @@ export function ContractSearchResults<T extends SearchableContract>({
         filterLabel ? (
           <>
             Filters look at every contract, including contracts inside
-            projects. Try another status or a longer period
+            projects.{" "}
+            {filters.decisions
+              ? "Still-open decisions count only on a contract's latest analysis. "
+              : ""}
+            Try another filter or a longer period
             {props.search ? ", or a different word" : ""}.
           </>
         ) : (

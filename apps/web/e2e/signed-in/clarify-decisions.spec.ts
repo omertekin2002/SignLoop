@@ -263,3 +263,104 @@ test("the dashboard search finds a contract by a decision's reason or a note, la
   expectNoCspViolations(violations, "the dashboard search of the owner's words");
   expect(pageErrors).toEqual([]);
 });
+
+test("the dashboard's still-open decisions filter lists a contract until its decision is resolved", async ({
+  page,
+}) => {
+  const pageErrors = collectPageErrors(page);
+  const violations = await recordCspViolations(page);
+  await startInTheme(page, "dark");
+  const stamp = Date.now();
+  const title = `E2E open decision agreement ${stamp}`;
+  const id = await uploadThroughDashboard(
+    page,
+    title,
+    `${FIXTURE_TEXT}\n\nAgreement reference: E2E-OPEN-DECISION-${stamp}.\n`,
+  );
+
+  await page.goto(`/contracts/${id}`);
+  await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+  const analysed = analyzeResponse(page, id);
+  await page.getByRole("button", { name: "Start Analysis" }).click();
+  expect((await analysed).status()).toBe(200);
+  const checklist = page.getByRole("region", { name: "Before you sign: what to clarify" });
+  await expect(checklist).toBeVisible({ timeout: 30_000 });
+  const [flag] = STUB_ANALYSIS_FLAGS;
+  const name = `finding: ${flag.type}`;
+  await checklist.getByRole("button", { name: `Record decision on ${name}`, exact: true }).click();
+  const form = checklist.getByRole("form", { name: `Your decision on ${name}` });
+  await form.getByRole("radio", { name: "Still open" }).check();
+  const saved = decisionsResponse(page, id, "PUT");
+  await form.getByRole("button", { name: `Save decision on ${name}` }).click();
+  expect((await saved).status()).toBe(200);
+
+  // Other tests leave contracts with open decisions, so the title narrows the list to this one.
+  const filteredApi = `/api/contracts?standalone=true&decisions=open&q=${encodeURIComponent(title)}`;
+  expect(await (await page.request.get(filteredApi)).json()).toMatchObject({ total: 1, data: [{ id }] });
+  const refused = await page.request.get("/api/contracts?decisions=resolved");
+  expect(refused.status()).toBe(400);
+
+  const showFiltered = async () => {
+    await openSidebar(page);
+    await page.getByRole("button", { name: "Contracts", exact: true }).click();
+    await expect(page.getByRole("heading", { level: 1, name: "Contracts" })).toBeVisible();
+    await page.getByRole("combobox", { name: "Decisions" }).selectOption("open");
+    await page.getByRole("searchbox", { name: "Search contracts" }).fill(title);
+  };
+  const card = page
+    .getByRole("main")
+    .getByRole("link")
+    .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+
+  await openDashboard(page);
+  await showFiltered();
+  await expect(
+    page.getByRole("status").filter({
+      hasText: `1 contract matches “${title}” and the filters: with still-open decisions`,
+    }),
+  ).toBeVisible();
+  await expect(card).toBeVisible();
+  // Keyboard-operable: the select takes focus and changes from the keyboard.
+  const decisions = page.getByRole("combobox", { name: "Decisions" });
+  await decisions.focus();
+  await expect(decisions).toBeFocused();
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  // Resolve it on the contract page, reached and left without a page load.
+  await page.evaluate(() => {
+    (window as Window & { e2eSamePage?: boolean }).e2eSamePage = true;
+  });
+  await card.click();
+  await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+  await checklist.getByRole("button", { name: `Edit decision on ${name}`, exact: true }).click();
+  await form.getByRole("radio", { name: "Resolved" }).check();
+  const resolved = decisionsResponse(page, id, "PUT");
+  await form.getByRole("button", { name: `Save decision on ${name}` }).click();
+  expect((await resolved).status()).toBe(200);
+  await expect(form).toHaveCount(0);
+  await page.getByRole("link", { name: "Back to Dashboard" }).click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await showFiltered();
+  await expect(
+    page.getByRole("heading", {
+      name: `No contracts match “${title}” and the filters: with still-open decisions`,
+    }),
+  ).toBeVisible();
+  await expect(card).toHaveCount(0);
+  expect(
+    await page.evaluate(() => (window as Window & { e2eSamePage?: boolean }).e2eSamePage),
+  ).toBe(true);
+  expect(await (await page.request.get(filteredApi)).json()).toMatchObject({ total: 0, data: [] });
+
+  // The light theme, with the empty state and the cleared controls.
+  await startInTheme(page, "light");
+  await openDashboard(page);
+  await showFiltered();
+  await expect(page.getByRole("heading", { name: /^No contracts match/ })).toBeVisible();
+  await expectNoA11yViolations(page, { theme: "light" });
+  await page.getByRole("button", { name: "Clear filters" }).first().click();
+  await expect(page.getByRole("combobox", { name: "Decisions" })).toHaveValue("");
+
+  expectNoCspViolations(violations, "the dashboard's still-open decisions filter");
+  expect(pageErrors).toEqual([]);
+});

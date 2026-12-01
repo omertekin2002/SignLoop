@@ -201,7 +201,7 @@ describe("filtering contracts on the dashboard", () => {
       if (pathname === "/settings")
         return { data: { primaryModel: "model", availablePrimaryModels: ["model"] } };
       if (pathname !== "/contracts") return page([]);
-      if (!["q", "status", "added"].some((name) => searchParams.has(name)))
+      if (!["q", "status", "added", "decisions"].some((name) => searchParams.has(name)))
         return page([draft, renewal]);
       filtered.push(searchParams);
       return answer(searchParams);
@@ -287,6 +287,50 @@ describe("filtering contracts on the dashboard", () => {
     expect(await screen.findByRole("button", { name: "Delete Lease draft" })).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("");
     expect(screen.getByRole("combobox", { name: "Added" })).toHaveValue("");
+  });
+
+  it("filters to contracts with still-open decisions, combines it with the others, and clears it", async () => {
+    const filtered = serveContracts((params) =>
+      page(params.get("status") === "draft" ? [] : [filed]),
+    );
+    const user = await openContracts();
+
+    const decisions = screen.getByRole("combobox", { name: "Decisions" });
+    expect(decisions).toHaveValue("");
+    expect(
+      within(decisions).getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(["Any decisions", "Still-open decisions"]);
+    await user.selectOptions(decisions, "open");
+    expect(
+      await screen.findByText("1 contract matches the filters: with still-open decisions"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Warehouse lease")).toBeInTheDocument();
+    expect(Object.fromEntries(filtered.at(-1)!)).toEqual({
+      standalone: "true",
+      decisions: "open",
+      limit: "50",
+      offset: "0",
+    });
+
+    // Combined with another filter: the no-match state names both and explains the rule.
+    await user.selectOptions(screen.getByRole("combobox", { name: "Status" }), "draft");
+    expect(
+      await screen.findByRole("heading", {
+        name: "No contracts match the filters: not analyzed yet, with still-open decisions",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Still-open decisions count only on a contract's latest analysis\./),
+    ).toBeInTheDocument();
+    expect(Object.fromEntries(filtered.at(-1)!)).toMatchObject({
+      status: "draft",
+      decisions: "open",
+    });
+
+    await user.click(screen.getAllByRole("button", { name: "Clear filters" }).at(-1)!);
+    expect(await screen.findByRole("button", { name: "Delete Lease draft" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Decisions" })).toHaveValue("");
+    expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("");
   });
 
   it("shows where a search matched: an excerpt with the term highlighted for text, nothing extra for titles", async () => {

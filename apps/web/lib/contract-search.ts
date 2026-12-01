@@ -102,10 +102,26 @@ export const CONTRACT_ADDED_FILTERS = {
 
 export type ContractAddedFilter = keyof typeof CONTRACT_ADDED_FILTERS;
 
+/**
+ * Decision filters for the contracts list, as the `decisions` query parameter spells them. `open`
+ * keeps contracts where the owner marked at least one "Before you sign" item Still open on the text
+ * their latest analysis read: a decision on an earlier revision describes text they no longer see.
+ */
+export const CONTRACT_DECISION_FILTERS = {
+  open: {
+    label: "Still-open decisions",
+    description: "with still-open decisions",
+    state: "open",
+  },
+} as const satisfies Record<string, { label: string; description: string; state: ClarifyDecisionState }>;
+
+export type ContractDecisionFilter = keyof typeof CONTRACT_DECISION_FILTERS;
+
 /** The optional filters a contracts list request carries besides its title search. */
 export type ContractListFilters = {
   status?: ContractStatusFilter | null;
   added?: ContractAddedFilter | null;
+  decisions?: ContractDecisionFilter | null;
 };
 
 export function isContractStatusFilter(value: string): value is ContractStatusFilter {
@@ -116,16 +132,24 @@ export function isContractAddedFilter(value: string): value is ContractAddedFilt
   return Object.hasOwn(CONTRACT_ADDED_FILTERS, value);
 }
 
-/** True when a filter narrows the list, which then spans every contract, as a title search does. */
-export function hasContractListFilters(filters: ContractListFilters): boolean {
-  return Boolean(filters.status || filters.added);
+export function isContractDecisionFilter(value: string): value is ContractDecisionFilter {
+  return Object.hasOwn(CONTRACT_DECISION_FILTERS, value);
 }
 
-/** The active filters in words, e.g. "analyzed, added in the last 30 days", or "" when none is set. */
+/** True when a filter narrows the list, which then spans every contract, as a title search does. */
+export function hasContractListFilters(filters: ContractListFilters): boolean {
+  return Boolean(filters.status || filters.added || filters.decisions);
+}
+
+/**
+ * The active filters in words, e.g. "analyzed, added in the last 30 days, with still-open
+ * decisions", or "" when none is set.
+ */
 export function describeContractListFilters(filters: ContractListFilters): string {
   return [
     filters.status ? CONTRACT_STATUS_FILTERS[filters.status].description : null,
     filters.added ? CONTRACT_ADDED_FILTERS[filters.added].description : null,
+    filters.decisions ? CONTRACT_DECISION_FILTERS[filters.decisions].description : null,
   ]
     .filter(Boolean)
     .join(", ");

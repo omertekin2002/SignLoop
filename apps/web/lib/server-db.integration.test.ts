@@ -109,7 +109,8 @@ const TEST_OWNERS = [
   "content-receipt-owner", "contract-chats-intruder", "contract-chats-owner",
   "contract-chats-scale-owner", "empty-lookup-intruder", "empty-lookup-owner", "file-owner",
   "filter-intruder", "filter-owner", "filter-paging-owner", "focus-intruder", "focus-owner",
-  "interrupted-turn-owner", "intruder", "own-words-intruder", "own-words-owner", "own-words-paging-owner", "late-reply-owner", "legacy-receipt-owner", "other", "owner", "OWNER",
+  "interrupted-turn-owner", "intruder", "own-words-intruder", "own-words-owner", "own-words-paging-owner", "open-decisions-intruder", "open-decisions-owner",
+  "open-decisions-paging-owner", "open-decisions-scale-owner", "late-reply-owner", "legacy-receipt-owner", "other", "owner", "OWNER",
   "project-analysis-owner", "project-search-intruder", "project-search-owner",
   "project-search-paging-owner", "quota-owner", "replay-failure-owner", "replay-intruder",
   "replay-owner", "replay-project-owner", "revision-chat-owner", "scope-user", "search-intruder",
@@ -2467,6 +2468,264 @@ describe.skipIf(!connectionString)("database integration", () => {
     const recentDrafts = await listContractsByUserId(owner, { limit: 10 }, true, null, { status: "draft", added: "30d" });
     expect([recentDrafts.total, recentDrafts.data.length]).toEqual([15, 10]);
     expect(recentDrafts.data[0]?.title).toBe("Contract 1");
+  });
+
+  describe("still-open decisions filter", () => {
+    const revision = (digit: string) => `sha256:${digit.repeat(64)}`;
+    let inserted = 0;
+    const insertContract = async (
+      userId: string,
+      title: string,
+      { status = "ANALYZED", daysAgo = 0, projectId = null as string | null } = {},
+    ) => {
+      const { rows } = await pool.current!.query<{ id: string }>(
+        `insert into contracts (user_id, project_id, title, status, created_at)
+         values ($1, $2, $3, $4, now() - $5 * interval '1 day' - $6 * interval '1 second') returning id`,
+        // The title's position orders contracts created the same day, newest first.
+        [userId, projectId, title, status, daysAgo, inserted++],
+      );
+      return rows[0]!.id;
+    };
+    /** An analysis whose source names `sourceContractId` (default: the contract), or has no source. */
+    const analyse = async (
+      contractId: string,
+      rev: string | null,
+      { minutesAgo = 0, id = null as string | null, sourceContractId = contractId } = {},
+    ) => {
+      const { rows } = await pool.current!.query<{ id: string }>(
+        `insert into analyses (id, contract_id, result_json, created_at)
+         values (coalesce($1::uuid, gen_random_uuid()), $2, $3, now() - $4 * interval '1 minute') returning id`,
+        [
+          id,
+          contractId,
+          rev === null
+            ? { summary: "Saved before quotations existed." }
+            : { source: { contract_id: sourceContractId, revision: revision(rev), index_unit: "unicode-code-points" } },
+          minutesAgo,
+        ],
+      );
+      return rows[0]!.id;
+    };
+    const decide = async (
+      userId: string,
+      contractId: string,
+      state: string,
+      rev: string,
+      { key = "v1:finding:item", analysisId = null as string | null } = {},
+    ) =>
+      pool.current!.query(
+        `insert into clarify_decisions (contract_id, user_id, item_key, source_revision, analysis_id, state, item_label)
+         values ($1, $2, $3, $4, $5, $6, 'An item')`,
+        [contractId, userId, key, revision(rev), analysisId, state],
+      );
+
+    it("lists exactly the owner's contracts with an open decision on their latest analysis's revision", async () => {
+      const owner = "open-decisions-owner";
+      const intruder = "open-decisions-intruder";
+      const project = await createProjectForUser({ userId: owner, title: "Property" });
+
+      // Listed: an open decision on the latest analysis's revision, beside settled ones.
+      const current = await insertContract(owner, "Open lease");
+      await analyse(current, "a");
+      await decide(owner, current, "open", "a");
+      await decide(owner, current, "resolved", "a", { key: "v1:finding:other" });
+      // Listed: re-analysed on unchanged text; the open decision was saved on the first analysis.
+      const reanalysed = await insertContract(owner, "Re-analysed lease", { projectId: project.id });
+      const first = await analyse(reanalysed, "b", { minutesAgo: 10 });
+      await analyse(reanalysed, "b");
+      await decide(owner, reanalysed, "open", "b", { analysisId: first });
+      // Listed: the analysis names the contract in upper case, as analysisSourceRevision allows.
+      const upper = await insertContract(owner, "Upper-case source agreement", { status: "DRAFT", daysAgo: 40 });
+      await analyse(upper, "c", { sourceContractId: upper.toUpperCase() });
+      await decide(owner, upper, "open", "c");
+      // Listed: two analyses created at the same moment; the higher id is the latest.
+      const tie = await insertContract(owner, "Tied lease");
+      await pool.current!.query(
+        `insert into analyses (id, contract_id, result_json, created_at)
+         values ($1, $3::uuid, jsonb_build_object('source', jsonb_build_object('contract_id', $3::text, 'revision', $4::text)), $5),
+                ($2, $3::uuid, jsonb_build_object('source', jsonb_build_object('contract_id', $3::text, 'revision', $6::text)), $5)`,
+        ["00000000-0000-4000-8000-000000000001", "ffffffff-ffff-4fff-bfff-ffffffffffff", tie, revision("d"), "2026-01-01T00:00:00Z", revision("e")],
+      );
+      await decide(owner, tie, "open", "e");
+
+      // Not listed: the only open decision is on an older revision.
+      const older = await insertContract(owner, "Older-text lease");
+      await analyse(older, "a", { minutesAgo: 10 });
+      await analyse(older, "f");
+      await decide(owner, older, "open", "a");
+      await decide(owner, older, "resolved", "f");
+      // Not listed: every decision on the current revision is settled.
+      const settled = await insertContract(owner, "Settled lease");
+      await analyse(settled, "a");
+      await decide(owner, settled, "resolved", "a");
+      await decide(owner, settled, "accepted", "a", { key: "v1:finding:other" });
+      // Not listed: never analysed, even with an open decision left behind.
+      const unanalysed = await insertContract(owner, "Unanalysed lease", { status: "DRAFT" });
+      await decide(owner, unanalysed, "open", "a");
+      // Not listed: the latest analysis has no revision, though an earlier one did.
+      const revisionless = await insertContract(owner, "Revisionless lease");
+      await analyse(revisionless, "a", { minutesAgo: 10 });
+      await analyse(revisionless, null);
+      await decide(owner, revisionless, "open", "a");
+      // Not listed: the latest analysis names another contract.
+      const foreign = await insertContract(owner, "Foreign source lease");
+      await analyse(foreign, "a", { sourceContractId: current });
+      await decide(owner, foreign, "open", "a");
+      // Not listed: the tie's lower id holds the open decision.
+      const tieLower = await insertContract(owner, "Tied lower lease");
+      await pool.current!.query(
+        `insert into analyses (id, contract_id, result_json, created_at)
+         values ($1, $3::uuid, jsonb_build_object('source', jsonb_build_object('contract_id', $3::text, 'revision', $4::text)), $5),
+                ($2, $3::uuid, jsonb_build_object('source', jsonb_build_object('contract_id', $3::text, 'revision', $6::text)), $5)`,
+        ["00000000-0000-4000-8000-000000000002", "ffffffff-ffff-4fff-bfff-fffffffffffe", tieLower, revision("d"), "2026-01-01T00:00:00Z", revision("e")],
+      );
+      await decide(owner, tieLower, "open", "d");
+      // Not listed: another owner's open decision on this owner's contract.
+      const theirDecision = await insertContract(owner, "Intruded lease");
+      await analyse(theirDecision, "a");
+      await decide(intruder, theirDecision, "open", "a");
+      // Another owner's own contract with an open decision on its latest analysis.
+      const theirs = await insertContract(intruder, "Intruder lease");
+      await analyse(theirs, "a");
+      await decide(intruder, theirs, "open", "a");
+
+      const titles = async (filters: Parameters<typeof listContractsByUserId>[4], search: string | null = null) => {
+        // The dashboard asks for standalone contracts; a filter spans projects anyway.
+        const page = await listContractsByUserId(owner, {}, true, search, filters);
+        expect(page.data.every((row) => row.userId === owner)).toBe(true);
+        expect(page.total).toBe(page.data.length);
+        return page.data.map((row) => row.title);
+      };
+
+      expect(await titles({ decisions: "open" })).toEqual([
+        "Open lease", "Re-analysed lease", "Tied lease", "Upper-case source agreement",
+      ]);
+      // A contract filed in a project names it.
+      const listed = await listContractsByUserId(owner, {}, true, null, { decisions: "open" });
+      expect(listed.data.find((row) => row.id === reanalysed)?.projectTitle).toBe("Property");
+      // Combined (AND) with the search, the status and the added date.
+      expect(await titles({ decisions: "open" }, "lease")).toEqual(["Open lease", "Re-analysed lease", "Tied lease"]);
+      expect(await titles({ decisions: "open" }, "re-analysed")).toEqual(["Re-analysed lease"]);
+      expect(await titles({ decisions: "open", status: "draft" })).toEqual(["Upper-case source agreement"]);
+      expect(await titles({ decisions: "open", status: "analyzed", added: "7d" })).toEqual([
+        "Open lease", "Re-analysed lease", "Tied lease",
+      ]);
+      expect(await titles({ decisions: "open", added: "7d" }, "agreement")).toEqual([]);
+      expect(await titles({ decisions: "open", added: "365d" }, "agreement")).toEqual(["Upper-case source agreement"]);
+      // Empty filters are no filters: the standalone list, unfiltered.
+      expect(await titles({ decisions: null })).not.toContain("Re-analysed lease");
+      expect((await titles({ decisions: null })).length).toBe(10);
+
+      // Resolving the open decision drops the contract; reopening brings it back.
+      await pool.current!.query(
+        `update clarify_decisions set state = 'resolved' where contract_id = $1 and state = 'open'`,
+        [current],
+      );
+      expect(await titles({ decisions: "open" })).not.toContain("Open lease");
+      await pool.current!.query(
+        `update clarify_decisions set state = 'open' where contract_id = $1 and item_key = 'v1:finding:item'`,
+        [current],
+      );
+      expect(await titles({ decisions: "open" })).toContain("Open lease");
+      // A new analysis on new text leaves the open decision behind.
+      await analyse(current, "9");
+      expect(await titles({ decisions: "open" })).not.toContain("Open lease");
+
+      // The other owner finds only their own contract.
+      const intruderList = await listContractsByUserId(intruder, {}, false, null, { decisions: "open" });
+      expect(intruderList.data.map((row) => row.title)).toEqual(["Intruder lease"]);
+      expect(intruderList.total).toBe(1);
+    });
+
+    it("pages through more than one page of contracts with still-open decisions with the filtered total", async () => {
+      const owner = "open-decisions-paging-owner";
+      // 120 contracts a minute apart, each analysed; every third has an open decision on it.
+      const { rows: created } = await pool.current!.query<{ id: string; n: number }>(
+        `insert into contracts (user_id, title, status, created_at)
+         select $1, 'Contract ' || n, 'ANALYZED', now() - n * interval '1 minute'
+         from generate_series(1, 120) as n
+         returning id, (regexp_replace(title, '\\D', '', 'g'))::integer as n`,
+        [owner],
+      );
+      for (const { id, n } of created) {
+        await analyse(id, "a");
+        await decide(owner, id, n % 3 === 0 ? "open" : "accepted", "a");
+      }
+
+      const pages = await Promise.all(
+        [0, 25, 50].map((offset) => listContractsByUserId(owner, { offset, limit: 25 }, true, null, { decisions: "open" })),
+      );
+      expect(pages.map((page) => [page.total, page.data.length])).toEqual([[40, 25], [40, 15], [40, 0]]);
+      const titles = pages.flatMap((page) => page.data.map((row) => row.title));
+      expect(new Set(titles).size).toBe(40);
+      expect(titles).toEqual(
+        Array.from({ length: 40 }, (_, index) => `Contract ${(index + 1) * 3}`),
+      );
+    });
+
+    it("filters 200 analysed contracts with decisions quickly, and costs unfiltered listings nothing noticeable", async () => {
+      const owner = "open-decisions-scale-owner";
+      // 200 contracts, each with two analyses (the latest on new text) and three decisions: every
+      // fourth contract has an open decision on its latest analysis, the rest only on the older one.
+      const { rows: created } = await pool.current!.query<{ id: string; n: number }>(
+        `insert into contracts (user_id, title, status, text_content, created_at)
+         select $1, 'Scale contract ' || n, 'ANALYZED', repeat('Clause text. ', 2000), now() - n * interval '1 minute'
+         from generate_series(1, 200) as n
+         returning id, (regexp_replace(title, '\\D', '', 'g'))::integer as n`,
+        [owner],
+      );
+      await pool.current!.query(
+        `insert into analyses (contract_id, result_json, created_at)
+         select c.id,
+                jsonb_build_object(
+                  'summary', repeat('Summary. ', 500),
+                  'source', jsonb_build_object('contract_id', c.id::text, 'revision', 'sha256:' || repeat(r.digit, 64))
+                ),
+                now() - r.age * interval '1 minute'
+         from contracts c
+         cross join (values ('a', 10), ('b', 0)) as r(digit, age)
+         where c.user_id = $1`,
+        [owner],
+      );
+      await pool.current!.query(
+        `insert into clarify_decisions (contract_id, user_id, item_key, source_revision, state, item_label)
+         select c.id, $1, 'v1:finding:' || k.key, 'sha256:' || repeat(k.digit, 64),
+                case when k.key = 'latest-open' and k.n % 4 <> 0 then 'resolved' else k.state end, 'An item'
+         from (
+           select c.id, (regexp_replace(c.title, '\\D', '', 'g'))::integer as n from contracts c where c.user_id = $1
+         ) c
+         cross join lateral (
+           values ('older-open', 'a', 'open', c.n), ('latest-open', 'b', 'open', c.n), ('latest-accepted', 'b', 'accepted', c.n)
+         ) as k(key, digit, state, n)`,
+        [owner],
+      );
+      expect(created).toHaveLength(200);
+
+      const time = async (filters: Parameters<typeof listContractsByUserId>[4]) => {
+        await listContractsByUserId(owner, {}, true, null, filters);
+        const timings: number[] = [];
+        let page: Awaited<ReturnType<typeof listContractsByUserId>> | null = null;
+        for (let run = 0; run < 11; run++) {
+          const started = performance.now();
+          page = await listContractsByUserId(owner, {}, true, null, filters);
+          timings.push(performance.now() - started);
+        }
+        timings.sort((a, b) => a - b);
+        return { page: page!, median: timings[5]! };
+      };
+      const unfiltered = await time({});
+      const filtered = await time({ decisions: "open" });
+      console.info(
+        `listContractsByUserId over 200 analysed contracts, median of 11: ` +
+          `unfiltered ${unfiltered.median.toFixed(1)} ms, decisions=open ${filtered.median.toFixed(1)} ms`,
+      );
+      expect([unfiltered.page.total, unfiltered.page.data.length]).toEqual([200, 50]);
+      expect([filtered.page.total, filtered.page.data.length]).toEqual([50, 50]);
+      expect(filtered.page.data.every((row) => Number(row.title.replace(/\D/g, "")) % 4 === 0)).toBe(true);
+      // Generous enough for a busy CI runner; the measured numbers go in the pull request.
+      expect(filtered.median).toBeLessThan(500);
+      expect(unfiltered.median).toBeLessThan(500);
+    });
   });
 
   it("searches the owner's projects by title, case-insensitively and with wildcards taken literally", async () => {

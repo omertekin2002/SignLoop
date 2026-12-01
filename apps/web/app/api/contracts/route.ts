@@ -3,8 +3,10 @@ import { parseJsonBody, parsePaginationParams, requireUserId } from "@/lib/api-a
 import { createContractForUser, listContractsByUserId } from "@/lib/server-db";
 import {
   CONTRACT_ADDED_FILTERS,
+  CONTRACT_DECISION_FILTERS,
   CONTRACT_STATUS_FILTERS,
   isContractAddedFilter,
+  isContractDecisionFilter,
   isContractStatusFilter,
   MAX_CONTRACT_SEARCH_LENGTH,
 } from "@/lib/contract-search";
@@ -41,13 +43,20 @@ export async function GET(req: Request) {
       { status: 400 },
     );
   }
+  const decisions = searchParams.get("decisions");
+  if (decisions !== null && !isContractDecisionFilter(decisions)) {
+    return NextResponse.json(
+      { error: `Decisions must be one of: ${Object.keys(CONTRACT_DECISION_FILTERS).join(", ")}` },
+      { status: 400 },
+    );
+  }
 
   const result = await listContractsByUserId(
     userId,
     parsePaginationParams(req),
     searchParams.get("standalone") === "true",
     search,
-    { status, added },
+    { status, added, decisions },
   );
   return NextResponse.json(result);
 }
