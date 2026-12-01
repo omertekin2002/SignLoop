@@ -252,8 +252,9 @@ function useDecisionWrites(contractId: string) {
     change();
     if (inFlight || refetch) await invalidateAfterWrite(queryClient, key);
   };
-  // Contract searches match decisions' reasons and labels, so a cached search would show an
-  // outdated excerpt or state once a decision changes.
+  // Contract searches match decisions' reasons and labels, and the still-open decisions filter
+  // matches their state, so a cached search or filtered list would be outdated once a decision
+  // changes.
   const refreshSearches = () => void invalidateAfterWrite(queryClient, ["contracts"]);
   const apply = async (result: WriteResult, removedId?: string) => {
     if (result.status === "saved") {

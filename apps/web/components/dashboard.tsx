@@ -1402,6 +1402,7 @@ const Dashboard = ({
                 filters={contractFilters.filters}
                 onStatusChange={contractFilters.setStatus}
                 onAddedChange={contractFilters.setAdded}
+                onDecisionsChange={contractFilters.setDecisions}
                 onClear={contractFilters.clear}
               />
             </div>

@@ -34,6 +34,7 @@ import {
 import { analysisSourceRevision } from "@/lib/clarify-keys";
 import {
   CONTRACT_ADDED_FILTERS,
+  CONTRACT_DECISION_FILTERS,
   CONTRACT_SEARCH_EXCERPT_LENGTH,
   CONTRACT_STATUS_FILTERS,
   escapeLikePattern,
@@ -743,6 +744,9 @@ export async function listContractsByUserId(
   // Only the presets' own values reach the SQL, whatever the caller passed.
   const status = filters.status ? CONTRACT_STATUS_FILTERS[filters.status].status : null;
   const addedDays = filters.added ? CONTRACT_ADDED_FILTERS[filters.added].days : null;
+  const decisionState = filters.decisions
+    ? CONTRACT_DECISION_FILTERS[filters.decisions].state
+    : null;
 
   // Both queries share one predicate. `own` says whether the owner's decisions or notes on a
   // contract match; every subquery is scoped by owner as well as contract, and decisions from
@@ -830,6 +834,24 @@ export async function listContractsByUserId(
           )
           and (${status}::text is null or c.status = ${status}::text)
           and (${addedDays}::integer is null or c.created_at >= now() - make_interval(days => ${addedDays}::integer))
+          and (${decisionState}::text is null or exists (
+            -- The owner's decision in that state on the revision their latest analysis read. The
+            -- revision counts only when the analysis names this contract, as analysisSourceRevision
+            -- checks; a contract with no analysis, or no revision, never matches.
+            select 1
+            from (
+              select a.result_json -> 'source' as source
+              from analyses a
+              where a.contract_id = c.id
+              order by a.created_at desc, a.id desc
+              limit 1
+            ) latest
+            join clarify_decisions d
+              on d.user_id = ${userId} and d.contract_id = c.id
+                and d.state = ${decisionState}::text
+                and d.source_revision = latest.source ->> 'revision'
+            where lower(latest.source ->> 'contract_id') = lower(c.id::text)
+          ))
         order by c.created_at desc, c.id desc
         limit ${limit} offset ${offset}
       ) page
@@ -889,6 +911,22 @@ export async function listContractsByUserId(
         )
         and (${status}::text is null or c.status = ${status}::text)
         and (${addedDays}::integer is null or c.created_at >= now() - make_interval(days => ${addedDays}::integer))
+        and (${decisionState}::text is null or exists (
+          -- The same decision predicate as the page query's.
+          select 1
+          from (
+            select a.result_json -> 'source' as source
+            from analyses a
+            where a.contract_id = c.id
+            order by a.created_at desc, a.id desc
+            limit 1
+          ) latest
+          join clarify_decisions d
+            on d.user_id = ${userId} and d.contract_id = c.id
+              and d.state = ${decisionState}::text
+              and d.source_revision = latest.source ->> 'revision'
+          where lower(latest.source ->> 'contract_id') = lower(c.id::text)
+        ))
     `,
   ]);
 

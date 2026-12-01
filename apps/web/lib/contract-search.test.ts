@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   capContractSearch,
+  CONTRACT_DECISION_FILTERS,
   describeContractListFilters,
   escapeLikePattern,
   hasContractListFilters,
   isContractAddedFilter,
+  isContractDecisionFilter,
   isContractStatusFilter,
   MAX_CONTRACT_SEARCH_LENGTH,
   MIN_CONTRACT_TEXT_SEARCH_LENGTH,
@@ -127,6 +129,18 @@ describe("contract list filters", () => {
     for (const value of ["", "30", "1d", "hasOwnProperty", "__proto__"]) {
       expect(isContractAddedFilter(value)).toBe(false);
     }
+    expect(isContractDecisionFilter("open")).toBe(true);
+    for (const value of ["", "OPEN", "resolved", "accepted", "valueOf", "__proto__"]) {
+      expect(isContractDecisionFilter(value)).toBe(false);
+    }
+  });
+
+  it("maps the decision preset to the state the SQL compares", () => {
+    expect(CONTRACT_DECISION_FILTERS.open).toEqual({
+      label: "Still-open decisions",
+      description: "with still-open decisions",
+      state: "open",
+    });
   });
 
   it("describes the active filters in words and knows when none is set", () => {
@@ -139,5 +153,11 @@ describe("contract list filters", () => {
       "analyzed, added in the last 7 days",
     );
     expect(hasContractListFilters({ added: "30d" })).toBe(true);
+    expect(hasContractListFilters({ status: null, added: null, decisions: null })).toBe(false);
+    expect(hasContractListFilters({ decisions: "open" })).toBe(true);
+    expect(describeContractListFilters({ decisions: "open" })).toBe("with still-open decisions");
+    expect(describeContractListFilters({ status: "analyzed", added: "30d", decisions: "open" })).toBe(
+      "analyzed, added in the last 30 days, with still-open decisions",
+    );
   });
 });
