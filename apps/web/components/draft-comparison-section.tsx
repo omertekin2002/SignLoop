@@ -427,8 +427,8 @@ function CoverageNotes({
             className="rounded-lg border border-highlight/40 bg-highlight/[0.06] px-4 py-3 text-sm text-foreground"
           >
             <p>
-              {title}&apos;s analysis describes an earlier version of its text. Re-run its
-              analysis before relying on this comparison.
+              {title}&apos;s analysis is out of date. Re-run its analysis before relying on this
+              comparison.
             </p>
             <Link
               href={`/contracts/${encodeURIComponent(side.contractId)}`}
@@ -475,12 +475,55 @@ function ComparisonBody({
   const changedFindings = findings.paired.filter((pair) => pair.status === "changed");
   const unchangedFindings = findings.paired.filter((pair) => pair.status === "unchanged");
   const factsBy = (status: FactChange["status"]) => facts.filter((fact) => fact.status === status);
+  const unchangedFacts = factsBy("unchanged");
+
+  const unchangedFindingsToggle = (
+    <UnchangedCount count={unchangedFindings.length} noun={["finding", "findings"]}>
+      {unchangedFindings.map((pair) => (
+        <li
+          key={`${pair.earlier.number}-${pair.later.number}`}
+          className="text-sm text-muted-foreground"
+        >
+          {pair.later.type ?? "Finding"}
+        </li>
+      ))}
+    </UnchangedCount>
+  );
+  const unchangedFactsToggle = (
+    <UnchangedCount count={unchangedFacts.length} noun={["fact", "facts"]}>
+      {unchangedFacts.map((change, index) => (
+        <li key={index} className="text-sm text-muted-foreground">
+          {FACT_LABELS[change.kind]}: {factValue(change, "after")}
+        </li>
+      ))}
+    </UnchangedCount>
+  );
+  const unchangedQuestionsToggle = (
+    <UnchangedCount count={questions.unchanged.length} noun={["question", "questions"]}>
+      {questions.unchanged.map((question, index) => (
+        <li key={index} className="text-sm text-muted-foreground">
+          {question}
+        </li>
+      ))}
+    </UnchangedCount>
+  );
 
   if (!hasDifferences(comparison)) {
+    const hasUnchanged =
+      unchangedFindings.length > 0 ||
+      unchangedFacts.length > 0 ||
+      questions.unchanged.length > 0;
     return (
       <div className="space-y-4">
         <CoverageNotes comparison={comparison} titles={titles} />
         <p className="text-sm text-foreground">No differences between the two analyses.</p>
+        {hasUnchanged ? (
+          <div className="space-y-2">
+            {unchangedFindingsToggle}
+            {unchangedFactsToggle}
+            {unchangedQuestionsToggle}
+          </div>
+        ) : null}
         <p className="text-caption text-muted-foreground">{NOT_A_REDLINE}</p>
       </div>
     );
@@ -558,13 +601,7 @@ function ComparisonBody({
             </Item>
           ))}
         </Group>
-        <UnchangedCount count={unchangedFindings.length} noun={["finding", "findings"]}>
-          {unchangedFindings.map((pair) => (
-            <li key={`${pair.earlier.number}-${pair.later.number}`} className="text-sm text-muted-foreground">
-              {pair.later.type ?? "Finding"}
-            </li>
-          ))}
-        </UnchangedCount>
+        {unchangedFindingsToggle}
       </div>
 
       <div className="space-y-5">
@@ -599,13 +636,7 @@ function ComparisonBody({
             <FactRow key={`reworded-${index}`} change={change} />
           ))}
         </Group>
-        <UnchangedCount count={factsBy("unchanged").length} noun={["fact", "facts"]}>
-          {factsBy("unchanged").map((change, index) => (
-            <li key={index} className="text-sm text-muted-foreground">
-              {FACT_LABELS[change.kind]}: {factValue(change, "after")}
-            </li>
-          ))}
-        </UnchangedCount>
+        {unchangedFactsToggle}
       </div>
 
       <div className="space-y-5">
@@ -624,13 +655,7 @@ function ComparisonBody({
             </Item>
           ))}
         </Group>
-        <UnchangedCount count={questions.unchanged.length} noun={["question", "questions"]}>
-          {questions.unchanged.map((question, index) => (
-            <li key={index} className="text-sm text-muted-foreground">
-              {question}
-            </li>
-          ))}
-        </UnchangedCount>
+        {unchangedQuestionsToggle}
       </div>
     </div>
   );
@@ -690,8 +715,31 @@ export function DraftComparisonSection({
             {EARLIER_DRAFT_UNAVAILABLE}
           </p>
         ) : comparison.data ? (
-          // A failed background refetch keeps the comparison already on screen.
-          <ComparisonBody comparison={comparison.data} titles={titles} />
+          // A failed background refetch keeps the comparison already on screen, marked outdated
+          // with a retry so a refresh failure after re-analysis never looks current.
+          <div className="space-y-4">
+            {comparison.isError ? (
+              <div
+                role="alert"
+                className="flex flex-col items-start gap-3 rounded-lg border border-highlight/40 bg-highlight/[0.06] px-4 py-3 text-sm text-foreground sm:flex-row sm:items-center sm:justify-between"
+              >
+                <p>
+                  The comparison could not be refreshed, so the results below may be out of date.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  disabled={comparison.isFetching}
+                  onClick={() => void comparison.refetch()}
+                >
+                  Try again
+                </Button>
+              </div>
+            ) : null}
+            <ComparisonBody comparison={comparison.data} titles={titles} />
+          </div>
         ) : comparison.isError ? (
           <div role="alert" className="flex flex-col items-start gap-3">
             <p className="text-sm text-muted-foreground">

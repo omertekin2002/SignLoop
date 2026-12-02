@@ -103,7 +103,7 @@ test("a revised draft compares with the earlier one picked on its page, and the 
     await expect(changedFacts).toContainText("1,500 GBP · Monthly");
     // Both analyses read their contracts' current text, and nothing was missed.
     await expect(section.getByText("Partial comparison")).toHaveCount(0);
-    await expect(section.getByText(/describes an earlier version of its text/)).toHaveCount(0);
+    await expect(section.getByText(/analysis is out of date/)).toHaveCount(0);
   };
   await expectComparison();
   await expectNoA11yViolations(page, { theme: "dark" });

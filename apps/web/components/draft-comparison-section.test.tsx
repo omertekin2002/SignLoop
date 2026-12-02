@@ -306,7 +306,7 @@ describe("DraftComparisonSection", () => {
 
     const partial = within(section()).getByText("Partial comparison");
     const stale = within(section()).getByText(
-      "Lease v1's analysis describes an earlier version of its text. Re-run its analysis before relying on this comparison.",
+      "Lease v1's analysis is out of date. Re-run its analysis before relying on this comparison.",
     );
     const earlierGap = within(section()).getByText("Page 3 could not be read.");
     const laterGap = within(section()).getByText("Sections 17 to 20 were not analysed.");
@@ -333,7 +333,7 @@ describe("DraftComparisonSection", () => {
 
     expect(
       await screen.findByText(
-        "Lease v2's analysis describes an earlier version of its text. Re-run its analysis before relying on this comparison.",
+        "Lease v2's analysis is out of date. Re-run its analysis before relying on this comparison.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open Lease v2" })).toHaveAttribute(
@@ -348,11 +348,19 @@ describe("DraftComparisonSection", () => {
     expect(await screen.findByText("Both analyses read the same text.")).toBeInTheDocument();
   });
 
-  it("says there are no differences between the analyses, never that nothing else changed", async () => {
+  it("says there are no differences between the analyses and still shows collapsed unchanged counts", async () => {
     serve({
       comparison: emptyComparison({
         partial: true,
         later: side(LATER_ID, { sourceRevision: null }),
+        facts: [
+          {
+            kind: "term",
+            status: "unchanged",
+            before: { value: { start: null, end: null, minimumTerm: "12 months" }, quotation: null },
+            after: { value: { start: null, end: null, minimumTerm: "12 months" }, quotation: null },
+          },
+        ],
         findings: {
           paired: [{ status: "unchanged", earlier: finding(1, "Liability"), later: finding(1, "Liability") }],
           textRemoved: [],
@@ -363,7 +371,7 @@ describe("DraftComparisonSection", () => {
         questions: { unchanged: ["Who signs?"], new: [], noLongerAsked: [] },
       }),
     });
-    renderSection();
+    const { user } = renderSection();
 
     expect(
       await screen.findByText("No differences between the two analyses."),
@@ -373,6 +381,13 @@ describe("DraftComparisonSection", () => {
     expect(within(section()).getByText("Partial comparison")).toBeInTheDocument();
     expect(section()).not.toHaveTextContent(/nothing else/i);
     expect(within(section()).queryByRole("heading", { name: "Findings" })).toBeNull();
+
+    await user.click(within(section()).getByRole("button", { name: "1 unchanged finding" }));
+    expect(within(section()).getByText("Liability")).toBeInTheDocument();
+    await user.click(within(section()).getByRole("button", { name: "1 unchanged fact" }));
+    expect(within(section()).getByText("Term: Minimum term 12 months")).toBeInTheDocument();
+    await user.click(within(section()).getByRole("button", { name: "1 unchanged question" }));
+    expect(within(section()).getByText("Who signs?")).toBeInTheDocument();
   });
 
   it("reports an earlier draft that is gone (404) and asks for another", async () => {
@@ -396,9 +411,10 @@ describe("DraftComparisonSection", () => {
     expect(await screen.findByText("Late fees")).toBeInTheDocument();
   });
 
-  it("keeps a comparison on screen when a background refetch fails", async () => {
+  it("marks retained results as outdated and offers a retry when a background refetch fails", async () => {
     serve();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
     render(
       <QueryClientProvider client={client}>
         <DraftComparisonSection
@@ -415,8 +431,15 @@ describe("DraftComparisonSection", () => {
     serve({ compareError: Object.assign(new Error("Boom"), { response: { status: 500 } }) });
     await client.refetchQueries({ queryKey: ["contract", LATER_ID, "compare", EARLIER_ID] });
 
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The comparison could not be refreshed, so the results below may be out of date.",
+    );
     expect(screen.getByText("Late fees")).toBeInTheDocument();
-    expect(screen.queryByRole("alert")).toBeNull();
+
+    serve();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.getByText("Late fees")).toBeInTheDocument();
   });
 
   it("asks again on mount, even within the app's freshness window, since the earlier draft may have changed elsewhere", async () => {

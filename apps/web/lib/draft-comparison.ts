@@ -441,7 +441,6 @@ function compareFindings(
   const leftEarlier = earlier.filter((finding) => !pairedEarlier.has(finding));
   const leftLater = later.filter((finding) => !pairedLater.has(finding));
   const leftLaterTypes = new Set(leftLater.map(typeKey));
-  const leftEarlierTypes = new Set(leftEarlier.map(typeKey));
 
   const ambiguousByType = new Map<string, AmbiguousFindings>();
   const unpairedEarlier: FindingSide[] = [];
@@ -464,10 +463,6 @@ function compareFindings(
       ambiguousByType.set(type, group);
       for (const partner of group.later) unpairedLater.delete(partner);
     }
-  }
-  // A later type left over on both sides was handled above, from the earlier side.
-  for (const finding of leftLater) {
-    if (leftEarlierTypes.has(typeKey(finding))) unpairedLater.delete(finding);
   }
 
   const textRemoved: FindingSide[] = [];
