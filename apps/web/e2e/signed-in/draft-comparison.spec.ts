@@ -251,3 +251,142 @@ test("a revised draft uploaded from the earlier contract links both pages and is
   expectNoCspViolations(violations, "contract pages linking a revised draft");
   expect(pageErrors).toEqual([]);
 });
+
+test("a decision on the earlier draft is carried to the revised draft's matching item, one click per item", async ({
+  page,
+}) => {
+  const pageErrors = collectPageErrors(page);
+  const violations = await recordCspViolations(page);
+  const modelRequests: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.startsWith("/api/chat") || pathname.endsWith("/analyze")) {
+      modelRequests.push(`${request.method()} ${pathname}`);
+    }
+  });
+  await startInTheme(page, "dark");
+  const stamp = Date.now();
+  const earlierTitle = `E2E carry earlier draft ${stamp}`;
+  const laterTitle = `E2E carry revised draft ${stamp}`;
+  const reason = `Carried decision ${stamp}: the cap stays at one month of fees.`;
+  // "Liability cap" survives word for word in stubRevisedAnalysis(), so the two pair as unchanged.
+  const flag = STUB_ANALYSIS_FLAGS[2];
+  const name = `finding: ${flag.type}`;
+  const decisionsOf = async (id: string) => {
+    const response = await page.request.get(`/api/contracts/${id}/decisions`);
+    expect(response.status()).toBe(200);
+    return (
+      (await response.json()) as {
+        decisions: {
+          id: string;
+          analysisId: string | null;
+          state: string;
+          reason: string;
+          itemLabel: string;
+          updatedAt: string;
+        }[];
+      }
+    ).decisions;
+  };
+  const latestAnalysis = async (id: string) => {
+    const response = await page.request.get(`/api/contracts/${id}`);
+    expect(response.status()).toBe(200);
+    return ((await response.json()) as { analyses: { id: string }[] }).analyses[0]!.id;
+  };
+  const checklistItem = () =>
+    page
+      .getByRole("region", { name: "Before you sign: what to clarify" })
+      .getByRole("listitem")
+      .filter({ has: page.getByRole("link", { name: flag.type, exact: true }) });
+
+  const earlierId = await uploadThroughDashboard(
+    page,
+    earlierTitle,
+    `${EARLIER_TEXT}\n\nAgreement reference: E2E-CARRY-${stamp}.\n`,
+  );
+  const laterId = await uploadThroughDashboard(
+    page,
+    laterTitle,
+    `${LATER_TEXT}\n\nAgreement reference: E2E-CARRY-${stamp}.\n`,
+  );
+  await analyse(page, earlierId, earlierTitle);
+
+  // Record a decision on the earlier draft's finding.
+  const checklist = page.getByRole("region", { name: "Before you sign: what to clarify" });
+  await checklist.getByRole("button", { name: `Record decision on ${name}`, exact: true }).click();
+  const form = checklist.getByRole("form", { name: `Your decision on ${name}` });
+  await form.getByRole("radio", { name: "Still open" }).check();
+  await form.getByLabel(`Reason for your decision on ${name}`).fill(reason);
+  const recorded = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/contracts/${earlierId}/decisions`,
+  );
+  await form.getByRole("button", { name: `Save decision on ${name}` }).click();
+  expect((await recorded).status()).toBe(200);
+  const [earlierDecision] = await decisionsOf(earlierId);
+  expect(earlierDecision).toMatchObject({ state: "open", reason });
+
+  await analyse(page, laterId, laterTitle);
+  const laterAnalysis = await latestAnalysis(laterId);
+  await expect(checklistItem()).not.toContainText(reason);
+  modelRequests.length = 0;
+
+  // Compare: the earlier decision shows on the paired item, with one Carry button for it.
+  await page.goto(`/contracts/${laterId}?compare=${earlierId}`);
+  const section = page.getByRole("region", { name: `Changes since ${earlierTitle}` });
+  await expect(section).toBeVisible();
+  await expect(section.getByText(reason)).toBeVisible();
+  await expect(section.getByText("Your decision on the earlier draft:")).toBeVisible();
+  const carry = section.getByRole("button", { name: `Carry to this draft: ${name}` });
+  await expect(carry).toBeVisible();
+  await expect(section.getByRole("button", { name: /^Carry to this draft/ })).toHaveCount(1);
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  const carried = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/contracts/${laterId}/decisions`,
+  );
+  await carry.click();
+  const save = await carried;
+  expect(save.status()).toBe(200);
+  expect(save.request().postDataJSON()).toEqual({
+    analysisId: laterAnalysis,
+    itemKey: expect.stringMatching(/^v1:finding:/),
+    state: "open",
+    reason,
+    itemLabel: `Finding: ${flag.type}`,
+    expectedUpdatedAt: null,
+  });
+
+  // Without a reload: the item reads as decided here, and the checklist shows it on its item.
+  await expect(section.getByText("Decided on this draft:")).toBeVisible();
+  await expect(carry).toHaveCount(0);
+  await expect(checklistItem()).toContainText(reason);
+  await expect(checklistItem()).toContainText("Still open");
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  // Exactly one decision is stored on the revised draft's latest analysis; the earlier one is untouched.
+  expect(await decisionsOf(laterId)).toEqual([
+    expect.objectContaining({
+      analysisId: laterAnalysis,
+      state: "open",
+      reason,
+      itemLabel: `Finding: ${flag.type}`,
+    }),
+  ]);
+  expect(await decisionsOf(earlierId)).toEqual([earlierDecision]);
+
+  // After a reload, in the light theme, the decision is still on the revised draft's item.
+  await startInTheme(page, "light");
+  await page.reload();
+  await expect(section.getByText("Decided on this draft:")).toBeVisible();
+  await expect(checklistItem()).toContainText(reason);
+  await expectNoA11yViolations(page, { theme: "light" });
+
+  // Neither the comparison nor the carry asked a model anything.
+  expect(modelRequests).toEqual([]);
+  expectNoCspViolations(violations, "a contract page carrying a decision to a revised draft");
+  expect(pageErrors).toEqual([]);
+});

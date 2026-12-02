@@ -4,6 +4,7 @@ const {
   auth,
   getContractWithLatestAnalysisForUser,
   getAnalysisForUser,
+  listClarifyDecisionsForUser,
   claimGenerationOperation,
   claimChatAdmission,
   getInferenceQuota,
@@ -12,6 +13,7 @@ const {
   auth: vi.fn(),
   getContractWithLatestAnalysisForUser: vi.fn(),
   getAnalysisForUser: vi.fn(),
+  listClarifyDecisionsForUser: vi.fn(),
   claimGenerationOperation: vi.fn(),
   claimChatAdmission: vi.fn(),
   getInferenceQuota: vi.fn(),
@@ -19,11 +21,12 @@ const {
 }));
 
 vi.mock("@/lib/auth", () => ({ auth }));
-// Only the two owner-scoped reads exist here: any other database call (a write, a quota claim)
-// would fail the test, and the quota helpers are spies that must stay untouched.
+// Only the owner-scoped reads exist here: any other database call (a write, a quota claim) would
+// fail the test, and the quota helpers are spies that must stay untouched.
 vi.mock("@/lib/server-db", () => ({
   getContractWithLatestAnalysisForUser,
   getAnalysisForUser,
+  listClarifyDecisionsForUser,
   claimGenerationOperation,
   claimChatAdmission,
   getInferenceQuota,
@@ -35,6 +38,7 @@ vi.mock("@/lib/llm-client", () => {
 
 import { GET } from "@/app/api/contracts/[id]/compare/route";
 import { contractSourceRevision } from "@/lib/analysis-sources";
+import { questionDecisionKey } from "@/lib/clarify-keys";
 import { compareDrafts } from "@/lib/draft-comparison";
 
 const OWNER = "owner";
@@ -88,8 +92,31 @@ const stored: Record<string, StoredContract> = {
   },
 };
 
+type StoredDecision = {
+  userId: string;
+  contractId: string;
+  id: string;
+  itemKey: string;
+  sourceRevision: string;
+  state: "resolved" | "accepted" | "open";
+  reason: string;
+  itemLabel: string;
+  analysisId: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
 /** The database as the owner sees it: their contracts only; anyone else sees none of them. */
-function useDatabase(contracts: Record<string, StoredContract> = stored) {
+function useDatabase(
+  contracts: Record<string, StoredContract> = stored,
+  decisions: StoredDecision[] = [],
+) {
+  listClarifyDecisionsForUser.mockImplementation(async (userId: string, contractId: string) => {
+    if (userId !== OWNER || !contracts[contractId]) return null;
+    return decisions
+      .filter((row) => row.userId === userId && row.contractId === contractId)
+      .map(({ userId: _owner, ...row }) => row);
+  });
   getContractWithLatestAnalysisForUser.mockImplementation(
     async (userId: string, contractId: string) => {
       const contract = userId === OWNER ? contracts[contractId] : undefined;
@@ -202,7 +229,108 @@ describe("GET /api/contracts/[id]/compare", () => {
     expect(getContractWithLatestAnalysisForUser).toHaveBeenCalledWith(OWNER, LATER_ID);
     expect(getAnalysisForUser).toHaveBeenCalledWith(OWNER, EARLIER_ID, earlier.analysis!.id);
     expect(getAnalysisForUser).toHaveBeenCalledWith(OWNER, LATER_ID, later.analysis!.id);
+    expect(listClarifyDecisionsForUser).toHaveBeenCalledWith(OWNER, EARLIER_ID);
+    expect(listClarifyDecisionsForUser).toHaveBeenCalledWith(OWNER, LATER_ID);
     expectNoModelOrQuota();
+  });
+
+  it("attaches the owner's decisions on each draft's items, and never another user's", async () => {
+    auth.mockResolvedValue({ userId: OWNER });
+    const withSource = (contract: StoredContract): StoredContract => ({
+      ...contract,
+      analysis: {
+        ...contract.analysis!,
+        resultJson: {
+          ...contract.analysis!.resultJson,
+          source: {
+            contract_id: contract.id,
+            revision: contractSourceRevision(contract.text!),
+            index_unit: "unicode-code-points",
+          },
+        },
+      },
+    });
+    const later: StoredContract = withSource({
+      ...stored[LATER_ID]!,
+      extractionWarning: null,
+      analysis: {
+        ...stored[LATER_ID]!.analysis!,
+        resultJson: {
+          ...stored[LATER_ID]!.analysis!.resultJson,
+          next_actions: { questions_to_ask: ["Can notice be longer?"] },
+        },
+      },
+    });
+    const earlier = withSource(stored[EARLIER_ID]!);
+    const questionKey = questionDecisionKey("Can notice be longer?");
+    const row = (
+      userId: string,
+      contractId: string,
+      text: string,
+      reason: string,
+    ): StoredDecision => ({
+      userId,
+      contractId,
+      id: `${reason.length}-${contractId.slice(0, 4)}`,
+      itemKey: questionKey,
+      sourceRevision: contractSourceRevision(text),
+      state: "open",
+      reason,
+      itemLabel: "Can notice be longer?",
+      analysisId: null,
+      createdAt: "2026-11-21T10:00:00.000Z",
+      updatedAt: "2026-11-21T10:00:00.000Z",
+    });
+    const owners = row(OWNER, EARLIER_ID, TEXT, "Ask for 60 days.");
+    useDatabase({ [EARLIER_ID]: earlier, [LATER_ID]: later }, [
+      owners,
+      // Another user's row, even on the same contract id, is never read.
+      row("intruder", LATER_ID, LATER_TEXT, "Someone else's words."),
+    ]);
+
+    const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID));
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.later.canCarryDecisions).toBe(true);
+    expect(body.questions.unchanged).toEqual(["Can notice be longer?"]);
+    expect(body.questionItems.unchanged).toEqual([
+      {
+        earlier: {
+          text: "Can notice be longer?",
+          itemKey: questionKey,
+          decision: { id: owners.id, state: "open", reason: "Ask for 60 days.", updatedAt: owners.updatedAt },
+        },
+        later: { text: "Can notice be longer?", itemKey: questionKey, decision: null },
+      },
+    ]);
+    // The later draft didn't flag the earlier finding again; it is keyed, with no decision.
+    expect(body.findings.notReflagged).toEqual([
+      expect.objectContaining({
+        type: "Short notice",
+        itemKey: expect.stringMatching(/^v1:finding:/),
+        decision: null,
+      }),
+    ]);
+    expect(JSON.stringify(body)).not.toContain("Someone else's words.");
+    expect(listClarifyDecisionsForUser.mock.calls).toEqual([
+      [OWNER, EARLIER_ID],
+      [OWNER, LATER_ID],
+    ]);
+    expectNoModelOrQuota();
+  });
+
+  it("returns 404 when a contract is deleted before its decisions are read", async () => {
+    auth.mockResolvedValue({ userId: OWNER });
+    useDatabase();
+    listClarifyDecisionsForUser.mockImplementation(async (_userId: string, contractId: string) =>
+      contractId === EARLIER_ID ? null : [],
+    );
+
+    const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID));
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Contract not found" });
   });
 
   /** A contract whose latest analysis read `analysedText`, stored with `currentText`. */
@@ -393,5 +521,6 @@ describe("GET /api/contracts/[id]/compare", () => {
     expect(await response.json()).toEqual({ error: expect.any(String) });
     expect(getContractWithLatestAnalysisForUser).not.toHaveBeenCalled();
     expect(getAnalysisForUser).not.toHaveBeenCalled();
+    expect(listClarifyDecisionsForUser).not.toHaveBeenCalled();
   });
 });

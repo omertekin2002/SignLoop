@@ -3,9 +3,14 @@ import {
   type ClarifyCoverageGap,
 } from "@/lib/analysis-clarify";
 import { contractSourceRevision } from "@/lib/analysis-sources";
+import type { ClarifyDecisionState } from "@/lib/clarify-decisions";
 import {
   analysisSourceRevision,
+  clarifyChecklistKeys,
+  matchClarifyDecisions,
   questionDecisionKey,
+  type ClarifyDecisionRef,
+  type ClarifyKeyedItem,
 } from "@/lib/clarify-keys";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
 import {
@@ -112,8 +117,41 @@ export type FactChange = {
   };
 }[FactKind];
 
+/**
+ * A decision the owner recorded on a "Before you sign" item, as the comparison shows it: only what
+ * the page needs, never the item label or source revision. It is the owner's own words.
+ */
+export type ComparedDecision = {
+  id: string;
+  state: ClarifyDecisionState;
+  reason: string;
+  updatedAt: string;
+};
+
+/** A stored decision as `compareDrafts` takes it: what matching needs, and what it shows. */
+export type DraftComparisonDecision = ClarifyDecisionRef & ComparedDecision;
+
+/**
+ * Every decision stored on each side's contract (`listClarifyDecisionsForUser`), owner-scoped by the
+ * caller. Only those `matchClarifyDecisions` attaches to that side's latest analysis are shown.
+ */
+export type DraftComparisonDecisions = {
+  earlier: readonly DraftComparisonDecision[];
+  later: readonly DraftComparisonDecision[];
+};
+
+/**
+ * An item's place in its side's "Before you sign" checklist: its key (`clarifyChecklistKeys`), or
+ * null when it has none or the key names more than one item (ambiguous), and the decision the
+ * contract page shows on it, or null.
+ */
+export type ChecklistItemRef = {
+  itemKey: string | null;
+  decision: ComparedDecision | null;
+};
+
 /** One finding (`red_flags` entry) as one side stored it. */
-export type FindingSide = {
+export type FindingSide = ChecklistItemRef & {
   /** Its 1-based position in that side's stored findings: "Finding N". */
   number: number;
   type: string | null;
@@ -164,6 +202,19 @@ export type DraftComparisonQuestions = {
   noLongerAsked: string[];
 };
 
+/** One question as one side's checklist asks it, with its item key and decision. */
+export type QuestionSide = ChecklistItemRef & { text: string };
+
+/**
+ * `DraftComparisonQuestions` again, in the same order, with each side's item key and decision:
+ * `unchanged[i]` is `questions.unchanged[i]` (its `later.text`), and so on.
+ */
+export type DraftComparisonQuestionItems = {
+  unchanged: { earlier: QuestionSide; later: QuestionSide }[];
+  new: QuestionSide[];
+  noLongerAsked: QuestionSide[];
+};
+
 export type DraftComparisonSideSummary = {
   contractId: string;
   analysisId: string;
@@ -178,6 +229,11 @@ export type DraftComparisonSideSummary = {
    * findings and facts still compare, but they may not describe the current text.
    */
   stale: boolean;
+  /**
+   * Whether a decision can be recorded on this side's items now: its analysis is not stale and has
+   * a verified source revision. (The analysis compared is always the contract's latest.)
+   */
+  canCarryDecisions: boolean;
 };
 
 export type DraftComparison = {
@@ -196,6 +252,7 @@ export type DraftComparison = {
   facts: FactChange[];
   findings: DraftComparisonFindings;
   questions: DraftComparisonQuestions;
+  questionItems: DraftComparisonQuestionItems;
 };
 
 function text(value: unknown): string | null {
@@ -382,12 +439,65 @@ function keyDateItems(report: Report): ListedItem<KeyDateValue>[] {
   });
 }
 
-function findingsOf(report: Report): FindingSide[] {
+/**
+ * One side's checklist items as the contract page keys them and attaches decisions to them: the
+ * checklist rebuilt (`clarifyBeforeSigning`), its keys (`clarifyChecklistKeys`) and the page's own
+ * matcher (`matchClarifyDecisions`) against the analysis's source revision, as
+ * `hasAttachedClarifyDecision` does. A decision the page lists under "Decisions from earlier
+ * analyses" is attached to nothing here either.
+ */
+type SideItems = {
+  /** By the finding's stored position (`FindingSide.number`). */
+  finding: (number: number) => ChecklistItemRef;
+  /** By the question's index in the checklist's `questions`. */
+  question: (index: number) => ChecklistItemRef;
+};
+
+function sideItems(
+  contractId: string,
+  result: Record<string, unknown>,
+  checklist: ReturnType<typeof clarifyBeforeSigning>,
+  decisions: readonly DraftComparisonDecision[],
+): SideItems {
+  const keys = clarifyChecklistKeys(checklist, { contractId, resultJson: result });
+  const { matched } = matchClarifyDecisions(
+    decisions,
+    keys,
+    analysisSourceRevision(contractId, result),
+  );
+  const ref = (keyed: ClarifyKeyedItem | undefined): ChecklistItemRef => {
+    const itemKey = keyed && !keyed.ambiguous ? keyed.key : null;
+    const decision = itemKey === null ? undefined : matched.get(itemKey);
+    return {
+      itemKey,
+      decision: decision
+        ? {
+            id: decision.id,
+            state: decision.state,
+            reason: decision.reason,
+            updatedAt: decision.updatedAt,
+          }
+        : null,
+    };
+  };
+  const byNumber = new Map<number, ClarifyKeyedItem>();
+  checklist.findings.forEach((finding, index) => {
+    const keyed = keys.findings[index];
+    if (keyed) byNumber.set(finding.number, keyed);
+  });
+  return {
+    finding: (number) => ref(byNumber.get(number)),
+    question: (index) => ref(keys.questions[index]),
+  };
+}
+
+function findingsOf(report: Report, items: SideItems): FindingSide[] {
   const flags = report.result.red_flags;
   return (Array.isArray(flags) ? flags : []).flatMap((entry: unknown, index) => {
     if (!isRecord(entry)) return [];
     return [
       {
+        ...items.finding(index + 1),
         number: index + 1,
         type: text(entry.type),
         severity:
@@ -484,19 +594,36 @@ function compareFindings(
   };
 }
 
-function compareQuestions(earlier: string[], later: string[]): DraftComparisonQuestions {
+function compareQuestions(
+  earlier: string[],
+  later: string[],
+  earlierItems: SideItems,
+  laterItems: SideItems,
+): { questions: DraftComparisonQuestions; questionItems: DraftComparisonQuestionItems } {
   const { matches, unmatchedLater } = matchInOrder(earlier, later, questionDecisionKey);
-  const unchanged: string[] = [];
-  const noLongerAsked: string[] = [];
-  earlier.forEach((question, index) => {
-    const match = matches[index];
-    if (match === null || match === undefined) noLongerAsked.push(question);
-    else unchanged.push(later[match]!);
+  const earlierSide = (index: number): QuestionSide => ({
+    ...earlierItems.question(index),
+    text: earlier[index]!,
   });
+  const laterSide = (index: number): QuestionSide => ({
+    ...laterItems.question(index),
+    text: later[index]!,
+  });
+  const unchanged: DraftComparisonQuestionItems["unchanged"] = [];
+  const noLongerAsked: QuestionSide[] = [];
+  earlier.forEach((_, index) => {
+    const match = matches[index];
+    if (match === null || match === undefined) noLongerAsked.push(earlierSide(index));
+    else unchanged.push({ earlier: earlierSide(index), later: laterSide(match) });
+  });
+  const added = unmatchedLater.map(laterSide);
   return {
-    unchanged,
-    new: unmatchedLater.map((index) => later[index]!),
-    noLongerAsked,
+    questions: {
+      unchanged: unchanged.map((pair) => pair.later.text),
+      new: added.map((question) => question.text),
+      noLongerAsked: noLongerAsked.map((question) => question.text),
+    },
+    questionItems: { unchanged, new: added, noLongerAsked },
   };
 }
 
@@ -504,13 +631,18 @@ function hasText(value: string | null): boolean {
   return typeof value === "string" && /\S/.test(value);
 }
 
+const NO_DECISIONS: DraftComparisonDecisions = { earlier: [], later: [] };
+
 /**
  * Compares the earlier draft's latest analysis with the later draft's. See `DraftComparison` for
- * what each part means; `earlier` and `later` must be two different contracts.
+ * what each part means; `earlier` and `later` must be two different contracts, each with its latest
+ * analysis. `decisions` are each contract's stored decisions; they are only attached to items, and
+ * never change what is compared or how.
  */
 export function compareDrafts(
   earlierSide: DraftComparisonSide,
   laterSide: DraftComparisonSide,
+  decisions: DraftComparisonDecisions = NO_DECISIONS,
 ): DraftComparison {
   const earlier: Report = {
     result: record(earlierSide.analysis.resultJson),
@@ -531,6 +663,13 @@ export function compareDrafts(
     extractionWarning: laterSide.extractionWarning,
     resultJson: later.result,
   });
+  const earlierItems = sideItems(
+    earlierSide.contractId,
+    earlier.result,
+    earlierChecklist,
+    decisions.earlier,
+  );
+  const laterItems = sideItems(laterSide.contractId, later.result, laterChecklist, decisions.later);
 
   /** Same value on both sides: unchanged unless the earlier quotation left the later text. */
   const sameStatus = (before: FactSide<unknown>): FactStatus =>
@@ -593,17 +732,19 @@ export function compareDrafts(
     coverageGaps: ClarifyCoverageGap[],
   ): DraftComparisonSideSummary => {
     const sourceRevision = analysisSourceRevision(side.contractId, side.analysis.resultJson);
+    const stale =
+      (side.status !== undefined && side.status !== null && side.status !== "ANALYZED") ||
+      (sourceRevision !== null &&
+        side.text !== null &&
+        sourceRevision !== contractSourceRevision(side.text));
     return {
       contractId: side.contractId,
       analysisId: side.analysis.id,
       analysisCreatedAt: side.analysis.createdAt,
       sourceRevision,
       coverageGaps,
-      stale:
-        (side.status !== undefined && side.status !== null && side.status !== "ANALYZED") ||
-        (sourceRevision !== null &&
-          side.text !== null &&
-          sourceRevision !== contractSourceRevision(side.text)),
+      stale,
+      canCarryDecisions: !stale && sourceRevision !== null,
     };
   };
   const earlierSummary = summary(earlierSide, earlierChecklist.coverageGaps);
@@ -626,7 +767,16 @@ export function compareDrafts(
       !hasText(earlierSide.text) ||
       !hasText(laterSide.text),
     facts,
-    findings: compareFindings(findingsOf(earlier), findingsOf(later), inLaterText),
-    questions: compareQuestions(earlierChecklist.questions, laterChecklist.questions),
+    findings: compareFindings(
+      findingsOf(earlier, earlierItems),
+      findingsOf(later, laterItems),
+      inLaterText,
+    ),
+    ...compareQuestions(
+      earlierChecklist.questions,
+      laterChecklist.questions,
+      earlierItems,
+      laterItems,
+    ),
   };
 }
