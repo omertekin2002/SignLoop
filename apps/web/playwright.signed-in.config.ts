@@ -120,6 +120,14 @@ export default defineConfig({
       use: { storageState: AUTH_STATE_PATH },
     },
     {
+      // Also after the workspace checks: it uploads two drafts, analyses both with the stub model
+      // and compares the revised one with the earlier one on its page.
+      name: "draft-comparison",
+      testMatch: "draft-comparison.spec.ts",
+      dependencies: ["workspace"],
+      use: { storageState: AUTH_STATE_PATH },
+    },
+    {
       name: "sign-out",
       testMatch: "sign-out.spec.ts",
       dependencies: [
@@ -132,6 +140,7 @@ export default defineConfig({
         "contract-analysis",
         "contract-chat",
         "clarify-decisions",
+        "draft-comparison",
       ],
       use: { storageState: AUTH_STATE_PATH },
     },
