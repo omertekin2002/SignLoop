@@ -1344,7 +1344,8 @@ export type ChatContractSummaryRecord = {
   title: string;
   status: string;
   projectId: string | null;
-  updatedAt: string;
+  /** The driver parses timestamptz into a Date, which is not a JSON value a tool may return. */
+  updatedAt: Date;
   characterCount: number;
   extractionWarning: string | null;
 };
