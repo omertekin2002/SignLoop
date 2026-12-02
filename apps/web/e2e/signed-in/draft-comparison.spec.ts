@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { expectNoA11yViolations, startInTheme } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
@@ -28,6 +29,30 @@ const LATER_TEXT = readFileSync(STUB_REVISED_CONTRACT_FIXTURE, "utf8").trim();
 const NOT_A_REDLINE =
   "Comparison of the two stored analyses, not a line-by-line redline of the text.";
 const LATE_INTEREST = STUB_ANALYSIS_FLAGS[1].type;
+
+/** Downloads the page's decision brief and returns its "Changes from the earlier draft" section. */
+async function downloadedChanges(page: Page): Promise<string> {
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download brief" }).click();
+  const download = await downloading;
+  expect(await download.failure()).toBeNull();
+  const markdown = await readFile((await download.path())!, "utf8");
+  const sections: string[] = markdown.match(/^## .+$/gm) ?? [];
+  // The page always passes the person's decisions, so the section follows Your decisions.
+  expect(sections.indexOf("## Your decisions")).toBe(
+    sections.indexOf("## Before you sign: what to clarify") + 1,
+  );
+  expect(sections.indexOf("## Changes from the earlier draft")).toBe(
+    sections.indexOf("## Your decisions") + 1,
+  );
+  expect(sections.indexOf("## Payments and fees")).toBe(
+    sections.indexOf("## Changes from the earlier draft") + 1,
+  );
+  return markdown.slice(
+    markdown.indexOf("\n## Changes from the earlier draft\n"),
+    markdown.indexOf("\n## Payments and fees\n"),
+  );
+}
 
 function collectPageErrors(page: Page): string[] {
   const errors: string[] = [];
@@ -153,6 +178,12 @@ test("a revised draft uploaded from the earlier contract links both pages and is
 }) => {
   const pageErrors = collectPageErrors(page);
   const violations = await recordCspViolations(page);
+  // Every comparison request, so the brief is seen to ask only once there is something to compare.
+  const compareRequests: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.endsWith("/compare")) compareRequests.push(pathname);
+  });
   await startInTheme(page, "dark");
   const stamp = Date.now();
   const earlierTitle = `E2E linked earlier draft ${stamp}`;
@@ -217,10 +248,25 @@ test("a revised draft uploaded from the earlier contract links both pages and is
   await expect(revisedLine).toContainText(laterTitle);
   await expectNoA11yViolations(page, { theme: "light" });
 
+  // Neither page asked for a comparison: the earlier draft links to no draft before it, and the
+  // revision has no analysis yet.
+  expect(compareRequests).toEqual([]);
+
   // Analyse the revision, then compare: the linked earlier draft is listed first.
   await revisedLine.getByRole("link", { name: laterTitle }).click();
   await expect(page).toHaveURL(`/contracts/${laterId}`);
+  const briefCompared = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `/api/contracts/${laterId}/compare`,
+  );
   await analyse(page, laterId, laterTitle);
+  // With no comparison on screen, the brief compares with the linked earlier draft.
+  expect((await briefCompared).status()).toBe(200);
+  const linkedChanges = await downloadedChanges(page);
+  expect(linkedChanges).toContain(`Changes since ${earlierTitle}, the earlier draft`);
+  expect(linkedChanges).toContain(`**${NOT_A_REDLINE}**`);
+  expect(linkedChanges).toContain("#### Quotation removed from the text (1)");
+  expect(linkedChanges).toContain(LATE_INTEREST);
+  expect(linkedChanges.indexOf(NOT_A_REDLINE)).toBeLessThan(linkedChanges.indexOf("### Findings"));
   await page.getByRole("button", { name: "Compare with an earlier draft" }).click();
   const picker = page.getByRole("dialog", { name: "Compare with an earlier draft" });
   const options = picker.getByRole("list", { name: "Analysed contracts" });
@@ -240,8 +286,15 @@ test("a revised draft uploaded from the earlier contract links both pages and is
   const section = page.getByRole("region", { name: `Changes since ${earlierTitle}` });
   await expect(section).toBeVisible();
   await expect(section.getByText(NOT_A_REDLINE)).toBeVisible();
-  await expect(page.getByText(/^Earlier draft:/)).toContainText(earlierTitle);
+  // On screen only: the hidden print brief's compared items also start with "Earlier draft:".
+  await expect(page.getByText(/^Earlier draft:/).filter({ visible: true })).toContainText(
+    earlierTitle,
+  );
   await expectNoA11yViolations(page, { theme: "light" });
+  // With it on screen, the brief carries the same comparison, from the section's request.
+  await expect(section.getByText(LATE_INTEREST).first()).toBeVisible();
+  expect(await downloadedChanges(page)).toBe(linkedChanges);
+  expect(compareRequests.every((path) => path === `/api/contracts/${laterId}/compare`)).toBe(true);
 
   await startInTheme(page, "dark");
   await page.reload();
