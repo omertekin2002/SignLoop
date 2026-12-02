@@ -1,0 +1,305 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const {
+  auth,
+  getContractWithLatestAnalysisForUser,
+  getAnalysisForUser,
+  claimGenerationOperation,
+  claimChatAdmission,
+  getInferenceQuota,
+  analyzeText,
+} = vi.hoisted(() => ({
+  auth: vi.fn(),
+  getContractWithLatestAnalysisForUser: vi.fn(),
+  getAnalysisForUser: vi.fn(),
+  claimGenerationOperation: vi.fn(),
+  claimChatAdmission: vi.fn(),
+  getInferenceQuota: vi.fn(),
+  analyzeText: vi.fn(),
+}));
+
+vi.mock("@/lib/auth", () => ({ auth }));
+// Only the two owner-scoped reads exist here: any other database call (a write, a quota claim)
+// would fail the test, and the quota helpers are spies that must stay untouched.
+vi.mock("@/lib/server-db", () => ({
+  getContractWithLatestAnalysisForUser,
+  getAnalysisForUser,
+  claimGenerationOperation,
+  claimChatAdmission,
+  getInferenceQuota,
+}));
+vi.mock("@/lib/analysis", () => ({ analyzeText }));
+vi.mock("@/lib/llm-client", () => {
+  throw new Error("The compare route must not load a model client");
+});
+
+import { GET } from "@/app/api/contracts/[id]/compare/route";
+import { compareDrafts } from "@/lib/draft-comparison";
+
+const OWNER = "owner";
+const LATER_ID = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+const EARLIER_ID = "5b0c7f36-8d0a-4f8e-9a52-0f5d9a3c1e21";
+const FOREIGN_ID = "9f1d2c3b-4a5e-4f60-8172-839405162738";
+const TEXT = "Either party may terminate on 30 days' written notice.";
+const LATER_TEXT = "Either party may terminate on 60 days' written notice.";
+
+const params = (id: string) => ({ params: Promise.resolve({ id }) });
+const request = (id: string, query: string) =>
+  new Request(`http://localhost/api/contracts/${id}/compare${query}`);
+
+type StoredContract = {
+  id: string;
+  text: string | null;
+  extractionWarning: string | null;
+  analysis: { id: string; createdAt: string; resultJson: Record<string, unknown> } | null;
+};
+
+const stored: Record<string, StoredContract> = {
+  [EARLIER_ID]: {
+    id: EARLIER_ID,
+    text: TEXT,
+    extractionWarning: null,
+    analysis: {
+      id: "aaaaaaaa-0000-4000-8000-000000000001",
+      createdAt: "2026-11-01T10:00:00.000Z",
+      resultJson: {
+        summary: { cancellation: { notice_period_days: 30 } },
+        red_flags: [{ type: "Short notice", severity: 6, explanation: "Only 30 days." }],
+        next_actions: { questions_to_ask: ["Can notice be longer?"] },
+      },
+    },
+  },
+  [LATER_ID]: {
+    id: LATER_ID,
+    text: LATER_TEXT,
+    extractionWarning: "Page 2 was blank.",
+    analysis: {
+      id: "aaaaaaaa-0000-4000-8000-000000000002",
+      createdAt: "2026-11-20T10:00:00.000Z",
+      resultJson: {
+        summary: { cancellation: { notice_period_days: 60 } },
+        red_flags: [],
+        next_actions: { questions_to_ask: [] },
+      },
+    },
+  },
+};
+
+/** The database as the owner sees it: their contracts only; anyone else sees none of them. */
+function useDatabase(contracts: Record<string, StoredContract> = stored) {
+  getContractWithLatestAnalysisForUser.mockImplementation(
+    async (userId: string, contractId: string) => {
+      const contract = userId === OWNER ? contracts[contractId] : undefined;
+      if (!contract) return null;
+      return {
+        id: contract.id,
+        userId: OWNER,
+        projectId: null,
+        title: "Draft",
+        status: contract.analysis ? "ANALYZED" : "DRAFT",
+        text: contract.text,
+        extractionWarning: contract.extractionWarning,
+        confirmedJurisdiction: null,
+        revision: "2026-11-20T10:00:00.000000",
+        createdAt: "2026-11-01T09:00:00.000Z",
+        updatedAt: "2026-11-20T10:00:00.000Z",
+        latestAnalysis: contract.analysis ? { id: contract.analysis.id } : null,
+      };
+    },
+  );
+  getAnalysisForUser.mockImplementation(
+    async (userId: string, contractId: string, analysisId: string) => {
+      const contract = userId === OWNER ? contracts[contractId] : undefined;
+      if (!contract?.analysis || contract.analysis.id !== analysisId) return null;
+      return {
+        ...contract.analysis,
+        contractId,
+        riskBadge: "MEDIUM",
+        llmProvider: null,
+        llmModel: null,
+        llmPromptTokens: null,
+        llmCompletionTokens: null,
+        processingTimeMs: null,
+      };
+    },
+  );
+}
+
+function expectNoModelOrQuota() {
+  expect(analyzeText).not.toHaveBeenCalled();
+  expect(claimGenerationOperation).not.toHaveBeenCalled();
+  expect(claimChatAdmission).not.toHaveBeenCalled();
+  expect(getInferenceQuota).not.toHaveBeenCalled();
+}
+
+afterEach(() => {
+  vi.resetAllMocks();
+});
+
+describe("GET /api/contracts/[id]/compare", () => {
+  it("returns 401 without touching the database when signed out", async () => {
+    auth.mockResolvedValue({ userId: null });
+
+    const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID));
+
+    expect(response.status).toBe(401);
+    expect(getContractWithLatestAnalysisForUser).not.toHaveBeenCalled();
+  });
+
+  it("compares the owner's two drafts from their latest analyses, read-only", async () => {
+    auth.mockResolvedValue({ userId: OWNER });
+    useDatabase();
+
+    const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    const body = await response.json();
+    const earlier = stored[EARLIER_ID]!;
+    const later = stored[LATER_ID]!;
+    expect(body).toEqual(
+      compareDrafts(
+        {
+          contractId: EARLIER_ID,
+          text: earlier.text,
+          extractionWarning: null,
+          analysis: earlier.analysis!,
+        },
+        {
+          contractId: LATER_ID,
+          text: later.text,
+          extractionWarning: later.extractionWarning,
+          analysis: later.analysis!,
+        },
+      ),
+    );
+    expect(body).toMatchObject({
+      earlier: { contractId: EARLIER_ID, analysisId: earlier.analysis!.id },
+      later: {
+        contractId: LATER_ID,
+        analysisId: later.analysis!.id,
+        coverageGaps: [{ label: "Text extraction", text: "Page 2 was blank." }],
+      },
+      partial: true,
+      facts: [
+        {
+          kind: "notice",
+          status: "changed",
+          before: { value: { days: 30, text: null }, quotation: null },
+          after: { value: { days: 60, text: null }, quotation: null },
+        },
+      ],
+      findings: { notReflagged: [{ type: "Short notice" }] },
+      questions: { noLongerAsked: ["Can notice be longer?"] },
+    });
+    expect(getContractWithLatestAnalysisForUser).toHaveBeenCalledWith(OWNER, EARLIER_ID);
+    expect(getContractWithLatestAnalysisForUser).toHaveBeenCalledWith(OWNER, LATER_ID);
+    expect(getAnalysisForUser).toHaveBeenCalledWith(OWNER, EARLIER_ID, earlier.analysis!.id);
+    expect(getAnalysisForUser).toHaveBeenCalledWith(OWNER, LATER_ID, later.analysis!.id);
+    expectNoModelOrQuota();
+  });
+
+  it.each([
+    ["the later draft is another user's", FOREIGN_ID, EARLIER_ID],
+    ["the earlier draft is another user's", LATER_ID, FOREIGN_ID],
+  ])("returns the same 404 when %s", async (_label, id, earlierId) => {
+    auth.mockResolvedValue({ userId: OWNER });
+    // The foreign contract exists, but only for its own owner.
+    useDatabase();
+    getContractWithLatestAnalysisForUser.mockImplementation(
+      async (userId: string, contractId: string) =>
+        contractId === FOREIGN_ID || userId !== OWNER
+          ? null
+          : {
+              id: contractId,
+              text: stored[contractId]!.text,
+              extractionWarning: null,
+              latestAnalysis: { id: stored[contractId]!.analysis!.id },
+            },
+    );
+
+    const response = await GET(request(id, `?earlier=${earlierId}`), params(id));
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Contract not found" });
+    expect(getContractWithLatestAnalysisForUser).toHaveBeenCalledWith(OWNER, FOREIGN_ID);
+    expectNoModelOrQuota();
+  });
+
+  it("answers another user exactly as it answers an unknown id", async () => {
+    useDatabase();
+    auth.mockResolvedValue({ userId: "intruder" });
+    const foreign = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID));
+    auth.mockResolvedValue({ userId: OWNER });
+    const unknown = await GET(request(LATER_ID, `?earlier=${FOREIGN_ID}`), params(LATER_ID));
+
+    expect(foreign.status).toBe(404);
+    expect(unknown.status).toBe(404);
+    expect(await foreign.json()).toEqual(await unknown.json());
+  });
+
+  it.each([
+    ["has no analysis", { analysis: null }],
+    ["has no text", { text: null }],
+    ["has only whitespace", { text: " \n\t " }],
+  ])("returns 404 when the earlier draft %s", async (_label, change) => {
+    auth.mockResolvedValue({ userId: OWNER });
+    useDatabase({ ...stored, [EARLIER_ID]: { ...stored[EARLIER_ID]!, ...change } });
+
+    const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID));
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Contract not found" });
+    expectNoModelOrQuota();
+  });
+
+  it("returns 404 when the later draft has no analysis", async () => {
+    auth.mockResolvedValue({ userId: OWNER });
+    useDatabase({ ...stored, [LATER_ID]: { ...stored[LATER_ID]!, analysis: null } });
+
+    const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID));
+
+    expect(response.status).toBe(404);
+  });
+
+  it("returns 404 when the latest analysis disappears between the two reads", async () => {
+    auth.mockResolvedValue({ userId: OWNER });
+    useDatabase();
+    getAnalysisForUser.mockResolvedValue(null);
+
+    const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID));
+
+    expect(response.status).toBe(404);
+  });
+
+  it.each(["not-a-uuid", `${LATER_ID}-extra`, "../../etc/passwd"])(
+    "returns 404 for the contract id %j without querying the database",
+    async (id) => {
+      auth.mockResolvedValue({ userId: OWNER });
+
+      const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(id));
+
+      expect(response.status).toBe(404);
+      expect(getContractWithLatestAnalysisForUser).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["a missing earlier", ""],
+    ["an empty earlier", "?earlier="],
+    ["a malformed earlier", "?earlier=not-a-uuid"],
+    ["two earlier values", `?earlier=${EARLIER_ID}&earlier=${EARLIER_ID}`],
+    ["an unknown parameter", `?earlier=${EARLIER_ID}&analysis=latest`],
+    ["the same id", `?earlier=${LATER_ID}`],
+    ["the same id in other case", `?earlier=${LATER_ID.toUpperCase()}`],
+  ])("returns 400 for %s without querying the database", async (_label, query) => {
+    auth.mockResolvedValue({ userId: OWNER });
+
+    const response = await GET(request(LATER_ID, query), params(LATER_ID));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: expect.any(String) });
+    expect(getContractWithLatestAnalysisForUser).not.toHaveBeenCalled();
+    expect(getAnalysisForUser).not.toHaveBeenCalled();
+  });
+});
