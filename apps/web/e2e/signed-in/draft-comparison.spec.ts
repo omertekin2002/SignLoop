@@ -200,6 +200,8 @@ test("a revised draft uploaded from the earlier contract links both pages and is
     revisionOf: { id: earlierId, title: earlierTitle },
     projectId: null,
   });
+  // Scan once the upload's toast has gone: mid-fade, its text fails the contrast check.
+  await expect(page.getByText("Contract uploaded successfully")).toBeHidden({ timeout: 15_000 });
   await expectNoA11yViolations(page, { theme: "dark" });
 
   // Following it back shows "Revised by" with no reload.
