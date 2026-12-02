@@ -21,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { toast } from "sonner";
 import { getApiErrorMessage } from "@/lib/api-client";
+import { EarlierDraftNotFoundError } from "@/lib/errors";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
 import { cn, formatFileSize } from "@/lib/utils";
 import { formatUploadLimit, uploadConfigOptions } from "@/lib/upload-client";
@@ -28,14 +29,32 @@ import { Upload, File, Loader2 } from "lucide-react";
 
 const ACCEPTED_FILE_TYPES = ".pdf,.txt,.doc,.docx,.jpg,.jpeg,.png,.gif,.webp,.tif,.tiff";
 
+/** Shown when the earlier draft was deleted before the revised draft could be linked to it. */
+export const EARLIER_DRAFT_GONE =
+  "The earlier draft no longer exists, so this upload wasn't linked.";
+
 interface UploadDialogProps {
   children: React.ReactNode;
+  /**
+   * Upload a revised draft of this contract instead of a new one: the server links the two at
+   * creation, or creates nothing when the earlier draft is gone.
+   */
+  revisionOf?: { id: string; title: string };
+  /** The project the new contract goes in, passed explicitly; the server infers none. */
+  projectId?: string | null;
+  /** Called with the new contract's id after a successful upload. */
+  onUploaded?: (contractId: string) => void;
 }
 
-export function UploadDialog({ children }: UploadDialogProps) {
+function revisedName(revisionOf: UploadDialogProps["revisionOf"]): string {
+  return revisionOf ? `${revisionOf.title} (revised)` : "";
+}
+
+export function UploadDialog({ children, revisionOf, projectId, onUploaded }: UploadDialogProps) {
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
-  const [contractName, setContractName] = useState("");
+  const [contractName, setContractName] = useState(() => revisedName(revisionOf));
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const dragDepth = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -57,6 +76,8 @@ export function UploadDialog({ children }: UploadDialogProps) {
         uploadContract({
           file,
           title: contractName,
+          ...(projectId ? { projectId } : {}),
+          ...(revisionOf ? { revisionOf: revisionOf.id } : {}),
           config: await queryClient.fetchQuery(uploadConfigOptions()),
           ...options,
         }),
@@ -70,12 +91,24 @@ export function UploadDialog({ children }: UploadDialogProps) {
       setOpen(false);
       resetDrag();
       setFile(null);
-      setContractName("");
+      setContractName(revisedName(revisionOf));
+      setLinkError(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
-      void invalidateAfterWrite(queryClient, ["contracts"]);
+      void invalidateAfterWrite(
+        queryClient,
+        ["contracts"],
+        // The earlier draft's page lists its revised drafts.
+        ...(revisionOf ? [["contract", revisionOf.id]] : []),
+        ...(projectId ? [["project", projectId], ["projects"]] : []),
+      );
+      onUploaded?.(result.contractId);
     },
     onError: (error: unknown) => {
       if (isOperationCanceled(error)) return;
+      if (error instanceof EarlierDraftNotFoundError) {
+        setLinkError(EARLIER_DRAFT_GONE);
+        return;
+      }
       toast.error(getApiErrorMessage(error, "Upload failed"));
     },
   });
@@ -98,12 +131,13 @@ export function UploadDialog({ children }: UploadDialogProps) {
       return;
     }
     setFile(selectedFile);
-    // Default contract name to filename without extension.
-    setContractName(selectedFile.name.replace(/\.[^/.]+$/, ""));
+    // Default contract name to filename without extension; a revised draft keeps "‹title› (revised)".
+    if (!revisionOf) setContractName(selectedFile.name.replace(/\.[^/.]+$/, ""));
   };
 
   const handleUpload = () => {
     if (!file || !contractName.trim() || uploadMutation.isPending) return;
+    setLinkError(null);
     // Fail fast on oversize files; uploadContract checks again if the limit was still loading.
     if (uploadConfig && file.size > uploadConfig.maxFileSizeBytes) {
       toast.error(
@@ -119,6 +153,9 @@ export function UploadDialog({ children }: UploadDialogProps) {
       if (!next) {
         operation.cancel();
         resetDrag();
+        setLinkError(null);
+      } else if (revisionOf && !contractName.trim()) {
+        setContractName(revisedName(revisionOf));
       }
       setOpen(next);
     }}>
@@ -150,9 +187,13 @@ export function UploadDialog({ children }: UploadDialogProps) {
         }}
       >
         <DialogHeader>
-          <DialogTitle>Upload Contract</DialogTitle>
+          <DialogTitle className="break-words">
+            {revisionOf ? `Upload revised draft of ${revisionOf.title}` : "Upload Contract"}
+          </DialogTitle>
           <DialogDescription>
-            Upload a PDF, Word document, image, or text file to start analysis.
+            {revisionOf
+              ? "Upload the new version as its own contract. Its page links back to this draft, so you can compare the two once both are analysed."
+              : "Upload a PDF, Word document, image, or text file to start analysis."}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-4 py-4">
@@ -219,6 +260,11 @@ export function UploadDialog({ children }: UploadDialogProps) {
             />
           </div>
         </div>
+        {linkError ? (
+          <p role="alert" className="text-sm text-destructive">
+            {linkError}
+          </p>
+        ) : null}
         <OperationStatus stage={operation.stage} />
         <DialogFooter>
           <Button

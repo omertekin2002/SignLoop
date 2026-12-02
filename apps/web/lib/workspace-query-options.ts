@@ -27,7 +27,19 @@ export type ContractDetail = {
   createdAt?: string | Date | null;
   updatedAt?: string | Date | null;
   analyses?: AnalysisRecord[] | null;
+  /** The project the contract is in, or null. */
+  projectId?: string | null;
+  /** The owner's earlier draft this contract revises; null when it has none or it was deleted. */
+  revisionOf?: ContractRevisionLink | null;
+  /** The owner's later drafts that revise this contract, oldest first. */
+  revisedBy?: ContractRevisedBy[] | null;
 };
+
+/** A link between two drafts of a contract (`GET /api/contracts/:id`'s revisionOf). */
+export type ContractRevisionLink = { id: string; title: string };
+
+/** A later draft created as a revision of this contract (`GET /api/contracts/:id`'s revisedBy). */
+export type ContractRevisedBy = ContractRevisionLink & { createdAt?: string | null };
 
 export interface ProjectDetail {
   contractsHasMore: boolean;

@@ -20,6 +20,8 @@ vi.mock("./operation-progress-client", async (importOriginal) => ({
   postOperation,
 }));
 vi.mock("@vercel/blob/client", () => ({ upload: blobUpload }));
+import { AxiosError, AxiosHeaders } from "axios";
+import { EarlierDraftNotFoundError } from "./errors";
 import { uploadContract } from "./upload-contract";
 import {
   MAX_DIRECT_UPLOAD_FILE_SIZE,
@@ -94,7 +96,7 @@ describe("uploadContract progress", () => {
     expect(onStage).toHaveBeenCalledExactlyOnceWith("creating");
     expect(postOperation).not.toHaveBeenCalled();
     creation.resolve({ data: { id: "new" } });
-    expect(await upload).toEqual({ success: true, warning: "Partial text" });
+    expect(await upload).toEqual({ success: true, warning: "Partial text", contractId: "new" });
     expect(onStage.mock.calls.flat()).toEqual(["creating", "uploading"]);
     expect(post).toHaveBeenCalledWith(
       "/contracts",
@@ -155,7 +157,7 @@ describe("uploadContract progress", () => {
 
     expect(
       await uploadContract({ file: large, title: "Scan", config: directConfig, signal, onStage }),
-    ).toEqual({ success: true });
+    ).toEqual({ success: true, contractId: "new" });
 
     const [pathname, body, options] = blobUpload.mock.calls[0]!;
     expect(pathname).toMatch(/^uploads\/[0-9a-f-]{36}$/);
@@ -188,5 +190,74 @@ describe("uploadContract progress", () => {
     });
     expect(postOperation).not.toHaveBeenCalled();
     expect(remove).toHaveBeenCalledExactlyOnceWith("/contracts/new");
+  });
+
+});
+
+function notFound(error: string) {
+  const headers = new AxiosHeaders();
+  return new AxiosError("Request failed with status code 404", "ERR_BAD_REQUEST", { headers }, null, {
+    status: 404,
+    statusText: "Not Found",
+    data: { error },
+    headers: {},
+    config: { headers },
+  });
+}
+
+describe("uploadContract revised draft", () => {
+  it("sends the earlier draft and its project with the creation", async () => {
+    post.mockResolvedValue({ data: { id: "new" } });
+    postOperation.mockResolvedValue({ success: true });
+    expect(
+      await uploadContract({
+        file,
+        title: "Lease (revised)",
+        projectId: "project",
+        revisionOf: "earlier",
+        config,
+      }),
+    ).toEqual({ success: true, contractId: "new" });
+    expect(post).toHaveBeenCalledExactlyOnceWith("/contracts", {
+      title: "Lease (revised)",
+      projectId: "project",
+      revisionOf: "earlier",
+    });
+  });
+
+  it("leaves revisionOf out of an ordinary upload", async () => {
+    post.mockResolvedValue({ data: { id: "new" } });
+    postOperation.mockResolvedValue({ success: true });
+    await uploadContract({ file, title: "Lease", config });
+    expect(post.mock.calls[0]?.[1]).not.toHaveProperty("revisionOf");
+  });
+
+  it("reports a deleted earlier draft and uploads nothing", async () => {
+    post.mockRejectedValue(notFound("Earlier draft not found"));
+    await expect(
+      uploadContract({ file, title: "Lease (revised)", revisionOf: "earlier", config }),
+    ).rejects.toBeInstanceOf(EarlierDraftNotFoundError);
+    expect(postOperation).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("keeps a missing project's 404 as it is", async () => {
+    const error = notFound("Project not found");
+    post.mockRejectedValue(error);
+    await expect(
+      uploadContract({
+        file,
+        title: "Lease (revised)",
+        projectId: "project",
+        revisionOf: "earlier",
+        config,
+      }),
+    ).rejects.toBe(error);
+  });
+
+  it("keeps a 404 from an ordinary upload's creation as it is", async () => {
+    const error = notFound("Earlier draft not found");
+    post.mockRejectedValue(error);
+    await expect(uploadContract({ file, title: "Lease", config })).rejects.toBe(error);
   });
 });
