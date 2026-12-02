@@ -1143,17 +1143,25 @@ export async function createContractForUser(input: {
 
   // Owner-rooted inserts share-lock the owner's application_users row; see deleteAccountForUser.
   // The earlier draft is share-locked in the same statement, so it cannot be deleted before the
-  // insert's foreign-key check; with no earlier draft of this owner, nothing is inserted.
+  // insert's foreign-key check; with no earlier draft of this owner, nothing is inserted. The
+  // earlier draft is read through the locked owner, so the owner is always locked first, in the
+  // same order as deleteAccountForUser (owner, then contracts), and the two can't deadlock.
   let rows: CreatedContractRecord[];
   try {
     ({ rows } = await sql<CreatedContractRecord>`
-      with earlier as (
-        select id, title
-        from contracts
-        where ${revisionOf}::uuid is not null
-          and id = ${revisionOf}::uuid
-          and user_id = ${input.userId}
+      with owner as materialized (
+        select id
+        from application_users
+        where id = ${input.userId}
         for share
+      ),
+      earlier as materialized (
+        select c.id, c.title
+        from owner o
+        join contracts c on c.user_id = o.id
+        where ${revisionOf}::uuid is not null
+          and c.id = ${revisionOf}::uuid
+        for share of c
       ),
       inserted as (
         insert into contracts (
@@ -1163,11 +1171,9 @@ export async function createContractForUser(input: {
           status,
           revision_of
         )
-        select u.id, ${validatedProjectId}::uuid, ${input.title}, 'DRAFT', (select id from earlier)
-        from application_users u
-        where u.id = ${input.userId}
-          and (${revisionOf}::uuid is null or exists (select 1 from earlier))
-        for share of u
+        select o.id, ${validatedProjectId}::uuid, ${input.title}, 'DRAFT', (select id from earlier)
+        from owner o
+        where ${revisionOf}::uuid is null or exists (select 1 from earlier)
         returning
           id,
           user_id,

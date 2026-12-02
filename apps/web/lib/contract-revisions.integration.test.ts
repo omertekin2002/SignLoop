@@ -266,6 +266,48 @@ describe.skipIf(!connectionString)("contract revision links database integration
     expect(rows).toEqual([]);
   });
 
+  it("locks the owner before the earlier draft, in account deletion's order, so the two can't deadlock", async () => {
+    const userId = await owner();
+    const earlier = await createContractForUser({ userId, title: "Lease" });
+    const marker = `lock-order-${randomUUID()}`;
+    const deletion = await pool.current!.connect();
+    try {
+      // Account deletion's first step: lock the owner.
+      await deletion.query("BEGIN");
+      await deletion.query("SELECT id FROM application_users WHERE id = $1 FOR UPDATE", [userId]);
+
+      const creating = createContractForUser({ userId, title: marker, revisionOf: earlier.id }).then(
+        (created) => ({ created }),
+        (error: unknown) => ({ error }),
+      );
+      // Wait until the creation is blocked on a lock, which can only be the owner's.
+      await expect
+        .poll(
+          async () =>
+            (
+              await pool.current!.query(
+                `SELECT count(*)::integer AS count FROM pg_stat_activity
+                 WHERE wait_event_type = 'Lock' AND query LIKE '%revision_of%' AND query NOT LIKE '%pg_stat_activity%'`,
+              )
+            ).rows[0]!.count,
+          { timeout: 5000, interval: 20 },
+        )
+        .toBe(1);
+
+      // Deletion's next step touches the owner's contracts: the earlier draft is not locked yet.
+      await deletion.query("SELECT id FROM contracts WHERE id = $1 FOR UPDATE NOWAIT", [earlier.id]);
+      await deletion.query("DELETE FROM contracts WHERE user_id = $1", [userId]);
+      await deletion.query("COMMIT");
+
+      const result = await creating;
+      expect(result).toEqual({ error: expect.any(EarlierDraftNotFoundError) });
+      expect(await contractCount(userId)).toBe(0);
+    } finally {
+      await deletion.query("ROLLBACK").catch(() => {});
+      deletion.release();
+    }
+  });
+
   it("shows the owner the earlier draft and the later drafts, oldest first, capped, and nothing of another user's", async () => {
     const userId = await owner();
     const intruder = await owner();
