@@ -28,6 +28,7 @@ import type { GeneratedChatFile } from "@/lib/chat-file-generation";
 import type { ContractNotes } from "@/lib/contract-notes";
 import {
   clarifyItemKeyStatus,
+  hasAttachedClarifyDecision,
   type ClarifyDecisionSave,
   type ClarifyDecisionState,
 } from "@/lib/clarify-decisions";
@@ -731,6 +732,61 @@ function contractSearchMatch(row: ContractListRow): ContractSearchMatch | undefi
   }
 }
 
+type DecisionFilterCandidateRow = {
+  id: string;
+  resultJson: unknown;
+  decisions: { itemKey: string; sourceRevision: string; state: ClarifyDecisionState }[];
+};
+
+/**
+ * The owner's contracts whose page shows at least one of their decisions in `state` on an item of
+ * the latest analysis's "Before you sign" checklist, by the page's own rule
+ * (`hasAttachedClarifyDecision`), so the decisions filter can't claim what the page doesn't show.
+ * One owner-scoped query picks the candidates: contracts with a decision in that state on the
+ * revision their latest analysis read, where that analysis names the contract, as
+ * `analysisSourceRevision` checks (a contract with no analysis, or no revision, is never one). Only
+ * those candidates' latest `result_json` is returned, with every decision on that revision, so the
+ * matcher sees what the page sees there; decisions on earlier revisions never attach to an item.
+ */
+async function contractIdsWithAttachedDecision(
+  userId: string,
+  state: ClarifyDecisionState,
+): Promise<string[]> {
+  const { rows } = await sql<DecisionFilterCandidateRow>`
+    select
+      c.id,
+      a.result_json as "resultJson",
+      (
+        select coalesce(json_agg(json_build_object(
+          'itemKey', d.item_key, 'sourceRevision', d.source_revision, 'state', d.state
+        ) order by d.created_at, d.id), '[]'::json)
+        from clarify_decisions d
+        where d.user_id = ${userId} and d.contract_id = c.id
+          and d.source_revision = latest.source ->> 'revision'
+      ) as decisions
+    from contracts c
+    cross join lateral (
+      select a.id, a.result_json -> 'source' as source
+      from analyses a
+      where a.contract_id = c.id
+      order by a.created_at desc, a.id desc
+      limit 1
+    ) latest
+    join analyses a on a.id = latest.id
+    where c.user_id = ${userId}
+      and lower(latest.source ->> 'contract_id') = lower(c.id::text)
+      and exists (
+        select 1 from clarify_decisions d
+        where d.user_id = ${userId} and d.contract_id = c.id
+          and d.state = ${state}::text
+          and d.source_revision = latest.source ->> 'revision'
+      )
+  `;
+  return rows
+    .filter((row) => hasAttachedClarifyDecision(row.id, row.resultJson, row.decisions, state))
+    .map((row) => row.id);
+}
+
 export async function listContractsByUserId(
   userId: string,
   pagination?: PaginationOptions,
@@ -754,6 +810,13 @@ export async function listContractsByUserId(
   const decisionState = filters.decisions
     ? CONTRACT_DECISION_FILTERS[filters.decisions].state
     : null;
+  const decisionMatches = decisionState
+    ? await contractIdsWithAttachedDecision(userId, decisionState)
+    : null;
+  if (decisionMatches?.length === 0) return { data: [], total: 0, limit, offset };
+  // A uuid[] literal ('{id,id}'): the template takes only primitives, and the ids are PostgreSQL's
+  // own uuid text, so they need no quoting.
+  const decisionIds = decisionMatches ? `{${decisionMatches.join(",")}}` : null;
 
   // Both queries share one predicate. `own` says whether the owner's decisions or notes on a
   // contract match; every subquery is scoped by owner as well as contract, and decisions from
@@ -879,24 +942,9 @@ export async function listContractsByUserId(
           )
           and (${status}::text is null or c.status = ${status}::text)
           and (${addedDays}::integer is null or c.created_at >= now() - make_interval(days => ${addedDays}::integer))
-          and (${decisionState}::text is null or exists (
-            -- The owner's decision in that state on the revision their latest analysis read. The
-            -- revision counts only when the analysis names this contract, as analysisSourceRevision
-            -- checks; a contract with no analysis, or no revision, never matches.
-            select 1
-            from (
-              select a.result_json -> 'source' as source
-              from analyses a
-              where a.contract_id = c.id
-              order by a.created_at desc, a.id desc
-              limit 1
-            ) latest
-            join clarify_decisions d
-              on d.user_id = ${userId} and d.contract_id = c.id
-                and d.state = ${decisionState}::text
-                and d.source_revision = latest.source ->> 'revision'
-            where lower(latest.source ->> 'contract_id') = lower(c.id::text)
-          ))
+          -- The contracts whose page shows a decision in the filter's state on an item, chosen
+          -- above by the page's own matcher; null when the list isn't filtered by decisions.
+          and (${decisionIds}::text is null or c.id = any(${decisionIds}::uuid[]))
         order by c.created_at desc, c.id desc
         limit ${limit} offset ${offset}
       ) page
@@ -1035,22 +1083,8 @@ export async function listContractsByUserId(
         )
         and (${status}::text is null or c.status = ${status}::text)
         and (${addedDays}::integer is null or c.created_at >= now() - make_interval(days => ${addedDays}::integer))
-        and (${decisionState}::text is null or exists (
-          -- The same decision predicate as the page query's.
-          select 1
-          from (
-            select a.result_json -> 'source' as source
-            from analyses a
-            where a.contract_id = c.id
-            order by a.created_at desc, a.id desc
-            limit 1
-          ) latest
-          join clarify_decisions d
-            on d.user_id = ${userId} and d.contract_id = c.id
-              and d.state = ${decisionState}::text
-              and d.source_revision = latest.source ->> 'revision'
-          where lower(latest.source ->> 'contract_id') = lower(c.id::text)
-        ))
+        -- The same decision predicate as the page query's.
+        and (${decisionIds}::text is null or c.id = any(${decisionIds}::uuid[]))
     `,
   ]);
 

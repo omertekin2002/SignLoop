@@ -122,6 +122,10 @@ export type ContractAddedFilter = keyof typeof CONTRACT_ADDED_FILTERS;
  * Decision filters for the contracts list, as the `decisions` query parameter spells them. `open`
  * keeps contracts where the owner marked at least one "Before you sign" item Still open on the text
  * their latest analysis read: a decision on an earlier revision describes text they no longer see.
+ * A decision counts only when the contract page would attach it to an item of the latest
+ * analysis's checklist (`hasAttachedClarifyDecision`): one whose key no longer names exactly one
+ * item, because a re-analysis dropped or reworded it, shows under "Decisions from earlier
+ * analyses" there, so it doesn't count here either.
  */
 export const CONTRACT_DECISION_FILTERS = {
   open: {
