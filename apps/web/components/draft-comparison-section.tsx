@@ -13,7 +13,10 @@ import type {
   FindingSide,
 } from "@/lib/draft-comparison";
 import { useWorkspaceList } from "@/lib/use-workspace-list";
-import { contractDetailOptions } from "@/lib/workspace-query-options";
+import {
+  contractDetailOptions,
+  type ContractRevisionLink,
+} from "@/lib/workspace-query-options";
 import { cn, formatDate, getRiskColor } from "@/lib/utils";
 import { useWorkspaceSearch, WorkspaceSearchField } from "@/components/contract-search";
 import { Badge } from "@/components/ui/badge";
@@ -83,18 +86,27 @@ type PickerContract = {
   createdAt?: string | null;
 };
 
+const PICKER_ITEM_CLASS =
+  "flex w-full flex-col gap-1 rounded-lg border border-border bg-card px-4 py-3 text-left transition-colors hover:border-input hover:bg-foreground/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-border disabled:hover:bg-card";
+
+/** The picker's label for the draft this contract was uploaded as a revision of. */
+export const LINKED_DRAFT_LABEL = "Earlier draft (linked)";
+
 /**
  * Chooses the earlier draft to compare this contract with: the owner's other analysed contracts,
  * newest first (`GET /api/contracts?status=analyzed`), with the dashboard's search. The current
- * contract is never offered.
+ * contract is never offered. When this contract revises `linked`, that draft comes first, marked
+ * as linked, and disabled until it has an analysis; nothing is picked until the person picks.
  */
 export function DraftComparePicker({
   contractId,
+  linked,
   open,
   onOpenChange,
   onPick,
 }: {
   contractId: string;
+  linked?: ContractRevisionLink | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onPick: (earlierId: string) => void;
@@ -108,9 +120,60 @@ export function DraftComparePicker({
     { status: "analyzed" },
     DRAFT_PICKER_PAGE_SIZE,
   );
+  const linkedDraft =
+    linked && linked.id.toLowerCase() !== contractId.toLowerCase() ? linked : null;
+  // The linked draft's own detail says whether it has an analysis to compare with (a stale one
+  // still compares, as in the list's own rule for this contract); a deleted one is left out.
+  const linkedDetail = useQuery({
+    ...contractDetailOptions(linkedDraft?.id ?? ""),
+    enabled: open && !!linkedDraft,
+  });
+  const linkedTitle = titleOf(linkedDetail.data?.title ?? linkedDraft?.title);
+  // A search narrows the list; the linked draft stays only while its title matches.
+  const linkedMatches = !search || linkedTitle.toLowerCase().includes(search.trim().toLowerCase());
+  const linkedState: "checking" | "analyzed" | "not-analyzed" | null = !linkedDraft || !linkedMatches
+    ? null
+    : linkedDetail.data
+      ? (linkedDetail.data.analyses?.length ?? 0) > 0
+        ? "analyzed"
+        : "not-analyzed"
+      : linkedDetail.isError
+        ? null
+        : "checking";
+  const linkedId = linkedState ? linkedDraft?.id.toLowerCase() : undefined;
   const contracts = list.data?.filter(
-    (contract) => contract.id.toLowerCase() !== contractId.toLowerCase(),
+    (contract) =>
+      contract.id.toLowerCase() !== contractId.toLowerCase() &&
+      contract.id.toLowerCase() !== linkedId,
   );
+  const linkedItem =
+    linkedDraft && linkedState ? (
+      <li key={`linked:${linkedDraft.id}`}>
+        <button
+          type="button"
+          disabled={linkedState !== "analyzed"}
+          onClick={() => {
+            clear();
+            onPick(linkedDraft.id);
+          }}
+          className={cn(PICKER_ITEM_CLASS, "border-primary/50")}
+        >
+          <span className="text-caption font-semibold text-primary">{LINKED_DRAFT_LABEL}</span>
+          <span className="break-words text-sm text-foreground">
+            {linkedTitle}
+          </span>
+          <span className="text-caption text-muted-foreground">
+            {linkedState === "checking"
+              ? "Checking its analysis…"
+              : linkedState === "not-analyzed"
+                ? "Not analysed yet"
+                : linkedDetail.data?.createdAt
+                  ? `Added ${formatDate(linkedDetail.data.createdAt, "MMM d, yyyy")}`
+                  : null}
+          </span>
+        </button>
+      </li>
+    ) : null;
 
   return (
     <Dialog
@@ -150,7 +213,7 @@ export function DraftComparePicker({
             <Skeleton className="h-12 w-full" />
             <Skeleton className="h-12 w-full" />
           </div>
-        ) : contracts.length === 0 && !list.hasNextPage ? (
+        ) : contracts.length === 0 && !list.hasNextPage && !linkedItem ? (
           <p className="text-sm text-muted-foreground" role="status">
             {search
               ? `No other analysed contracts match "${search}".`
@@ -159,6 +222,7 @@ export function DraftComparePicker({
         ) : (
           <div className="space-y-3">
             <ul className="max-h-[50vh] space-y-2 overflow-y-auto" aria-label="Analysed contracts">
+              {linkedItem}
               {contracts.map((contract) => (
                 <li key={contract.id}>
                   <button
@@ -167,7 +231,7 @@ export function DraftComparePicker({
                       clear();
                       onPick(contract.id);
                     }}
-                    className="flex w-full flex-col gap-1 rounded-lg border border-border bg-card px-4 py-3 text-left transition-colors hover:border-input hover:bg-foreground/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className={PICKER_ITEM_CLASS}
                   >
                     <span className="text-sm text-foreground">{titleOf(contract.title)}</span>
                     <span className="text-caption text-muted-foreground">

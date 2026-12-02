@@ -7,6 +7,7 @@ import {
   DraftComparePicker,
   DraftComparisonSection,
   EARLIER_DRAFT_UNAVAILABLE,
+  LINKED_DRAFT_LABEL,
   NOT_A_REDLINE,
 } from "@/components/draft-comparison-section";
 import type {
@@ -475,9 +476,22 @@ describe("DraftComparisonSection", () => {
 });
 
 describe("DraftComparePicker", () => {
-  function servePicker(items: { id: string; title: string }[]) {
+  function servePicker(
+    items: { id: string; title: string }[],
+    details: Record<string, { title: string; analyses: { id: string }[] } | "missing"> = {},
+  ) {
     mocks.get.mockImplementation(async (url: string) => {
       const { pathname, searchParams } = new URL(url, "https://app.test");
+      const detailId = pathname.match(/^\/contracts\/([^/]+)$/)?.[1];
+      if (detailId && details[detailId]) {
+        const detail = details[detailId];
+        if (detail === "missing") {
+          throw Object.assign(new Error("Request failed with status code 404"), {
+            response: { status: 404, data: { error: "Contract not found" } },
+          });
+        }
+        return { data: { ...detail, createdAt: "2026-10-20T09:00:00.000Z" } };
+      }
       if (pathname !== "/contracts") throw new Error(`unexpected ${url}`);
       const limit = Number(searchParams.get("limit"));
       const offset = Number(searchParams.get("offset"));
@@ -498,7 +512,7 @@ describe("DraftComparePicker", () => {
     });
   }
 
-  function renderPicker() {
+  function renderPicker(linked?: { id: string; title: string }) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const user = userEvent.setup();
     const onPick = vi.fn();
@@ -506,6 +520,7 @@ describe("DraftComparePicker", () => {
       <QueryClientProvider client={client}>
         <DraftComparePicker
           contractId={LATER_ID}
+          linked={linked}
           open
           onOpenChange={() => {}}
           onPick={onPick}
@@ -561,5 +576,88 @@ describe("DraftComparePicker", () => {
     expect(
       await screen.findByText(/You have no other analysed contracts yet/),
     ).toBeInTheDocument();
+  });
+
+  it("lists the linked earlier draft first, once, and picks it only when chosen", async () => {
+    servePicker(
+      [
+        { id: OTHER_ID, title: "Supplier agreement" },
+        { id: EARLIER_ID, title: "Lease v1" },
+      ],
+      { [EARLIER_ID]: { title: "Lease v1", analyses: [{ id: "analysis-1" }] } },
+    );
+    const { user, onPick } = renderPicker({ id: EARLIER_ID, title: "Lease v1" });
+
+    const list = await screen.findByRole("list", { name: "Analysed contracts" });
+    const linked = await within(list).findByRole("button", {
+      name: new RegExp(`${LINKED_DRAFT_LABEL.replace(/[()]/g, "\\$&")}.*Lease v1`),
+    });
+    await waitFor(() => expect(linked).toBeEnabled());
+    const options = within(list).getAllByRole("button");
+    expect(options.map((option) => option.textContent)).toEqual([
+      expect.stringContaining(LINKED_DRAFT_LABEL),
+      expect.stringContaining("Supplier agreement"),
+    ]);
+    expect(within(list).getAllByText("Lease v1")).toHaveLength(1);
+    expect(onPick).not.toHaveBeenCalled();
+
+    await user.click(linked);
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(EARLIER_ID);
+  });
+
+  it("shows a linked draft with no analysis disabled, as not analysed yet", async () => {
+    servePicker([{ id: OTHER_ID, title: "Supplier agreement" }], {
+      [EARLIER_ID]: { title: "Lease v1", analyses: [] },
+    });
+    const { user, onPick } = renderPicker({ id: EARLIER_ID, title: "Lease v1" });
+
+    expect(await screen.findByText("Not analysed yet")).toBeInTheDocument();
+    const linked = screen.getByRole("button", { name: /Earlier draft \(linked\)/ });
+    expect(linked).toBeDisabled();
+    await user.click(linked);
+    expect(onPick).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Supplier agreement/ })).toBeEnabled();
+  });
+
+  it("shows only the linked draft when it is the only other one, and not-analysed", async () => {
+    servePicker([{ id: LATER_ID, title: "Lease v2" }], {
+      [EARLIER_ID]: { title: "Lease v1", analyses: [] },
+    });
+    renderPicker({ id: EARLIER_ID, title: "Lease v1" });
+    expect(await screen.findByText("Not analysed yet")).toBeInTheDocument();
+    expect(screen.queryByText(/You have no other analysed contracts yet/)).toBeNull();
+  });
+
+  it("leaves out a linked draft that was deleted", async () => {
+    servePicker([{ id: OTHER_ID, title: "Supplier agreement" }], { [EARLIER_ID]: "missing" });
+    renderPicker({ id: EARLIER_ID, title: "Lease v1" });
+    await screen.findByText("Supplier agreement");
+    await waitFor(() =>
+      expect(screen.queryByText(LINKED_DRAFT_LABEL)).not.toBeInTheDocument(),
+    );
+  });
+
+  it("hides the linked draft while a search does not match it", async () => {
+    servePicker(
+      [
+        { id: OTHER_ID, title: "Supplier agreement" },
+        { id: EARLIER_ID, title: "Lease v1" },
+      ],
+      { [EARLIER_ID]: { title: "Lease v1", analyses: [{ id: "analysis-1" }] } },
+    );
+    const { user } = renderPicker({ id: EARLIER_ID, title: "Lease v1" });
+    await screen.findByText(LINKED_DRAFT_LABEL);
+
+    await user.type(screen.getByLabelText("Search analysed contracts"), "supplier");
+    await waitFor(() => expect(screen.queryByText(LINKED_DRAFT_LABEL)).toBeNull());
+    expect(await screen.findByText("Supplier agreement")).toBeInTheDocument();
+  });
+
+  it("never offers the current contract as its own linked draft", async () => {
+    servePicker([{ id: OTHER_ID, title: "Supplier agreement" }]);
+    renderPicker({ id: LATER_ID, title: "Lease v2" });
+    await screen.findByText("Supplier agreement");
+    expect(screen.queryByText(LINKED_DRAFT_LABEL)).toBeNull();
+    expect(screen.queryByText("Lease v2")).toBeNull();
   });
 });

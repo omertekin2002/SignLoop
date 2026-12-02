@@ -147,3 +147,107 @@ test("a revised draft compares with the earlier one picked on its page, and the 
   expectNoCspViolations(violations, "a contract page comparing two drafts");
   expect(pageErrors).toEqual([]);
 });
+
+test("a revised draft uploaded from the earlier contract links both pages and is offered first to compare", async ({
+  page,
+}) => {
+  const pageErrors = collectPageErrors(page);
+  const violations = await recordCspViolations(page);
+  await startInTheme(page, "dark");
+  const stamp = Date.now();
+  const earlierTitle = `E2E linked earlier draft ${stamp}`;
+  const laterTitle = `${earlierTitle} (revised)`;
+  const earlierId = await uploadThroughDashboard(
+    page,
+    earlierTitle,
+    `${EARLIER_TEXT}\n\nAgreement reference: E2E-LINKED-${stamp}.\n`,
+  );
+  await analyse(page, earlierId, earlierTitle);
+  await expect(page.getByText(/^Earlier draft:/)).toHaveCount(0);
+  await expect(page.getByText(/^Revised by:/)).toHaveCount(0);
+
+  // Upload the revision from the earlier contract's page; the name defaults to "‹title› (revised)".
+  await page.getByRole("button", { name: "Upload revised draft" }).click();
+  const dialog = page.getByRole("dialog", { name: `Upload revised draft of ${earlierTitle}` });
+  await expect(dialog.getByLabel("Contract Name")).toHaveValue(laterTitle);
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: "e2e-services-agreement-revised.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from(`${LATER_TEXT}\n\nAgreement reference: E2E-LINKED-${stamp}.\n`),
+  });
+  await expect(dialog.getByLabel("Contract Name")).toHaveValue(laterTitle);
+  await expectNoA11yViolations(page, { theme: "dark" });
+  const created = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === "/api/contracts",
+  );
+  await dialog.getByRole("button", { name: "Upload Contract" }).click();
+  const creation = await created;
+  expect(creation.status()).toBe(201);
+  expect(creation.request().postDataJSON()).toMatchObject({ revisionOf: earlierId });
+  const { id: laterId } = (await creation.json()) as { id: string };
+
+  // It lands on the new contract's page, which links back to the earlier draft.
+  await expect(page).toHaveURL(`/contracts/${laterId}`);
+  await expect(page.getByRole("heading", { level: 1, name: laterTitle })).toBeVisible();
+  const earlierLine = page.getByText(/^Earlier draft:/);
+  await expect(earlierLine).toContainText(earlierTitle);
+  await expect(page.getByText(/^Revised by:/)).toHaveCount(0);
+  const detail = await page.request.get(`/api/contracts/${laterId}`);
+  expect(detail.status()).toBe(200);
+  expect(await detail.json()).toMatchObject({
+    revisionOf: { id: earlierId, title: earlierTitle },
+    projectId: null,
+  });
+  // Scan once the upload's toast has gone: mid-fade, its text fails the contrast check.
+  await expect(page.getByText("Contract uploaded successfully")).toBeHidden({ timeout: 15_000 });
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  // Following it back shows "Revised by" with no reload.
+  await earlierLine.getByRole("link", { name: earlierTitle }).click();
+  await expect(page).toHaveURL(`/contracts/${earlierId}`);
+  const revisedLine = page.getByText(/^Revised by:/);
+  await expect(revisedLine).toContainText(laterTitle);
+  await expect(page.getByText(/^Earlier draft:/)).toHaveCount(0);
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  await startInTheme(page, "light");
+  await page.reload();
+  await expect(revisedLine).toContainText(laterTitle);
+  await expectNoA11yViolations(page, { theme: "light" });
+
+  // Analyse the revision, then compare: the linked earlier draft is listed first.
+  await revisedLine.getByRole("link", { name: laterTitle }).click();
+  await expect(page).toHaveURL(`/contracts/${laterId}`);
+  await analyse(page, laterId, laterTitle);
+  await page.getByRole("button", { name: "Compare with an earlier draft" }).click();
+  const picker = page.getByRole("dialog", { name: "Compare with an earlier draft" });
+  const options = picker.getByRole("list", { name: "Analysed contracts" });
+  const linked = options.getByRole("button").first();
+  await expect(linked).toContainText("Earlier draft (linked)");
+  await expect(linked).toContainText(earlierTitle);
+  await expect(linked).toBeEnabled();
+  await expect(options.getByText(earlierTitle)).toHaveCount(1);
+  await expect(options.getByText(laterTitle, { exact: true })).toHaveCount(0);
+  // Nothing is compared until the person picks.
+  await expect(page).toHaveURL(`/contracts/${laterId}`);
+  await expectNoA11yViolations(page, { theme: "light" });
+
+  await linked.click();
+  await expect(picker).toBeHidden();
+  await expect(page).toHaveURL(`/contracts/${laterId}?compare=${earlierId}`);
+  const section = page.getByRole("region", { name: `Changes since ${earlierTitle}` });
+  await expect(section).toBeVisible();
+  await expect(section.getByText(NOT_A_REDLINE)).toBeVisible();
+  await expect(page.getByText(/^Earlier draft:/)).toContainText(earlierTitle);
+  await expectNoA11yViolations(page, { theme: "light" });
+
+  await startInTheme(page, "dark");
+  await page.reload();
+  await expect(section).toBeVisible();
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  expectNoCspViolations(violations, "contract pages linking a revised draft");
+  expect(pageErrors).toEqual([]);
+});

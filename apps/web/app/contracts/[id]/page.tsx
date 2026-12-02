@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import {
   ArrowLeft,
+  FilePlus2,
   GitCompareArrows,
   MessagesSquare,
   Play,
@@ -59,6 +60,8 @@ import { ContractNotes } from "@/components/contract-notes";
 import { ContractChats } from "@/components/contract-chats";
 import { ContractJurisdiction } from "@/components/contract-jurisdiction";
 import { AnalysisCoverageNotice } from "@/components/analysis-coverage-notice";
+import { ContractRevisionLinks } from "@/components/contract-revision-links";
+import { UploadDialog } from "@/components/upload-dialog";
 import {
   DraftComparePicker,
   DraftComparisonSection,
@@ -494,6 +497,10 @@ const ContractDetails = () => {
                 <span>•</span>
                 <Badge variant="outline">{contract.status || "UNKNOWN"}</Badge>
               </div>
+              <ContractRevisionLinks
+                revisionOf={contract.revisionOf}
+                revisedBy={contract.revisedBy}
+              />
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -507,6 +514,17 @@ const ContractDetails = () => {
                 </Button>
               ) : null}
               <OpenContractSource />
+              <UploadDialog
+                key={id}
+                revisionOf={{ id, title: contractTitle }}
+                projectId={contract.projectId}
+                onUploaded={(newId) => router.push(`/contracts/${encodeURIComponent(newId)}`)}
+              >
+                <Button variant="outline">
+                  <FilePlus2 className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Upload revised draft
+                </Button>
+              </UploadDialog>
               <DownloadBriefButton
                 contract={{ ...contract, id }}
                 analysis={analysis}
@@ -827,6 +845,7 @@ const ContractDetails = () => {
       {analysis && !isViewingHistoricalAnalysis ? (
         <DraftComparePicker
           contractId={id}
+          linked={contract.revisionOf}
           open={comparePickerOpen}
           onOpenChange={setComparePickerOpen}
           onPick={(earlierId) => {
