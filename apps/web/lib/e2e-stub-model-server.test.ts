@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   STUB_ANALYSIS_FLAGS,
+  STUB_ANALYSIS_REASONING,
   STUB_ANALYSIS_SUMMARY,
   STUB_CONTRACT_FIXTURE,
   STUB_FEE,
@@ -336,6 +337,35 @@ describe("the end-to-end stub model", () => {
       new: [STUB_REVISED_QUESTION],
       noLongerAsked: [STUB_QUESTION],
     });
+  });
+
+  it("streams the same analysis with its reasoning summary when the page follows the analysis's activity", async () => {
+    const { analyzeText } = await import("@/lib/analysis");
+    const { applyAnalysisActivity } = await import("@/lib/analysis-activity");
+    const text = readFileSync(STUB_CONTRACT_FIXTURE, "utf8").trim();
+    const plain = await analyzeText(text, undefined, { primaryModel: STUB_MODEL });
+    let calls: import("@/lib/analysis-activity").AnalysisActivityCall[] = [];
+
+    const followed = await analyzeText(text, undefined, {
+      primaryModel: STUB_MODEL,
+      onActivity: (event) => {
+        calls = applyAnalysisActivity(calls, event);
+      },
+    });
+    expect(followed.result).toEqual(plain.result);
+    expect(followed.model).toBe(STUB_MODEL);
+    expect(calls).toEqual([
+      {
+        id: "contract",
+        label: "Reading the contract",
+        status: "done",
+        model: STUB_MODEL,
+        attempt: 1,
+        failedModels: [],
+        reasoning: STUB_ANALYSIS_REASONING.join("\n\n"),
+      },
+    ]);
+    expect(stub.requests().map((request) => request.kind)).toEqual(["analysis", "analysis"]);
   });
 
   it("reports what it received over HTTP, and refuses a non-streaming request that is not JSON mode", async () => {

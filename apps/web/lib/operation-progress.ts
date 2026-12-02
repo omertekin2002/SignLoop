@@ -1,5 +1,11 @@
 /** Versioned, opt-in progress for persisted operations. Stages describe work starting. */
 export const PROGRESS_MEDIA_TYPE = "application/vnd.signloop.progress+ndjson";
+/**
+ * The media type parameter a client adds to also receive `activity` events (an analysis's model
+ * calls and reasoning, lib/analysis-activity.ts). Clients without it never receive them, so a page
+ * loaded before they existed keeps reading the stream.
+ */
+export const PROGRESS_ACTIVITY_PARAMETER = "activity=1";
 export const operationStages = [
   "creating",
   "uploading",

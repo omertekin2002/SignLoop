@@ -16,7 +16,9 @@ import {
   mergeOutput,
   provider,
   sectionOutput,
+  streamed,
 } from "./fixtures/analysis-provider";
+import { applyAnalysisActivity, type AnalysisActivityCall } from "./analysis-activity";
 
 const CONTRACT_ID = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
 
@@ -360,6 +362,38 @@ describe("analysis of contracts longer than one request", () => {
     ]);
     expect(double.mergeCalls()).toHaveLength(1);
     expect(answer.result.summary.renewal.auto_renew).toBe(true);
+  });
+
+  it("reports each section and the merge as a call, with sections left at the deadline skipped", async () => {
+    const text = contractOf(900);
+    const segments = contractAnalysisSegments(text);
+    expect(segments).toHaveLength(6);
+    const double = provider(segments, (call) => {
+      if (call.section === "merge") return streamed(mergeOutput(), { summary: ["**Combining**"] });
+      return (call.section as number) <= 2
+        ? streamed(sectionOutput(double.segment(call)), { summary: [`**Section ${call.section}**`] })
+        : hang(call);
+    });
+    const { analyzeText, MERGE_RESERVE_MS } = await import("./analysis");
+    let calls: AnalysisActivityCall[] = [];
+
+    await analyzeText(text, undefined, {
+      primaryModel: "gpt-6.2-sol",
+      deadline: Date.now() + MERGE_RESERVE_MS + 300,
+      onActivity: (event) => {
+        calls = applyAnalysisActivity(calls, event);
+      },
+    });
+    expect(calls.map(({ id, label, status, reasoning }) => [id, label, status, reasoning])).toEqual([
+      ["section-1", "Reading section 1 of 6", "done", "**Section 1**"],
+      ["section-2", "Reading section 2 of 6", "done", "**Section 2**"],
+      ["section-3", "Reading section 3 of 6", "skipped", ""],
+      ["section-4", "Reading section 4 of 6", "skipped", ""],
+      ["section-5", "Reading section 5 of 6", "skipped", ""],
+      ["section-6", "Reading section 6 of 6", "skipped", ""],
+      ["merge", "Combining the sections", "done", "**Combining**"],
+    ]);
+    expect(double.calls.every((call) => call.input)).toBe(true);
   });
 
   it("accepts a section that states no renewal or cancellation terms and keeps its parties and fees", async () => {

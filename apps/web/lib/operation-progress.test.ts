@@ -10,14 +10,17 @@ function progressDeferred<T>() {
 import { describe, expect, it, vi } from "vitest";
 import { operationProgressResponse } from "./operation-progress-response";
 import {
+  postOperation,
   readOperationResponse,
   OperationRequestError,
 } from "./operation-progress-client";
 import {
+  PROGRESS_ACTIVITY_PARAMETER,
   PROGRESS_MEDIA_TYPE,
   isUploadResult,
   isAnalysisOperationResult,
 } from "./operation-progress";
+import type { ReportAnalysisActivity } from "./analysis-activity";
 
 const deferred = <T>() => progressDeferred<T>();
 const req = (accept = PROGRESS_MEDIA_TYPE) =>
@@ -366,4 +369,128 @@ it("stops within a buffered chunk if a stage callback aborts the operation", asy
     }),
   ).rejects.toMatchObject({ name: "AbortError" });
   expect(onStage).toHaveBeenCalledExactlyOnceWith("uploading");
+});
+
+describe("analysis activity on the progress stream", () => {
+  const call = {
+    kind: "call",
+    id: "contract",
+    label: "Reading the contract",
+    status: "running",
+    model: "gpt-6.2-sol",
+    attempt: 1,
+  } as const;
+  const reasoning = { kind: "reasoning", id: "contract", text: "**Reading fees**" } as const;
+  const activityEvent = (activity: unknown) => ({ type: "activity", activity });
+  const lines = async (response: Response) =>
+    (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { type: string; activity?: unknown });
+
+  it("passes activity only to a client that asked for it, and sends it only between the first stage and the result", async () => {
+    for (const [accept, wanted] of [
+      [PROGRESS_MEDIA_TYPE, false],
+      [`${PROGRESS_MEDIA_TYPE}; ${PROGRESS_ACTIVITY_PARAMETER}`, true],
+      [`application/json, ${PROGRESS_MEDIA_TYPE};activity=1;q=0.9`, true],
+    ] as const) {
+      let late: ReportAnalysisActivity | undefined;
+      const response = await operationProgressResponse(
+        req(accept),
+        async (_, report, activity) => {
+          late = activity;
+          activity?.(call); // Before the first stage: dropped.
+          report?.("preparing");
+          report?.("analyzing");
+          activity?.(call);
+          activity?.(reasoning);
+          report?.("saving");
+          return Response.json({ analysisId: "a1" });
+        },
+      );
+      const events = await lines(response);
+      expect(Boolean(late)).toBe(wanted);
+      expect(events.map((event) => event.type)).toEqual(
+        wanted
+          ? ["stage", "stage", "activity", "activity", "stage", "result"]
+          : ["stage", "stage", "stage", "result"],
+      );
+      if (wanted) expect(events.filter((event) => event.activity).map((event) => event.activity)).toEqual([call, reasoning]);
+      // After the result the stream is closed: a late report is dropped, not thrown.
+      expect(() => late?.(reasoning)).not.toThrow();
+    }
+  });
+
+  it("hands activity to onActivity in order and still validates the result", async () => {
+    const events = [
+      stage("preparing"),
+      stage("analyzing"),
+      activityEvent(call),
+      activityEvent(reasoning),
+      stage("saving"),
+      result({ analysisId: "a1" }),
+    ];
+    const onActivity = vi.fn();
+    expect(
+      await readOperationResponse(response(events), {
+        onActivity,
+        validate: isAnalysisOperationResult,
+      }),
+    ).toEqual({ analysisId: "a1" });
+    expect(onActivity.mock.calls.flat()).toEqual([call, reasoning]);
+  });
+
+  it.each([
+    ["without onActivity", [stage("preparing"), activityEvent(call)], true],
+    ["before the first stage", [activityEvent(call), stage("preparing")], false],
+    ["when malformed", [stage("preparing"), activityEvent({ ...call, status: "thinking" })], false],
+  ])("treats activity %s as an invalid response", async (_name, events, plain) => {
+    await expect(
+      readOperationResponse(
+        response([...events, stage("analyzing"), stage("saving"), result({ analysisId: "a1" })]),
+        {
+          ...(plain ? {} : { onActivity: vi.fn() }),
+          validate: isAnalysisOperationResult,
+        },
+      ),
+    ).rejects.toMatchObject({ response: { status: 502 } });
+  });
+
+  it("reads an activity stream larger than a plain response may be", async () => {
+    const text = "x".repeat(10_000);
+    const events = [
+      stage("preparing"),
+      stage("analyzing"),
+      activityEvent(call),
+      ...Array.from({ length: 20 }, () => activityEvent({ ...reasoning, text })),
+      stage("saving"),
+      result({ analysisId: "a1" }),
+    ];
+    const onActivity = vi.fn();
+    await expect(
+      readOperationResponse(response(events), { onActivity, validate: isAnalysisOperationResult }),
+    ).resolves.toEqual({ analysisId: "a1" });
+    expect(onActivity).toHaveBeenCalledTimes(21);
+  });
+
+  it("asks the server for activity only when the caller follows it", async () => {
+    const fetchMock = vi.fn(async () =>
+      response([stage("preparing"), stage("analyzing"), stage("saving"), result({ analysisId: "a1" })]),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await postOperation("/contracts/c1/analyze", { validate: isAnalysisOperationResult });
+      await postOperation("/contracts/c1/analyze", {
+        onActivity: vi.fn(),
+        validate: isAnalysisOperationResult,
+      });
+      expect(
+        fetchMock.mock.calls.map(
+          (call) => new Headers((call as unknown as [string, RequestInit])[1].headers).get("accept"),
+        ),
+      ).toEqual([PROGRESS_MEDIA_TYPE, `${PROGRESS_MEDIA_TYPE}; ${PROGRESS_ACTIVITY_PARAMETER}`]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -196,6 +196,39 @@ export function completed(output: unknown, usage = { input: 100, output: 10 }) {
   });
 }
 
+/** The same answer streamed, as a call made while the page follows activity receives it. */
+export function streamed(
+  output: unknown,
+  { summary = [] as readonly string[], usage = { input: 100, output: 10 } } = {},
+) {
+  const text = JSON.stringify(output);
+  const events = [
+    ...summary.flatMap((part, index) => [
+      { type: "response.reasoning_summary_part.added", item_id: "rs_test", output_index: 0, summary_index: index, part: { type: "summary_text", text: "" } },
+      { type: "response.reasoning_summary_text.delta", item_id: "rs_test", output_index: 0, summary_index: index, delta: part },
+    ]),
+    { type: "response.output_text.delta", item_id: "msg_test", output_index: 1, content_index: 0, delta: text },
+    {
+      type: "response.completed",
+      response: {
+        id: "resp_test",
+        object: "response",
+        status: "completed",
+        usage: { input_tokens: usage.input, output_tokens: usage.output, total_tokens: usage.input + usage.output },
+        output: [
+          { type: "message", role: "assistant", content: [{ type: "output_text", text, annotations: [] }] },
+        ],
+      },
+    },
+  ];
+  return new Response(
+    events
+      .map((event, sequence) => `event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number: sequence })}\n\n`)
+      .join(""),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+}
+
 export type Call = {
   section: number | "merge";
   input: string;

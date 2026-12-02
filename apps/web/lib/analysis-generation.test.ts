@@ -245,3 +245,161 @@ describe("analysis JSON format compatibility", () => {
     }
   });
 });
+
+describe("analysis activity", () => {
+  // A streamed Responses reply: reasoning summary parts, then the JSON in two deltas.
+  function streamedResponse(
+    summary: string[],
+    { text = payload, model = "gpt-6.2-sol", finalOutput = true } = {},
+  ) {
+    const message = {
+      type: "message",
+      id: "msg_1",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text, annotations: [] }],
+    };
+    const events = [
+      { type: "response.created", response: { id: "resp_1", status: "in_progress", model } },
+      ...summary.flatMap((part, index) => [
+        { type: "response.reasoning_summary_part.added", item_id: "rs_1", output_index: 0, summary_index: index, part: { type: "summary_text", text: "" } },
+        { type: "response.reasoning_summary_text.delta", item_id: "rs_1", output_index: 0, summary_index: index, delta: part },
+      ]),
+      { type: "response.output_text.delta", item_id: "msg_1", output_index: 1, content_index: 0, delta: text.slice(0, 10) },
+      { type: "response.output_text.delta", item_id: "msg_1", output_index: 1, content_index: 0, delta: text.slice(10) },
+      {
+        type: "response.completed",
+        response: {
+          id: "resp_1",
+          object: "response",
+          model,
+          status: "completed",
+          incomplete_details: null,
+          output: finalOutput ? [message] : [],
+          usage: { input_tokens: 12, output_tokens: 7, total_tokens: 19 },
+        },
+      },
+    ];
+    return new Response(
+      events
+        .map((event, sequence) => `event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number: sequence })}\n\n`)
+        .join(""),
+      { headers: { "Content-Type": "text/event-stream" } },
+    );
+  }
+  const bodies = (fetchMock: ReturnType<typeof vi.fn>) =>
+    fetchMock.mock.calls.map((call) => JSON.parse(String((call[1] as RequestInit).body)));
+
+  it("streams the call with reasoning summaries and reports it, with the same result as an unstreamed call", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(providerResponse("completed"))
+      .mockResolvedValueOnce(streamedResponse(["**Reading the fees**", "**Checking renewal**"]));
+    vi.stubGlobal("fetch", fetchMock);
+    const { analyzeText } = await import("./analysis");
+    const onActivity = vi.fn();
+
+    const plain = await analyzeText("Monthly payment agreement", undefined, { primaryModel: "gpt-6.2-sol" });
+    const followed = await analyzeText("Monthly payment agreement", undefined, {
+      primaryModel: "gpt-6.2-sol",
+      onActivity,
+    });
+
+    expect(followed).toEqual(plain);
+    const [unstreamed, streamed] = bodies(fetchMock);
+    expect(unstreamed).not.toHaveProperty("stream");
+    expect(unstreamed.reasoning).toEqual({ effort: "high" });
+    expect(streamed).toMatchObject({
+      stream: true,
+      reasoning: { effort: "high", summary: "auto" },
+      text: { format: { type: "json_object" } },
+    });
+    const events = onActivity.mock.calls.map(([event]) => event);
+    expect(events.filter((event) => event.kind === "call")).toEqual([
+      { kind: "call", id: "contract", label: "Reading the contract", status: "running", model: "gpt-6.2-sol", attempt: 1 },
+      { kind: "call", id: "contract", label: "Reading the contract", status: "writing", model: "gpt-6.2-sol", attempt: 1 },
+      { kind: "call", id: "contract", label: "Reading the contract", status: "done", model: "gpt-6.2-sol", attempt: 1 },
+    ]);
+    // Reasoning comes before the answer starts.
+    const kinds = events.map((event) => (event.kind === "call" ? event.status : event.kind));
+    expect(kinds.indexOf("writing")).toBeGreaterThan(kinds.lastIndexOf("reasoning"));
+    expect(
+      events.filter((event) => event.kind === "reasoning").map((event) => event.text).join(""),
+    ).toBe("**Reading the fees**\n\n**Checking renewal**");
+  });
+
+  it("reads the streamed text when the final event leaves the output out", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(streamedResponse([], { finalOutput: false })));
+    const { analyzeText } = await import("./analysis");
+    const answer = await analyzeText("Monthly payment agreement", undefined, { onActivity: vi.fn() });
+    expect(answer.result.key_points).toEqual(["Payment is monthly"]);
+    expect(answer.promptTokens).toBe(12);
+  });
+
+  it("retries without reasoning summaries when the provider rejects them, still streaming", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { message: "Unsupported parameter: reasoning.summary", param: "reasoning.summary" } },
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(streamedResponse([]));
+    vi.stubGlobal("fetch", fetchMock);
+    const { analyzeText } = await import("./analysis");
+
+    const answer = await analyzeText("Monthly payment agreement", undefined, { onActivity: vi.fn() });
+    expect(answer.provider).toBe("primary-openai-compatible");
+    const [first, second] = bodies(fetchMock);
+    expect(first.reasoning).toEqual({ effort: "high", summary: "auto" });
+    expect(second).toMatchObject({ stream: true, reasoning: { effort: "high" }, text: { format: { type: "json_object" } } });
+    expect(second.reasoning).not.toHaveProperty("summary");
+  });
+
+  it("reports a fallback as a second attempt of the same call, on the model that answered", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ error: { message: "Upstream unavailable" } }, { status: 503 }))
+      .mockResolvedValueOnce(streamedResponse(["**Fallback reading**"]));
+    vi.stubGlobal("fetch", fetchMock);
+    const { analyzeText } = await import("./analysis");
+    const { OPENROUTER_MODELS } = await import("./model-settings");
+    const onActivity = vi.fn();
+
+    const answer = await analyzeText("Monthly payment agreement", undefined, {
+      primaryModel: "gpt-6.2-sol",
+      onActivity,
+    });
+    expect(answer.provider).toBe("openrouter");
+    expect(
+      onActivity.mock.calls
+        .map(([event]) => event)
+        .filter((event) => event.kind === "call")
+        .map(({ status, model, attempt }) => [status, model, attempt]),
+    ).toEqual([
+      ["running", "gpt-6.2-sol", 1],
+      ["running", OPENROUTER_MODELS[0], 2],
+      ["writing", OPENROUTER_MODELS[0], 2],
+      ["done", OPENROUTER_MODELS[0], 2],
+    ]);
+  });
+
+  it("reports a call that fails on every model", async () => {
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(Response.json({ error: { message: "Upstream unavailable" } }, { status: 503 })),
+    );
+    const { analyzeText } = await import("./analysis");
+    const onActivity = vi.fn();
+    await expect(
+      analyzeText("Monthly payment agreement", undefined, { primaryModel: "gpt-6.2-sol", onActivity }),
+    ).rejects.toThrow();
+    expect(onActivity).toHaveBeenLastCalledWith({
+      kind: "call",
+      id: "contract",
+      label: "Reading the contract",
+      status: "failed",
+      model: "gpt-6.2-sol",
+      attempt: 1,
+    });
+  });
+});

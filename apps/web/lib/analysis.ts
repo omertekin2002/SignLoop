@@ -40,6 +40,7 @@ import {
 import { isSubstantiveText } from "@/lib/substantive-text";
 import { getErrorMessage, isRecord } from "@/lib/utils";
 import { TEXT_REASONING_EFFORT } from "@repo/chat-engine/reasoning-policy";
+import type { ReportAnalysisActivity } from "@/lib/analysis-activity";
 
 // Per-request ceiling for one analysis call, sized against the route's 270s operation deadline so
 // two candidates can be tried in full before it fires. The OpenAI client's own default is 60s,
@@ -956,10 +957,98 @@ function isLikelyUnsupportedJsonModeError(error: unknown): boolean {
   );
 }
 
+function isLikelyUnsupportedReasoningSummaryError(error: unknown): boolean {
+  const status = isRecord(error) ? error.status : undefined;
+  if (typeof status === "number" && status !== 400 && status !== 422) {
+    return false;
+  }
+  const details = [
+    getErrorMessage(error),
+    isRecord(error) && typeof error.param === "string" ? error.param : "",
+  ].join(" ");
+  return (
+    /(reasoning\.summary|reasoning_summary|summary)/i.test(details) &&
+    /(unsupported|not supported|not support|does not support|unknown|unrecognized|invalid|not available|not allowed)/i.test(details)
+  );
+}
+
 type LlmRequestOptions = {
   signal?: AbortSignal;
   onUsage?: (usage: OpenAI.Responses.ResponseUsage | undefined) => void;
+  /**
+   * Stream the response and receive its reasoning summaries as they arrive. Without it the call
+   * is one unstreamed request, as before activity existed.
+   */
+  onReasoning?: (text: string) => void;
+  /** Called once, when a streamed call's answer text starts to arrive. */
+  onWriting?: () => void;
+  /** Bounds a streamed call's whole body; the client's own timeout ends once headers arrive. */
+  timeoutMs?: number;
 };
+
+type AnalysisRequestBody = Omit<OpenAI.Responses.ResponseCreateParamsNonStreaming, "stream">;
+
+/**
+ * One streamed Responses call. Reasoning summary text goes to onReasoning, parts separated by a
+ * blank line; the result is the response the stream finished with, as an unstreamed call returns
+ * it (with the streamed text added if the provider's final event leaves its output out).
+ */
+async function streamAnalysisResponse(
+  openai: OpenAI,
+  body: AnalysisRequestBody,
+  options: { signal?: AbortSignal; timeoutMs?: number; onWriting?: () => void },
+  onReasoning: (text: string) => void,
+): Promise<OpenAI.Responses.Response> {
+  const signals = [
+    ...(options.signal ? [options.signal] : []),
+    ...(options.timeoutMs ? [AbortSignal.timeout(options.timeoutMs)] : []),
+  ];
+  const stream = await openai.responses.create(
+    { ...body, stream: true },
+    signals.length ? { signal: AbortSignal.any(signals) } : {},
+  );
+  let final: OpenAI.Responses.Response | undefined;
+  let text = "";
+  let summaryParts = 0;
+  for await (const event of stream) {
+    switch (event.type) {
+      case "response.reasoning_summary_part.added":
+        if (summaryParts++ > 0) onReasoning("\n\n");
+        break;
+      case "response.reasoning_summary_text.delta":
+        if (event.delta) onReasoning(event.delta);
+        break;
+      case "response.output_text.delta":
+        if (!text) options.onWriting?.();
+        text += event.delta;
+        break;
+      case "response.completed":
+      case "response.incomplete":
+      case "response.failed":
+        final = event.response;
+        break;
+      case "error":
+        throw new Error(`Analysis stream failed: ${event.message}`);
+    }
+  }
+  if (!final) throw new Error("The analysis stream ended before the response finished");
+  if (text.trim() && !extractResponseOutputText(final)) {
+    return {
+      ...final,
+      output: [
+        ...(final.output ?? []),
+        {
+          type: "message",
+          id: `msg_${final.id}`,
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text, annotations: [] }],
+        },
+      ],
+    };
+  }
+  return final;
+}
 
 async function createResponsesPreferringJson(
   openai: OpenAI,
@@ -968,33 +1057,42 @@ async function createResponsesPreferringJson(
   input: string,
   requestOptions?: LlmRequestOptions,
 ) {
-  const { onUsage, ...sdkOptions } = requestOptions ?? {};
+  const { onUsage, onReasoning, onWriting, timeoutMs, ...sdkOptions } =
+    requestOptions ?? {};
+  // Drop JSON mode, then reasoning summaries, only when the provider rejects that option.
+  let json = true;
+  let summary = Boolean(onReasoning);
   let response: OpenAI.Responses.Response;
-  try {
-    response = await openai.responses.create(
-      {
-        model,
-        instructions,
-        input,
-        max_output_tokens: MAX_ANALYSIS_OUTPUT_TOKENS,
-        reasoning: { effort: TEXT_REASONING_EFFORT },
-        text: { format: { type: "json_object" } },
-      },
-      sdkOptions,
-    );
-  } catch (error) {
-    if (!isLikelyUnsupportedJsonModeError(error)) throw error;
-    console.warn("Model/provider rejected JSON mode, retrying without it");
-    response = await openai.responses.create(
-      {
-        model,
-        instructions,
-        input,
-        max_output_tokens: MAX_ANALYSIS_OUTPUT_TOKENS,
-        reasoning: { effort: TEXT_REASONING_EFFORT },
-      },
-      sdkOptions,
-    );
+  for (;;) {
+    const body: AnalysisRequestBody = {
+      model,
+      instructions,
+      input,
+      max_output_tokens: MAX_ANALYSIS_OUTPUT_TOKENS,
+      reasoning: summary
+        ? { effort: TEXT_REASONING_EFFORT, summary: "auto" }
+        : { effort: TEXT_REASONING_EFFORT },
+      ...(json ? { text: { format: { type: "json_object" } } } : {}),
+    };
+    try {
+      response = onReasoning
+        ? await streamAnalysisResponse(
+            openai,
+            body,
+            { signal: sdkOptions.signal, timeoutMs, onWriting },
+            onReasoning,
+          )
+        : await openai.responses.create(body, sdkOptions);
+      break;
+    } catch (error) {
+      if (json && isLikelyUnsupportedJsonModeError(error)) {
+        console.warn("Model/provider rejected JSON mode, retrying without it");
+        json = false;
+      } else if (summary && isLikelyUnsupportedReasoningSummaryError(error)) {
+        console.warn("Model/provider rejected reasoning summaries, retrying without them");
+        summary = false;
+      } else throw error;
+    }
   }
   onUsage?.(response.usage);
   return response;
@@ -1162,7 +1260,12 @@ type AnalysisAnswer = {
 type RunAnalysisCall = <T>(
   prompt: string,
   parse: (content: string) => T,
-  call: { signal?: AbortSignal; timeoutMs: number },
+  call: {
+    signal?: AbortSignal;
+    timeoutMs: number;
+    /** How this call appears in the page's activity, when the caller reports activity. */
+    activity?: { id: string; label: string };
+  },
 ) => Promise<{ result: T; provider: LlmProvider; model: string }>;
 
 function firstAnalysisSection(text: string): AnalysisSection {
@@ -1905,7 +2008,11 @@ async function analyzeSections(
   metadata: { contractType?: string; region?: string } | undefined,
   contextDocuments: readonly AnalysisContextDocument[] | undefined,
   run: RunAnalysisCall,
-  options: { signal?: AbortSignal; deadline: number },
+  options: {
+    signal?: AbortSignal;
+    deadline: number;
+    onActivity?: ReportAnalysisActivity;
+  },
 ): Promise<AnalysisAnswer & { coverageNotices: string[] }> {
   const sectionDeadline = deadlineSignal(
     options.deadline - MERGE_RESERVE_MS,
@@ -1917,12 +2024,23 @@ async function analyzeSections(
     index < analysable ? { status: "unanalysed" } : { status: "over_limit" },
   );
   let next = 0;
+  const sectionActivity = (index: number) => ({
+    id: `section-${index + 1}`,
+    label: `Reading section ${index + 1} of ${segments.length}`,
+  });
+  const skipped = (index: number) =>
+    options.onActivity?.({
+      kind: "call",
+      ...sectionActivity(index),
+      status: "skipped",
+    });
   const worker = async () => {
     while (next < analysable) {
       const index = next++;
       if (sectionDeadline.signal.aborted) {
         options.signal?.throwIfAborted();
         outcomes[index] = { status: "unanalysed" };
+        skipped(index);
         continue;
       }
       const { prompt } = buildAnalysisPrompt(text, metadata, contextDocuments, {
@@ -1935,12 +2053,14 @@ async function analyzeSections(
           answer: await run(prompt, parseSectionAnalysis, {
             signal: sectionDeadline.signal,
             timeoutMs: ANALYSIS_REQUEST_TIMEOUT_MS,
+            activity: sectionActivity(index),
           }),
         };
       } catch (error) {
         if (options.signal?.aborted) throw error;
         if (sectionDeadline.deadlineReached()) {
           outcomes[index] = { status: "unanalysed" };
+          skipped(index);
         } else {
           console.warn("Contract section analysis failed", {
             section: index + 1,
@@ -1994,6 +2114,7 @@ async function analyzeSections(
         {
           signal: mergeDeadline.signal,
           timeoutMs: Math.min(ANALYSIS_REQUEST_TIMEOUT_MS, remaining),
+          activity: { id: "merge", label: "Combining the sections" },
         },
       );
       return { ...merged, coverageNotices };
@@ -2031,6 +2152,11 @@ export async function analyzeText(
      * SECTIONED_ANALYSIS_BUDGET_MS from now; a contract analysed in one call ignores it.
      */
     deadline?: number;
+    /**
+     * Receives each model call's progress and its reasoning summaries, which makes every call a
+     * streamed one. Without it calls are unstreamed and ask for no summaries.
+     */
+    onActivity?: ReportAnalysisActivity;
   },
 ): Promise<{
   result: AnalysisResult;
@@ -2048,24 +2174,66 @@ export async function analyzeText(
       completionTokens = (completionTokens ?? 0) + usage.output_tokens;
   };
   const selectedPrimaryModel = resolvePrimaryModel(options?.primaryModel);
-  const run: RunAnalysisCall = (prompt, parse, { signal, timeoutMs }) =>
-    runWithPrimaryAndOpenRouterFallback(
-      selectedPrimaryModel,
-      (client, runModel) =>
-        runAnalysisWithResponsesModel(
-          client,
-          runModel,
-          prompt,
-          { onUsage, signal },
-          parse,
-        ),
-      {
-        signal,
-        shouldFallback: (error) =>
-          !(error instanceof LlmResponseValidationError),
-        timeoutMs,
-      },
-    );
+  const onActivity = options?.onActivity;
+  const run: RunAnalysisCall = async (
+    prompt,
+    parse,
+    { signal, timeoutMs, activity },
+  ) => {
+    const report = activity && onActivity;
+    // Each model the fallback chain tries is a new attempt of the same call.
+    let attempt = 0;
+    let model: string | undefined;
+    const reportCall = (
+      status: "running" | "writing" | "done" | "failed",
+    ) =>
+      report?.({
+        kind: "call",
+        ...activity!,
+        status,
+        ...(model ? { model } : {}),
+        attempt: Math.max(attempt, 1),
+      });
+    try {
+      const answer = await runWithPrimaryAndOpenRouterFallback(
+        selectedPrimaryModel,
+        (client, runModel) => {
+          attempt += 1;
+          model = runModel;
+          reportCall("running");
+          return runAnalysisWithResponsesModel(
+            client,
+            runModel,
+            prompt,
+            {
+              onUsage,
+              signal,
+              ...(report
+                ? {
+                    timeoutMs,
+                    onReasoning: (text: string) =>
+                      report({ kind: "reasoning", id: activity!.id, text }),
+                    onWriting: () => reportCall("writing"),
+                  }
+                : {}),
+            },
+            parse,
+          );
+        },
+        {
+          signal,
+          shouldFallback: (error) =>
+            !(error instanceof LlmResponseValidationError),
+          timeoutMs,
+        },
+      );
+      reportCall("done");
+      return answer;
+    } catch (error) {
+      reportCall("failed");
+      throw error;
+    }
+  };
 
   const segments = contractAnalysisSegments(text);
   const { result, provider, model, coverageNotices } =
@@ -2080,6 +2248,7 @@ export async function analyzeText(
           const answer = await run(prompt, parseStrictJson<AnalysisResult>, {
             signal: options?.signal,
             timeoutMs: ANALYSIS_REQUEST_TIMEOUT_MS,
+            activity: { id: "contract", label: "Reading the contract" },
           });
           return { ...answer, coverageNotices };
         })()
@@ -2093,6 +2262,7 @@ export async function analyzeText(
             signal: options?.signal,
             deadline:
               options?.deadline ?? Date.now() + SECTIONED_ANALYSIS_BUDGET_MS,
+            ...(onActivity ? { onActivity } : {}),
           },
         );
 

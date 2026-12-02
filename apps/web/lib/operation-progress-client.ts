@@ -1,10 +1,15 @@
 import { withAbort } from "@repo/chat-engine/bounded-response";
 import {
+  PROGRESS_ACTIVITY_PARAMETER,
   PROGRESS_MEDIA_TYPE,
   isOperationStage,
   isRecord,
   type OperationStage,
 } from "@/lib/operation-progress";
+import {
+  isAnalysisActivity,
+  type ReportAnalysisActivity,
+} from "@/lib/analysis-activity";
 
 /** Axios-compatible response fields preserve existing error/quota UI for late stream failures. */
 export class OperationRequestError extends Error {
@@ -33,16 +38,21 @@ const invalidResponse = () =>
       "The operation response was interrupted or invalid. Refresh to check whether it was saved before trying again.",
   });
 const MAX_RESPONSE_BYTES = 65_536;
+// Activity carries reasoning text; the server stops sending it at 512 KiB (createAnalysisActivityRelay).
+const MAX_ACTIVITY_RESPONSE_BYTES = 1_048_576;
 
 export async function readOperationResponse<T>(
   response: Response,
   options: {
     signal?: AbortSignal;
     onStage?: (stage: OperationStage) => void;
+    /** Activity events are accepted only with this; postOperation then asks the server for them. */
+    onActivity?: ReportAnalysisActivity;
     validate: (value: unknown) => value is T;
   },
 ): Promise<T> {
-  const { signal, onStage, validate } = options;
+  const { signal, onStage, onActivity, validate } = options;
+  const maxBytes = onActivity ? MAX_ACTIVITY_RESPONSE_BYTES : MAX_RESPONSE_BYTES;
   const reader = response.body?.getReader();
   if (!reader) throw invalidResponse();
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -69,7 +79,7 @@ export async function readOperationResponse<T>(
       signal?.throwIfAborted();
       if (value) {
         bytes += value.byteLength;
-        if (bytes > MAX_RESPONSE_BYTES) throw invalidResponse();
+        if (bytes > maxBytes) throw invalidResponse();
         buffer += decoder.decode(value, { stream: true });
       }
       if (done) buffer += decoder.decode();
@@ -91,6 +101,13 @@ export async function readOperationResponse<T>(
             if (next !== stageIndex + 1) throw invalidResponse();
             stageIndex = next;
             onStage?.(event.stage);
+          } else if (
+            event.type === "activity" &&
+            onActivity &&
+            stageIndex >= 0 &&
+            isAnalysisActivity(event.activity)
+          ) {
+            onActivity(event.activity);
           } else if (
             event.type === "result" &&
             Number.isInteger(event.status) &&
@@ -135,6 +152,7 @@ export async function postOperation<T>(
     body?: FormData | Record<string, unknown>;
     signal?: AbortSignal;
     onStage?: (stage: OperationStage) => void;
+    onActivity?: ReportAnalysisActivity;
     validate: (value: unknown) => value is T;
   },
 ): Promise<T> {
@@ -144,7 +162,9 @@ export async function postOperation<T>(
     body: json ? JSON.stringify(options.body) : (options.body as FormData | undefined),
     signal: options.signal,
     headers: {
-      Accept: PROGRESS_MEDIA_TYPE,
+      Accept: options.onActivity
+        ? `${PROGRESS_MEDIA_TYPE}; ${PROGRESS_ACTIVITY_PARAMETER}`
+        : PROGRESS_MEDIA_TYPE,
       ...(json ? { "Content-Type": "application/json" } : {}),
     },
   });

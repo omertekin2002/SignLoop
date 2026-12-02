@@ -2,6 +2,7 @@
 
 import { useOperationProgress, isOperationCanceled } from "@/lib/use-operation-progress";
 import { OperationStatus } from "@/components/operation-status";
+import { AnalysisActivityPanel } from "@/components/analysis-activity-panel";
 import { postOperation } from "@/lib/operation-progress-client";
 import { isAnalysisOperationResult } from "@/lib/operation-progress";
 
@@ -644,6 +645,11 @@ const ContractDetails = () => {
           <AnalysisCoverageNotice coverage={contract.analysisCoverage} rerun />
         )}
 
+        {/* A re-run keeps the current analysis on screen; its activity shows above it. */}
+        {analysis && analyzeMutation.isPending ? (
+          <AnalysisActivityPanel calls={analysisOperation.activity} />
+        ) : null}
+
         {/* Analysis Result Section */}
         {analysis ? (
           <>
@@ -723,6 +729,10 @@ const ContractDetails = () => {
                     This can take a few minutes. We’ll refresh automatically
                     when it’s ready.
                   </p>
+                  <AnalysisActivityPanel
+                    calls={analysisOperation.activity}
+                    className="mt-6 w-full max-w-2xl"
+                  />
                 </>
               ) : (
                 <>
