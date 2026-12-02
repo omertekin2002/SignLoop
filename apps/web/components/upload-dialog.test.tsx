@@ -80,7 +80,7 @@ describe("UploadDialog", () => {
   it("shows the upload limit from the upload config", async () => {
     await openDialog();
     expect(
-      screen.getByText("PDF, DOC, DOCX, TXT, or images up to 10 MB"),
+      screen.getByText("PDF, DOC, DOCX, TXT, Markdown, or images up to 10 MB"),
     ).toBeInTheDocument();
     expect(screen.getByText(PROMPT)).toBeInTheDocument();
   });
@@ -96,13 +96,22 @@ describe("UploadDialog", () => {
     expect(mocks.toast.error).not.toHaveBeenCalled();
   });
 
+  it("selects a Markdown file", async () => {
+    const { user, fileInput, nameInput } = await openDialog();
+    await user.upload(fileInput, makeFile("Services Agreement.md", 2048, "text/markdown"));
+
+    expect(screen.getByText("Services Agreement.md")).toBeInTheDocument();
+    expect(nameInput).toHaveValue("Services Agreement");
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+  });
+
   it("rejects an unsupported file type and keeps the previous selection", async () => {
     const { user, fileInput, nameInput } = await openDialog();
     await user.upload(fileInput, makeFile("lease.pdf", 2048));
     await user.upload(fileInput, makeFile("payload.exe", 2048, "application/octet-stream"));
 
     expect(mocks.toast.error).toHaveBeenCalledWith(
-      "Unsupported file type. Choose a PDF, DOC, DOCX, TXT, or supported image file.",
+      "Unsupported file type. Choose a PDF, DOC, DOCX, TXT, Markdown, or supported image file.",
     );
     expect(screen.getByText("lease.pdf")).toBeInTheDocument();
     expect(screen.queryByText("payload.exe")).not.toBeInTheDocument();

@@ -48,7 +48,7 @@ async function listContextDocuments(page: Page, projectId: string): Promise<Cont
 async function openProject(page: Page, id: string, title: string) {
   await page.goto(`/projects/${id}`);
   await expect(page.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
-  await expect(page.getByText("PDF, DOC, DOCX, or TXT up to 4 MB")).toBeVisible();
+  await expect(page.getByText("PDF, DOC, DOCX, TXT, or Markdown up to 4 MB")).toBeVisible();
 }
 
 // Chooses a file through the context form's own picker button, as a user would.

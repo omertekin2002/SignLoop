@@ -1536,7 +1536,7 @@ export function ChatPanel({
                     disabled={composerDisabled || !user}
                     title={
                       user
-                        ? "Attach PDF, TXT, DOCX, PNG, JPEG, or WebP (4 MB each)"
+                        ? "Attach PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP (4 MB each)"
                         : "Sign in to attach files"
                     }
                   >

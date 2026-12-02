@@ -27,7 +27,7 @@ import { cn, formatFileSize } from "@/lib/utils";
 import { formatUploadLimit, uploadConfigOptions } from "@/lib/upload-client";
 import { Upload, File, Loader2 } from "lucide-react";
 
-const ACCEPTED_FILE_TYPES = ".pdf,.txt,.doc,.docx,.jpg,.jpeg,.png,.gif,.webp,.tif,.tiff";
+const ACCEPTED_FILE_TYPES = ".pdf,.txt,.md,.markdown,.doc,.docx,.jpg,.jpeg,.png,.gif,.webp,.tif,.tiff";
 
 /** Shown when the earlier draft was deleted before the revised draft could be linked to it. */
 export const EARLIER_DRAFT_GONE =
@@ -123,7 +123,7 @@ export function UploadDialog({ children, revisionOf, projectId, onUploaded }: Up
     if (!selectedFile) return;
     const extension = selectedFile.name.slice(selectedFile.name.lastIndexOf(".")).toLowerCase();
     if (!ACCEPTED_FILE_TYPES.split(",").includes(extension)) {
-      toast.error("Unsupported file type. Choose a PDF, DOC, DOCX, TXT, or supported image file.");
+      toast.error("Unsupported file type. Choose a PDF, DOC, DOCX, TXT, Markdown, or supported image file.");
       return;
     }
     if (uploadConfig && selectedFile.size > uploadConfig.maxFileSizeBytes) {
@@ -238,7 +238,7 @@ export function UploadDialog({ children, revisionOf, projectId, onUploaded }: Up
                     {isDragging ? "Drop file here" : "Drag and drop or click to select file"}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    PDF, DOC, DOCX, TXT, or images
+                    PDF, DOC, DOCX, TXT, Markdown, or images
                     {uploadConfig
                       ? ` up to ${formatUploadLimit(uploadConfig)}`
                       : ""}

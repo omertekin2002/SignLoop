@@ -20,7 +20,7 @@ const manifesto = [
   "Reading every line takes hours you don't have. Skimming costs you later.",
 ];
 
-const formats = ["PDF", "DOCX", "DOC", "TXT", "JPG", "PNG", "TIFF"];
+const formats = ["PDF", "DOCX", "DOC", "TXT", "MD", "JPG", "PNG", "TIFF"];
 
 const analysisOutputs = [
   "Red flags, ranked by severity",

@@ -113,6 +113,21 @@ describe("chat file upload", () => {
       "http://localhost/api/internal/parse",
     );
   });
+  it.each(["text/markdown", ""])(
+    "accepts a Markdown file declared as %j and reads it as text",
+    async (type) => {
+      auth.mockResolvedValue({ userId: "owner" });
+      const response = await POST(
+        request(new File(["# Terms\n\nPayment is due in thirty days."], "terms.md", { type })),
+      );
+      expect(response.status).toBe(200);
+      expect((await response.json()).file).toMatchObject({
+        name: "terms.md",
+        text: "# Terms\n\nPayment is due in thirty days.",
+        mediaType: "text/plain",
+      });
+    },
+  );
   it.each(["pdf", "docx"] as const)(
     "accepts a real %s and saves the original bytes under the owner",
     async (format) => {

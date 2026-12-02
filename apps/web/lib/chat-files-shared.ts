@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const CHAT_FILE_ACCEPT = ".pdf,.txt,.docx,.png,.jpg,.jpeg,.webp";
+export const CHAT_FILE_ACCEPT = ".pdf,.txt,.md,.markdown,.docx,.png,.jpg,.jpeg,.webp";
 export const MAX_CHAT_FILES_PER_MESSAGE = 4;
 // Four inline images leave room for text/documents under the 3 MiB temporary request limit.
 export const MAX_CHAT_IMAGE_BYTES = 384 * 1024;
