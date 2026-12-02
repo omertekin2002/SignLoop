@@ -535,7 +535,7 @@ function CarryDecision({
         ) : (
           <CornerDownRight aria-hidden="true" />
         )}
-        Carry to this draft<span className="sr-only">: {name}</span>
+        Carry to this draft<span className="sr-only"> for {name}</span>
       </Button>
     );
   }

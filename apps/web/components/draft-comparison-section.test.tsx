@@ -643,8 +643,8 @@ describe("DraftComparisonSection decisions", () => {
     await screen.findByText("Late fees");
 
     expect(carryButtons().map((button) => button.textContent)).toEqual([
-      "Carry to this draft: finding: Auto-renewal",
-      "Carry to this draft: question: Who owns the work product?",
+      "Carry to this draft for finding: Auto-renewal",
+      "Carry to this draft for question: Who owns the work product?",
     ]);
     // Unchanged items holding decisions are listed without opening their toggles.
     const changed = group(/^Changed \(1\)/);

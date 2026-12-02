@@ -338,7 +338,7 @@ test("a decision on the earlier draft is carried to the revised draft's matching
   await expect(section).toBeVisible();
   await expect(section.getByText(reason)).toBeVisible();
   await expect(section.getByText("Your decision on the earlier draft:")).toBeVisible();
-  const carry = section.getByRole("button", { name: `Carry to this draft: ${name}` });
+  const carry = section.getByRole("button", { name: `Carry to this draft for ${name}` });
   await expect(carry).toBeVisible();
   await expect(section.getByRole("button", { name: /^Carry to this draft/ })).toHaveCount(1);
   await expectNoA11yViolations(page, { theme: "dark" });
