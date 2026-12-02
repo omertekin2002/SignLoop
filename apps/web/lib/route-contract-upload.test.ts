@@ -62,6 +62,7 @@ const contractMeta = () => ({
   status: "DRAFT",
   createdAt: "2026-10-01T10:00:00.000Z",
   updatedAt: "2026-10-01T10:05:00.000Z",
+  hasText: false,
 });
 
 const preparedUpload = (overrides: Record<string, unknown> = {}) => ({
@@ -153,6 +154,23 @@ describe("POST /api/contracts/[id]/upload", () => {
     );
     expect(prepareUpload).not.toHaveBeenCalled();
     expect(storeUploadedFile).not.toHaveBeenCalled();
+    expect(saveContractUploadForUser).not.toHaveBeenCalled();
+  });
+
+  it("returns 409 when the contract already has text, before reading, storing or parsing the file", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    getContractMetaForUser.mockResolvedValue({ ...contractMeta(), hasText: true });
+
+    const response = await POST(uploadRequest(), params(CONTRACT_ID));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "This contract already has its text. Upload a revised draft as a new contract.",
+    });
+    expect(prepareUpload).not.toHaveBeenCalled();
+    expect(prepareDirectUpload).not.toHaveBeenCalled();
+    expect(storeUploadedFile).not.toHaveBeenCalled();
+    expect(parseUpload).not.toHaveBeenCalled();
     expect(saveContractUploadForUser).not.toHaveBeenCalled();
   });
 
@@ -347,12 +365,28 @@ describe("POST /api/contracts/[id]/upload", () => {
     getContractMetaForUser.mockResolvedValue(contractMeta());
     prepareUpload.mockResolvedValue(preparedUpload());
     storeUploadedFile.mockResolvedValue(storedFile());
-    saveContractUploadForUser.mockResolvedValue(false);
+    saveContractUploadForUser.mockResolvedValue("not_found");
 
     const response = await POST(uploadRequest(), params(CONTRACT_ID));
 
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: "Contract not found" });
+    expect(saveContractUploadForUser).toHaveBeenCalledOnce();
+  });
+
+  it("returns 409 when another upload filled the contract before this one was saved", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    getContractMetaForUser.mockResolvedValue(contractMeta());
+    prepareUpload.mockResolvedValue(preparedUpload());
+    storeUploadedFile.mockResolvedValue(storedFile());
+    saveContractUploadForUser.mockResolvedValue("has_text");
+
+    const response = await POST(uploadRequest(), params(CONTRACT_ID));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "This contract already has its text. Upload a revised draft as a new contract.",
+    });
     expect(saveContractUploadForUser).toHaveBeenCalledOnce();
   });
 
@@ -384,7 +418,7 @@ describe("POST /api/contracts/[id]/upload", () => {
     prepareUpload.mockResolvedValue(prepared);
     storeUploadedFile.mockResolvedValue(storedFile());
     parseUpload.mockResolvedValue(extractedText({ confidence: 97.5 }));
-    saveContractUploadForUser.mockResolvedValue(true);
+    saveContractUploadForUser.mockResolvedValue("saved");
     const request = uploadRequest();
 
     const response = await POST(request, params(CONTRACT_ID));
@@ -445,7 +479,7 @@ describe("POST /api/contracts/[id]/upload", () => {
       }),
     );
     storeUploadedFile.mockResolvedValue(storedFile());
-    saveContractUploadForUser.mockResolvedValue(true);
+    saveContractUploadForUser.mockResolvedValue("saved");
 
     const response = await POST(uploadRequest(), params(CONTRACT_ID));
 
@@ -471,7 +505,7 @@ describe("POST /api/contracts/[id]/upload", () => {
     getContractMetaForUser.mockResolvedValue(contractMeta());
     prepareUpload.mockResolvedValue(preparedUpload());
     storeUploadedFile.mockResolvedValue(storedFile());
-    saveContractUploadForUser.mockResolvedValue(true);
+    saveContractUploadForUser.mockResolvedValue("saved");
 
     const response = await POST(uploadRequest(), params(CONTRACT_ID));
 
@@ -486,7 +520,7 @@ describe("POST /api/contracts/[id]/upload", () => {
     });
     prepareUpload.mockResolvedValue(preparedUpload());
     storeUploadedFile.mockResolvedValue(storedFile());
-    saveContractUploadForUser.mockResolvedValue(true);
+    saveContractUploadForUser.mockResolvedValue("saved");
 
     const response = await POST(uploadRequest(), params(CONTRACT_ID));
 
@@ -514,7 +548,7 @@ describe("contract upload progress", () => {
   });
   it("streams uploading during storage, extraction while parsing, and success only after the owner write", async () => {
     auth.mockResolvedValue({ userId: "owner" }); getContractMetaForUser.mockResolvedValue(contractMeta());
-    const extraction = progressDeferred<void>(); const storage = progressDeferred<void>(); const save = progressDeferred<boolean>();
+    const extraction = progressDeferred<void>(); const storage = progressDeferred<void>(); const save = progressDeferred<string>();
     prepareUpload.mockResolvedValue(preparedUpload());
     storeUploadedFile.mockImplementation(async () => { await storage.promise; return storedFile(); });
     parseUpload.mockImplementation(async (_req, _prepared, _stored, progress) => { progress("extracting"); await extraction.promise; return extractedText({ extractionWarning: "Verify page 2" }); });
@@ -528,7 +562,7 @@ describe("contract upload progress", () => {
     expect(saveContractUploadForUser).not.toHaveBeenCalled(); extraction.resolve();
     await vi.waitFor(() => expect(onStage).toHaveBeenLastCalledWith("saving"));
     await vi.waitFor(() => expect(saveContractUploadForUser).toHaveBeenCalledWith(expect.objectContaining({ userId: "owner", contractId: CONTRACT_ID })));
-    expect(finished).not.toHaveBeenCalled(); save.resolve(true); await reading;
+    expect(finished).not.toHaveBeenCalled(); save.resolve("saved"); await reading;
     expect(finished).toHaveBeenCalledWith(expect.objectContaining({ success: true, warning: "Verify page 2" }));
   });
   it.each(["extraction", "missing-owner", "storage"])("preserves late %s failure without a successful result", async (failure) => {
@@ -536,7 +570,7 @@ describe("contract upload progress", () => {
     prepareUpload.mockResolvedValue(preparedUpload());
     parseUpload.mockImplementation(async (_req, _prepared, _stored, progress) => { progress("extracting"); return extractedText(failure === "extraction" ? { extractionError: "private", text: "" } : {}); });
     storeUploadedFile.mockImplementation(async () => { if (failure === "storage") throw new Error("down"); return storedFile(); });
-    saveContractUploadForUser.mockResolvedValue(false);
+    saveContractUploadForUser.mockResolvedValue("not_found");
     const response = await POST(progressUploadRequest(), params(CONTRACT_ID));
     await expect(readOperationResponse(response, { validate: isUploadResult })).rejects.toMatchObject({ response: { status: failure === "extraction" ? 422 : failure === "storage" ? 500 : 404 } });
     if (failure !== "missing-owner") expect(saveContractUploadForUser).not.toHaveBeenCalled();
@@ -594,7 +628,7 @@ describe("POST /api/contracts/[id]/upload finalizing a direct upload", () => {
       },
     });
     prepareDirectUpload.mockResolvedValue(prepared);
-    saveContractUploadForUser.mockResolvedValue(true);
+    saveContractUploadForUser.mockResolvedValue("saved");
     const request = finalizeRequest();
 
     const response = await POST(request, params(CONTRACT_ID));
@@ -632,6 +666,41 @@ describe("POST /api/contracts/[id]/upload finalizing a direct upload", () => {
 
     expect(response.status).toBe(404);
     expect(prepareDirectUpload).not.toHaveBeenCalled();
+  });
+
+  it("refuses to finalize into a contract that already has text without claiming the blob", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    getContractMetaForUser.mockResolvedValue({ ...contractMeta(), hasText: true });
+
+    const response = await POST(finalizeRequest(), params(CONTRACT_ID));
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "This contract already has its text. Upload a revised draft as a new contract.",
+    });
+    expect(prepareDirectUpload).not.toHaveBeenCalled();
+    expect(parseUpload).not.toHaveBeenCalled();
+    expect(saveContractUploadForUser).not.toHaveBeenCalled();
+  });
+
+  it("returns 409 when the save finds text after a direct upload was finalized", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    getContractMetaForUser.mockResolvedValue(contractMeta());
+    prepareDirectUpload.mockResolvedValue(
+      preparedUpload({
+        stored: {
+          storageKey: BLOB_URL,
+          bucket: "vercel-blob",
+          storageIntentId: "44e3e947-f71f-4ecd-a901-adbf24edbb8a",
+        },
+      }),
+    );
+    saveContractUploadForUser.mockResolvedValue("has_text");
+
+    const response = await POST(finalizeRequest(), params(CONTRACT_ID));
+
+    expect(response.status).toBe(409);
+    expect(storeUploadedFile).not.toHaveBeenCalled();
   });
 
   it("passes through a refused finalize without saving anything", async () => {

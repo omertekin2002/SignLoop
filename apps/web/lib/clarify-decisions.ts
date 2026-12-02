@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
-import { clarifyChecklistKeys } from "@/lib/clarify-keys";
+import {
+  analysisSourceRevision,
+  clarifyChecklistKeys,
+  matchClarifyDecisions,
+  type ClarifyDecisionRef,
+} from "@/lib/clarify-keys";
 import type { AnalysisResult } from "@/lib/schemas";
 
 /**
@@ -101,4 +106,30 @@ export function clarifyItemKeyStatus(
   );
   if (!items.length) return "unknown";
   return items.some((item) => item.ambiguous) ? "ambiguous" : "ok";
+}
+
+/**
+ * Whether the contract page would show at least one of `decisions` in `state` on an item of the
+ * stored analysis's "Before you sign" checklist: the checklist and its keys rebuilt as the page
+ * builds them, and the decisions attached by `matchClarifyDecisions`, the page's own matcher. A
+ * decision on an earlier revision, or whose key no longer names exactly one item (a re-analysis
+ * dropped or reworded it, or the key is ambiguous), is listed under "Decisions from earlier
+ * analyses" there, so it doesn't count. Pass every decision the contract has, or at least every one
+ * on the analysis's revision, so matching sees what the page sees.
+ */
+export function hasAttachedClarifyDecision(
+  contractId: string,
+  resultJson: unknown,
+  decisions: readonly (ClarifyDecisionRef & { state: ClarifyDecisionState })[],
+  state: ClarifyDecisionState,
+): boolean {
+  const result = resultJson as Partial<AnalysisResult> | null;
+  const checklist = clarifyBeforeSigning({ contractId, resultJson: result });
+  const keys = clarifyChecklistKeys(checklist, { contractId, resultJson: result });
+  const { matched } = matchClarifyDecisions(
+    decisions,
+    keys,
+    analysisSourceRevision(contractId, resultJson),
+  );
+  return [...matched.values()].some((decision) => decision.state === state);
 }

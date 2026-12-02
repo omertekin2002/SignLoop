@@ -28,18 +28,22 @@ import type { GeneratedChatFile } from "@/lib/chat-file-generation";
 import type { ContractNotes } from "@/lib/contract-notes";
 import {
   clarifyItemKeyStatus,
+  hasAttachedClarifyDecision,
   type ClarifyDecisionSave,
   type ClarifyDecisionState,
 } from "@/lib/clarify-decisions";
 import { analysisSourceRevision } from "@/lib/clarify-keys";
 import {
   CONTRACT_ADDED_FILTERS,
+  CONTRACT_DECISION_FILTERS,
   CONTRACT_SEARCH_EXCERPT_LENGTH,
   CONTRACT_STATUS_FILTERS,
   escapeLikePattern,
   hasContractListFilters,
   searchesContractText,
   type ContractListFilters,
+  type ChatSearchMatch,
+  type ChatSearchMessageRole,
   type ContractNotesSearchField,
   type ContractSearchMatch,
 } from "@/lib/contract-search";
@@ -719,9 +723,68 @@ function contractSearchMatch(row: ContractListRow): ContractSearchMatch | undefi
       return { in: "decision", snippet, state: row.decisionState ?? "open" };
     case "notes":
       return { in: "notes", snippet, field: row.notesField ?? "acceptance_reasons" };
+    case "finding":
+      return { in: "finding", snippet };
+    case "question":
+      return { in: "question", snippet };
     case "text":
       return { in: "text", snippet };
   }
+}
+
+type DecisionFilterCandidateRow = {
+  id: string;
+  resultJson: unknown;
+  decisions: { itemKey: string; sourceRevision: string; state: ClarifyDecisionState }[];
+};
+
+/**
+ * The owner's contracts whose page shows at least one of their decisions in `state` on an item of
+ * the latest analysis's "Before you sign" checklist, by the page's own rule
+ * (`hasAttachedClarifyDecision`), so the decisions filter can't claim what the page doesn't show.
+ * One owner-scoped query picks the candidates: contracts with a decision in that state on the
+ * revision their latest analysis read, where that analysis names the contract, as
+ * `analysisSourceRevision` checks (a contract with no analysis, or no revision, is never one). Only
+ * those candidates' latest `result_json` is returned, with every decision on that revision, so the
+ * matcher sees what the page sees there; decisions on earlier revisions never attach to an item.
+ */
+async function contractIdsWithAttachedDecision(
+  userId: string,
+  state: ClarifyDecisionState,
+): Promise<string[]> {
+  const { rows } = await sql<DecisionFilterCandidateRow>`
+    select
+      c.id,
+      a.result_json as "resultJson",
+      (
+        select coalesce(json_agg(json_build_object(
+          'itemKey', d.item_key, 'sourceRevision', d.source_revision, 'state', d.state
+        ) order by d.created_at, d.id), '[]'::json)
+        from clarify_decisions d
+        where d.user_id = ${userId} and d.contract_id = c.id
+          and d.source_revision = latest.source ->> 'revision'
+      ) as decisions
+    from contracts c
+    cross join lateral (
+      select a.id, a.result_json -> 'source' as source
+      from analyses a
+      where a.contract_id = c.id
+      order by a.created_at desc, a.id desc
+      limit 1
+    ) latest
+    join analyses a on a.id = latest.id
+    where c.user_id = ${userId}
+      and lower(latest.source ->> 'contract_id') = lower(c.id::text)
+      and exists (
+        select 1 from clarify_decisions d
+        where d.user_id = ${userId} and d.contract_id = c.id
+          and d.state = ${state}::text
+          and d.source_revision = latest.source ->> 'revision'
+      )
+  `;
+  return rows
+    .filter((row) => hasAttachedClarifyDecision(row.id, row.resultJson, row.decisions, state))
+    .map((row) => row.id);
 }
 
 export async function listContractsByUserId(
@@ -736,24 +799,38 @@ export async function listContractsByUserId(
   const { limit, offset } = clampPagination(pagination);
   // A search or a filter covers every contract the owner has, so either ignores the standalone
   // filter. A search matches titles; once it is long enough, it also matches the owner's own words
-  // about a contract (decisions on its "Before you sign" items and its notes) and its text.
+  // about a contract (decisions on its "Before you sign" items and its notes), what its latest
+  // analysis flagged (its findings and the questions it said to ask) and its text.
   const pattern = search ? `%${escapeLikePattern(search)}%` : null;
   const searchText = search !== null && searchesContractText(search);
   const standaloneOnly = standalone && pattern === null && !hasContractListFilters(filters);
   // Only the presets' own values reach the SQL, whatever the caller passed.
   const status = filters.status ? CONTRACT_STATUS_FILTERS[filters.status].status : null;
   const addedDays = filters.added ? CONTRACT_ADDED_FILTERS[filters.added].days : null;
+  const decisionState = filters.decisions
+    ? CONTRACT_DECISION_FILTERS[filters.decisions].state
+    : null;
+  const decisionMatches = decisionState
+    ? await contractIdsWithAttachedDecision(userId, decisionState)
+    : null;
+  if (decisionMatches?.length === 0) return { data: [], total: 0, limit, offset };
+  // A uuid[] literal ('{id,id}'): the template takes only primitives, and the ids are PostgreSQL's
+  // own uuid text, so they need no quoting.
+  const decisionIds = decisionMatches ? `{${decisionMatches.join(",")}}` : null;
 
   // Both queries share one predicate. `own` says whether the owner's decisions or notes on a
   // contract match; every subquery is scoped by owner as well as contract, and decisions from
   // earlier analyses count, because they are still the owner's words. The owner's words are checked
-  // before the contract text, so a contract they match skips the text scan.
+  // before the contract text, so a contract they match skips the text scan. `ana` says whether the
+  // latest analysis's findings (type or explanation) or questions to ask match: only those
+  // human-readable strings, never quotations, locations or other JSON, and only in arrays, so an
+  // older or malformed analysis simply doesn't match. A contract it matches skips the text scan too.
   const [{ rows }, { rows: countRows }] = await Promise.all([
     // The page is chosen first; only then is the text that matched picked for each row (the
-    // decision, the notes field or the contract text) and one excerpt cut from it, so long text is
-    // read for at most one page of rows and only the bounded excerpt leaves the database. The
-    // excerpt finds the match with lower() on both sides, as ILIKE compares, and is widened only
-    // when the search itself is longer than the usual excerpt.
+    // decision, the notes field, the analysis's finding or question, or the contract text) and one
+    // excerpt cut from it, so long text is read for at most one page of rows and only the bounded
+    // excerpt leaves the database. The excerpt finds the match with lower() on both sides, as ILIKE
+    // compares, and is widened only when the search itself is longer than the usual excerpt.
     sql<ContractListRow>`
       select
         page.id,
@@ -802,6 +879,8 @@ export async function listContractsByUserId(
             when c.title ilike ${pattern}::text escape '\\' then 'title'
             when own.in_decision then 'decision'
             when own.in_notes then 'notes'
+            when ana.in_finding then 'finding'
+            when ana.in_question then 'question'
             else 'text'
           end as "matchIn"
         from contracts c
@@ -819,6 +898,37 @@ export async function listContractsByUserId(
                 and (n.acceptance_reasons ilike ${pattern}::text escape '\\' or n.open_questions ilike ${pattern}::text escape '\\')
             ) as in_notes
         ) own
+        left join lateral (
+          select
+            exists (
+              select 1
+              from jsonb_array_elements(
+                case when jsonb_typeof(latest.result_json -> 'red_flags') = 'array'
+                  then latest.result_json -> 'red_flags' else '[]'::jsonb end
+              ) f
+              where jsonb_typeof(f) = 'object'
+                and (
+                  (jsonb_typeof(f -> 'type') = 'string' and f ->> 'type' ilike ${pattern}::text escape '\\')
+                  or (jsonb_typeof(f -> 'explanation') = 'string' and f ->> 'explanation' ilike ${pattern}::text escape '\\')
+                )
+            ) as in_finding,
+            exists (
+              select 1
+              from jsonb_array_elements(
+                case when jsonb_typeof(latest.result_json -> 'next_actions' -> 'questions_to_ask') = 'array'
+                  then latest.result_json -> 'next_actions' -> 'questions_to_ask' else '[]'::jsonb end
+              ) q
+              where jsonb_typeof(q) = 'string' and q #>> '{}' ilike ${pattern}::text escape '\\'
+            ) as in_question
+          from (
+            select a.result_json
+            from analyses a
+            where a.contract_id = c.id
+            order by a.created_at desc, a.id desc
+            limit 1
+          ) latest
+          where ${searchText}::boolean
+        ) ana on true
         where c.user_id = ${userId}
           and (${standaloneOnly} = false or c.project_id is null)
           and (
@@ -826,16 +936,23 @@ export async function listContractsByUserId(
             or c.title ilike ${pattern}::text escape '\\'
             or own.in_decision
             or own.in_notes
+            or ana.in_finding
+            or ana.in_question
             or (${searchText}::boolean and c.text_content ilike ${pattern}::text escape '\\')
           )
           and (${status}::text is null or c.status = ${status}::text)
           and (${addedDays}::integer is null or c.created_at >= now() - make_interval(days => ${addedDays}::integer))
+          -- The contracts whose page shows a decision in the filter's state on an item, chosen
+          -- above by the page's own matcher; null when the list isn't filtered by decisions.
+          and (${decisionIds}::text is null or c.id = any(${decisionIds}::uuid[]))
         order by c.created_at desc, c.id desc
         limit ${limit} offset ${offset}
       ) page
       -- The text an excerpt is cut from: the most recently updated matching decision (its reason
-      -- when that matched, else its saved item label), the matching notes field (reasons first), or
-      -- the contract text. At most one branch applies to a row.
+      -- when that matched, else its saved item label), the matching notes field (reasons first), the
+      -- latest analysis's first matching finding in stored order (its explanation when that matched,
+      -- else its type) or first matching question, or the contract text. At most one branch applies
+      -- to a row.
       left join lateral (
         (
           select
@@ -856,6 +973,50 @@ export async function listContractsByUserId(
           case when n.acceptance_reasons ilike ${pattern}::text escape '\\' then n.acceptance_reasons else n.open_questions end
         from contract_notes n
         where page."matchIn" = 'notes' and n.user_id = ${userId} and n.contract_id = page.id
+        union all
+        (
+          select
+            null::text,
+            null::text,
+            case when jsonb_typeof(f.value -> 'explanation') = 'string' and f.value ->> 'explanation' ilike ${pattern}::text escape '\\'
+              then f.value ->> 'explanation' else f.value ->> 'type' end
+          from (
+            select a.result_json
+            from analyses a
+            where page."matchIn" = 'finding' and a.contract_id = page.id
+            order by a.created_at desc, a.id desc
+            limit 1
+          ) latest
+          cross join lateral jsonb_array_elements(
+            case when jsonb_typeof(latest.result_json -> 'red_flags') = 'array'
+              then latest.result_json -> 'red_flags' else '[]'::jsonb end
+          ) with ordinality as f(value, position)
+          where jsonb_typeof(f.value) = 'object'
+            and (
+              (jsonb_typeof(f.value -> 'type') = 'string' and f.value ->> 'type' ilike ${pattern}::text escape '\\')
+              or (jsonb_typeof(f.value -> 'explanation') = 'string' and f.value ->> 'explanation' ilike ${pattern}::text escape '\\')
+            )
+          order by f.position
+          limit 1
+        )
+        union all
+        (
+          select null::text, null::text, q.value #>> '{}'
+          from (
+            select a.result_json
+            from analyses a
+            where page."matchIn" = 'question' and a.contract_id = page.id
+            order by a.created_at desc, a.id desc
+            limit 1
+          ) latest
+          cross join lateral jsonb_array_elements(
+            case when jsonb_typeof(latest.result_json -> 'next_actions' -> 'questions_to_ask') = 'array'
+              then latest.result_json -> 'next_actions' -> 'questions_to_ask' else '[]'::jsonb end
+          ) with ordinality as q(value, position)
+          where jsonb_typeof(q.value) = 'string' and q.value #>> '{}' ilike ${pattern}::text escape '\\'
+          order by q.position
+          limit 1
+        )
         union all
         select null::text, null::text, page.text_content
         where page."matchIn" = 'text'
@@ -878,6 +1039,37 @@ export async function listContractsByUserId(
               and (n.acceptance_reasons ilike ${pattern}::text escape '\\' or n.open_questions ilike ${pattern}::text escape '\\')
           ) as in_notes
       ) own
+      left join lateral (
+        select
+          exists (
+            select 1
+            from jsonb_array_elements(
+              case when jsonb_typeof(latest.result_json -> 'red_flags') = 'array'
+                then latest.result_json -> 'red_flags' else '[]'::jsonb end
+            ) f
+            where jsonb_typeof(f) = 'object'
+              and (
+                (jsonb_typeof(f -> 'type') = 'string' and f ->> 'type' ilike ${pattern}::text escape '\\')
+                or (jsonb_typeof(f -> 'explanation') = 'string' and f ->> 'explanation' ilike ${pattern}::text escape '\\')
+              )
+          ) as in_finding,
+          exists (
+            select 1
+            from jsonb_array_elements(
+              case when jsonb_typeof(latest.result_json -> 'next_actions' -> 'questions_to_ask') = 'array'
+                then latest.result_json -> 'next_actions' -> 'questions_to_ask' else '[]'::jsonb end
+            ) q
+            where jsonb_typeof(q) = 'string' and q #>> '{}' ilike ${pattern}::text escape '\\'
+          ) as in_question
+        from (
+          select a.result_json
+          from analyses a
+          where a.contract_id = c.id
+          order by a.created_at desc, a.id desc
+          limit 1
+        ) latest
+        where ${searchText}::boolean
+      ) ana on true
       where c.user_id = ${userId}
         and (${standaloneOnly} = false or c.project_id is null)
         and (
@@ -885,10 +1077,14 @@ export async function listContractsByUserId(
           or c.title ilike ${pattern}::text escape '\\'
           or own.in_decision
           or own.in_notes
+          or ana.in_finding
+          or ana.in_question
           or (${searchText}::boolean and c.text_content ilike ${pattern}::text escape '\\')
         )
         and (${status}::text is null or c.status = ${status}::text)
         and (${addedDays}::integer is null or c.created_at >= now() - make_interval(days => ${addedDays}::integer))
+        -- The same decision predicate as the page query's.
+        and (${decisionIds}::text is null or c.id = any(${decisionIds}::uuid[]))
     `,
   ]);
 
@@ -1012,15 +1208,21 @@ export async function getContractByIdForUser(
   };
 }
 
+export type ContractMetaRecord = ContractSummaryRecord & {
+  /** Whether the stored text has a non-whitespace character; uploads refuse such a contract. */
+  hasText: boolean;
+};
+
 // Lightweight read for callers that need only contract metadata (e.g. the upload route reads
-// projectId/title). Avoids transferring text_content and scanning/hydrating every analysis row.
+// projectId/title and whether it already has text). Avoids transferring text_content and
+// scanning/hydrating every analysis row.
 export async function getContractMetaForUser(
   userId: string,
   contractId: string,
-): Promise<ContractSummaryRecord | null> {
+): Promise<ContractMetaRecord | null> {
   await ensureSchema();
 
-  const { rows } = await sql<ContractSummaryRecord>`
+  const { rows } = await sql<ContractMetaRecord>`
     select
       id,
       user_id as "userId",
@@ -1028,7 +1230,8 @@ export async function getContractMetaForUser(
       title,
       status,
       created_at as "createdAt",
-      updated_at as "updatedAt"
+      updated_at as "updatedAt",
+      (text_content ~ '[^[:space:]]') is true as "hasText"
     from contracts
     where id = ${contractId}
       and user_id = ${userId}
@@ -1741,12 +1944,18 @@ export async function deleteClarifyDecisionForUser(
   }
 }
 
+/**
+ * "has_text": the contract already holds text. A contract's text is write-once, so its analyses,
+ * decisions and chats never quote text that's gone; a revised draft is a new contract.
+ */
+export type ContractUploadSaveResult = "saved" | "has_text" | "not_found";
+
 export async function saveContractUploadForUser(
   input: UploadedContractFileInput & {
     text: string;
     extractionWarning?: string | null;
   },
-): Promise<boolean> {
+): Promise<ContractUploadSaveResult> {
   await ensureSchema();
 
   // Commit extracted text, file metadata, and cancellation of the cleanup intent atomically.
@@ -1754,10 +1963,13 @@ export async function saveContractUploadForUser(
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
+    // Only an empty or whitespace-only contract takes the text. A concurrent upload into the same
+    // contract waits on the row lock and then re-checks this condition against the committed text.
     const { rowCount } = await client.query(
       `UPDATE contracts
        SET text_content = $1, status = 'DRAFT', updated_at = clock_timestamp(), extraction_warning = $4
-       WHERE id = $2 AND user_id = $3`,
+       WHERE id = $2 AND user_id = $3
+         AND (text_content ~ '[^[:space:]]') IS NOT TRUE`,
       [
         input.text,
         input.contractId,
@@ -1767,8 +1979,13 @@ export async function saveContractUploadForUser(
     );
 
     if (!rowCount) {
+      // Roll back without consuming the upload intent, so the cleanup outbox deletes the file.
+      const { rowCount: ownedCount } = await client.query(
+        `SELECT 1 FROM contracts WHERE id = $1 AND user_id = $2`,
+        [input.contractId, input.userId],
+      );
       await client.query("ROLLBACK");
-      return false;
+      return ownedCount ? "has_text" : "not_found";
     }
 
     // storage_key is canonical; blob_path remains null for new rows while legacy reads coalesce.
@@ -1794,7 +2011,7 @@ export async function saveContractUploadForUser(
 
     await consumeUploadIntent(client, input.storageIntentId);
     await client.query("COMMIT");
-    return true;
+    return "saved";
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
@@ -2768,24 +2985,89 @@ export async function createChatThreadForUser(input: {
   return created;
 }
 
+/** A saved-chat list row; `match` says where a searched chat matched, and is absent otherwise. */
+export type ChatThreadListItemRecord = ChatThreadSummaryRecord & {
+  match?: ChatSearchMatch;
+};
+
 /**
- * The owner's saved chats, most recently active first. A search matches titles; a contract id keeps
- * only the chats about that contract by the same rule as `getChatThreadFocusForUser`, and only
- * while the owner has that contract, so another user's contract id lists nothing.
+ * A chat message's text as search sees it: Markdown images (a generated image's link, or a legacy
+ * inline base64 image) are dropped, so a search never matches an image's address or data. Only
+ * messages holding an image pay for the regular expression.
+ */
+function searchableChatContentSql(content: string): string {
+  return `(case when strpos(${content}, '![') > 0
+    then regexp_replace(${content}, '!\\[[^]]*\\]\\([^)]*\\)', ' ', 'g')
+    else ${content} end)`;
+}
+
+/**
+ * A bounded plain-text excerpt of `source` around the first case-insensitive match of the search
+ * parameter, the way the contracts list cuts one: CONTRACT_SEARCH_EXCERPT_LENGTH code points,
+ * widened only for a longer search, whitespace collapsed, and cut ends marked with an ellipsis.
+ */
+function searchExcerptSql(source: string, searchParam: string): string {
+  return `(
+    select
+      case when w.start > 1 then '…' else '' end
+      || btrim(regexp_replace(substring(${source} from w.start for w.width), '[[:space:]]+', ' ', 'g'))
+      || case when w.start + w.width <= w.total then '…' else '' end
+    from (
+      select
+        greatest(1, least(m.pos - (m.width - m.term_length) / 2, m.total - m.width + 1)) as start,
+        m.width,
+        m.total
+      from (
+        select
+          strpos(lower(${source}), lower(${searchParam}::text)) as pos,
+          char_length(${searchParam}::text) as term_length,
+          greatest(${CONTRACT_SEARCH_EXCERPT_LENGTH}::integer, char_length(${searchParam}::text)) as width,
+          char_length(${source}) as total
+      ) m
+    ) w
+  )`;
+}
+
+type ChatThreadListRow = ChatThreadSummaryRecord & {
+  matchIn: ChatSearchMatch["in"] | null;
+  matchRole: ChatSearchMessageRole | null;
+  snippet: string | null;
+};
+
+/**
+ * The owner's saved chats, most recently active first. A search matches titles and, once it is
+ * long enough, what the owner asked and the assistant answered: only `user` and `assistant`
+ * message text, never `system` messages or anything in a message's metadata (agent state, tool
+ * activity, web sources, contract evidence). A contract id keeps only the chats about that contract
+ * by the same rule as `getChatThreadFocusForUser`, and only while the owner has that contract, so
+ * another user's contract id lists nothing.
  */
 export async function listChatThreadsByUserId(
   userId: string,
   pagination?: PaginationOptions,
   search: string | null = null,
   contractId: string | null = null,
-): Promise<PaginatedResult<ChatThreadSummaryRecord>> {
+): Promise<PaginatedResult<ChatThreadListItemRecord>> {
   await ensureSchema();
 
   const { limit, offset } = clampPagination(pagination);
   const pattern = search ? `%${escapeLikePattern(search)}%` : null;
+  const searchMessages = search !== null && searchesContractText(search);
+  const content = searchableChatContentSql("m.content");
+  // Messages are reached only through the owner's own threads (`t.user_id = $1`), so another
+  // user's messages never match.
   const filters = `
     where t.user_id = $1
-      and ($2::text is null or t.title ilike $2::text escape '\\')
+      and (
+        $2::text is null
+        or t.title ilike $2::text escape '\\'
+        or ($4::boolean and exists (
+          select 1 from chat_messages m
+          where m.thread_id = t.id
+            and m.role in ('user', 'assistant')
+            and ${content} ilike $2::text escape '\\'
+        ))
+      )
       and (
         $3::text is null
         or (
@@ -2793,26 +3075,57 @@ export async function listChatThreadsByUserId(
           and ${threadFocusContractIdSql("t.id")} = $3::text
         )
       )`;
-  const params = [userId, pattern, contractId];
+  const params = [userId, pattern, contractId, searchMessages];
 
   const [{ rows }, { rows: countRows }] = await Promise.all([
-    sql.query<ChatThreadSummaryRecord>(
+    // The page is chosen first; only then is the most recent matching message picked for each
+    // message-matched row and one excerpt cut from it, so only the bounded excerpt leaves the
+    // database, never a whole message.
+    sql.query<ChatThreadListRow>(
       `select
-        t.id,
-        t.user_id as "userId",
-        t.title,
-        t.created_at as "createdAt",
-        t.updated_at as "updatedAt",
-        (
-          select count(*)::integer
-          from chat_messages m
-          where m.thread_id = t.id
-        ) as "messageCount"
-      from chat_threads t
-      ${filters}
-      order by t.updated_at desc
-      limit $4 offset $5`,
-      [...params, limit, offset],
+        page.id,
+        page."userId",
+        page.title,
+        page."createdAt",
+        page."updatedAt",
+        page."messageCount",
+        page."matchIn",
+        hit.role as "matchRole",
+        case when hit.source is not null then ${searchExcerptSql("hit.source", "$7")} end as snippet
+      from (
+        select
+          t.id,
+          t.user_id as "userId",
+          t.title,
+          t.created_at as "createdAt",
+          t.updated_at as "updatedAt",
+          (
+            select count(*)::integer
+            from chat_messages m
+            where m.thread_id = t.id
+          ) as "messageCount",
+          case
+            when $2::text is null then null
+            when t.title ilike $2::text escape '\\' then 'title'
+            else 'message'
+          end as "matchIn"
+        from chat_threads t
+        ${filters}
+        order by t.updated_at desc, t.id desc
+        limit $5 offset $6
+      ) page
+      left join lateral (
+        select m.role, ${content} as source
+        from chat_messages m
+        where page."matchIn" = 'message'
+          and m.thread_id = page.id
+          and m.role in ('user', 'assistant')
+          and ${content} ilike $2::text escape '\\'
+        order by m.position desc, m.created_at desc, m.id desc
+        limit 1
+      ) hit on true
+      order by page."updatedAt" desc, page.id desc`,
+      [...params, limit, offset, search],
     ),
     sql.query<{ count: number }>(
       `select count(*)::integer as count
@@ -2822,7 +3135,17 @@ export async function listChatThreadsByUserId(
     ),
   ]);
 
-  return { data: rows, total: countRows[0]?.count ?? 0, limit, offset };
+  const data = rows.map(({ matchIn, matchRole, snippet, ...thread }): ChatThreadListItemRecord => {
+    if (matchIn === "title") return { ...thread, match: { in: "title" } };
+    if (matchIn === "message") {
+      return {
+        ...thread,
+        match: { in: "message", role: matchRole === "user" ? "user" : "assistant", snippet: snippet ?? "" },
+      };
+    }
+    return thread;
+  });
+  return { data, total: countRows[0]?.count ?? 0, limit, offset };
 }
 
 async function currentContractRevisions(

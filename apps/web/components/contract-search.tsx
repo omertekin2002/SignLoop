@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { NotebookPen, Search, X } from "lucide-react";
+import { Bot, ClipboardCheck, MessageSquare, NotebookPen, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -17,13 +17,17 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   capContractSearch,
   CONTRACT_ADDED_FILTERS,
+  CONTRACT_DECISION_FILTERS,
   CONTRACT_STATUS_FILTERS,
   describeContractListFilters,
   hasContractListFilters,
   isContractAddedFilter,
+  isContractDecisionFilter,
   isContractStatusFilter,
   splitExcerptMatches,
+  type ChatSearchMatch,
   type ContractAddedFilter,
+  type ContractDecisionFilter,
   type ContractListFilters,
   type ContractNotesSearchField,
   type ContractSearchMatch,
@@ -57,6 +61,8 @@ export type SearchableProject = {
 export type SearchableChatThread = {
   id: string;
   title: string;
+  /** Where a searched chat matched; absent when the list was not searched. */
+  match?: ChatSearchMatch;
 };
 
 /** The search box's text, and the trimmed term it settles on after typing pauses. Clearing is immediate. */
@@ -164,7 +170,7 @@ export function ContractSearchField(
   return (
     <WorkspaceSearchField
       label="Search contracts"
-      placeholder="Search titles, contract text and your notes and decisions"
+      placeholder="Search titles, text, analyses, notes and decisions"
       {...props}
     />
   );
@@ -184,26 +190,33 @@ export function ChatSearchField(props: SearchFieldProps) {
   return (
     <WorkspaceSearchField
       label="Search chats"
-      placeholder="Search chats by title"
+      placeholder="Search chat titles and messages"
       compact
       {...props}
     />
   );
 }
 
-/** The contracts list's status and added-date filters. They apply at once; there is nothing to debounce. */
+/**
+ * The contracts list's status, added-date and decision filters. They apply at once; there is
+ * nothing to debounce.
+ */
 export function useContractFilters() {
   const [status, setStatus] = useState<ContractStatusFilter | null>(null);
   const [added, setAdded] = useState<ContractAddedFilter | null>(null);
+  const [decisions, setDecisions] = useState<ContractDecisionFilter | null>(
+    null,
+  );
 
   const clear = useCallback(() => {
     setStatus(null);
     setAdded(null);
+    setDecisions(null);
   }, []);
 
   const filters = useMemo<ContractListFilters>(
-    () => ({ status, added }),
-    [status, added],
+    () => ({ status, added, decisions }),
+    [status, added, decisions],
   );
 
   return {
@@ -211,6 +224,7 @@ export function useContractFilters() {
     active: hasContractListFilters(filters),
     setStatus,
     setAdded,
+    setDecisions,
     clear,
   };
 }
@@ -220,20 +234,23 @@ const ANY_FILTER = "";
 const filterSelectClassName =
   "h-10 w-full rounded-button border border-input bg-background px-4 py-2 text-sm text-foreground ring-offset-background focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring";
 
-/** Labelled status and added-date selects, with an action that clears both. */
+/** Labelled status, added-date and decision selects, with an action that clears them all. */
 export function ContractFilterControls({
   filters,
   onStatusChange,
   onAddedChange,
+  onDecisionsChange,
   onClear,
 }: {
   filters: ContractListFilters;
   onStatusChange: (status: ContractStatusFilter | null) => void;
   onAddedChange: (added: ContractAddedFilter | null) => void;
+  onDecisionsChange: (decisions: ContractDecisionFilter | null) => void;
   onClear: () => void;
 }) {
   const statusId = useId();
   const addedId = useId();
+  const decisionsId = useId();
 
   return (
     <div className="flex flex-wrap items-end gap-3">
@@ -273,6 +290,27 @@ export function ContractFilterControls({
               {label}
             </option>
           ))}
+        </select>
+      </div>
+      <div className="w-full sm:w-56">
+        <Label htmlFor={decisionsId}>Decisions</Label>
+        <select
+          id={decisionsId}
+          className={cn(filterSelectClassName, "mt-2")}
+          value={filters.decisions ?? ANY_FILTER}
+          onChange={(event) => {
+            const value = event.target.value;
+            onDecisionsChange(isContractDecisionFilter(value) ? value : null);
+          }}
+        >
+          <option value={ANY_FILTER}>Any decisions</option>
+          {Object.entries(CONTRACT_DECISION_FILTERS).map(
+            ([value, { label }]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ),
+          )}
         </select>
       </div>
       {hasContractListFilters(filters) ? (
@@ -458,13 +496,22 @@ function HighlightedExcerpt({
   snippet,
   search,
   className,
+  as: Element = "p",
 }: {
   snippet: string;
   search: string;
   className?: string;
+  /** `span` (shown as a block) where a paragraph is not allowed, e.g. inside a button. */
+  as?: "p" | "span";
 }) {
   return (
-    <p className={cn("mt-1 break-words leading-relaxed", className)}>
+    <Element
+      className={cn(
+        "mt-1 break-words leading-relaxed",
+        Element === "span" && "block",
+        className,
+      )}
+    >
       {splitExcerptMatches(snippet, search).map((part, index) =>
         part.match ? (
           <mark
@@ -477,7 +524,7 @@ function HighlightedExcerpt({
           <Fragment key={index}>{part.text}</Fragment>
         ),
       )}
-    </p>
+    </Element>
   );
 }
 
@@ -545,6 +592,43 @@ export function ContractOwnWordsMatch({
   );
 }
 
+/** Where in the latest analysis a search matched, e.g. "Matched in the analysis · Finding". */
+export function analysisMatchLabel(
+  match: Extract<ContractSearchMatch, { in: "finding" | "question" }>,
+): string {
+  return match.in === "finding"
+    ? "Matched in the analysis · Finding"
+    : "Matched in the analysis · Question to ask";
+}
+
+/**
+ * An excerpt of what the contract's latest analysis said (a finding or a question it said to ask),
+ * with the search highlighted. Its dashed outline sets it apart from both the owner's own words
+ * (the notes card's filled panel) and the contract's text (no panel), and its label says it is
+ * the analysis's wording, not the contract's or the owner's.
+ */
+export function ContractAnalysisMatch({
+  match,
+  search,
+}: {
+  match: Extract<ContractSearchMatch, { in: "finding" | "question" }>;
+  search: string;
+}) {
+  return (
+    <div className="mb-3 rounded-card border border-dashed px-3 py-2 text-xs">
+      <p className="flex items-center gap-1.5 text-muted-foreground">
+        <ClipboardCheck className="h-3.5 w-3.5 shrink-0" aria-hidden />
+        {analysisMatchLabel(match)}
+      </p>
+      <HighlightedExcerpt
+        snippet={match.snippet}
+        search={search}
+        className="text-foreground"
+      />
+    </div>
+  );
+}
+
 /** What a searched contract card shows about where it matched; nothing for a title or no search. */
 export function ContractMatchExcerpt({
   match,
@@ -559,6 +643,9 @@ export function ContractMatchExcerpt({
     case "decision":
     case "notes":
       return <ContractOwnWordsMatch match={match} search={search} />;
+    case "finding":
+    case "question":
+      return <ContractAnalysisMatch match={match} search={search} />;
     default:
       return null;
   }
@@ -578,8 +665,12 @@ export function ContractSearchResults<T extends SearchableContract>({
 }) {
   const filterLabel = describeContractListFilters(filters);
   const filterParams = useMemo<WorkspaceListFilters>(
-    () => ({ status: filters.status, added: filters.added }),
-    [filters.status, filters.added],
+    () => ({
+      status: filters.status,
+      added: filters.added,
+      decisions: filters.decisions,
+    }),
+    [filters.status, filters.added, filters.decisions],
   );
   return (
     <WorkspaceSearchResults<T>
@@ -593,13 +684,18 @@ export function ContractSearchResults<T extends SearchableContract>({
         filterLabel ? (
           <>
             Filters look at every contract, including contracts inside
-            projects. Try another status or a longer period
+            projects.{" "}
+            {filters.decisions
+              ? "Still-open decisions count only on a contract's latest analysis. "
+              : ""}
+            Try another filter or a longer period
             {props.search ? ", or a different word" : ""}.
           </>
         ) : (
           <>
             Search looks at contract titles and, for 3 or more characters,
-            contract text and your own notes and decisions, including
+            contract text, the findings and questions of each contract&apos;s
+            latest analysis, and your own notes and decisions, including
             contracts inside projects. Try a different word or phrase.
           </>
         )
@@ -626,7 +722,53 @@ export function ProjectSearchResults<T extends SearchableProject>({
   );
 }
 
-/** Title-search results across every page of the owner's saved chats, sized for the sidebar. */
+/** Whose message a chat search matched: the owner's question or the assistant's answer. */
+export function chatMessageMatchLabel(
+  match: Extract<ChatSearchMatch, { in: "message" }>,
+): string {
+  return match.role === "user"
+    ? "Matched in your message"
+    : "Matched in the answer";
+}
+
+/**
+ * What a searched sidebar chat shows about where it matched: for a message match, a label saying
+ * whose words they are and a compact excerpt with the search highlighted; nothing for a title or
+ * no search. The excerpt is plain text, never rendered as Markdown, so a cut-off Markdown token in
+ * an answer cannot break the layout or add markup. The owner's words sit in a filled panel, as
+ * their notes do on the dashboard, and the assistant's in a dashed outline, as the analysis's do.
+ */
+export function ChatMatchExcerpt({
+  match,
+  search,
+}: {
+  match: ChatSearchMatch | undefined;
+  search: string;
+}) {
+  if (match?.in !== "message") return null;
+  const Icon = match.role === "user" ? MessageSquare : Bot;
+  return (
+    <span
+      className={cn(
+        "mt-1.5 block rounded-md border px-2 py-1 text-[11px]",
+        match.role === "user" ? "bg-secondary/40" : "border-dashed",
+      )}
+    >
+      <span className="flex items-center gap-1 text-muted-foreground">
+        <Icon className="h-3 w-3 shrink-0" aria-hidden />
+        {chatMessageMatchLabel(match)}
+      </span>
+      <HighlightedExcerpt
+        snippet={match.snippet}
+        search={search}
+        className="mt-0.5 font-normal text-foreground"
+        as="span"
+      />
+    </span>
+  );
+}
+
+/** Search results across every page of the owner's saved chats, sized for the sidebar. */
 export function ChatSearchResults<T extends SearchableChatThread>({
   renderThreads,
   ...props
@@ -637,7 +779,7 @@ export function ChatSearchResults<T extends SearchableChatThread>({
       listKey="chat-threads"
       path="/chat/threads"
       noun={{ one: "chat", many: "chats" }}
-      emptyHint="Search looks at chat titles. Try a shorter or different word."
+      emptyHint="Search looks at chat titles and, for 3 or more characters, your messages and the answers in each chat. Try a different word or phrase."
       renderItems={renderThreads}
       compact
     />

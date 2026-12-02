@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ContractNotes } from "@/components/contract-notes";
@@ -320,6 +320,103 @@ describe("ContractNotes", () => {
     await waitFor(() => expect(status()).toHaveTextContent("Unsaved changes"));
     expect(acceptField()).toHaveValue("Before");
     expect(saveButton()).toBeEnabled();
+  });
+
+  it("shows a save's failure on the remounted card when it fails after a remount, until the next save", async () => {
+    let failSave: (response: Response) => void = () => {};
+    let finishRetry: (response: Response) => void = () => {};
+    fetchMock
+      .mockResolvedValueOnce(json(stored({ acceptanceReasons: "Old", updatedAt: FIRST_SAVE })))
+      .mockReturnValueOnce(new Promise<Response>((done) => (failSave = done)))
+      .mockReturnValueOnce(new Promise<Response>((done) => (finishRetry = done)));
+    const queryClient = newClient();
+    const first = renderNotes(queryClient);
+    await waitFor(() => expect(acceptField()).toHaveValue("Old"));
+    await first.user.type(acceptField(), " and new");
+    await first.user.click(saveButton());
+    await waitFor(() => expect(status()).toHaveTextContent("Saving…"));
+
+    first.unmount();
+    const { user } = renderNotes(queryClient);
+    expect(status()).toHaveTextContent("Saving…");
+    await act(async () => failSave(json({ error: "Unauthorized" }, 401)));
+
+    // The server's reason, not "Unsaved changes" with no explanation; the text stays.
+    await waitFor(() =>
+      expect(status()).toHaveTextContent("Your session has ended. Sign in again to save your notes."),
+    );
+    expect(acceptField()).toHaveValue("Old and new");
+    // Typing keeps the message until the next save.
+    await user.type(acceptField(), "!");
+    expect(status()).toHaveTextContent("Your session has ended.");
+
+    await user.click(saveButton());
+    await waitFor(() => expect(status()).toHaveTextContent("Saving…"));
+    finishRetry(json(stored({ acceptanceReasons: "Old and new!", updatedAt: SECOND_SAVE })));
+    await waitFor(() => expect(status()).toHaveTextContent(/^Saved /));
+    expect(acceptField()).toHaveValue("Old and new!");
+    expect(putBodies(fetchMock).map((body) => body.expectedUpdatedAt)).toEqual([
+      FIRST_SAVE,
+      FIRST_SAVE,
+    ]);
+  });
+
+  it("shows a failed network save after a remount in its own words, and a remount after that keeps it", async () => {
+    let failSave: (error: unknown) => void = () => {};
+    fetchMock
+      .mockResolvedValueOnce(json(stored({ updatedAt: FIRST_SAVE })))
+      .mockReturnValueOnce(new Promise<Response>((_, fail) => (failSave = fail)));
+    const queryClient = newClient();
+    const first = renderNotes(queryClient);
+    await waitFor(() => expect(acceptField()).toBeEnabled());
+    await first.user.type(acceptField(), "Typed");
+    await first.user.click(saveButton());
+    await waitFor(() => expect(status()).toHaveTextContent("Saving…"));
+
+    first.unmount();
+    const second = renderNotes(queryClient);
+    await act(async () => failSave(new TypeError("Failed to fetch")));
+    await waitFor(() =>
+      expect(status()).toHaveTextContent(
+        "Your notes could not be saved. Your text is still here, so try again.",
+      ),
+    );
+
+    second.unmount();
+    renderNotes(queryClient);
+    expect(status()).toHaveTextContent("Your notes could not be saved.");
+    expect(acceptField()).toHaveValue("Typed");
+    expect(saveButton()).toBeEnabled();
+  });
+
+  it("clears a failed replacement's message when the saved version is taken after a remount", async () => {
+    const newer = stored({ acceptanceReasons: "Theirs", updatedAt: SECOND_SAVE });
+    let failReplace: (response: Response) => void = () => {};
+    fetchMock
+      .mockResolvedValueOnce(json(stored({ updatedAt: FIRST_SAVE })))
+      .mockResolvedValueOnce(json({ error: "conflict", notes: newer }, 409))
+      .mockReturnValueOnce(new Promise<Response>((done) => (failReplace = done)));
+    const queryClient = newClient();
+    const first = renderNotes(queryClient);
+    await waitFor(() => expect(acceptField()).toBeEnabled());
+    await first.user.type(acceptField(), "Mine");
+    await first.user.click(saveButton());
+    await first.user.click(await screen.findByRole("button", { name: "Replace it with mine" }));
+    await waitFor(() => expect(status()).toHaveTextContent("Saving…"));
+
+    first.unmount();
+    const { user } = renderNotes(queryClient);
+    await act(async () => failReplace(json({ error: "Internal error" }, 500)));
+    // The conflict is still unresolved, so it keeps priority over the failure.
+    await waitFor(() =>
+      expect(status()).toHaveTextContent("Not saved: these notes were changed elsewhere."),
+    );
+    expect(acceptField()).toHaveValue("Mine");
+
+    await user.click(screen.getByRole("button", { name: "Use the saved version" }));
+    expect(acceptField()).toHaveValue("Theirs");
+    expect(status()).toHaveTextContent(/^Saved /);
+    expect(saveButton()).toBeDisabled();
   });
 
   it("shows the character count near the limit and refuses to save over it", async () => {

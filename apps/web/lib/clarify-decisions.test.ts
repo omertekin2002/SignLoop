@@ -4,11 +4,12 @@ import {
   CLARIFY_DECISION_LABEL_MAX_CHARACTERS,
   CLARIFY_DECISION_REASON_MAX_CHARACTERS,
   clarifyItemKeyStatus,
+  hasAttachedClarifyDecision,
   parseClarifyDecisionDelete,
   parseClarifyDecisionSave,
 } from "@/lib/clarify-decisions";
 import { questionDecisionKey, unstatedDecisionKey } from "@/lib/clarify-keys";
-import { CONTRACT_ID, storedAnalysis } from "@/lib/fixtures/clarify-analysis";
+import { CONTRACT_ID, REVISION, storedAnalysis } from "@/lib/fixtures/clarify-analysis";
 
 const ANALYSIS_ID = "22222222-3333-4444-8555-666666666666";
 const valid = {
@@ -97,5 +98,58 @@ describe("clarifyItemKeyStatus", () => {
     const question = "Can the renewal be switched off?";
     result.next_actions = { questions_to_ask: [question, question], email_templates: [] };
     expect(clarifyItemKeyStatus(CONTRACT_ID, result, questionDecisionKey(question))).toBe("ambiguous");
+  });
+});
+
+describe("hasAttachedClarifyDecision", () => {
+  const exitFee = questionDecisionKey("How much is the early exit fee?");
+  const decision = (
+    itemKey: string,
+    state: "open" | "resolved" | "accepted" = "open",
+    sourceRevision: string = REVISION,
+  ) => ({ itemKey, state, sourceRevision });
+
+  it("counts a decision in the state that the page attaches to an item", () => {
+    const result = storedAnalysis();
+    expect(hasAttachedClarifyDecision(CONTRACT_ID, result, [decision(exitFee)], "open")).toBe(true);
+    expect(
+      hasAttachedClarifyDecision(
+        CONTRACT_ID,
+        result,
+        [decision(unstatedDecisionKey("Term"), "resolved"), decision(exitFee)],
+        "open",
+      ),
+    ).toBe(true);
+    // The contract id is compared as analysisSourceRevision compares it.
+    expect(
+      hasAttachedClarifyDecision(CONTRACT_ID.toUpperCase(), result, [decision(exitFee)], "open"),
+    ).toBe(true);
+  });
+
+  it("ignores a decision in another state, on an earlier revision, or with no source revision", () => {
+    const result = storedAnalysis();
+    expect(hasAttachedClarifyDecision(CONTRACT_ID, result, [decision(exitFee, "resolved")], "open")).toBe(false);
+    expect(
+      hasAttachedClarifyDecision(CONTRACT_ID, result, [decision(exitFee, "open", `sha256:${"0".repeat(64)}`)], "open"),
+    ).toBe(false);
+    expect(
+      hasAttachedClarifyDecision(CONTRACT_ID, { ...result, source: undefined }, [decision(exitFee)], "open"),
+    ).toBe(false);
+    // The analysis names another contract.
+    expect(
+      hasAttachedClarifyDecision("99999999-2222-4333-8444-555555555555", result, [decision(exitFee)], "open"),
+    ).toBe(false);
+    expect(hasAttachedClarifyDecision(CONTRACT_ID, result, [], "open")).toBe(false);
+  });
+
+  it("ignores a decision whose key a re-analysis dropped, or that names more than one item", () => {
+    const dropped = storedAnalysis();
+    dropped.next_actions = { questions_to_ask: ["Can the renewal be switched off?"], email_templates: [] };
+    expect(hasAttachedClarifyDecision(CONTRACT_ID, dropped, [decision(exitFee)], "open")).toBe(false);
+
+    const ambiguous = storedAnalysis();
+    const question = "How much is the early exit fee?";
+    ambiguous.next_actions = { questions_to_ask: [question, question], email_templates: [] };
+    expect(hasAttachedClarifyDecision(CONTRACT_ID, ambiguous, [decision(exitFee)], "open")).toBe(false);
   });
 });

@@ -148,6 +148,117 @@ for (const theme of THEMES) {
   });
 }
 
+// The fixed sentence every stub reply ends with: words a chat's answer holds but its title and
+// question never do.
+const ANSWER_ONLY_PHRASE = "comes from the end-to-end stub model";
+
+type ListedThread = {
+  id: string;
+  title: string;
+  match?: { in: "title" } | { in: "message"; role: "user" | "assistant"; snippet: string };
+};
+
+async function searchThreads(page: Page, search: string) {
+  const response = await page.request.get(`/api/chat/threads?q=${encodeURIComponent(search)}`);
+  expect(response.status()).toBe(200);
+  return (await response.json()) as { total: number; data: ListedThread[] };
+}
+
+for (const theme of THEMES) {
+  test(`finds a saved chat from the sidebar by words only its answer or only its question holds (${theme} theme)`, async ({
+    page,
+  }) => {
+    const pageErrors = collectPageErrors(page);
+    const violations = await recordCspViolations(page);
+    await startInTheme(page, theme);
+    const stamp = `${theme}${Date.now()}`;
+    // The stub quotes and titles only the first line, so the second line's word is the
+    // question's alone.
+    const firstLine = `Can they raise the fee mid-term ${stamp}?`;
+    const askedOnly = `zqclause${stamp}`;
+    const question = `${firstLine}\nAlso check ${askedOnly} please.`;
+    const title = stubTitle(question);
+
+    await openDashboard(page);
+    await openSidebar(page);
+    const sidebar = page.locator("aside");
+    await sidebar.getByRole("button", { name: "New chat", exact: true }).click();
+    const createdThread = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === "/api/chat/threads",
+    );
+    const composer = page.getByRole("textbox", { name: "Chat message" });
+    await composer.fill(question);
+    await page.getByRole("button", { name: "Send message" }).click();
+    const created = await createdThread;
+    expect(created.status()).toBe(201);
+    const { data } = (await created.json()) as { data: { id: string } };
+    await expectStubReply(page, firstLine);
+    await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
+    expect((await readThread(page, data.id)).title).toBe(title);
+
+    // Words only the answer holds find the chat under the answer, with a bounded excerpt.
+    const byAnswer = await searchThreads(page, ANSWER_ONLY_PHRASE);
+    expect(byAnswer.data.find((thread) => thread.id === data.id)).toEqual(
+      expect.objectContaining({
+        title,
+        match: {
+          in: "message",
+          role: "assistant",
+          snippet: expect.stringContaining(`This reply ${ANSWER_ONLY_PHRASE}.`),
+        },
+      }),
+    );
+    // A word only the question holds finds only this chat, under the owner's message.
+    const byQuestion = await searchThreads(page, askedOnly.toUpperCase());
+    expect(byQuestion).toMatchObject({
+      total: 1,
+      data: [
+        {
+          id: data.id,
+          title,
+          match: { in: "message", role: "user", snippet: `${firstLine} Also check ${askedOnly} please.` },
+        },
+      ],
+    });
+
+    // A fresh load, so opening a result has to load the thread again.
+    await page.reload();
+    await expect(composer).toBeEnabled();
+    await openSidebar(page);
+    const search = sidebar.getByRole("searchbox", { name: "Search chats" });
+    const result = sidebar.getByRole("button", { name: new RegExp(`^${escapeRegExp(title)}`) });
+
+    await search.fill(ANSWER_ONLY_PHRASE);
+    await expect(result).toContainText("Matched in the answer");
+    await expect(result.locator("mark")).toHaveText(ANSWER_ONLY_PHRASE);
+    await expectNoA11yViolations(page, { theme });
+
+    await search.fill(askedOnly);
+    await expect(sidebar.getByRole("status").filter({ hasText: "1 chat matches" })).toBeVisible();
+    await expect(result).toContainText("Matched in your message");
+    await expect(result).not.toContainText("Matched in the answer");
+    await expect(result.locator("mark")).toHaveText(askedOnly);
+    await expectNoA11yViolations(page, { theme });
+
+    // A title match shows no excerpt.
+    await search.fill(stamp);
+    await expect(sidebar.getByRole("status").filter({ hasText: "1 chat matches" })).toBeVisible();
+    await expect(result).toBeVisible();
+    await expect(result).not.toContainText("Matched in");
+
+    // Opening a result opens the thread, as it does from the list.
+    await search.fill(askedOnly);
+    await expect(result).toContainText("Matched in your message");
+    await result.click();
+    await expectStubReply(page, firstLine);
+
+    expectNoCspViolations(violations, `a chat found by its messages (${theme} theme)`);
+    expect(pageErrors).toEqual([]);
+  });
+}
+
 async function expectThreadInSidebar(page: Page, title: string) {
   const thread = page.locator("aside").getByRole("button", { name: new RegExp(`^${escapeRegExp(title)}`) });
   await expect(thread).toBeVisible();

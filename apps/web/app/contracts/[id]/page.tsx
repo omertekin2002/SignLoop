@@ -5,13 +5,13 @@ import { OperationStatus } from "@/components/operation-status";
 import { postOperation } from "@/lib/operation-progress-client";
 import { isAnalysisOperationResult } from "@/lib/operation-progress";
 
-import { useEffect, useMemo, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiClient, getApiErrorMessage, type ApiError } from "@/lib/api-client";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
-import { formatDate, getRiskColor } from "@/lib/utils";
+import { formatDate, getRiskColor, isUuid } from "@/lib/utils";
 import {
   admissionRejectionMessage,
   analysisUsageNote,
@@ -42,6 +42,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import {
   ArrowLeft,
+  GitCompareArrows,
   MessagesSquare,
   Play,
   Loader2,
@@ -58,6 +59,11 @@ import { ContractNotes } from "@/components/contract-notes";
 import { ContractChats } from "@/components/contract-chats";
 import { ContractJurisdiction } from "@/components/contract-jurisdiction";
 import { AnalysisCoverageNotice } from "@/components/analysis-coverage-notice";
+import {
+  DraftComparePicker,
+  DraftComparisonSection,
+  EARLIER_DRAFT_UNAVAILABLE,
+} from "@/components/draft-comparison-section";
 import type { AnalysisResult } from "@/lib/schemas";
 import {
   contractAnalysisOptions,
@@ -77,6 +83,35 @@ const ContractDetails = () => {
   const [selectedAnalysisId, setSelectedAnalysisId] = useState<string | null>(
     null,
   );
+  // The earlier draft being compared lives in the URL, so a reload or a shared tab keeps it.
+  const searchParams = useSearchParams();
+  const compareParam = searchParams?.get("compare") ?? null;
+  const compareId =
+    isUuid(compareParam) && compareParam.toLowerCase() !== id?.toLowerCase()
+      ? compareParam
+      : null;
+  const [comparePickerOpen, setComparePickerOpen] = useState(false);
+  const [compareNotice, setCompareNotice] = useState<string | null>(null);
+  const setCompare = useCallback(
+    (earlierId: string | null) => {
+      router.replace(
+        earlierId
+          ? `/contracts/${id}?compare=${encodeURIComponent(earlierId)}`
+          : `/contracts/${id}`,
+        { scroll: false },
+      );
+    },
+    [id, router],
+  );
+  const stopComparing = useCallback(() => {
+    setCompareNotice(null);
+    setCompare(null);
+  }, [setCompare]);
+  // A deleted or no-longer-analysed earlier draft: say so, and let the person pick again.
+  const compareUnavailable = useCallback(() => {
+    setCompareNotice(EARLIER_DRAFT_UNAVAILABLE);
+    setCompare(null);
+  }, [setCompare]);
 
   const getContractErrorDetails = (error: unknown) => {
     const status = (error as ApiError).response?.status;
@@ -353,6 +388,7 @@ const ContractDetails = () => {
 
   useEffect(() => {
     setSelectedAnalysisId(null);
+    setCompareNotice(null);
   }, [id]);
 
   useEffect(() => {
@@ -483,6 +519,15 @@ const ContractDetails = () => {
                 historical={isViewingHistoricalAnalysis}
                 decisions={briefDecisions}
               />
+              {analysis && !isViewingHistoricalAnalysis ? (
+                <Button
+                  variant="outline"
+                  onClick={() => setComparePickerOpen(true)}
+                >
+                  <GitCompareArrows className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Compare with an earlier draft
+                </Button>
+              ) : null}
               {analysis && (
                 <Button
                   onClick={() => analyzeMutation.mutate({ force: true })}
@@ -583,6 +628,35 @@ const ContractDetails = () => {
                 </CardContent>
               </Card>
             )}
+
+            {!isViewingHistoricalAnalysis && compareNotice && !compareId ? (
+              <div
+                role="status"
+                className="flex flex-col gap-3 rounded-card border border-highlight/40 bg-highlight/[0.06] px-4 py-3 text-sm text-foreground md:flex-row md:items-center md:justify-between"
+              >
+                <p>{compareNotice}</p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => setComparePickerOpen(true)}
+                >
+                  Choose another draft
+                </Button>
+              </div>
+            ) : null}
+
+            {/* Above the decision groups; only for the latest analysis, which is what it compares. */}
+            {!isViewingHistoricalAnalysis && compareId ? (
+              <DraftComparisonSection
+                key={compareId}
+                contractId={id}
+                contractTitle={contractTitle}
+                earlierId={compareId}
+                onStop={stopComparing}
+                onUnavailable={compareUnavailable}
+              />
+            ) : null}
 
             <ContractDecisionSections
               contractId={id}
@@ -750,6 +824,18 @@ const ContractDetails = () => {
           </Card>
         )}
       </div>
+      {analysis && !isViewingHistoricalAnalysis ? (
+        <DraftComparePicker
+          contractId={id}
+          open={comparePickerOpen}
+          onOpenChange={setComparePickerOpen}
+          onPick={(earlierId) => {
+            setComparePickerOpen(false);
+            setCompareNotice(null);
+            setCompare(earlierId);
+          }}
+        />
+      ) : null}
     </div>
     </ContractSourceProvider>
   );

@@ -7,6 +7,7 @@ import {
   ContractSearchResults,
   ContractMatchExcerpt,
   ContractTextMatch,
+  analysisMatchLabel,
   ownWordsMatchLabel,
   useContractSearch,
   type SearchableContract,
@@ -177,7 +178,9 @@ describe("contract title search", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("No contracts found")).not.toBeInTheDocument();
     expect(
-      screen.getByText(/Search looks at contract titles and, for 3 or more characters,\s+contract text/),
+      screen.getByText(
+        /Search looks at contract titles and, for 3 or more characters,\s+contract text, the findings and\s+questions of each contract's\s+latest analysis/,
+      ),
     ).toBeInTheDocument();
 
     const clearButtons = screen.getAllByRole("button", {
@@ -343,6 +346,40 @@ describe("ContractMatchExcerpt", () => {
     expect(container.querySelector("b")).toBeNull();
     expect(container).toHaveTextContent("<b>Ask</b> about parking");
     expect(container.querySelector("mark")).toHaveTextContent("parking");
+  });
+
+  it("labels a finding or a question as the analysis's words, apart from the owner's and the contract's", () => {
+    expect(analysisMatchLabel({ in: "finding", snippet: "" })).toBe("Matched in the analysis · Finding");
+    expect(analysisMatchLabel({ in: "question", snippet: "" })).toBe(
+      "Matched in the analysis · Question to ask",
+    );
+
+    const { container, rerender } = render(
+      <ContractMatchExcerpt
+        match={{ in: "finding", snippet: "…an Auto-renewal trap: the term renews unless…" }}
+        search="auto-renewal"
+      />,
+    );
+    expect(screen.getByText("Matched in the analysis · Finding")).toBeInTheDocument();
+    expect(screen.queryByText("Matched in contract text")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Matched in your/)).not.toBeInTheDocument();
+    expect([...container.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual([
+      "Auto-renewal",
+    ]);
+    // A dashed outline: neither the notes card's filled panel nor the contract text's bare excerpt.
+    expect(container.firstElementChild).toHaveClass("border-dashed");
+    expect(container.firstElementChild).not.toHaveClass("bg-secondary/40");
+
+    rerender(
+      <ContractMatchExcerpt
+        match={{ in: "question", snippet: "Who owns the <b>IP</b> clause's output?" }}
+        search="ip clause"
+      />,
+    );
+    expect(screen.getByText("Matched in the analysis · Question to ask")).toBeInTheDocument();
+    expect(container.querySelector("b")).toBeNull();
+    expect(container).toHaveTextContent("Who owns the <b>IP</b> clause's output?");
+    expect(container.firstElementChild).toHaveClass("border-dashed");
   });
 
   it("shows the contract text excerpt for a text match, and nothing for a title match or no search", () => {

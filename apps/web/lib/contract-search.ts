@@ -21,16 +21,32 @@ export type ContractNotesSearchField = "acceptance_reasons" | "open_questions";
 /**
  * Where a searched contract matched, in this order of precedence: its title; else one of the
  * owner's decisions on its "Before you sign" items (the most recently updated that matched, by its
- * reason or saved item label), with that decision's state; else the owner's notes on it; else its
- * extracted text. Every kind but a title carries a short excerpt around the first match. The owner's
- * own words come before contract text, so the label says whose words matched. List items carry a
- * match only when the list was searched.
+ * reason or saved item label), with that decision's state; else the owner's notes on it; else a
+ * finding of its latest analysis (the first that matched, by its explanation or type); else a
+ * question its latest analysis said to ask; else its extracted text. Every kind but a title carries
+ * a short excerpt around the first match. The owner's own words come first, then what the analysis
+ * said, then the contract text, so the label says whose words matched. List items carry a match
+ * only when the list was searched.
  */
 export type ContractSearchMatch =
   | { in: "title" }
   | { in: "decision"; snippet: string; state: ClarifyDecisionState }
   | { in: "notes"; snippet: string; field: ContractNotesSearchField }
+  | { in: "finding"; snippet: string }
+  | { in: "question"; snippet: string }
   | { in: "text"; snippet: string };
+
+/** Who wrote a chat message a search matched: the owner, or the assistant answering them. */
+export type ChatSearchMessageRole = "user" | "assistant";
+
+/**
+ * Where a searched chat matched: its title; else, once the search is long enough, the most recent
+ * of the owner's questions or the assistant's answers that matched, with a short plain-text excerpt
+ * around the first match in it. List items carry a match only when the list was searched.
+ */
+export type ChatSearchMatch =
+  | { in: "title" }
+  | { in: "message"; role: ChatSearchMessageRole; snippet: string };
 
 /** True when a search is long enough to look in contract text as well as titles. */
 export function searchesContractText(search: string): boolean {
@@ -102,10 +118,30 @@ export const CONTRACT_ADDED_FILTERS = {
 
 export type ContractAddedFilter = keyof typeof CONTRACT_ADDED_FILTERS;
 
+/**
+ * Decision filters for the contracts list, as the `decisions` query parameter spells them. `open`
+ * keeps contracts where the owner marked at least one "Before you sign" item Still open on the text
+ * their latest analysis read: a decision on an earlier revision describes text they no longer see.
+ * A decision counts only when the contract page would attach it to an item of the latest
+ * analysis's checklist (`hasAttachedClarifyDecision`): one whose key no longer names exactly one
+ * item, because a re-analysis dropped or reworded it, shows under "Decisions from earlier
+ * analyses" there, so it doesn't count here either.
+ */
+export const CONTRACT_DECISION_FILTERS = {
+  open: {
+    label: "Still-open decisions",
+    description: "with still-open decisions",
+    state: "open",
+  },
+} as const satisfies Record<string, { label: string; description: string; state: ClarifyDecisionState }>;
+
+export type ContractDecisionFilter = keyof typeof CONTRACT_DECISION_FILTERS;
+
 /** The optional filters a contracts list request carries besides its title search. */
 export type ContractListFilters = {
   status?: ContractStatusFilter | null;
   added?: ContractAddedFilter | null;
+  decisions?: ContractDecisionFilter | null;
 };
 
 export function isContractStatusFilter(value: string): value is ContractStatusFilter {
@@ -116,16 +152,24 @@ export function isContractAddedFilter(value: string): value is ContractAddedFilt
   return Object.hasOwn(CONTRACT_ADDED_FILTERS, value);
 }
 
-/** True when a filter narrows the list, which then spans every contract, as a title search does. */
-export function hasContractListFilters(filters: ContractListFilters): boolean {
-  return Boolean(filters.status || filters.added);
+export function isContractDecisionFilter(value: string): value is ContractDecisionFilter {
+  return Object.hasOwn(CONTRACT_DECISION_FILTERS, value);
 }
 
-/** The active filters in words, e.g. "analyzed, added in the last 30 days", or "" when none is set. */
+/** True when a filter narrows the list, which then spans every contract, as a title search does. */
+export function hasContractListFilters(filters: ContractListFilters): boolean {
+  return Boolean(filters.status || filters.added || filters.decisions);
+}
+
+/**
+ * The active filters in words, e.g. "analyzed, added in the last 30 days, with still-open
+ * decisions", or "" when none is set.
+ */
 export function describeContractListFilters(filters: ContractListFilters): string {
   return [
     filters.status ? CONTRACT_STATUS_FILTERS[filters.status].description : null,
     filters.added ? CONTRACT_ADDED_FILTERS[filters.added].description : null,
+    filters.decisions ? CONTRACT_DECISION_FILTERS[filters.decisions].description : null,
   ]
     .filter(Boolean)
     .join(", ");

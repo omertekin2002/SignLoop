@@ -63,8 +63,10 @@ import {
   getChatTurnByTurnId,
   getContractAnalysisGateForUser,
   getContractByIdForUser,
+  getContractMetaForUser,
   getContractTextForUser,
   getContractWithLatestAnalysisForUser,
+  listClarifyDecisionsForUser,
   getProjectByIdForUser,
   getProjectContextForAnalysis,
   listProjectContextDocumentsForUser,
@@ -87,6 +89,13 @@ import {
 } from "./source-citations";
 import { buildAnalysisPrompt } from "./analysis";
 import { CONTRACT_SEARCH_EXCERPT_LENGTH, MAX_CONTRACT_SEARCH_LENGTH } from "./contract-search";
+import { clarifyBeforeSigning } from "./analysis-clarify";
+import {
+  analysisSourceRevision,
+  clarifyChecklistKeys,
+  matchClarifyDecisions,
+  questionDecisionKey,
+} from "./clarify-keys";
 import { boundCanonicalChatHistory } from "./chat-history-bounds";
 import { admissionLimits, type AdmissionResult } from "./inference-policy";
 import { createAccountExport } from "./account-export";
@@ -103,12 +112,15 @@ if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
   );
 
 const TEST_OWNERS = [
-  "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
+  "analysis-search-intruder", "analysis-search-owner", "analysis-search-paging-owner",
+  "analysis-search-scale-owner", "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
+  "chat-message-search-intruder", "chat-message-search-owner", "chat-message-search-scale-owner",
   "chat-search-intruder", "chat-search-owner", "chat-search-paging-owner",
   "content-receipt-owner", "contract-chats-intruder", "contract-chats-owner",
   "contract-chats-scale-owner", "empty-lookup-intruder", "empty-lookup-owner", "file-owner",
   "filter-intruder", "filter-owner", "filter-paging-owner", "focus-intruder", "focus-owner",
-  "interrupted-turn-owner", "intruder", "own-words-intruder", "own-words-owner", "own-words-paging-owner", "late-reply-owner", "legacy-receipt-owner", "other", "owner", "OWNER",
+  "interrupted-turn-owner", "intruder", "own-words-intruder", "own-words-owner", "own-words-paging-owner", "open-decisions-intruder", "open-decisions-matcher-owner", "open-decisions-owner",
+  "open-decisions-paging-owner", "open-decisions-scale-owner", "late-reply-owner", "legacy-receipt-owner", "other", "owner", "OWNER",
   "project-analysis-owner", "project-search-intruder", "project-search-owner",
   "project-search-paging-owner", "quota-owner", "replay-failure-owner", "replay-intruder",
   "replay-owner", "replay-project-owner", "revision-chat-owner", "scope-user", "search-intruder",
@@ -307,16 +319,18 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect(detail).not.toHaveProperty("text");
     expect(await getContractByIdForUser("intruder", item.id)).toBeNull();
 
-    // The warning follows the active text: a clean re-upload clears it.
-    await saveContractUploadForUser({
-      ...upload,
-      storageKey: `${upload.storageKey}-clean`,
-      text: "Replacement clause text.",
-      extractionWarning: null,
-    });
+    // The text is write-once, so a clean re-upload is refused and the warning stays with it.
+    expect(
+      await saveContractUploadForUser({
+        ...upload,
+        storageKey: `${upload.storageKey}-clean`,
+        text: "Replacement clause text.",
+        extractionWarning: null,
+      }),
+    ).toBe("has_text");
     expect(
       (await getContractByIdForUser("owner", item.id))?.extractionWarning,
-    ).toBeNull();
+    ).toBe(warning);
   });
 
   it("returns analysis coverage counts in contract detail without the text, in code points", async () => {
@@ -500,20 +514,11 @@ describe.skipIf(!connectionString)("database integration", () => {
       "owner",
       item.id,
     );
-    await saveContractUploadForUser({
-      userId: "owner",
-      contractId: item.id,
-      projectId: project.id,
-      title: "Replacement",
-      fileName: "replacement.txt",
-      storageKey: "source-test-replacement",
-      bucket: "test",
-      contentType: "text/plain",
-      sizeBytes: 20,
-      extractionMethod: "test",
-      extractionConfidence: 1,
-      text: "Replacement fee clause.",
-    });
+    // Uploads no longer replace text; this is a contract overwritten before they were write-once.
+    await pool.current!.query(
+      "UPDATE contracts SET text_content = $1, status = 'DRAFT', updated_at = clock_timestamp() WHERE id = $2",
+      ["Replacement fee clause.", item.id],
+    );
     const changed = await getContractSourceForUser(input);
     expect(changed?.text).toBeNull();
     expect(changed?.highlightMatches).toBe(false);
@@ -2388,6 +2393,206 @@ describe.skipIf(!connectionString)("database integration", () => {
     });
   });
 
+  it("finds a contract by its latest analysis's findings and questions, labelled as the analysis, and never another owner's", async () => {
+    const owner = "analysis-search-owner";
+    const intruder = "analysis-search-intruder";
+    let inserted = 0;
+    const contract = async (title: string, text: string | null, { status = "ANALYZED", userId = owner } = {}) => {
+      const { rows } = await pool.current!.query<{ id: string }>(
+        `insert into contracts (user_id, title, text_content, status, created_at)
+         values ($1, $2, $3, $4, now() - $5 * interval '1 minute') returning id`,
+        [userId, title, text, status, inserted++],
+      );
+      return rows[0]!.id;
+    };
+    const flag = (type: unknown, explanation: unknown, quote = "Quoted contract wording.") => ({
+      type, severity: 4, explanation, where: "Clause 9 marmotwhere", confidence: 80,
+      evidence: { quote, segment: "Section marmotsegment" },
+    });
+    const analyse = async (contractId: string, resultJson: unknown, minutesAgo = 0) =>
+      pool.current!.query(
+        `insert into analyses (contract_id, result_json, created_at) values ($1, $2::jsonb, now() - $3 * interval '1 minute')`,
+        [contractId, JSON.stringify(resultJson), minutesAgo],
+      );
+    const result = (red_flags: unknown, questions_to_ask: unknown, extra: Record<string, unknown> = {}) => ({
+      summary: { one_liner: "A summary mentioning marmotsummary." },
+      red_flags,
+      next_actions: { questions_to_ask, email_template: "Dear marmotemail," },
+      ...extra,
+    });
+
+    // A finding's explanation; its excerpt is cut from the explanation, in the analysis's case.
+    const byExplanation = await contract("Software licence", "The licence renews each year.");
+    await analyse(byExplanation, result(
+      [flag("Payment terms", "Fees are due upfront."), flag("Renewal", "An Auto-Renewal TRAP: the licence renews unless cancelled.")],
+      ["Can fees be paid monthly?"],
+    ));
+    // Only a finding's type matches: the excerpt is the type.
+    const byType = await contract("Gym membership", "Membership terms.");
+    await analyse(byType, result([flag("Cancellation lock-in", "Leaving costs three months' fees.")], []));
+    // Only a question matches.
+    const byQuestion = await contract("Design agreement", "The designer delivers drafts.");
+    await analyse(byQuestion, result([flag("Scope", "Scope is vague.")], ["Who owns the IP clause output?", "Is the ip clause negotiable?"]));
+    // Of two matching findings, the first in stored order is shown.
+    const twoFindings = await contract("Hosting contract", "Hosting terms.");
+    await analyse(twoFindings, result(
+      [flag("Uptime", "First wallabyterm: uptime is not guaranteed."), flag("Support", "Second wallabyterm: support is email only.")],
+      ["Is there a wallabyterm credit?"],
+    ));
+    // A long explanation returns one bounded excerpt around the match.
+    const longFinding = await contract("Long analysis", "Short text.");
+    await analyse(longFinding, result(
+      [flag("Liability", `FLAG-START ${"blah ".repeat(990)}numbatword ${"blah ".repeat(980)}FLAG-END`)], [],
+    ));
+    // Only an earlier analysis said it: no match.
+    const earlier = await contract("Re-analysed lease", "Rent is due monthly.");
+    await analyse(earlier, result([flag("Quokkaflag", "Quokkaflag explanation.")], ["Ask about quokkaquestion?"]), 10);
+    await analyse(earlier, result([flag("Deposit", "Deposit is high.")], ["Is the deposit refundable?"]));
+    // Only quotations, locations, segments, the summary and the email template say it: no match.
+    const quoted = await contract("Quoted lease", "Nothing relevant here.");
+    await analyse(quoted, result([flag("Notice", "Notice is short.", "The marmotquote clause applies.")], []));
+    // Malformed or older analyses: no error and no match, even when other JSON holds the term.
+    const malformed: Array<[string, unknown]> = [
+      ["Missing arrays", { summary: "kiwiterm" }],
+      ["Null arrays", { red_flags: null, next_actions: null, note: "kiwiterm" }],
+      ["Object flags", { red_flags: { type: "kiwiterm", explanation: "kiwiterm" }, next_actions: { questions_to_ask: "kiwiterm?" } }],
+      ["String next actions", { red_flags: [], next_actions: "kiwiterm" }],
+      ["Odd elements", { red_flags: ["kiwiterm", 5, null, { type: 7, explanation: { text: "kiwiterm" } }], next_actions: { questions_to_ask: [{ text: "kiwiterm" }, 3, null] } }],
+      ["Array result", ["kiwiterm"]],
+    ];
+    for (const [title, json] of malformed) await analyse(await contract(title, "No match in text."), json);
+    // A string element beside malformed ones still matches.
+    const mixed = await contract("Mixed questions", "Mixed.");
+    await analyse(mixed, { red_flags: [null, "x", { type: "Kiwi-adjacent", explanation: 5 }], next_actions: { questions_to_ask: [null, 4, "Ask about kiwiterm?"] } });
+
+    // Precedence: notes over a finding; a finding over a question; a finding over the text.
+    const notesOverFinding = await contract("Notes first", "Contract mentions platypus.");
+    await analyse(notesOverFinding, result([flag("Platypus", "Platypus clause.")], ["Platypus?"]));
+    await pool.current!.query(
+      `insert into contract_notes (contract_id, user_id, acceptance_reasons, open_questions) values ($1, $2, 'Platypus is fine by me.', '')`,
+      [notesOverFinding, owner],
+    );
+    const findingOverQuestion = await contract("Finding first", "Echidna in the text too.");
+    await analyse(findingOverQuestion, result([flag("Echidna risk", "Echidna explanation.")], ["Echidna question?"]));
+    const questionOverText = await contract("Question first", "Echidna in the text.");
+    await analyse(questionOverText, result([], ["What about the echidna?"]));
+    await contract("Text only", "An echidna appears only here.");
+    await contract("Echidna title", "Nothing.");
+
+    // Another owner's analyses never match, even one on this owner's contract.
+    const plain = await contract("Plain contract", "Nothing to see.");
+    await analyse(plain, result([flag("Other", "Other.")], []), 5);
+    const theirs = await contract("Intruder licence", "Nothing.", { userId: intruder });
+    await analyse(theirs, result([flag("intruderflag auto-renewal trap", "auto-renewal trap")], ["intruderquestion ip clause?"]));
+
+    const search = async (term: string, filters: Parameters<typeof listContractsByUserId>[4] = {}) => {
+      const page = await listContractsByUserId(owner, {}, true, term, filters);
+      expect(page.data.every((row) => row.userId === owner)).toBe(true);
+      expect(page.total).toBe(page.data.length);
+      const serialized = JSON.stringify(page);
+      expect(serialized).not.toContain("intruder");
+      expect(serialized).not.toContain("FLAG-START");
+      expect(serialized).not.toContain("FLAG-END");
+      return page;
+    };
+    const matches = async (term: string, filters: Parameters<typeof listContractsByUserId>[4] = {}) =>
+      (await search(term, filters)).data.map((row) => [row.title, row.match]);
+
+    expect(await matches("auto-renewal trap")).toEqual([
+      ["Software licence", { in: "finding", snippet: "An Auto-Renewal TRAP: the licence renews unless cancelled." }],
+    ]);
+    expect(await matches("lock-in")).toEqual([["Gym membership", { in: "finding", snippet: "Cancellation lock-in" }]]);
+    expect(await matches("ip clause")).toEqual([
+      ["Design agreement", { in: "question", snippet: "Who owns the IP clause output?" }],
+    ]);
+    expect(await matches("wallabyterm")).toEqual([
+      ["Hosting contract", { in: "finding", snippet: "First wallabyterm: uptime is not guaranteed." }],
+    ]);
+    const long = (await search("numbatword")).data;
+    expect(long.map((row) => [row.title, row.match?.in])).toEqual([["Long analysis", "finding"]]);
+    const longSnippet = long[0]!.match?.in === "finding" ? long[0]!.match.snippet : "";
+    expect(longSnippet).toMatch(/^…(blah )+numbatword( blah)+…$/);
+    expect([...longSnippet].length).toBeLessThanOrEqual(CONTRACT_SEARCH_EXCERPT_LENGTH + 2);
+
+    // Only the latest analysis counts.
+    expect(await matches("quokkaflag")).toEqual([]);
+    expect(await matches("quokkaquestion")).toEqual([]);
+    expect(await matches("refundable")).toEqual([
+      ["Re-analysed lease", { in: "question", snippet: "Is the deposit refundable?" }],
+    ]);
+    // Never quotations, locations, segments, the summary or other JSON.
+    for (const term of ["marmotquote", "marmotwhere", "marmotsegment", "marmotsummary", "marmotemail", "severity", "red_flags"]) {
+      expect(await matches(term)).toEqual([]);
+    }
+    // Malformed analyses neither error nor match; a string question beside them still does.
+    expect(await matches("kiwiterm")).toEqual([
+      ["Mixed questions", { in: "question", snippet: "Ask about kiwiterm?" }],
+    ]);
+
+    // Precedence: title, then notes, then a finding, then a question, then contract text.
+    expect(await matches("platypus")).toEqual([
+      ["Notes first", { in: "notes", field: "acceptance_reasons", snippet: "Platypus is fine by me." }],
+    ]);
+    expect(await matches("echidna")).toEqual([
+      ["Finding first", { in: "finding", snippet: "Echidna explanation." }],
+      ["Question first", { in: "question", snippet: "What about the echidna?" }],
+      ["Text only", { in: "text", snippet: "An echidna appears only here." }],
+      ["Echidna title", { in: "title" }],
+    ]);
+
+    // Shorter than 3 code points matches titles only, never the analysis.
+    expect(await matches("ip")).toEqual([["Gym membership", { in: "title" }]]);
+
+    // Filters still combine with an analysis search.
+    await pool.current!.query(`update contracts set status = 'DRAFT', created_at = now() - interval '40 days' where id = $1`, [questionOverText]);
+    expect((await matches("echidna", { status: "analyzed" })).map(([title]) => title)).toEqual([
+      "Finding first", "Text only", "Echidna title",
+    ]);
+    expect((await matches("echidna", { added: "30d" })).map(([title]) => title)).toEqual([
+      "Finding first", "Text only", "Echidna title",
+    ]);
+    expect((await matches("echidna", { status: "draft" })).map(([title]) => title)).toEqual(["Question first"]);
+    expect(await matches("auto-renewal", { decisions: "open" })).toEqual([]);
+
+    // The other owner finds only their own contract.
+    const theirPage = await listContractsByUserId(intruder, {}, false, "auto-renewal trap");
+    expect(theirPage.data.map((row) => [row.title, row.match?.in])).toEqual([["Intruder licence", "finding"]]);
+    expect(theirPage.total).toBe(1);
+  });
+
+  it("pages through analysis matches with the matching total and no duplicates or gaps", async () => {
+    const owner = "analysis-search-paging-owner";
+    // 90 contracts a minute apart: every third has a matching finding, the next a matching question.
+    const { rows: created } = await pool.current!.query<{ id: string; n: number }>(
+      `insert into contracts (user_id, title, text_content, created_at)
+       select $1, 'Contract ' || n, 'Nothing here.', now() - n * interval '1 minute'
+       from generate_series(1, 90) as n
+       returning id, (regexp_replace(title, '\\D', '', 'g'))::integer as n`,
+      [owner],
+    );
+    for (const { id, n } of created) {
+      const finding = n % 3 === 0 ? `Finding ${n}: bilby clause.` : "Unrelated finding.";
+      const question = n % 3 === 1 ? `Question ${n}: bilby?` : "Unrelated question?";
+      await pool.current!.query(
+        `insert into analyses (contract_id, result_json) values ($1, $2::jsonb)`,
+        [id, JSON.stringify({ red_flags: [{ type: "Risk", explanation: finding }], next_actions: { questions_to_ask: [question] } })],
+      );
+    }
+
+    const pages = await Promise.all(
+      [0, 25, 50].map((offset) => listContractsByUserId(owner, { offset, limit: 25 }, true, "bilby")),
+    );
+    expect(pages.map((page) => [page.total, page.data.length])).toEqual([[60, 25], [60, 25], [60, 10]]);
+    const rows = pages.flatMap((page) => page.data);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(60);
+    const expected = Array.from({ length: 90 }, (_, index) => index + 1)
+      .filter((n) => n % 3 !== 2)
+      .map((n) => [`Contract ${n}`, n % 3 === 0 ? "finding" : "question"]);
+    expect(rows.map((row) => [row.title, row.match?.in])).toEqual(expected);
+    expect(rows.find((row) => row.title === "Contract 3")!.match).toEqual({ in: "finding", snippet: "Finding 3: bilby clause." });
+    expect(rows.find((row) => row.title === "Contract 1")!.match).toEqual({ in: "question", snippet: "Question 1: bilby?" });
+  });
+
   it("filters every owned contract by analysis status and added date, alone or with a title search", async () => {
     const owner = "filter-owner";
     const project = await createProjectForUser({ userId: owner, title: "Property" });
@@ -2473,6 +2678,362 @@ describe.skipIf(!connectionString)("database integration", () => {
     const recentDrafts = await listContractsByUserId(owner, { limit: 10 }, true, null, { status: "draft", added: "30d" });
     expect([recentDrafts.total, recentDrafts.data.length]).toEqual([15, 10]);
     expect(recentDrafts.data[0]?.title).toBe("Contract 1");
+  });
+
+  describe("still-open decisions filter", () => {
+    const revision = (digit: string) => `sha256:${digit.repeat(64)}`;
+    // Decisions name questions the analyses list, so the page attaches them to an item.
+    const ITEM = "Who pays for repairs?";
+    const OTHER = "Can the tenancy end early?";
+    const QUESTIONS = [ITEM, OTHER];
+    const nextActions = (questions: string[]) => ({ questions_to_ask: questions, email_templates: [] });
+    let inserted = 0;
+    const insertContract = async (
+      userId: string,
+      title: string,
+      { status = "ANALYZED", daysAgo = 0, projectId = null as string | null } = {},
+    ) => {
+      const { rows } = await pool.current!.query<{ id: string }>(
+        `insert into contracts (user_id, project_id, title, status, created_at)
+         values ($1, $2, $3, $4, now() - $5 * interval '1 day' - $6 * interval '1 second') returning id`,
+        // The title's position orders contracts created the same day, newest first.
+        [userId, projectId, title, status, daysAgo, inserted++],
+      );
+      return rows[0]!.id;
+    };
+    /**
+     * An analysis whose source names `sourceContractId` (default: the contract), or has no source,
+     * and which asks `questions` (default: both items).
+     */
+    const analyse = async (
+      contractId: string,
+      rev: string | null,
+      {
+        minutesAgo = 0,
+        id = null as string | null,
+        sourceContractId = contractId,
+        questions = QUESTIONS,
+      } = {},
+    ) => {
+      const { rows } = await pool.current!.query<{ id: string }>(
+        `insert into analyses (id, contract_id, result_json, created_at)
+         values (coalesce($1::uuid, gen_random_uuid()), $2, $3, now() - $4 * interval '1 minute') returning id`,
+        [
+          id,
+          contractId,
+          rev === null
+            ? { summary: "Saved before quotations existed." }
+            : {
+                source: { contract_id: sourceContractId, revision: revision(rev), index_unit: "unicode-code-points" },
+                next_actions: nextActions(questions),
+              },
+          minutesAgo,
+        ],
+      );
+      return rows[0]!.id;
+    };
+    const decide = async (
+      userId: string,
+      contractId: string,
+      state: string,
+      rev: string,
+      { key = questionDecisionKey(ITEM), analysisId = null as string | null } = {},
+    ) =>
+      pool.current!.query(
+        `insert into clarify_decisions (contract_id, user_id, item_key, source_revision, analysis_id, state, item_label)
+         values ($1, $2, $3, $4, $5, $6, 'An item')`,
+        [contractId, userId, key, revision(rev), analysisId, state],
+      );
+
+    it("lists exactly the owner's contracts with an open decision on their latest analysis's revision", async () => {
+      const owner = "open-decisions-owner";
+      const intruder = "open-decisions-intruder";
+      const project = await createProjectForUser({ userId: owner, title: "Property" });
+
+      // Listed: an open decision on the latest analysis's revision, beside settled ones.
+      const current = await insertContract(owner, "Open lease");
+      await analyse(current, "a");
+      await decide(owner, current, "open", "a");
+      await decide(owner, current, "resolved", "a", { key: questionDecisionKey(OTHER) });
+      // Listed: re-analysed on unchanged text; the open decision was saved on the first analysis.
+      const reanalysed = await insertContract(owner, "Re-analysed lease", { projectId: project.id });
+      const first = await analyse(reanalysed, "b", { minutesAgo: 10 });
+      await analyse(reanalysed, "b");
+      await decide(owner, reanalysed, "open", "b", { analysisId: first });
+      // Listed: the analysis names the contract in upper case, as analysisSourceRevision allows.
+      const upper = await insertContract(owner, "Upper-case source agreement", { status: "DRAFT", daysAgo: 40 });
+      await analyse(upper, "c", { sourceContractId: upper.toUpperCase() });
+      await decide(owner, upper, "open", "c");
+      // Listed: two analyses created at the same moment; the higher id is the latest.
+      const tie = await insertContract(owner, "Tied lease");
+      await pool.current!.query(
+        `insert into analyses (id, contract_id, result_json, created_at)
+         values ($1, $3::uuid, jsonb_build_object('source', jsonb_build_object('contract_id', $3::text, 'revision', $4::text, 'index_unit', 'unicode-code-points'), 'next_actions', $7::jsonb), $5),
+                ($2, $3::uuid, jsonb_build_object('source', jsonb_build_object('contract_id', $3::text, 'revision', $6::text, 'index_unit', 'unicode-code-points'), 'next_actions', $7::jsonb), $5)`,
+        ["00000000-0000-4000-8000-000000000001", "ffffffff-ffff-4fff-bfff-ffffffffffff", tie, revision("d"), "2026-01-01T00:00:00Z", revision("e"), nextActions(QUESTIONS)],
+      );
+      await decide(owner, tie, "open", "e");
+
+      // Not listed: the only open decision is on an older revision.
+      const older = await insertContract(owner, "Older-text lease");
+      await analyse(older, "a", { minutesAgo: 10 });
+      await analyse(older, "f");
+      await decide(owner, older, "open", "a");
+      await decide(owner, older, "resolved", "f");
+      // Not listed: every decision on the current revision is settled.
+      const settled = await insertContract(owner, "Settled lease");
+      await analyse(settled, "a");
+      await decide(owner, settled, "resolved", "a");
+      await decide(owner, settled, "accepted", "a", { key: questionDecisionKey(OTHER) });
+      // Not listed: never analysed, even with an open decision left behind.
+      const unanalysed = await insertContract(owner, "Unanalysed lease", { status: "DRAFT" });
+      await decide(owner, unanalysed, "open", "a");
+      // Not listed: the latest analysis has no revision, though an earlier one did.
+      const revisionless = await insertContract(owner, "Revisionless lease");
+      await analyse(revisionless, "a", { minutesAgo: 10 });
+      await analyse(revisionless, null);
+      await decide(owner, revisionless, "open", "a");
+      // Not listed: the latest analysis names another contract.
+      const foreign = await insertContract(owner, "Foreign source lease");
+      await analyse(foreign, "a", { sourceContractId: current });
+      await decide(owner, foreign, "open", "a");
+      // Not listed: the tie's lower id holds the open decision.
+      const tieLower = await insertContract(owner, "Tied lower lease");
+      await pool.current!.query(
+        `insert into analyses (id, contract_id, result_json, created_at)
+         values ($1, $3::uuid, jsonb_build_object('source', jsonb_build_object('contract_id', $3::text, 'revision', $4::text, 'index_unit', 'unicode-code-points'), 'next_actions', $7::jsonb), $5),
+                ($2, $3::uuid, jsonb_build_object('source', jsonb_build_object('contract_id', $3::text, 'revision', $6::text, 'index_unit', 'unicode-code-points'), 'next_actions', $7::jsonb), $5)`,
+        ["00000000-0000-4000-8000-000000000002", "ffffffff-ffff-4fff-bfff-fffffffffffe", tieLower, revision("d"), "2026-01-01T00:00:00Z", revision("e"), nextActions(QUESTIONS)],
+      );
+      await decide(owner, tieLower, "open", "d");
+      // Not listed: another owner's open decision on this owner's contract.
+      const theirDecision = await insertContract(owner, "Intruded lease");
+      await analyse(theirDecision, "a");
+      await decide(intruder, theirDecision, "open", "a");
+      // Another owner's own contract with an open decision on its latest analysis.
+      const theirs = await insertContract(intruder, "Intruder lease");
+      await analyse(theirs, "a");
+      await decide(intruder, theirs, "open", "a");
+
+      const titles = async (filters: Parameters<typeof listContractsByUserId>[4], search: string | null = null) => {
+        // The dashboard asks for standalone contracts; a filter spans projects anyway.
+        const page = await listContractsByUserId(owner, {}, true, search, filters);
+        expect(page.data.every((row) => row.userId === owner)).toBe(true);
+        expect(page.total).toBe(page.data.length);
+        return page.data.map((row) => row.title);
+      };
+
+      expect(await titles({ decisions: "open" })).toEqual([
+        "Open lease", "Re-analysed lease", "Tied lease", "Upper-case source agreement",
+      ]);
+      // A contract filed in a project names it.
+      const listed = await listContractsByUserId(owner, {}, true, null, { decisions: "open" });
+      expect(listed.data.find((row) => row.id === reanalysed)?.projectTitle).toBe("Property");
+      // Combined (AND) with the search, the status and the added date.
+      expect(await titles({ decisions: "open" }, "lease")).toEqual(["Open lease", "Re-analysed lease", "Tied lease"]);
+      expect(await titles({ decisions: "open" }, "re-analysed")).toEqual(["Re-analysed lease"]);
+      expect(await titles({ decisions: "open", status: "draft" })).toEqual(["Upper-case source agreement"]);
+      expect(await titles({ decisions: "open", status: "analyzed", added: "7d" })).toEqual([
+        "Open lease", "Re-analysed lease", "Tied lease",
+      ]);
+      expect(await titles({ decisions: "open", added: "7d" }, "agreement")).toEqual([]);
+      expect(await titles({ decisions: "open", added: "365d" }, "agreement")).toEqual(["Upper-case source agreement"]);
+      // Empty filters are no filters: the standalone list, unfiltered.
+      expect(await titles({ decisions: null })).not.toContain("Re-analysed lease");
+      expect((await titles({ decisions: null })).length).toBe(10);
+
+      // Resolving the open decision drops the contract; reopening brings it back.
+      await pool.current!.query(
+        `update clarify_decisions set state = 'resolved' where contract_id = $1 and state = 'open'`,
+        [current],
+      );
+      expect(await titles({ decisions: "open" })).not.toContain("Open lease");
+      await pool.current!.query(
+        `update clarify_decisions set state = 'open' where contract_id = $1 and item_key = $2`,
+        [current, questionDecisionKey(ITEM)],
+      );
+      expect(await titles({ decisions: "open" })).toContain("Open lease");
+      // A new analysis on new text leaves the open decision behind.
+      await analyse(current, "9");
+      expect(await titles({ decisions: "open" })).not.toContain("Open lease");
+
+      // The other owner finds only their own contract.
+      const intruderList = await listContractsByUserId(intruder, {}, false, null, { decisions: "open" });
+      expect(intruderList.data.map((row) => row.title)).toEqual(["Intruder lease"]);
+      expect(intruderList.total).toBe(1);
+    });
+
+    it("pages through more than one page of contracts with still-open decisions with the filtered total", async () => {
+      const owner = "open-decisions-paging-owner";
+      // 120 contracts a minute apart, each analysed; every third has an open decision on it.
+      const { rows: created } = await pool.current!.query<{ id: string; n: number }>(
+        `insert into contracts (user_id, title, status, created_at)
+         select $1, 'Contract ' || n, 'ANALYZED', now() - n * interval '1 minute'
+         from generate_series(1, 120) as n
+         returning id, (regexp_replace(title, '\\D', '', 'g'))::integer as n`,
+        [owner],
+      );
+      for (const { id, n } of created) {
+        await analyse(id, "a");
+        await decide(owner, id, n % 3 === 0 ? "open" : "accepted", "a");
+      }
+
+      const pages = await Promise.all(
+        [0, 25, 50].map((offset) => listContractsByUserId(owner, { offset, limit: 25 }, true, null, { decisions: "open" })),
+      );
+      expect(pages.map((page) => [page.total, page.data.length])).toEqual([[40, 25], [40, 15], [40, 0]]);
+      const titles = pages.flatMap((page) => page.data.map((row) => row.title));
+      expect(new Set(titles).size).toBe(40);
+      expect(titles).toEqual(
+        Array.from({ length: 40 }, (_, index) => `Contract ${(index + 1) * 3}`),
+      );
+    });
+
+    it("lists a contract only when its page would show the open decision on an item, as the page's matcher decides", async () => {
+      const owner = "open-decisions-matcher-owner";
+
+      // Listed: the open decision's item is still in the latest analysis.
+      const attached = await insertContract(owner, "Attached lease");
+      await analyse(attached, "a");
+      await decide(owner, attached, "open", "a");
+      // Not listed: a re-analysis of unchanged text dropped the item the open decision is on.
+      const dropped = await insertContract(owner, "Dropped-item lease");
+      await analyse(dropped, "a", { minutesAgo: 10 });
+      await analyse(dropped, "a", { questions: [OTHER] });
+      await decide(owner, dropped, "open", "a");
+      // Not listed: a re-analysis reworded it, so its key names no item.
+      const reworded = await insertContract(owner, "Reworded-item lease");
+      await analyse(reworded, "a", { minutesAgo: 10 });
+      await analyse(reworded, "a", { questions: ["Who pays for the repairs, the landlord or the tenant?", OTHER] });
+      await decide(owner, reworded, "open", "a");
+      // Not listed: the latest analysis asks the question twice, so its key names two items.
+      const ambiguous = await insertContract(owner, "Ambiguous-item lease");
+      await analyse(ambiguous, "a", { questions: [ITEM, ITEM, OTHER] });
+      await decide(owner, ambiguous, "open", "a");
+      // Not listed: the only open decision is on an earlier revision, though its item is still there.
+      const earlier = await insertContract(owner, "Earlier-revision lease");
+      await analyse(earlier, "a", { minutesAgo: 10 });
+      await analyse(earlier, "b");
+      await decide(owner, earlier, "open", "a");
+      // Listed: one open decision's item was dropped, but another open decision is attached.
+      const mixed = await insertContract(owner, "Mixed lease");
+      await analyse(mixed, "a", { minutesAgo: 10 });
+      await analyse(mixed, "a", { questions: [OTHER] });
+      await decide(owner, mixed, "open", "a");
+      await decide(owner, mixed, "open", "a", { key: questionDecisionKey(OTHER) });
+      // Not listed: the attached decision is resolved; the open one's item was dropped.
+      const settledAttached = await insertContract(owner, "Settled-attached lease");
+      await analyse(settledAttached, "a", { questions: [OTHER] });
+      await decide(owner, settledAttached, "open", "a");
+      await decide(owner, settledAttached, "resolved", "a", { key: questionDecisionKey(OTHER) });
+
+      const filtered = await listContractsByUserId(owner, {}, true, null, { decisions: "open" });
+      expect(filtered.data.map((row) => row.title)).toEqual(["Attached lease", "Mixed lease"]);
+      expect(filtered.total).toBe(2);
+      // Combined with a search that matches only dropped or ambiguous contracts: nothing at all.
+      const none = await listContractsByUserId(owner, {}, true, "item lease", { decisions: "open" });
+      expect([none.total, none.data]).toEqual([0, []]);
+      // Paged one row at a time, the count equals the rows across every page.
+      const pages = await Promise.all(
+        [0, 1, 2].map((offset) => listContractsByUserId(owner, { offset, limit: 1 }, true, null, { decisions: "open" })),
+      );
+      expect(pages.map((page) => [page.total, page.data.map((row) => row.title)])).toEqual([
+        [2, ["Attached lease"]], [2, ["Mixed lease"]], [2, []],
+      ]);
+
+      // The filter agrees with the page: a contract is listed exactly when the page's matcher, given
+      // its latest analysis and every decision on it, attaches at least one open decision.
+      const everyContract = await listContractsByUserId(owner, {}, false, null, {});
+      expect(everyContract.total).toBe(7);
+      const listed = new Set(filtered.data.map((row) => row.id));
+      for (const contract of everyContract.data) {
+        const snapshot = await getContractWithLatestAnalysisForUser(owner, contract.id);
+        const analysis = await getAnalysisForUser(owner, contract.id, snapshot!.latestAnalysis!.id);
+        const resultJson = analysis!.resultJson;
+        const decisions = (await listClarifyDecisionsForUser(owner, contract.id))!;
+        const keys = clarifyChecklistKeys(clarifyBeforeSigning({ contractId: contract.id, resultJson }), {
+          contractId: contract.id,
+          resultJson,
+        });
+        const { matched } = matchClarifyDecisions(decisions, keys, analysisSourceRevision(contract.id, resultJson));
+        const pageShowsOpen = [...matched.values()].some((decision) => decision.state === "open");
+        expect([contract.title, listed.has(contract.id)]).toEqual([contract.title, pageShowsOpen]);
+      }
+    });
+
+    it("filters 200 analysed contracts with decisions quickly, and costs unfiltered listings nothing noticeable", async () => {
+      const owner = "open-decisions-scale-owner";
+      // Every analysis asks the three questions the decisions are on, so each decision on the
+      // latest revision is attached to an item, as the page would show it.
+      const scaleQuestions = {
+        "older-open": "Who pays for repairs?",
+        "latest-open": "Can the tenancy end early?",
+        "latest-accepted": "Is the deposit refundable?",
+      };
+      // 200 contracts, each with two analyses (the latest on new text) and three decisions: every
+      // fourth contract has an open decision on its latest analysis, the rest only on the older one.
+      const { rows: created } = await pool.current!.query<{ id: string; n: number }>(
+        `insert into contracts (user_id, title, status, text_content, created_at)
+         select $1, 'Scale contract ' || n, 'ANALYZED', repeat('Clause text. ', 2000), now() - n * interval '1 minute'
+         from generate_series(1, 200) as n
+         returning id, (regexp_replace(title, '\\D', '', 'g'))::integer as n`,
+        [owner],
+      );
+      await pool.current!.query(
+        `insert into analyses (contract_id, result_json, created_at)
+         select c.id,
+                jsonb_build_object(
+                  'summary', repeat('Summary. ', 500),
+                  'source', jsonb_build_object(
+                    'contract_id', c.id::text, 'revision', 'sha256:' || repeat(r.digit, 64), 'index_unit', 'unicode-code-points'
+                  ),
+                  'next_actions', $2::jsonb
+                ),
+                now() - r.age * interval '1 minute'
+         from contracts c
+         cross join (values ('a', 10), ('b', 0)) as r(digit, age)
+         where c.user_id = $1`,
+        [owner, nextActions(Object.values(scaleQuestions))],
+      );
+      await pool.current!.query(
+        `insert into clarify_decisions (contract_id, user_id, item_key, source_revision, state, item_label)
+         select c.id, $1, k.item_key, 'sha256:' || repeat(k.digit, 64),
+                case when k.key = 'latest-open' and k.n % 4 <> 0 then 'resolved' else k.state end, 'An item'
+         from (
+           select c.id, (regexp_replace(c.title, '\\D', '', 'g'))::integer as n from contracts c where c.user_id = $1
+         ) c
+         cross join lateral (
+           values ('older-open', $2::text, 'a', 'open', c.n), ('latest-open', $3::text, 'b', 'open', c.n), ('latest-accepted', $4::text, 'b', 'accepted', c.n)
+         ) as k(key, item_key, digit, state, n)`,
+        [owner, ...Object.values(scaleQuestions).map(questionDecisionKey)],
+      );
+      expect(created).toHaveLength(200);
+
+      const time = async (filters: Parameters<typeof listContractsByUserId>[4]) => {
+        await listContractsByUserId(owner, {}, true, null, filters);
+        const timings: number[] = [];
+        let page: Awaited<ReturnType<typeof listContractsByUserId>> | null = null;
+        for (let run = 0; run < 11; run++) {
+          const started = performance.now();
+          page = await listContractsByUserId(owner, {}, true, null, filters);
+          timings.push(performance.now() - started);
+        }
+        timings.sort((a, b) => a - b);
+        return { page: page!, median: timings[5]! };
+      };
+      const unfiltered = await time({});
+      const filtered = await time({ decisions: "open" });
+      console.info(
+        `listContractsByUserId over 200 analysed contracts, median of 11: ` +
+          `unfiltered ${unfiltered.median.toFixed(1)} ms, decisions=open ${filtered.median.toFixed(1)} ms`,
+      );
+      expect([unfiltered.page.total, unfiltered.page.data.length]).toEqual([200, 50]);
+      expect([filtered.page.total, filtered.page.data.length]).toEqual([50, 50]);
+      expect(filtered.page.data.every((row) => Number(row.title.replace(/\D/g, "")) % 4 === 0)).toBe(true);
+      // Generous enough for a busy CI runner; the measured numbers go in the pull request.
+      expect(filtered.median).toBeLessThan(500);
+      expect(unfiltered.median).toBeLessThan(500);
+    });
   });
 
   it("searches the owner's projects by title, case-insensitively and with wildcards taken literally", async () => {
@@ -2727,6 +3288,225 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect(new Set(titles).size).toBe(55);
     expect(titles[0]).toBe("Paged chat 2");
     expect(titles.at(-1)).toBe("Paged chat 110");
+  });
+
+  it("searches the owner's chat messages, owner-scoped, with the most recent match's excerpt", async () => {
+    const owner = "chat-message-search-owner";
+    const intruder = "chat-message-search-intruder";
+    let minutesAgo = 100;
+    type Stored = { role: string; content: string; metadata?: Record<string, unknown> };
+    const thread = async (title: string, messages: Stored[], userId = owner) => {
+      const created = await createChatThreadForUser({ userId, title });
+      for (const [position, message] of messages.entries())
+        await pool.current!.query(
+          `insert into chat_messages (thread_id, role, content, position, metadata_json)
+           values ($1, $2, $3, $4, $5::jsonb)`,
+          [created.id, message.role, message.content, position, JSON.stringify(message.metadata ?? {})],
+        );
+      await pool.current!.query(
+        "update chat_threads set updated_at = now() - $2 * interval '1 minute' where id = $1",
+        [created.id, minutesAgo--],
+      );
+      return created;
+    };
+    const search = async (term: string, userId = owner, contractId: string | null = null) => {
+      const page = await listChatThreadsByUserId(userId, {}, term, contractId);
+      return { total: page.total, rows: page.data.map(({ id, match }) => ({ id, match })) };
+    };
+
+    const asked = await thread("Office lease", [
+      { role: "user", content: "Can they raise the fee mid-term?" },
+      { role: "assistant", content: "Only with notice." },
+    ]);
+    // Both messages match; the most recent one is reported.
+    const answered = await thread("Supplier", [
+      { role: "user", content: "Is the fee mid-term clause fair?" },
+      { role: "assistant", content: "The supplier can raise the FEE MID-TERM with notice." },
+      { role: "user", content: "Thanks" },
+    ]);
+    // A title match wins over a message match.
+    const titled = await thread("Fee mid-term review", [
+      { role: "user", content: "What does the fee mid-term clause say?" },
+    ]);
+    // System messages and metadata never match.
+    const hidden = await thread("Secret", [
+      { role: "system", content: "fee mid-term" },
+      { role: "user", content: "Look it up", metadata: { note: "fee mid-term" } },
+      {
+        role: "assistant",
+        content: "Done.",
+        metadata: {
+          toolActivity: [{ name: "read_contract", output: "fee mid-term" }],
+          webSources: [{ title: "fee mid-term", url: "https://example.test/fee-mid-term" }],
+          agentMessages: [{ role: "tool", content: [{ type: "tool-result", output: "fee mid-term" }] }],
+          contractEvidence: [{ id: crypto.randomUUID(), title: "fee mid-term" }],
+        },
+      },
+    ]);
+    // Another user's chat never matches the owner's search.
+    const foreign = await thread("Intruder", [{ role: "user", content: "Can they raise the fee mid-term?" }], intruder);
+
+    expect(await search("fee MID-term")).toEqual({
+      total: 3,
+      rows: [
+        { id: titled.id, match: { in: "title" } },
+        {
+          id: answered.id,
+          match: { in: "message", role: "assistant", snippet: "The supplier can raise the FEE MID-TERM with notice." },
+        },
+        { id: asked.id, match: { in: "message", role: "user", snippet: "Can they raise the fee mid-term?" } },
+      ],
+    });
+    expect((await search("fee mid-term")).rows.map((row) => row.id)).not.toContain(hidden.id);
+    expect((await search("read_contract")).total).toBe(0);
+    expect((await search("example.test")).total).toBe(0);
+    expect((await search("fee mid-term", intruder)).rows).toEqual([
+      { id: foreign.id, match: { in: "message", role: "user", snippet: "Can they raise the fee mid-term?" } },
+    ]);
+
+    // A search of one or two code points matches titles only.
+    expect(await search("on")).toEqual({ total: 0, rows: [] });
+    expect(await search("id")).toEqual({ total: 1, rows: [{ id: titled.id, match: { in: "title" } }] });
+    expect((await search("Onl")).rows).toEqual([
+      { id: asked.id, match: { in: "message", role: "assistant", snippet: "Only with notice." } },
+    ]);
+
+    // LIKE wildcards in a search match literally.
+    const percent = await thread("Discount", [{ role: "assistant", content: "They offer 50% off." }]);
+    await thread("Discount 2", [{ role: "assistant", content: "They offer 500 off." }]);
+    const underscore = await thread("Plans", [{ role: "user", content: "What is plan_b?" }]);
+    await thread("Plans 2", [{ role: "user", content: "What is planxb?" }]);
+    const backslash = await thread("Paths", [{ role: "user", content: "Saved in C:\\deals today" }]);
+    await thread("Paths 2", [{ role: "user", content: "Saved in C:deals today" }]);
+    expect((await search("0% o")).rows.map((row) => row.id)).toEqual([percent.id]);
+    expect((await search("n_b")).rows.map((row) => row.id)).toEqual([underscore.id]);
+    expect((await search(":\\d")).rows.map((row) => row.id)).toEqual([backslash.id]);
+
+    // An image's address or data is never searched, only the words around it.
+    const imaged = await thread("Picture", [
+      { role: "assistant", content: `Here it is: ![Generated image](/api/chat/threads/${crypto.randomUUID()}/images/${crypto.randomUUID()}) enjoy` },
+      { role: "assistant", content: "Legacy ![Generated image](data:image/png;base64,UVpYZ2xvYmJ5) picture" },
+    ]);
+    expect((await search("api/chat")).total).toBe(0);
+    expect((await search("UVpY")).total).toBe(0);
+    expect((await search("Generated image")).total).toBe(0);
+    expect((await search("enjoy")).rows).toEqual([
+      { id: imaged.id, match: { in: "message", role: "assistant", snippet: "Here it is: enjoy" } },
+    ]);
+
+    // Only a bounded excerpt of a long message leaves the database, cut around its first match.
+    const long = await thread("Long", [
+      { role: "assistant", content: `${"Background text. ".repeat(200)}\n\nThe deposit is non-refundable.\n${" More text.".repeat(200)}` },
+    ]);
+    const [longMatch] = (await search("NON-REFUNDABLE")).rows;
+    expect(longMatch?.id).toBe(long.id);
+    const snippet = longMatch?.match?.in === "message" ? longMatch.match.snippet : "";
+    expect(snippet).toContain("The deposit is non-refundable.");
+    expect(snippet.startsWith("…") && snippet.endsWith("…")).toBe(true);
+    expect(snippet).not.toContain("\n");
+    expect([...snippet].length).toBeLessThanOrEqual(CONTRACT_SEARCH_EXCERPT_LENGTH + 2);
+    // A search longer than the usual excerpt widens it just enough to hold the search.
+    const longSearch = "Background text. ".repeat(10).trim();
+    const [wide] = (await search(longSearch)).rows;
+    const wideSnippet = wide?.match?.in === "message" ? wide.match.snippet : "";
+    expect(wideSnippet).toContain(longSearch);
+    expect([...wideSnippet].length).toBeLessThanOrEqual([...longSearch].length + 2);
+
+    // A contract filter composes with a message search.
+    const lease = await createContractForUser({ userId: owner, title: "Lease" });
+    const aboutLease = await thread("About the lease", [
+      { role: "user", content: "Does the fee mid-term clause apply?", metadata: { focusContractId: lease.id } },
+      { role: "assistant", content: "Yes, it does." },
+    ]);
+    expect(await search("fee mid-term", owner, lease.id)).toEqual({
+      total: 1,
+      rows: [
+        { id: aboutLease.id, match: { in: "message", role: "user", snippet: "Does the fee mid-term clause apply?" } },
+      ],
+    });
+    expect((await search("fee mid-term")).total).toBe(4);
+    expect(await search("fee mid-term", intruder, lease.id)).toEqual({ total: 0, rows: [] });
+
+    // Paging keeps each row's match, and an unsearched list carries none.
+    const second = await listChatThreadsByUserId(owner, { limit: 1, offset: 1 }, "fee mid-term");
+    expect([second.total, second.data.map(({ id, match }) => ({ id, match }))]).toEqual([
+      4,
+      [{ id: titled.id, match: { in: "title" } }],
+    ]);
+    const unsearched = await listChatThreadsByUserId(owner, {});
+    expect(unsearched.data.length).toBeGreaterThan(0);
+    expect(unsearched.data.every((row) => !("match" in row))).toBe(true);
+  });
+
+  it("searches messages quickly for an owner with 200 chats of 20 messages", async () => {
+    const owner = "chat-message-search-scale-owner";
+    // 200 threads of 20 messages of a few hundred characters each; one message in one thread holds
+    // the needle, and every assistant message holds a common phrase.
+    await pool.current!.query(
+      `with threads as (
+         insert into chat_threads (user_id, title, updated_at)
+         select $1, 'Scale chat ' || n, now() - n * interval '1 minute'
+         from generate_series(1, 200) as n
+         returning id, title
+       )
+       insert into chat_messages (thread_id, role, content, position, metadata_json)
+       select t.id,
+              case when p % 2 = 1 then 'user' else 'assistant' end,
+              case
+                when p % 2 = 1 then 'Question ' || p || ' about clause ' || k.n || ': can the supplier change the service levels or the price during the term, and what notice must they give?'
+                  || case when k.n = 137 and p = 7 then ' Mention zqneedle here.' else '' end
+                else 'Answer ' || p || '. ' || repeat('Under clause ' || k.n || ', the supplier may change the service levels with thirty days written notice to the client. ', 5)
+                  || 'This is not legal advice.'
+              end,
+              p,
+              '{}'::jsonb
+       from threads t
+       cross join lateral (select substring(t.title from '[0-9]+$')::int as n) k
+       cross join generate_series(1, 20) as p`,
+      [owner],
+    );
+    const counted = await pool.current!.query(
+      `select count(*)::int as count, avg(char_length(m.content))::int as average
+       from chat_messages m join chat_threads t on t.id = m.thread_id where t.user_id = $1`,
+      [owner],
+    );
+    expect(counted.rows[0].count).toBe(4_000);
+
+    const measure = async (term: string) => {
+      await listChatThreadsByUserId(owner, {}, term);
+      const timings: number[] = [];
+      let page: Awaited<ReturnType<typeof listChatThreadsByUserId>> | null = null;
+      for (let run = 0; run < 10; run++) {
+        const started = performance.now();
+        page = await listChatThreadsByUserId(owner, {}, term);
+        timings.push(performance.now() - started);
+      }
+      timings.sort((a, b) => a - b);
+      return { page: page!, median: timings[5]!, max: timings.at(-1)! };
+    };
+    // Title-only (two code points) against message searches: a rare word, a word in no message (a
+    // full scan), and a phrase every chat holds.
+    const titleOnly = await measure("ch");
+    const rare = await measure("zqneedle");
+    const none = await measure("no such words anywhere");
+    const common = await measure("not legal advice");
+    expect(titleOnly.page.total).toBe(200);
+    expect(rare.page.total).toBe(1);
+    expect(rare.page.data[0]).toMatchObject({ title: "Scale chat 137", match: { in: "message", role: "user" } });
+    expect(none.page.total).toBe(0);
+    expect(common.page.total).toBe(200);
+    expect(common.page.data).toHaveLength(50);
+    expect(common.page.data.every((row) => row.match?.in === "message" && row.match.role === "assistant")).toBe(true);
+    // The measured numbers go in the pull request.
+    console.info(
+      `chat search over 200 chats x 20 messages (average ${counted.rows[0].average} characters), median/max ms: ` +
+        `title-only ${titleOnly.median.toFixed(1)}/${titleOnly.max.toFixed(1)}, ` +
+        `rare word ${rare.median.toFixed(1)}/${rare.max.toFixed(1)}, ` +
+        `no match ${none.median.toFixed(1)}/${none.max.toFixed(1)}, ` +
+        `every chat ${common.median.toFixed(1)}/${common.max.toFixed(1)}`,
+    );
+    // Generous enough for a busy CI runner.
+    for (const { median } of [titleOnly, rare, none, common]) expect(median).toBeLessThan(1000);
   });
 
   it("exposes contract text to chat tools for the owner only", async () => {
@@ -3096,6 +3876,89 @@ describe.skipIf(!connectionString)("database integration", () => {
     ).toBe(0);
   });
 
+  it("saves an upload only into a contract without text and leaves an analysed contract untouched", async () => {
+    const upload = (contractId: string, text: string, storageKey = `write-once-${crypto.randomUUID()}`) => ({
+      userId: "owner", contractId, projectId: null, title: "Test", fileName: "lease.txt", storageKey,
+      bucket: "test", contentType: "text/plain", sizeBytes: text.length, extractionMethod: null,
+      extractionConfidence: null, text, extractionWarning: null,
+    });
+    const files = async (contractId: string) =>
+      (await pool.current!.query("SELECT storage_key FROM contract_files WHERE contract_id = $1", [contractId])).rows;
+    const intentExists = async (id: string) =>
+      (await pool.current!.query("SELECT 1 FROM storage_deletions WHERE id = $1", [id])).rowCount;
+    const state = async (contractId: string) =>
+      (
+        await pool.current!.query(
+          `SELECT text_content, status, updated_at, extraction_warning,
+             (SELECT count(*)::integer FROM analyses WHERE contract_id = $1) AS analyses
+           FROM contracts WHERE id = $1`,
+          [contractId],
+        )
+      ).rows[0];
+
+    // Empty and whitespace-only contracts take an upload as before.
+    const empty = await contract();
+    expect(await getContractMetaForUser("owner", empty.id)).toMatchObject({ hasText: false });
+    expect(await saveContractUploadForUser(upload(empty.id, "First lease."))).toBe("saved");
+    expect((await getContractTextForUser("owner", empty.id))?.text).toBe("First lease.");
+    expect(await getContractMetaForUser("owner", empty.id)).toMatchObject({ hasText: true });
+    const blank = await contract();
+    await pool.current!.query("UPDATE contracts SET text_content = $1 WHERE id = $2", [" \n\t ", blank.id]);
+    expect(await getContractMetaForUser("owner", blank.id)).toMatchObject({ hasText: false });
+    expect(await saveContractUploadForUser(upload(blank.id, "Blank lease."))).toBe("saved");
+    expect((await getContractTextForUser("owner", blank.id))?.text).toBe("Blank lease.");
+
+    // An analysed contract refuses a second upload and keeps everything it had.
+    const analysed = await contract();
+    await saveContractUploadForUser({ ...upload(analysed.id, "Original lease."), extractionWarning: "Verify page 2" });
+    const snapshot = await getContractWithLatestAnalysisForUser("owner", analysed.id);
+    await createAnalysisForContract({
+      userId: "owner", contractId: analysed.id, expectedRevision: snapshot!.revision, riskBadge: "LOW",
+      resultJson: { summary: "Fine" }, llmProvider: "test", llmModel: "test",
+    });
+    const before = await state(analysed.id);
+    const beforeFiles = await files(analysed.id);
+    const storageKey = `write-once-${crypto.randomUUID()}`;
+    const intent = await createUploadCleanupIntent(storageKey);
+    expect(
+      await saveContractUploadForUser({ ...upload(analysed.id, "Replacement lease.", storageKey), storageIntentId: intent }),
+    ).toBe("has_text");
+    expect(await state(analysed.id)).toEqual(before);
+    expect(before).toMatchObject({ text_content: "Original lease.", status: "ANALYZED", analyses: 1 });
+    expect(await files(analysed.id)).toEqual(beforeFiles);
+    // The intent is left for the cleanup outbox, which deletes the refused file.
+    expect(await intentExists(intent)).toBe(1);
+
+    // Another owner's contract is not found, whether or not it has text.
+    expect(await getContractMetaForUser("intruder", analysed.id)).toBeNull();
+    expect(
+      await saveContractUploadForUser({ ...upload(analysed.id, "Stolen."), userId: "intruder" }),
+    ).toBe("not_found");
+    const unfilled = await contract();
+    expect(
+      await saveContractUploadForUser({ ...upload(unfilled.id, "Stolen."), userId: "intruder" }),
+    ).toBe("not_found");
+    expect((await getContractTextForUser("owner", unfilled.id))?.text).toBeNull();
+    expect(await files(unfilled.id)).toEqual([]);
+  });
+
+  it("lets only one of two concurrent uploads fill an empty contract", async () => {
+    const item = await contract();
+    const upload = (text: string) =>
+      saveContractUploadForUser({
+        userId: "owner", contractId: item.id, projectId: null, title: "Test", fileName: "lease.txt",
+        storageKey: `race-${crypto.randomUUID()}`, bucket: "test", contentType: "text/plain",
+        sizeBytes: text.length, extractionMethod: null, extractionConfidence: null, text,
+      });
+    const results = await Promise.all([upload("First racer."), upload("Second racer.")]);
+    expect([...results].sort()).toEqual(["has_text", "saved"]);
+    const winner = results[0] === "saved" ? "First racer." : "Second racer.";
+    expect((await getContractTextForUser("owner", item.id))?.text).toBe(winner);
+    expect(
+      (await pool.current!.query("SELECT 1 FROM contract_files WHERE contract_id = $1", [item.id])).rowCount,
+    ).toBe(1);
+  });
+
   it("consumes upload intents with persistence and rolls back writes if cleanup already claimed them", async () => {
     await pool.current!.query("TRUNCATE storage_deletions CASCADE");
     const item = await contract();
@@ -3117,7 +3980,7 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect(await claimStorageDeletions()).toEqual([]);
     expect(
       await saveContractUploadForUser({ ...input, storageIntentId: intent }),
-    ).toBe(true);
+    ).toBe("saved");
     expect(
       (
         await pool.current!.query(
@@ -3132,9 +3995,11 @@ describe.skipIf(!connectionString)("database integration", () => {
       [conflicted],
     );
     await claimStorageDeletions();
+    const empty = await contract();
     await expect(
       saveContractUploadForUser({
         ...input,
+        contractId: empty.id,
         text: "must rollback",
         storageKey: "uploads/conflict",
         storageIntentId: conflicted,
@@ -3143,6 +4008,7 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect((await getContractTextForUser("owner", item.id))?.text).toBe(
       "saved",
     );
+    expect((await getContractTextForUser("owner", empty.id))?.text).toBeNull();
     expect(
       (
         await pool.current!.query(
@@ -3218,7 +4084,7 @@ describe.skipIf(!connectionString)("database integration", () => {
         extractionMethod: "pdf_parse",
         extractionConfidence: 100,
       }),
-    ).toBe(true);
+    ).toBe("saved");
     expect(await intents(cleanupKey)).toEqual([]);
     expect(await findDirectUploadIntent({ userId: "owner", pathname, target })).toBeNull();
     expect(
@@ -3504,10 +4370,12 @@ describe.skipIf(!connectionString)("database integration", () => {
       const contract = await createContractForUser({ userId, title: "Lease", projectId: project.id });
       await setContractJurisdictionForUser({ userId, contractId: contract.id, jurisdiction: `Ontario ${tag}` });
       const uploads: Buffer[] = [];
-      // Two uploads with one name: both originals are exported, the second renamed.
+      // Two uploads with one name: both originals are exported, the second renamed. Uploads are
+      // write-once now, so clearing the text stands in for a contract re-uploaded before that.
       for (const text of ["First lease.", "Second lease."]) {
         const bytes = Buffer.from(text);
         uploads.push(bytes);
+        await pool.current!.query("UPDATE contracts SET text_content = NULL WHERE id = $1", [contract.id]);
         await saveContractUploadForUser({
           userId, contractId: contract.id, projectId: project.id, title: "Lease", fileName: "lease.txt",
           storageKey: await store("export-file", bytes), bucket: "test", contentType: "text/plain",

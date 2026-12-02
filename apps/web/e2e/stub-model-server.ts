@@ -29,10 +29,19 @@ const MAX_RECORDED_REQUESTS = 200;
 const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_RECORDED_SYSTEM_CHARACTERS = 32_000;
 
-/** The fixed reply, with some Markdown, quoting the question so a test can see it arrived. */
+/** A question's first line: all the stub's reply quotes and its title names. */
+function firstLine(question: string): string {
+  return question.split("\n", 1)[0]!;
+}
+
+/**
+ * The fixed reply, with some Markdown, quoting the question's first line so a test can see it
+ * arrived. Later lines are not quoted, so words only there are held by the question alone (the
+ * chat search test finds a chat by them).
+ */
 export function stubReply(question: string): string {
   return [
-    `Stub reply to: ${question}`,
+    `Stub reply to: ${firstLine(question)}`,
     "",
     "- **Notice period:** sixty days",
     "- **Renewal:** automatic",
@@ -159,10 +168,36 @@ export const STUB_QUESTION = "Stub question: can the late-payment interest be re
 export const STUB_ANALYSIS_SUMMARY = "Stub analysis: a twelve-month website services agreement.";
 
 /**
- * The fixed analysis, in the JSON shape lib/analysis.ts asks a model for (buildAnalysisPrompt) and
- * parses (AnalysisResultSchema). The fixture is short enough to be one "full" segment.
+ * A revised draft of the fixture contract (e2e/fixtures/e2e-services-agreement-revised.txt): the
+ * monthly fee rises to 1,500 GBP and the late-payment interest clause is gone. Its text carries
+ * STUB_REVISED_MARKER, which makes the stub answer with stubRevisedAnalysis() instead.
  */
-export function stubAnalysis() {
+export const STUB_REVISED_CONTRACT_FIXTURE = new URL(
+  "./fixtures/e2e-services-agreement-revised.txt",
+  import.meta.url,
+);
+
+/** The line that marks the revised draft, so the stub can tell the two drafts apart. */
+export const STUB_REVISED_MARKER = "This revised draft replaces the earlier draft of this agreement.";
+
+/** The revised draft's payment clause, with the new monthly fee. */
+export const STUB_REVISED_PAYMENT_QUOTE =
+  "The Client will pay a monthly fee of 1,500 GBP, invoiced on the first day of each month.";
+
+/** The revised draft's one question to ask, in place of STUB_QUESTION. */
+export const STUB_REVISED_QUESTION = "Stub question: why did the monthly fee rise to 1,500 GBP?";
+
+/**
+ * The fixed analysis, in the JSON shape lib/analysis.ts asks a model for (buildAnalysisPrompt) and
+ * parses (AnalysisResultSchema). The fixture is short enough to be one "full" segment. An analysis
+ * prompt holding STUB_REVISED_MARKER gets stubRevisedAnalysis() instead.
+ */
+export function stubAnalysis(prompt = "") {
+  return prompt.includes(STUB_REVISED_MARKER) ? stubRevisedAnalysis() : fixtureAnalysis();
+}
+
+/** The analysis of the fixture contract itself. */
+function fixtureAnalysis() {
   return {
     risk_badge: "MEDIUM",
     key_points: [
@@ -223,10 +258,35 @@ export function stubAnalysis() {
   };
 }
 
-/** The fixed title for a conversation that starts with `question`, as the app stores it. */
+/**
+ * The analysis of the revised draft: the payment states the new fee from its new clause, the
+ * late-payment interest finding is gone with its clause, and the question changes. Everything else
+ * is stubAnalysis()'s, quoting clauses the revised draft keeps word for word.
+ */
+export function stubRevisedAnalysis() {
+  const analysis = fixtureAnalysis();
+  return {
+    ...analysis,
+    summary: {
+      ...analysis.summary,
+      payments: {
+        ...analysis.summary.payments,
+        amount: "1,500 GBP",
+        payment_evidence: { quote: STUB_REVISED_PAYMENT_QUOTE, segment: "full" },
+      },
+    },
+    red_flags: analysis.red_flags.filter((flag) => flag.type !== "Late payment interest"),
+    next_actions: { ...analysis.next_actions, questions_to_ask: [STUB_REVISED_QUESTION] },
+  };
+}
+
+/**
+ * The fixed title for a conversation that starts with `question`, as the app stores it. It names
+ * only the question's first line, as the reply quotes only that.
+ */
 export function stubTitle(question: string): string {
   // The app drops a title's ending punctuation (lib/chat-title.ts).
-  return `Stub chat ${question.trim().replace(/[.!?]+$/, "")}`;
+  return `Stub chat ${firstLine(question.trim()).trim().replace(/[.!?]+$/, "")}`;
 }
 
 // A deterministic local stand-in for an OpenAI-compatible endpoint, for the signed-in suite's
@@ -235,7 +295,7 @@ export function stubTitle(question: string): string {
 // ones @ai-sdk/openai parses into text (packages/chat-engine/src/routing.ts uses
 // createOpenAI(...).responses(model)). A request that is not streamed and asks for a JSON object,
 // as contract analysis does (createResponsesPreferringJson in lib/analysis.ts), gets a completed
-// Responses object whose text is stubAnalysis(); any other unstreamed request is refused. GET /__e2e/requests returns what it received, since the
+// Responses object whose text is stubAnalysis() (stubRevisedAnalysis() for the revised draft); any other unstreamed request is refused. GET /__e2e/requests returns what it received, since the
 // specs run in worker processes and the stub in the runner's global setup. It listens on
 // 127.0.0.1 only and makes no outbound calls.
 export async function startStubModelServer(port: number): Promise<StubModelServer> {
@@ -275,7 +335,11 @@ export async function startStubModelServer(port: number): Promise<StubModelServe
             sendJson(
               response,
               200,
-              completedResponse(`resp_e2e_${responseCount}`, model || STUB_MODEL, JSON.stringify(stubAnalysis())),
+              completedResponse(
+                `resp_e2e_${responseCount}`,
+                model || STUB_MODEL,
+                JSON.stringify(stubAnalysis(question)),
+              ),
             );
             return;
           }

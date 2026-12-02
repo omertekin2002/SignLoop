@@ -116,7 +116,7 @@ describe.skipIf(!connectionString)("clarify decisions database integration", () 
         storageKey: `decisions-file-${randomUUID()}`, bucket: "test", contentType: "text/plain",
         sizeBytes: CONTRACT_TEXT.length, extractionMethod: null, extractionConfidence: null, text: CONTRACT_TEXT,
       }),
-    ).toBe(true);
+    ).toBe("saved");
     const analysisIds: string[] = [];
     for (let index = 0; index < (options.times ?? 1); index++) {
       const snapshot = await getContractWithLatestAnalysisForUser(userId, contract.id);

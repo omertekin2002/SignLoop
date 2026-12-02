@@ -17,10 +17,16 @@ import {
   STUB_PAYMENT_QUOTE,
   STUB_PENALTY,
   STUB_PENALTY_QUOTE,
+  STUB_QUESTION,
   STUB_RENEWAL_QUOTE,
+  STUB_REVISED_CONTRACT_FIXTURE,
+  STUB_REVISED_MARKER,
+  STUB_REVISED_PAYMENT_QUOTE,
+  STUB_REVISED_QUESTION,
   STUB_TERM_QUOTE,
   startStubModelServer,
   stubAnalysis,
+  stubRevisedAnalysis,
   stubReply,
   stubTitle,
   type StubModelServer,
@@ -132,6 +138,16 @@ describe("the end-to-end stub model", () => {
     expect(stub.requests()).toEqual([
       expect.objectContaining({ kind: "title", model: STUB_MODEL }),
     ]);
+  });
+
+  it("quotes and titles only a question's first line, so later lines are the question's alone", () => {
+    const question = "Can the fee rise mid-term?\nSee clause zebra-17 too.";
+    expect(stubReply(question)).toContain("Stub reply to: Can the fee rise mid-term?\n");
+    expect(stubReply(question)).not.toContain("zebra-17");
+    expect(stubTitle(question)).toBe("Stub chat Can the fee rise mid-term");
+    // A one-line question is quoted and titled whole, as before.
+    expect(stubReply("Does E2E-7 renew?")).toContain("Stub reply to: Does E2E-7 renew?\n");
+    expect(stubTitle("Does E2E-7 renew?")).toBe("Stub chat Does E2E-7 renew");
   });
 
   it("matches the analysis schema exactly, without the parser's normalization", async () => {
@@ -253,6 +269,73 @@ describe("the end-to-end stub model", () => {
     const requests = stub.requests();
     expect(requests).toEqual([expect.objectContaining({ model: STUB_MODEL, kind: "analysis", tools: [] })]);
     expect(requests[0]?.question).toContain(text);
+  });
+
+  it("answers the revised draft with its own analysis, which compares with the fixture's as the draft-comparison spec expects", async () => {
+    const { analyzeText } = await import("@/lib/analysis");
+    const { finalizeAnalysisResult } = await import("@/lib/analysis-sources");
+    const { compareDrafts } = await import("@/lib/draft-comparison");
+    const { AnalysisResultSchema } = await import("@/lib/schemas");
+    expect(AnalysisResultSchema.safeParse(stubRevisedAnalysis()).error?.issues ?? []).toEqual([]);
+
+    const earlierText = readFileSync(STUB_CONTRACT_FIXTURE, "utf8").trim();
+    const laterText = readFileSync(STUB_REVISED_CONTRACT_FIXTURE, "utf8").trim();
+    expect(earlierText).not.toContain(STUB_REVISED_MARKER);
+    expect(laterText).toContain(STUB_REVISED_MARKER);
+    expect(laterText).toContain(STUB_REVISED_PAYMENT_QUOTE);
+    expect(laterText).not.toContain(STUB_ANALYSIS_FLAGS[1].quote);
+
+    const earlierId = "0b6f3a52-5d1e-4c7a-9f1e-2a8d6c4b1e90";
+    const laterId = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f";
+    const analyse = async (id: string, text: string) => {
+      const analysed = await analyzeText(text, undefined, { primaryModel: STUB_MODEL });
+      return {
+        contractId: id,
+        text,
+        status: "ANALYZED",
+        analysis: {
+          id: `analysis-${id}`,
+          createdAt: "2026-12-01T10:00:00.000Z",
+          resultJson: finalizeAnalysisResult(analysed.result, { id, text }),
+        },
+      };
+    };
+    const earlier = await analyse(earlierId, earlierText);
+    const later = await analyse(laterId, laterText);
+    expect(stub.requests().map((request) => request.kind)).toEqual(["analysis", "analysis"]);
+
+    const comparison = compareDrafts(earlier, later);
+    expect(comparison).toMatchObject({
+      earlier: { stale: false },
+      later: { stale: false },
+      revisionsDiffer: true,
+      partial: false,
+    });
+    // One finding whose quotation left the text, and nothing else in the finding buckets.
+    expect(comparison.findings.textRemoved.map((finding) => finding.type)).toEqual([
+      "Late payment interest",
+    ]);
+    expect(comparison.findings).toMatchObject({ notReflagged: [], new: [], ambiguous: [] });
+    expect(comparison.findings.paired.every((pair) => pair.status === "unchanged")).toBe(true);
+    // One changed fact, the payment; every other fact is unchanged.
+    expect(
+      comparison.facts.filter((fact) => fact.status !== "unchanged"),
+    ).toEqual([
+      expect.objectContaining({
+        kind: "payment",
+        status: "changed",
+        before: expect.objectContaining({ value: { amount: "1,200 GBP", frequency: "Monthly" } }),
+        after: {
+          value: { amount: "1,500 GBP", frequency: "Monthly" },
+          quotation: STUB_REVISED_PAYMENT_QUOTE,
+        },
+      }),
+    ]);
+    expect(comparison.questions).toEqual({
+      unchanged: [],
+      new: [STUB_REVISED_QUESTION],
+      noLongerAsked: [STUB_QUESTION],
+    });
   });
 
   it("reports what it received over HTTP, and refuses a non-streaming request that is not JSON mode", async () => {

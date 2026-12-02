@@ -201,7 +201,7 @@ describe("filtering contracts on the dashboard", () => {
       if (pathname === "/settings")
         return { data: { primaryModel: "model", availablePrimaryModels: ["model"] } };
       if (pathname !== "/contracts") return page([]);
-      if (!["q", "status", "added"].some((name) => searchParams.has(name)))
+      if (!["q", "status", "added", "decisions"].some((name) => searchParams.has(name)))
         return page([draft, renewal]);
       filtered.push(searchParams);
       return answer(searchParams);
@@ -289,6 +289,50 @@ describe("filtering contracts on the dashboard", () => {
     expect(screen.getByRole("combobox", { name: "Added" })).toHaveValue("");
   });
 
+  it("filters to contracts with still-open decisions, combines it with the others, and clears it", async () => {
+    const filtered = serveContracts((params) =>
+      page(params.get("status") === "draft" ? [] : [filed]),
+    );
+    const user = await openContracts();
+
+    const decisions = screen.getByRole("combobox", { name: "Decisions" });
+    expect(decisions).toHaveValue("");
+    expect(
+      within(decisions).getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(["Any decisions", "Still-open decisions"]);
+    await user.selectOptions(decisions, "open");
+    expect(
+      await screen.findByText("1 contract matches the filters: with still-open decisions"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Warehouse lease")).toBeInTheDocument();
+    expect(Object.fromEntries(filtered.at(-1)!)).toEqual({
+      standalone: "true",
+      decisions: "open",
+      limit: "50",
+      offset: "0",
+    });
+
+    // Combined with another filter: the no-match state names both and explains the rule.
+    await user.selectOptions(screen.getByRole("combobox", { name: "Status" }), "draft");
+    expect(
+      await screen.findByRole("heading", {
+        name: "No contracts match the filters: not analyzed yet, with still-open decisions",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Still-open decisions count only on a contract's latest analysis\./),
+    ).toBeInTheDocument();
+    expect(Object.fromEntries(filtered.at(-1)!)).toMatchObject({
+      status: "draft",
+      decisions: "open",
+    });
+
+    await user.click(screen.getAllByRole("button", { name: "Clear filters" }).at(-1)!);
+    expect(await screen.findByRole("button", { name: "Delete Lease draft" })).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Decisions" })).toHaveValue("");
+    expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("");
+  });
+
   it("shows where a search matched: an excerpt with the term highlighted for text, nothing extra for titles", async () => {
     const textHit = {
       id: "t",
@@ -300,7 +344,7 @@ describe("filtering contracts on the dashboard", () => {
     const user = await openContracts();
 
     const field = screen.getByRole("searchbox", { name: "Search contracts" });
-    expect(field).toHaveAttribute("placeholder", "Search titles, contract text and your notes and decisions");
+    expect(field).toHaveAttribute("placeholder", "Search titles, text, analyses, notes and decisions");
     await user.type(field, "notice");
     expect(await screen.findByText("2 contracts match “notice”")).toBeInTheDocument();
     expect(filtered.at(-1)!.get("q")).toBe("notice");
@@ -348,6 +392,33 @@ describe("filtering contracts on the dashboard", () => {
     expect(within(notesCard).getByText("Matched in your notes · Open questions")).toBeInTheDocument();
     expect(notesCard.querySelector("mark")).toHaveTextContent("late fee");
     expect(screen.queryByText("Matched in contract text")).not.toBeInTheDocument();
+  });
+
+  it("shows a match in the latest analysis under its own label, apart from the owner's words and contract text", async () => {
+    const findingHit = {
+      id: "f",
+      title: "Software licence",
+      match: { in: "finding", snippet: "…an auto-renewal trap: the licence renews each year unless…" },
+    };
+    const questionHit = {
+      id: "q",
+      title: "Hosting agreement",
+      match: { in: "question", snippet: "Can the auto-renewal be switched off?" },
+    };
+    serveContracts(() => page([findingHit, questionHit]));
+    const user = await openContracts();
+
+    await user.type(screen.getByRole("searchbox", { name: "Search contracts" }), "auto-renewal");
+    expect(await screen.findByText("2 contracts match “auto-renewal”")).toBeInTheDocument();
+
+    const findingCard = screen.getByText("Software licence").closest("a")!;
+    expect(within(findingCard).getByText("Matched in the analysis · Finding")).toBeInTheDocument();
+    expect(findingCard.querySelector("mark")).toHaveTextContent("auto-renewal");
+    const questionCard = screen.getByText("Hosting agreement").closest("a")!;
+    expect(within(questionCard).getByText("Matched in the analysis · Question to ask")).toBeInTheDocument();
+    expect(questionCard.querySelector("mark")).toHaveTextContent("auto-renewal");
+    expect(screen.queryByText("Matched in contract text")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Matched in your/)).not.toBeInTheDocument();
   });
 
   it("shows the load-error state, not an empty result, when a filtered load fails", async () => {
