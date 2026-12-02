@@ -176,6 +176,26 @@ describe("GET /api/contracts/[id]", () => {
     }
   });
 
+  it("returns the earlier draft it revises and the drafts that revise it, with titles", async () => {
+    const links = {
+      revisionOf: { id: "33e3e947-f71f-4ecd-a901-adbf24edbb8a", title: "Master services agreement v1" },
+      revisedBy: [
+        {
+          id: "44e3e947-f71f-4ecd-a901-adbf24edbb8a",
+          title: "Master services agreement v3",
+          createdAt: "2026-10-02T10:00:00.000Z",
+        },
+      ],
+    };
+    auth.mockResolvedValue({ userId: "owner" });
+    getContractByIdForUser.mockResolvedValue({ ...contractRecord(), ...links });
+
+    const response = await GET(getRequest(), params(CONTRACT_ID));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject(links);
+  });
+
   it("accepts an upper-case contract uuid", async () => {
     auth.mockResolvedValue({ userId: "owner" });
     getContractByIdForUser.mockResolvedValue(contractRecord());
@@ -343,6 +363,17 @@ describe("PATCH /api/contracts/[id]", () => {
 
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: "Unauthorized" });
+    expect(setContractJurisdictionForUser).not.toHaveBeenCalled();
+  });
+
+  it("offers no way to set or change the earlier draft a contract revises", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    const earlierId = "33e3e947-f71f-4ecd-a901-adbf24edbb8a";
+
+    for (const body of [{ revisionOf: earlierId }, { jurisdiction: "Ontario", revisionOf: earlierId }]) {
+      const response = await PATCH(patchRequest(body), params(CONTRACT_ID));
+      expect(response.status).toBe(400);
+    }
     expect(setContractJurisdictionForUser).not.toHaveBeenCalled();
   });
 

@@ -15,7 +15,7 @@ vi.mock("@/lib/server-db", () => ({
 }));
 
 import { GET, POST } from "@/app/api/contracts/route";
-import { ProjectNotFoundError } from "@/lib/errors";
+import { EarlierDraftNotFoundError, ProjectNotFoundError } from "@/lib/errors";
 
 const contractsUrl = "http://localhost/api/contracts";
 const projectId = "5b7d7f63-8f61-4a52-9d6f-3a0c1b2e4d10";
@@ -624,6 +624,99 @@ describe("POST /api/contracts", () => {
       userId: "owner",
       title: "Lease",
       projectId,
+    });
+  });
+
+  describe("revisionOf", () => {
+    const earlierId = "6d0f1a52-3b8e-4c1d-9f2a-7e5b4c3d2a10";
+
+    it("creates a revised draft linked to the owner's earlier draft", async () => {
+      const created = {
+        ...contractSummary,
+        title: "Lease v2",
+        revisionOf: { id: earlierId, title: "Lease" },
+      };
+      auth.mockResolvedValue({ userId: "owner" });
+      createContractForUser.mockResolvedValue(created);
+
+      const response = await POST(postJson({ title: "Lease v2", revisionOf: earlierId }));
+
+      expect(response.status).toBe(201);
+      expect(await response.json()).toEqual(created);
+      expect(createContractForUser).toHaveBeenCalledExactlyOnceWith({
+        userId: "owner",
+        title: "Lease v2",
+        projectId: null,
+        revisionOf: earlierId,
+      });
+    });
+
+    it("passes the caller's project id rather than inferring one from the earlier draft", async () => {
+      auth.mockResolvedValue({ userId: "owner" });
+      createContractForUser.mockResolvedValue(contractSummary);
+
+      await POST(postJson({ title: "Lease v2", projectId, revisionOf: earlierId }));
+
+      expect(createContractForUser).toHaveBeenCalledExactlyOnceWith({
+        userId: "owner",
+        title: "Lease v2",
+        projectId,
+        revisionOf: earlierId,
+      });
+    });
+
+    it("treats an explicit null as no earlier draft", async () => {
+      auth.mockResolvedValue({ userId: "owner" });
+      createContractForUser.mockResolvedValue(contractSummary);
+
+      const response = await POST(postJson({ title: "Lease", revisionOf: null }));
+
+      expect(response.status).toBe(201);
+      expect(createContractForUser).toHaveBeenCalledExactlyOnceWith({
+        userId: "owner",
+        title: "Lease",
+        projectId: null,
+      });
+    });
+
+    it.each([
+      ["a non-UUID string", "not-a-uuid"],
+      ["an empty string", ""],
+      ["a UUID with trailing text", `${earlierId}-extra`],
+      ["a number", 42],
+      ["a boolean", false],
+      ["an object", { id: earlierId }],
+      ["an array", [earlierId]],
+    ])(
+      "returns 400 without creating a contract when the earlier draft id is %s",
+      async (_label, badId) => {
+        auth.mockResolvedValue({ userId: "owner" });
+
+        const response = await POST(postJson({ title: "Lease v2", revisionOf: badId }));
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: "Invalid earlier draft id" });
+        expect(createContractForUser).not.toHaveBeenCalled();
+      },
+    );
+
+    it("returns 404 when the earlier draft is missing or another user's", async () => {
+      auth.mockResolvedValue({ userId: "owner" });
+      createContractForUser.mockRejectedValue(new EarlierDraftNotFoundError());
+
+      const response = await POST(postJson({ title: "Lease v2", revisionOf: earlierId }));
+
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "Earlier draft not found" });
+    });
+
+    it("rethrows an unexpected failure with the same message instead of mapping it to 404", async () => {
+      auth.mockResolvedValue({ userId: "owner" });
+      createContractForUser.mockRejectedValue(new Error("Earlier draft not found"));
+
+      await expect(
+        POST(postJson({ title: "Lease v2", revisionOf: earlierId })),
+      ).rejects.toThrow("Earlier draft not found");
     });
   });
 

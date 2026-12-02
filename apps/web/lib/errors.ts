@@ -22,3 +22,11 @@ export class ContractRevisionChangedError extends Error {
     this.name = "ContractRevisionChangedError";
   }
 }
+
+/** The earlier draft a new contract would revise is missing or belongs to another user. */
+export class EarlierDraftNotFoundError extends Error {
+  constructor(message = "Earlier draft not found") {
+    super(message);
+    this.name = "EarlierDraftNotFoundError";
+  }
+}
