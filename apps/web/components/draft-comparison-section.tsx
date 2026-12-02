@@ -58,11 +58,14 @@ function titleOf(title: string | null | undefined): string {
 
 /**
  * The comparison of `earlierId`'s latest analysis with `contractId`'s. Keyed under the contract's
- * own key, so re-running or deleting this contract's analysis refreshes it too.
+ * own key, so re-running or deleting this contract's analysis refreshes it too. It also depends on
+ * the earlier contract, which can be re-analysed or deleted from any page, so it is always stale:
+ * each time the section mounts it asks again, keeping the comparison on screen meanwhile.
  */
 export function draftComparisonOptions(contractId: string, earlierId: string) {
   return queryOptions({
     queryKey: ["contract", contractId, "compare", earlierId],
+    staleTime: 0,
     queryFn: async ({ signal }) =>
       (
         await apiClient.get<DraftComparison>(

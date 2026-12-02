@@ -419,6 +419,30 @@ describe("DraftComparisonSection", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("asks again on mount, even within the app's freshness window, since the earlier draft may have changed elsewhere", async () => {
+    // As the app's own client: fetched data counts as fresh for 60 seconds.
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    client.setQueryData(["contract", LATER_ID, "compare", EARLIER_ID], FULL);
+    client.setQueryData(["contract", EARLIER_ID], { title: "Lease v1" });
+    // Since that answer, the earlier draft was deleted.
+    serve({ compareError: Object.assign(new Error("Not found"), { response: { status: 404 } }) });
+    const onUnavailable = vi.fn();
+    render(
+      <QueryClientProvider client={client}>
+        <DraftComparisonSection
+          contractId={LATER_ID}
+          contractTitle="Lease v2"
+          earlierId={EARLIER_ID}
+          onStop={vi.fn()}
+          onUnavailable={onUnavailable}
+        />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(onUnavailable).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("alert")).toHaveTextContent(EARLIER_DRAFT_UNAVAILABLE);
+  });
+
   it("stops comparing from its header", async () => {
     serve();
     const { user, onStop } = renderSection();
