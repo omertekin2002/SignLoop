@@ -286,7 +286,10 @@ test("a revised draft uploaded from the earlier contract links both pages and is
   const section = page.getByRole("region", { name: `Changes since ${earlierTitle}` });
   await expect(section).toBeVisible();
   await expect(section.getByText(NOT_A_REDLINE)).toBeVisible();
-  await expect(page.getByText(/^Earlier draft:/)).toContainText(earlierTitle);
+  // On screen only: the hidden print brief's compared items also start with "Earlier draft:".
+  await expect(page.getByText(/^Earlier draft:/).filter({ visible: true })).toContainText(
+    earlierTitle,
+  );
   await expectNoA11yViolations(page, { theme: "light" });
   // With it on screen, the brief carries the same comparison, from the section's request.
   await expect(section.getByText(LATE_INTEREST).first()).toBeVisible();
