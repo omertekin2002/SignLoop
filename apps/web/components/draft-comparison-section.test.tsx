@@ -396,6 +396,29 @@ describe("DraftComparisonSection", () => {
     expect(await screen.findByText("Late fees")).toBeInTheDocument();
   });
 
+  it("keeps a comparison on screen when a background refetch fails", async () => {
+    serve();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <DraftComparisonSection
+          contractId={LATER_ID}
+          contractTitle="Lease v2"
+          earlierId={EARLIER_ID}
+          onStop={vi.fn()}
+          onUnavailable={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Late fees");
+
+    serve({ compareError: Object.assign(new Error("Boom"), { response: { status: 500 } }) });
+    await client.refetchQueries({ queryKey: ["contract", LATER_ID, "compare", EARLIER_ID] });
+
+    expect(screen.getByText("Late fees")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("stops comparing from its header", async () => {
     serve();
     const { user, onStop } = renderSection();

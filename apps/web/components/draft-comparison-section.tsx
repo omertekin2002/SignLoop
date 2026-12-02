@@ -246,9 +246,9 @@ function Group({
   return (
     <section aria-labelledby={headingId} className="space-y-3">
       <div>
-        <h4 id={headingId} className="text-sm font-semibold text-foreground">
+        <h5 id={headingId} className="text-sm font-semibold text-foreground">
           {title} <span className="font-normal text-muted-foreground">({count})</span>
-        </h4>
+        </h5>
         {description ? (
           <p className="mt-1 text-caption text-muted-foreground">{description}</p>
         ) : null}
@@ -360,13 +360,17 @@ function FactRow({ change }: { change: FactChange }) {
       <dl className="mt-2 grid gap-3 sm:grid-cols-2">
         <div>
           <dt className="text-caption text-muted-foreground">Earlier draft</dt>
-          <dd className="text-sm text-foreground">{before ?? "Not stated"}</dd>
-          {change.before ? <Quotation text={change.before.quotation} /> : null}
+          <dd className="text-sm text-foreground">
+            {before ?? "Not stated"}
+            {change.before ? <Quotation text={change.before.quotation} /> : null}
+          </dd>
         </div>
         <div>
           <dt className="text-caption text-muted-foreground">This draft</dt>
-          <dd className="text-sm text-foreground">{after ?? "Not stated"}</dd>
-          {change.after ? <Quotation text={change.after.quotation} /> : null}
+          <dd className="text-sm text-foreground">
+            {after ?? "Not stated"}
+            {change.after ? <Quotation text={change.after.quotation} /> : null}
+          </dd>
         </div>
       </dl>
     </Item>
@@ -425,7 +429,7 @@ function CoverageNotes({
             </p>
             <Link
               href={`/contracts/${encodeURIComponent(side.contractId)}`}
-              className="mt-1 inline-block text-sm text-primary underline-offset-4 hover:underline"
+              className="mt-1 inline-block rounded text-sm text-foreground underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               Open {title}
             </Link>
@@ -484,7 +488,7 @@ function ComparisonBody({
       <CoverageNotes comparison={comparison} titles={titles} />
 
       <div className="space-y-5">
-        <h3 className="text-base font-semibold text-foreground">Findings</h3>
+        <h4 className="text-base font-semibold text-foreground">Findings</h4>
         <Group
           title="Quotation removed from the text"
           description="The earlier draft's quoted wording for these findings is no longer in this draft's text."
@@ -561,7 +565,7 @@ function ComparisonBody({
       </div>
 
       <div className="space-y-5">
-        <h3 className="text-base font-semibold text-foreground">Cited facts</h3>
+        <h4 className="text-base font-semibold text-foreground">Cited facts</h4>
         <Group title="Changed value" count={factsBy("changed").length}>
           {factsBy("changed").map((change, index) => (
             <FactRow key={`changed-${index}`} change={change} />
@@ -602,7 +606,7 @@ function ComparisonBody({
       </div>
 
       <div className="space-y-5">
-        <h3 className="text-base font-semibold text-foreground">Questions to ask</h3>
+        <h4 className="text-base font-semibold text-foreground">Questions to ask</h4>
         <Group title="New questions" count={questions.new.length}>
           {questions.new.map((question, index) => (
             <Item key={index}>
@@ -678,15 +682,13 @@ export function DraftComparisonSection({
         </Button>
       </CardHeader>
       <CardContent>
-        {comparison.isPending ? (
-          <div className="space-y-3" aria-hidden="true">
-            <Skeleton className="h-16 w-full" />
-            <Skeleton className="h-24 w-full" />
-          </div>
-        ) : unavailable ? (
+        {unavailable ? (
           <p role="alert" className="text-sm text-muted-foreground">
             {EARLIER_DRAFT_UNAVAILABLE}
           </p>
+        ) : comparison.data ? (
+          // A failed background refetch keeps the comparison already on screen.
+          <ComparisonBody comparison={comparison.data} titles={titles} />
         ) : comparison.isError ? (
           <div role="alert" className="flex flex-col items-start gap-3">
             <p className="text-sm text-muted-foreground">
@@ -702,7 +704,10 @@ export function DraftComparisonSection({
             </Button>
           </div>
         ) : (
-          <ComparisonBody comparison={comparison.data} titles={titles} />
+          <div className="space-y-3" aria-hidden="true">
+            <Skeleton className="h-16 w-full" />
+            <Skeleton className="h-24 w-full" />
+          </div>
         )}
       </CardContent>
     </Card>
