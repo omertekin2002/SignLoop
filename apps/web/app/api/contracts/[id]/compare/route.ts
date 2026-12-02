@@ -29,6 +29,8 @@ async function loadSide(
     contractId: contract.id,
     text: contract.text,
     extractionWarning: contract.extractionWarning,
+    // Not ANALYZED means the text changed after the latest analysis: the page's own stale rule.
+    status: contract.status,
     analysis: {
       id: analysis.id,
       createdAt: analysis.createdAt,
@@ -40,7 +42,8 @@ async function loadSide(
 /**
  * What changed between an earlier draft (`?earlier=<id>`) and this one, from each contract's latest
  * stored analysis (`compareDrafts`). Read-only: it writes nothing, spends no quota and calls no
- * model. A missing, foreign, text-less or unanalysed contract on either side is the same 404, so
+ * model. A side whose analysis read an earlier version of its text, or whose contract isn't
+ * `ANALYZED`, is reported `stale` and makes the comparison `partial`. A missing, foreign, text-less or unanalysed contract on either side is the same 404, so
  * the answer never says whether another user's id exists; the same id twice or a malformed query
  * is a 400.
  */

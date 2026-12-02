@@ -2,6 +2,7 @@ import {
   clarifyBeforeSigning,
   type ClarifyCoverageGap,
 } from "@/lib/analysis-clarify";
+import { contractSourceRevision } from "@/lib/analysis-sources";
 import {
   analysisSourceRevision,
   questionDecisionKey,
@@ -50,6 +51,11 @@ export type DraftComparisonSide = {
   text: string | null;
   /** The contract's current extraction warning, as the page shows it. */
   extractionWarning?: string | null;
+  /**
+   * The contract's status, when known. Anything but `ANALYZED` marks its latest analysis stale, as
+   * the contract page does: the text changed after that analysis ran.
+   */
+  status?: string | null;
   analysis: {
     id: string;
     createdAt: string;
@@ -166,6 +172,12 @@ export type DraftComparisonSideSummary = {
   sourceRevision: string | null;
   /** Its coverage gaps, as "Before you sign" lists them (extraction warning included). */
   coverageGaps: ClarifyCoverageGap[];
+  /**
+   * True when the analysis describes an earlier version of the contract's text: its source revision
+   * is known and differs from the current text's, or the contract's status isn't `ANALYZED`. Its
+   * findings and facts still compare, but they may not describe the current text.
+   */
+  stale: boolean;
 };
 
 export type DraftComparison = {
@@ -178,7 +190,7 @@ export type DraftComparison = {
   revisionsDiffer: boolean | null;
   /**
    * True when the comparison may miss something: either side has a coverage gap or an extraction
-   * warning, no verified source revision, or no text.
+   * warning, no verified source revision, no text, or a stale analysis.
    */
   partial: boolean;
   facts: FactChange[];
@@ -584,13 +596,21 @@ export function compareDrafts(
   const summary = (
     side: DraftComparisonSide,
     coverageGaps: ClarifyCoverageGap[],
-  ): DraftComparisonSideSummary => ({
-    contractId: side.contractId,
-    analysisId: side.analysis.id,
-    analysisCreatedAt: side.analysis.createdAt,
-    sourceRevision: analysisSourceRevision(side.contractId, side.analysis.resultJson),
-    coverageGaps,
-  });
+  ): DraftComparisonSideSummary => {
+    const sourceRevision = analysisSourceRevision(side.contractId, side.analysis.resultJson);
+    return {
+      contractId: side.contractId,
+      analysisId: side.analysis.id,
+      analysisCreatedAt: side.analysis.createdAt,
+      sourceRevision,
+      coverageGaps,
+      stale:
+        (side.status !== undefined && side.status !== null && side.status !== "ANALYZED") ||
+        (sourceRevision !== null &&
+          side.text !== null &&
+          sourceRevision !== contractSourceRevision(side.text)),
+    };
+  };
   const earlierSummary = summary(earlierSide, earlierChecklist.coverageGaps);
   const laterSummary = summary(laterSide, laterChecklist.coverageGaps);
 
@@ -606,6 +626,8 @@ export function compareDrafts(
       laterSummary.coverageGaps.length > 0 ||
       earlierSummary.sourceRevision === null ||
       laterSummary.sourceRevision === null ||
+      earlierSummary.stale ||
+      laterSummary.stale ||
       !hasText(earlierSide.text) ||
       !hasText(laterSide.text),
     facts,

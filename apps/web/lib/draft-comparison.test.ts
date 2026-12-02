@@ -574,6 +574,68 @@ describe("compareDrafts", () => {
     expect(unsourced.revisionsDiffer).toBeNull();
   });
 
+  it("marks a side stale, and the comparison partial, when its analysis read an earlier version of its text", () => {
+    const fresh = compareDrafts(earlierDraft(FULL_SPEC), laterDraft(FULL_SPEC));
+    expect(fresh.earlier.stale).toBe(false);
+    expect(fresh.later.stale).toBe(false);
+
+    // The earlier contract's text was replaced after its analysis ran: the analysis still says
+    // £2,000, but the current text says £20,000.
+    const replaced = EARLIER_TEXT.replace("£2,000", "£20,000");
+    const staleEarlier = compareDrafts(
+      { ...earlierDraft(FULL_SPEC), text: replaced },
+      laterDraft(FULL_SPEC),
+    );
+    expect(staleEarlier.earlier.stale).toBe(true);
+    expect(staleEarlier.later.stale).toBe(false);
+    expect(staleEarlier.partial).toBe(true);
+    // Its findings and facts still compare; only the labels change.
+    expect(fact(staleEarlier, "payment")[0]?.status).toBe("unchanged");
+
+    const staleLater = compareDrafts(earlierDraft(FULL_SPEC), {
+      ...laterDraft(FULL_SPEC),
+      text: replaced,
+    });
+    expect(staleLater.earlier.stale).toBe(false);
+    expect(staleLater.later.stale).toBe(true);
+    expect(staleLater.partial).toBe(true);
+  });
+
+  it("marks a side stale when its contract's status is not ANALYZED, as the contract page does", () => {
+    const analyzed = compareDrafts(
+      { ...earlierDraft(FULL_SPEC), status: "ANALYZED" },
+      { ...laterDraft(FULL_SPEC), status: "ANALYZED" },
+    );
+    expect(analyzed.earlier.stale).toBe(false);
+    expect(analyzed.later.stale).toBe(false);
+    expect(analyzed.partial).toBe(false);
+
+    const earlierDraftStatus = compareDrafts(
+      { ...earlierDraft(FULL_SPEC), status: "DRAFT" },
+      { ...laterDraft(FULL_SPEC), status: "ANALYZED" },
+    );
+    expect(earlierDraftStatus.earlier.stale).toBe(true);
+    expect(earlierDraftStatus.later.stale).toBe(false);
+    expect(earlierDraftStatus.partial).toBe(true);
+
+    const laterDraftStatus = compareDrafts(
+      { ...earlierDraft(FULL_SPEC), status: "ANALYZED" },
+      { ...laterDraft(FULL_SPEC), status: "DRAFT" },
+    );
+    expect(laterDraftStatus.earlier.stale).toBe(false);
+    expect(laterDraftStatus.later.stale).toBe(true);
+    expect(laterDraftStatus.partial).toBe(true);
+  });
+
+  it("cannot tell a side without a verified source revision is stale, and is partial for that reason alone", () => {
+    const comparison = compareDrafts(
+      { ...earlierDraft({ ...FULL_SPEC, noSource: true }), text: `${EARLIER_TEXT}Extra.\n` },
+      laterDraft(FULL_SPEC),
+    );
+    expect(comparison.earlier.stale).toBe(false);
+    expect(comparison.partial).toBe(true);
+  });
+
   it("does not trust a source naming another contract", () => {
     const earlier = earlierDraft(FULL_SPEC);
     const foreign = { ...earlier, contractId: LATER_ID };

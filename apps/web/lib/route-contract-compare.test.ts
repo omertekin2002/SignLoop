@@ -34,6 +34,7 @@ vi.mock("@/lib/llm-client", () => {
 });
 
 import { GET } from "@/app/api/contracts/[id]/compare/route";
+import { contractSourceRevision } from "@/lib/analysis-sources";
 import { compareDrafts } from "@/lib/draft-comparison";
 
 const OWNER = "owner";
@@ -51,6 +52,8 @@ type StoredContract = {
   id: string;
   text: string | null;
   extractionWarning: string | null;
+  /** Defaults to ANALYZED with an analysis, DRAFT without one. */
+  status?: string;
   analysis: { id: string; createdAt: string; resultJson: Record<string, unknown> } | null;
 };
 
@@ -96,7 +99,7 @@ function useDatabase(contracts: Record<string, StoredContract> = stored) {
         userId: OWNER,
         projectId: null,
         title: "Draft",
-        status: contract.analysis ? "ANALYZED" : "DRAFT",
+        status: contract.status ?? (contract.analysis ? "ANALYZED" : "DRAFT"),
         text: contract.text,
         extractionWarning: contract.extractionWarning,
         confirmedJurisdiction: null,
@@ -163,22 +166,25 @@ describe("GET /api/contracts/[id]/compare", () => {
           contractId: EARLIER_ID,
           text: earlier.text,
           extractionWarning: null,
+          status: "ANALYZED",
           analysis: earlier.analysis!,
         },
         {
           contractId: LATER_ID,
           text: later.text,
           extractionWarning: later.extractionWarning,
+          status: "ANALYZED",
           analysis: later.analysis!,
         },
       ),
     );
     expect(body).toMatchObject({
-      earlier: { contractId: EARLIER_ID, analysisId: earlier.analysis!.id },
+      earlier: { contractId: EARLIER_ID, analysisId: earlier.analysis!.id, stale: false },
       later: {
         contractId: LATER_ID,
         analysisId: later.analysis!.id,
         coverageGaps: [{ label: "Text extraction", text: "Page 2 was blank." }],
+        stale: false,
       },
       partial: true,
       facts: [
@@ -198,6 +204,92 @@ describe("GET /api/contracts/[id]/compare", () => {
     expect(getAnalysisForUser).toHaveBeenCalledWith(OWNER, LATER_ID, later.analysis!.id);
     expectNoModelOrQuota();
   });
+
+  /** A contract whose latest analysis read `analysedText`, stored with `currentText`. */
+  const sourced = (
+    contract: StoredContract,
+    analysedText: string,
+    currentText: string,
+  ): StoredContract => ({
+    ...contract,
+    text: currentText,
+    extractionWarning: null,
+    analysis: {
+      ...contract.analysis!,
+      resultJson: {
+        ...contract.analysis!.resultJson,
+        source: {
+          contract_id: contract.id,
+          revision: contractSourceRevision(analysedText),
+          index_unit: "unicode-code-points",
+        },
+      },
+    },
+  });
+
+  it.each([
+    ["earlier", EARLIER_ID],
+    ["later", LATER_ID],
+  ] as const)(
+    "marks the %s side stale, and the comparison partial, when its analysis read older text",
+    async (side, staleId) => {
+      auth.mockResolvedValue({ userId: OWNER });
+      const fresh = (id: string) => sourced(stored[id]!, stored[id]!.text!, stored[id]!.text!);
+      useDatabase({
+        [EARLIER_ID]: fresh(EARLIER_ID),
+        [LATER_ID]: fresh(LATER_ID),
+        // Re-uploaded before text was write-once: the analysis says £10, the text now says £100.
+        [staleId]: sourced(stored[staleId]!, "The fee is £10.", "The fee is £100."),
+      });
+
+      const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID));
+
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.partial).toBe(true);
+      expect(body.earlier.stale).toBe(side === "earlier");
+      expect(body.later.stale).toBe(side === "later");
+      expectNoModelOrQuota();
+    },
+  );
+
+  it("is not partial when both analyses read their contracts' current text", async () => {
+    auth.mockResolvedValue({ userId: OWNER });
+    const fresh = (id: string) => sourced(stored[id]!, stored[id]!.text!, stored[id]!.text!);
+    useDatabase({ [EARLIER_ID]: fresh(EARLIER_ID), [LATER_ID]: fresh(LATER_ID) });
+
+    const body = await (
+      await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID))
+    ).json();
+
+    expect(body.earlier.stale).toBe(false);
+    expect(body.later.stale).toBe(false);
+    expect(body.partial).toBe(false);
+  });
+
+  it.each([
+    ["earlier", EARLIER_ID],
+    ["later", LATER_ID],
+  ] as const)(
+    "marks the %s side stale when its contract's status is not ANALYZED",
+    async (side, staleId) => {
+      auth.mockResolvedValue({ userId: OWNER });
+      const fresh = (id: string) => sourced(stored[id]!, stored[id]!.text!, stored[id]!.text!);
+      useDatabase({
+        [EARLIER_ID]: fresh(EARLIER_ID),
+        [LATER_ID]: fresh(LATER_ID),
+        [staleId]: { ...fresh(staleId), status: "DRAFT" },
+      });
+
+      const body = await (
+        await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID))
+      ).json();
+
+      expect(body.partial).toBe(true);
+      expect(body.earlier.stale).toBe(side === "earlier");
+      expect(body.later.stale).toBe(side === "later");
+    },
+  );
 
   it.each([
     ["the later draft is another user's", FOREIGN_ID, EARLIER_ID],
