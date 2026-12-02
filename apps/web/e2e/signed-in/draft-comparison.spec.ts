@@ -38,8 +38,15 @@ async function downloadedChanges(page: Page): Promise<string> {
   expect(await download.failure()).toBeNull();
   const markdown = await readFile((await download.path())!, "utf8");
   const sections: string[] = markdown.match(/^## .+$/gm) ?? [];
-  expect(sections.indexOf("## Changes from the earlier draft")).toBe(
+  // The page always passes the person's decisions, so the section follows Your decisions.
+  expect(sections.indexOf("## Your decisions")).toBe(
     sections.indexOf("## Before you sign: what to clarify") + 1,
+  );
+  expect(sections.indexOf("## Changes from the earlier draft")).toBe(
+    sections.indexOf("## Your decisions") + 1,
+  );
+  expect(sections.indexOf("## Payments and fees")).toBe(
+    sections.indexOf("## Changes from the earlier draft") + 1,
   );
   return markdown.slice(
     markdown.indexOf("\n## Changes from the earlier draft\n"),
