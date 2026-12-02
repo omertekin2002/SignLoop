@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import {
   EARLIER_DRAFT_UNAVAILABLE,
   LINKED_DRAFT_LABEL,
   NOT_A_REDLINE,
+  useBriefComparison,
 } from "@/components/draft-comparison-section";
 import type {
   ComparedDecision,
@@ -977,5 +978,95 @@ describe("DraftComparePicker", () => {
     await screen.findByText("Supplier agreement");
     expect(screen.queryByText(LINKED_DRAFT_LABEL)).toBeNull();
     expect(screen.queryByText("Lease v2")).toBeNull();
+  });
+});
+
+describe("useBriefComparison", () => {
+  const compareCalls = () =>
+    mocks.get.mock.calls.filter(([url]) => String(url).includes("/compare"));
+
+  function renderBriefHook(
+    props: Partial<Parameters<typeof useBriefComparison>[0]> = {},
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  ) {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    return renderHook(
+      (next: Partial<Parameters<typeof useBriefComparison>[0]>) =>
+        useBriefComparison({
+          contractId: LATER_ID,
+          earlierId: EARLIER_ID,
+          earlierTitle: "Lease v1 (linked)",
+          analysisId: FULL.later.analysisId,
+          enabled: true,
+          ...next,
+        }),
+      { wrapper, initialProps: props },
+    );
+  }
+
+  it("loads the comparison with the earlier draft, named by the title the page knows", async () => {
+    serve();
+    const { result } = renderBriefHook();
+    expect(result.current).toEqual({ status: "loading", earlierTitle: "Lease v1 (linked)" });
+    await waitFor(() => expect(result.current?.status).toBe("loaded"));
+    expect(result.current).toEqual({
+      status: "loaded",
+      earlierTitle: "Lease v1 (linked)",
+      comparison: FULL,
+    });
+    expect(compareCalls()).toHaveLength(1);
+    // It never fetches the earlier contract's detail for a title.
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes no request, and gives no comparison, without an earlier draft or for a historical analysis", () => {
+    serve();
+    const { result, rerender } = renderBriefHook({ earlierId: null });
+    expect(result.current).toBeUndefined();
+    rerender({ enabled: false });
+    expect(result.current).toBeUndefined();
+    rerender({ earlierId: LATER_ID });
+    expect(result.current).toBeUndefined();
+    expect(mocks.get).not.toHaveBeenCalled();
+  });
+
+  it("shares the section's request and its earlier title when the comparison is on screen", async () => {
+    serve();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <DraftComparisonSection
+          contractId={LATER_ID}
+          contractTitle="Lease v2"
+          earlierId={EARLIER_ID}
+          onStop={vi.fn()}
+          onUnavailable={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    const { result } = renderBriefHook({ earlierTitle: null }, client);
+    await waitFor(() => expect(result.current?.status).toBe("loaded"));
+    await waitFor(() => expect(result.current?.earlierTitle).toBe("Lease v1"));
+    expect(compareCalls()).toHaveLength(1);
+  });
+
+  it("reports a deleted or unanalysed earlier draft as unavailable, and any other failure as an error", async () => {
+    serve({ compareError: Object.assign(new Error("Not found"), { response: { status: 404 } }) });
+    const gone = renderBriefHook();
+    await waitFor(() =>
+      expect(gone.result.current).toEqual({ status: "unavailable", earlierTitle: "Lease v1 (linked)" }),
+    );
+
+    serve({ compareError: Object.assign(new Error("Boom"), { response: { status: 500 } }) });
+    const failed = renderBriefHook({ earlierTitle: null });
+    await waitFor(() => expect(failed.result.current).toEqual({ status: "error", earlierTitle: null }));
+  });
+
+  it("doesn't pass on a comparison of an analysis other than the one the brief describes", async () => {
+    serve();
+    const { result } = renderBriefHook({ analysisId: "a-newer-analysis" });
+    await waitFor(() => expect(result.current?.status).toBe("error"));
   });
 });

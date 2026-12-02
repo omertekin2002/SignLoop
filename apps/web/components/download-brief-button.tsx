@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import {
   renderAnalysisBriefMarkdown,
   type AnalysisBriefInput,
+  type BriefComparison,
   type BriefDecisions,
 } from "@/lib/analysis-brief";
 
@@ -19,12 +20,15 @@ export function DownloadBriefButton({
   analysis,
   historical,
   decisions,
+  comparison,
 }: {
   contract: AnalysisBriefInput["contract"];
   analysis: AnalysisBriefInput["analysis"] | null;
   historical?: boolean;
   /** The person's own decisions (`useBriefDecisions`), listed under "Your decisions". */
   decisions?: BriefDecisions;
+  /** What changed since an earlier draft (`useBriefComparison`), under "Changes from the earlier draft". */
+  comparison?: BriefComparison;
 }) {
   if (!analysis?.resultJson || typeof analysis.resultJson !== "object") {
     return null;
@@ -39,6 +43,7 @@ export function DownloadBriefButton({
         analysis,
         historical,
         decisions,
+        comparison,
       });
       filename = brief.filename;
       url = URL.createObjectURL(

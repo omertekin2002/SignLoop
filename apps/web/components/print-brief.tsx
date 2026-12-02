@@ -11,6 +11,7 @@ import { useIsClient } from "@/components/theme-toggle";
 import {
   renderAnalysisBriefMarkdown,
   type AnalysisBriefInput,
+  type BriefComparison,
   type BriefDecisions,
 } from "@/lib/analysis-brief";
 
@@ -36,12 +37,15 @@ export function PrintBrief({
   analysis,
   historical,
   decisions,
+  comparison,
 }: {
   contract: AnalysisBriefInput["contract"];
   analysis: AnalysisBriefInput["analysis"] | null;
   historical?: boolean;
   /** The person's own decisions (`useBriefDecisions`), listed under "Your decisions". */
   decisions?: BriefDecisions;
+  /** What changed since an earlier draft (`useBriefComparison`), under "Changes from the earlier draft". */
+  comparison?: BriefComparison;
 }) {
   // The brief is portalled into <body>, which only exists on the client.
   const isClient = useIsClient();
@@ -58,6 +62,7 @@ export function PrintBrief({
         analysis,
         historical,
         decisions,
+        comparison,
       }).markdown;
     } catch {
       return null;
@@ -71,6 +76,7 @@ export function PrintBrief({
     extractionWarning,
     historical,
     decisions,
+    comparison,
   ]);
 
   const brief = useMemo(

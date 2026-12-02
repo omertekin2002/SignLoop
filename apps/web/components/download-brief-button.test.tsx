@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DownloadBriefButton } from "@/components/download-brief-button";
 import { questionDecisionKey } from "@/lib/clarify-keys";
+import type { DraftComparison } from "@/lib/draft-comparison";
 import type { AnalysisResult } from "@/lib/schemas";
 
 const mocks = vi.hoisted(() => ({
@@ -166,5 +167,64 @@ describe("DownloadBriefButton", () => {
 
     rerender(<DownloadBriefButton contract={CONTRACT} analysis={analysis} />);
     expect(await download(2)).not.toContain("Your decisions");
+  });
+
+  it("adds Changes from the earlier draft with a comparison, and leaves it out without one", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const side = (contractId: string) => ({
+      contractId,
+      analysisId: `analysis-${contractId.slice(0, 4)}`,
+      analysisCreatedAt: "2026-11-20T10:00:00.000Z",
+      sourceRevision: SOURCE.revision,
+      coverageGaps: [],
+      stale: false,
+      canCarryDecisions: true,
+    });
+    const comparison: DraftComparison = {
+      earlier: side("22222222-3333-4444-8555-666666666666"),
+      later: side(CONTRACT.id),
+      revisionsDiffer: true,
+      partial: false,
+      facts: [],
+      findings: { paired: [], textRemoved: [], notReflagged: [], new: [], ambiguous: [] },
+      questions: { unchanged: [], new: ["Is the deposit refundable?"], noLongerAsked: [] },
+      questionItems: {
+        unchanged: [],
+        new: [{ text: "Is the deposit refundable?", itemKey: null, decision: null }],
+        noLongerAsked: [],
+      },
+    };
+    const { rerender } = render(
+      <DownloadBriefButton
+        contract={CONTRACT}
+        analysis={ANALYSIS}
+        comparison={{ status: "loaded", earlierTitle: "Gym membership v1", comparison }}
+      />,
+    );
+    const download = async (call: number) => {
+      await user.click(screen.getByRole("button", BUTTON));
+      return createObjectURL.mock.calls[call]![0].text();
+    };
+
+    const markdown = await download(0);
+    expect(markdown).toContain(
+      "## Changes from the earlier draft\n\nChanges since Gym membership v1, the earlier draft",
+    );
+    expect(markdown).toContain("#### New questions (1)\n\n- Is the deposit refundable?");
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    rerender(
+      <DownloadBriefButton
+        contract={CONTRACT}
+        analysis={ANALYSIS}
+        comparison={{ status: "unavailable", earlierTitle: "Gym membership v1" }}
+      />,
+    );
+    expect(await download(1)).toContain(
+      "## Changes from the earlier draft\n\nThe comparison with Gym membership v1 is not included: that earlier draft was deleted, or it no longer has an analysis.\n",
+    );
+
+    rerender(<DownloadBriefButton contract={CONTRACT} analysis={ANALYSIS} />);
+    expect(await download(2)).not.toContain("Changes from the earlier draft");
   });
 });

@@ -66,6 +66,7 @@ import {
   DraftComparePicker,
   DraftComparisonSection,
   EARLIER_DRAFT_UNAVAILABLE,
+  useBriefComparison,
 } from "@/components/draft-comparison-section";
 import type { AnalysisResult } from "@/lib/schemas";
 import {
@@ -283,6 +284,20 @@ const ContractDetails = () => {
     latestAnalysisRecord?.id &&
     analysis.id !== latestAnalysisRecord.id,
   );
+  // The brief compares with the draft on screen, or else the linked earlier draft; only the latest
+  // analysis gets that section, as only it gets "Changes since ‹title›" on the page.
+  const revisionOf = contract?.revisionOf ?? null;
+  const briefEarlierId = compareId ?? revisionOf?.id ?? null;
+  const briefComparison = useBriefComparison({
+    contractId: id,
+    earlierId: briefEarlierId,
+    earlierTitle:
+      revisionOf && briefEarlierId?.toLowerCase() === revisionOf.id.toLowerCase()
+        ? revisionOf.title
+        : null,
+    analysisId: latestAnalysisRecord?.id,
+    enabled: Boolean(analysis?.resultJson) && !viewingOlder && !isViewingHistoricalAnalysis,
+  });
 
   const resultJson: Partial<AnalysisResult> | null =
     analysis?.resultJson && typeof analysis.resultJson === "object"
@@ -530,12 +545,14 @@ const ContractDetails = () => {
                 analysis={analysis}
                 historical={isViewingHistoricalAnalysis}
                 decisions={briefDecisions}
+                comparison={briefComparison}
               />
               <PrintBrief
                 contract={{ ...contract, id }}
                 analysis={analysis}
                 historical={isViewingHistoricalAnalysis}
                 decisions={briefDecisions}
+                comparison={briefComparison}
               />
               {analysis && !isViewingHistoricalAnalysis ? (
                 <Button

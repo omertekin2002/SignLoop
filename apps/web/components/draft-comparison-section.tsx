@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronDown, CornerDownRight, GitCompareArrows, Loader2, X } from "lucide-react";
 import {
@@ -10,6 +10,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { apiClient, type ApiError } from "@/lib/api-client";
+import type { BriefComparison } from "@/lib/analysis-brief";
 import {
   CLARIFY_DECISION_STATE_LABELS,
   type ClarifyDecisionState,
@@ -20,9 +21,20 @@ import type {
   DraftComparison,
   DraftComparisonSideSummary,
   FactChange,
-  FactSide,
   FindingSide,
 } from "@/lib/draft-comparison";
+import {
+  COMPARISON_GROUPS,
+  EARLIER_DECISION,
+  FACT_LABELS,
+  factValue,
+  NOT_A_REDLINE,
+  PARTIAL_COMPARISON,
+  PARTIAL_COMPARISON_DETAIL,
+  SAME_TEXT_NOTE,
+  staleSideNote,
+  unsourcedSideNote,
+} from "@/lib/draft-comparison-labels";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
 import { decisionItemLabel, decisionsKey } from "@/components/clarify-decisions";
 import { useWorkspaceList } from "@/lib/use-workspace-list";
@@ -55,9 +67,7 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 
-/** What the section always says about itself, so nobody reads it as a redline. */
-export const NOT_A_REDLINE =
-  "Comparison of the two stored analyses, not a line-by-line redline of the text.";
+export { NOT_A_REDLINE };
 
 /** Shown when a chosen earlier draft answers 404: deleted, or no longer analysed. */
 export const EARLIER_DRAFT_UNAVAILABLE =
@@ -90,6 +100,57 @@ export function draftComparisonOptions(contractId: string, earlierId: string) {
         )
       ).data,
   });
+}
+
+/**
+ * The comparison the brief lists under "Changes from the earlier draft", from the section's own
+ * cache entry (`draftComparisonOptions`), so a comparison already on screen costs no second request.
+ * `earlierId` is the draft on screen (`?compare=`) or, when none is, the linked earlier draft.
+ * Undefined, with no request made, when it is not `enabled` (no analysis, or a historical one) or
+ * there is no earlier draft. The title comes from the earlier contract's cached detail when the
+ * section loaded it, otherwise from `earlierTitle`; it never fetches the detail itself.
+ */
+export function useBriefComparison({
+  contractId,
+  earlierId,
+  earlierTitle,
+  analysisId,
+  enabled,
+}: {
+  contractId: string;
+  earlierId: string | null | undefined;
+  /** The earlier draft's title when the page already knows it (the linked draft's). */
+  earlierTitle?: string | null;
+  /** This contract's latest analysis; a comparison of any other is not yet current. */
+  analysisId: string | null | undefined;
+  enabled: boolean;
+}): BriefComparison | undefined {
+  const active =
+    enabled && !!earlierId && earlierId.toLowerCase() !== contractId.toLowerCase();
+  const query = useQuery({
+    ...draftComparisonOptions(contractId, earlierId ?? ""),
+    enabled: active,
+  });
+  const detail = useQuery({ ...contractDetailOptions(earlierId ?? ""), enabled: false });
+  const cachedTitle = active ? detail.data?.title : undefined;
+  const { data, error, isError, isFetching } = query;
+  const status = (error as ApiError | null)?.response?.status;
+
+  return useMemo<BriefComparison | undefined>(() => {
+    if (!active) return undefined;
+    const title =
+      (typeof cachedTitle === "string" && cachedTitle.trim() ? cachedTitle : null) ??
+      earlierTitle ??
+      null;
+    if (status === 404) return { status: "unavailable", earlierTitle: title };
+    // A failed refresh leaves an older comparison in the cache; the brief doesn't pass it on.
+    if (isError) return { status: "error", earlierTitle: title };
+    if (!data) return { status: "loading", earlierTitle: title };
+    if (analysisId && data.later?.analysisId !== analysisId) {
+      return { status: isFetching ? "loading" : "error", earlierTitle: title };
+    }
+    return { status: "loaded", earlierTitle: title, comparison: data };
+  }, [active, cachedTitle, earlierTitle, status, isError, data, analysisId, isFetching]);
 }
 
 type PickerContract = {
@@ -418,7 +479,6 @@ function DecisionNote({ heading, decision }: { heading: string; decision: Compar
   );
 }
 
-const EARLIER_DECISION = "Your decision on the earlier draft:";
 const LATER_DECISION = "Decided on this draft:";
 
 /** An earlier item's decision, read-only: nothing on this draft to carry it to. */
@@ -564,65 +624,6 @@ function findingCarryProps(finding: FindingSide) {
   return { label: `Finding: ${type}`, name: `finding: ${type}` };
 }
 
-const FACT_LABELS: Record<FactChange["kind"], string> = {
-  notice: "Notice period",
-  renewal: "Renewal",
-  payment: "Payment",
-  term: "Term",
-  fee: "Fee",
-  penalty: "Cancellation penalty",
-  obligation: "Obligation",
-  "key-date": "Key date",
-};
-
-function factValue(change: FactChange, side: "before" | "after"): string | null {
-  const value = (change[side] as FactSide<unknown> | null)?.value;
-  if (!value) return null;
-  switch (change.kind) {
-    case "notice": {
-      const notice = change[side]!.value;
-      return notice.text ?? (notice.days !== null ? `${notice.days} days` : null);
-    }
-    case "renewal": {
-      const renewal = change[side]!.value;
-      return (
-        [
-          renewal.autoRenew === true
-            ? "Renews automatically"
-            : renewal.autoRenew === false
-              ? "Does not renew automatically"
-              : null,
-          renewal.period,
-        ]
-          .filter(Boolean)
-          .join(" · ") || null
-      );
-    }
-    case "payment": {
-      const payment = change[side]!.value;
-      return [payment.amount, payment.frequency].filter(Boolean).join(" · ") || null;
-    }
-    case "term": {
-      const term = change[side]!.value;
-      return (
-        [
-          term.start ? `Starts ${term.start}` : null,
-          term.end ? `Ends ${term.end}` : null,
-          term.minimumTerm ? `Minimum term ${term.minimumTerm}` : null,
-        ]
-          .filter(Boolean)
-          .join(" · ") || null
-      );
-    }
-    case "key-date": {
-      const keyDate = change[side]!.value;
-      return keyDate.type ? `${keyDate.type}: ${keyDate.date}` : keyDate.date;
-    }
-    default:
-      return change[side]!.value.text;
-  }
-}
-
 function FactRow({ change }: { change: FactChange }) {
   const before = factValue(change, "before");
   const after = factValue(change, "after");
@@ -683,10 +684,8 @@ function CoverageNotes({
           role="status"
           className="rounded-lg border border-highlight/40 bg-highlight/[0.06] px-4 py-3 text-sm text-foreground"
         >
-          <p className="font-medium text-highlight">Partial comparison</p>
-          <p className="mt-1">
-            This comparison may miss changes. Check the notes below before relying on it.
-          </p>
+          <p className="font-medium text-highlight">{PARTIAL_COMPARISON}</p>
+          <p className="mt-1">{PARTIAL_COMPARISON_DETAIL}</p>
         </div>
       ) : null}
       {sides.map(({ key, side, title }) =>
@@ -695,10 +694,7 @@ function CoverageNotes({
             key={`stale-${key}`}
             className="rounded-lg border border-highlight/40 bg-highlight/[0.06] px-4 py-3 text-sm text-foreground"
           >
-            <p>
-              {title}&apos;s analysis is out of date. Re-run its analysis before relying on this
-              comparison.
-            </p>
+            <p>{staleSideNote(title)}</p>
             <Link
               href={`/contracts/${encodeURIComponent(side.contractId)}`}
               className="mt-1 inline-block rounded text-sm text-foreground underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -723,11 +719,11 @@ function CoverageNotes({
       )}
       {unsourced.map(({ key, title }) => (
         <p key={`unsourced-${key}`} className="text-sm text-muted-foreground">
-          {title}&apos;s analysis has no verified source, so its quotations could not be checked.
+          {unsourcedSideNote(title)}
         </p>
       ))}
       {comparison.revisionsDiffer === false ? (
-        <p className="text-sm text-muted-foreground">Both analyses read the same text.</p>
+        <p className="text-sm text-muted-foreground">{SAME_TEXT_NOTE}</p>
       ) : null}
     </div>
   );
@@ -842,8 +838,7 @@ function ComparisonBody({
       <div className="space-y-5">
         <h4 className="text-base font-semibold text-foreground">Findings</h4>
         <Group
-          title="Quotation removed from the text"
-          description="The earlier draft's quoted wording for these findings is no longer in this draft's text."
+          {...COMPARISON_GROUPS.findingsTextRemoved}
           count={findings.textRemoved.length}
         >
           {findings.textRemoved.map((finding) => (
@@ -854,8 +849,7 @@ function ComparisonBody({
           ))}
         </Group>
         <Group
-          title="Not flagged this time"
-          description="This draft's analysis didn't flag these again. That isn't evidence of a fix: the quoted wording is still in the text, or the finding had no verified quotation."
+          {...COMPARISON_GROUPS.findingsNotReflagged}
           count={findings.notReflagged.length}
         >
           {findings.notReflagged.map((finding) => (
@@ -865,7 +859,7 @@ function ComparisonBody({
             </Item>
           ))}
         </Group>
-        <Group title="New in this draft" count={findings.new.length}>
+        <Group {...COMPARISON_GROUPS.findingsNew} count={findings.new.length}>
           {findings.new.map((finding) => (
             <Item key={finding.number}>
               <FindingBody finding={finding} />
@@ -873,8 +867,7 @@ function ComparisonBody({
           ))}
         </Group>
         <Group
-          title="Changed"
-          description="The same kind of finding on both drafts, with a different quotation, severity or explanation."
+          {...COMPARISON_GROUPS.findingsChanged}
           count={changedFindings.length}
         >
           {changedFindings.map((pair) => (
@@ -893,8 +886,7 @@ function ComparisonBody({
           ))}
         </Group>
         <Group
-          title="Couldn't be matched"
-          description="Both drafts have several findings of this kind, so none of them could be paired without guessing."
+          {...COMPARISON_GROUPS.findingsAmbiguous}
           count={findings.ambiguous.length}
         >
           {findings.ambiguous.map((group, index) => (
@@ -923,13 +915,13 @@ function ComparisonBody({
 
       <div className="space-y-5">
         <h4 className="text-base font-semibold text-foreground">Cited facts</h4>
-        <Group title="Changed value" count={factsBy("changed").length}>
+        <Group {...COMPARISON_GROUPS.factsChanged} count={factsBy("changed").length}>
           {factsBy("changed").map((change, index) => (
             <FactRow key={`changed-${index}`} change={change} />
           ))}
         </Group>
         <Group
-          title="Only in this draft's analysis"
+          {...COMPARISON_GROUPS.factsAdded}
           count={factsBy("added").length}
         >
           {factsBy("added").map((change, index) => (
@@ -937,7 +929,7 @@ function ComparisonBody({
           ))}
         </Group>
         <Group
-          title="Only in the earlier draft's analysis"
+          {...COMPARISON_GROUPS.factsRemoved}
           count={factsBy("removed").length}
         >
           {factsBy("removed").map((change, index) => (
@@ -945,8 +937,7 @@ function ComparisonBody({
           ))}
         </Group>
         <Group
-          title="Same value, reworded clause"
-          description="The value is the same, but the earlier draft's quoted wording is no longer in this draft's text."
+          {...COMPARISON_GROUPS.factsWordingChanged}
           count={factsBy("wordingChanged").length}
         >
           {factsBy("wordingChanged").map((change, index) => (
@@ -958,14 +949,14 @@ function ComparisonBody({
 
       <div className="space-y-5">
         <h4 className="text-base font-semibold text-foreground">Questions to ask</h4>
-        <Group title="New questions" count={questions.new.length}>
+        <Group {...COMPARISON_GROUPS.questionsNew} count={questions.new.length}>
           {questions.new.map((question, index) => (
             <Item key={index}>
               <p className="text-sm text-foreground">{question}</p>
             </Item>
           ))}
         </Group>
-        <Group title="No longer asked" count={questions.noLongerAsked.length}>
+        <Group {...COMPARISON_GROUPS.questionsNoLongerAsked} count={questions.noLongerAsked.length}>
           {questions.noLongerAsked.map((question, index) => {
             const item = questionItems?.noLongerAsked[index];
             return (
