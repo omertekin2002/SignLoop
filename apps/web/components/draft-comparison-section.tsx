@@ -2,16 +2,29 @@
 
 import { useEffect, useId, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { ChevronDown, GitCompareArrows, X } from "lucide-react";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { ChevronDown, CornerDownRight, GitCompareArrows, Loader2, X } from "lucide-react";
+import {
+  queryOptions,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { apiClient, type ApiError } from "@/lib/api-client";
+import {
+  CLARIFY_DECISION_STATE_LABELS,
+  type ClarifyDecisionState,
+} from "@/lib/clarify-decisions";
 import type {
+  ChecklistItemRef,
+  ComparedDecision,
   DraftComparison,
   DraftComparisonSideSummary,
   FactChange,
   FactSide,
   FindingSide,
 } from "@/lib/draft-comparison";
+import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
+import { decisionItemLabel, decisionsKey } from "@/components/clarify-decisions";
 import { useWorkspaceList } from "@/lib/use-workspace-list";
 import {
   contractDetailOptions,
@@ -333,13 +346,16 @@ function Item({ children }: { children: ReactNode }) {
 function UnchangedCount({
   count,
   noun,
+  defaultOpen = false,
   children,
 }: {
   count: number;
   noun: [string, string];
+  /** Open at first, as when an item holds a decision to carry. */
+  defaultOpen?: boolean;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   if (count === 0) return null;
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
@@ -357,6 +373,195 @@ function UnchangedCount({
       </CollapsibleContent>
     </Collapsible>
   );
+}
+
+/** Why a decision can't be carried while this draft's analysis is stale or has no source. */
+export const CARRY_NEEDS_ANALYSIS = "Re-analyse this draft to carry decisions.";
+/** Why a decision can't be carried onto an item this draft's analysis lists more than once. */
+export const CARRY_AMBIGUOUS =
+  "This item appears more than once in this draft's analysis, so the decision can't be carried.";
+export const CARRY_CONFLICT =
+  "This item was already decided on this draft, perhaps in another tab, so nothing was carried. The saved decision is shown.";
+const CARRY_STALE =
+  "This item is no longer on this draft's analysis, so nothing was carried. The comparison has been refreshed.";
+const CARRY_ERROR = "The decision could not be carried. Try again.";
+const CARRY_SESSION_ENDED = "Your session has ended. Sign in again to carry decisions.";
+
+/** The later draft, and what a carry needs to know about it. */
+type CarryTarget = {
+  contractId: string;
+  earlierId: string;
+  analysisId: string;
+  canCarry: boolean;
+};
+
+function StateLabel({ state }: { state: ClarifyDecisionState }) {
+  return (
+    <span className="rounded-tag border border-input px-2 py-0.5 text-xs text-foreground">
+      {CLARIFY_DECISION_STATE_LABELS[state]}
+    </span>
+  );
+}
+
+/** A decision's state and reason, marked as the person's own words, as the checklist shows them. */
+function DecisionNote({ heading, decision }: { heading: string; decision: ComparedDecision }) {
+  return (
+    <div className="space-y-1 rounded-card bg-secondary/40 px-3 py-2 text-sm">
+      <p className="flex flex-wrap items-center gap-2">
+        <span className="text-muted-foreground">{heading}</span>
+        <StateLabel state={decision.state} />
+      </p>
+      {decision.reason ? (
+        <p className="whitespace-pre-wrap break-words text-foreground">{decision.reason}</p>
+      ) : null}
+    </div>
+  );
+}
+
+const EARLIER_DECISION = "Your decision on the earlier draft:";
+const LATER_DECISION = "Decided on this draft:";
+
+/** An earlier item's decision, read-only: nothing on this draft to carry it to. */
+function EarlierDecisionNote({ item }: { item: ChecklistItemRef }) {
+  return item.decision ? (
+    <div className="mt-2">
+      <DecisionNote heading={EARLIER_DECISION} decision={item.decision} />
+    </div>
+  ) : null;
+}
+
+type CarryResult = "saved" | "conflict" | "stale";
+
+class CarryError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CarryError";
+  }
+}
+
+/**
+ * Saves the earlier decision's state and reason as a new decision on the later item, through the
+ * checklist's own `PUT /api/contracts/:id/decisions`. It never overwrites: `expectedUpdatedAt` is
+ * null, so an item already decided on this draft answers 409 and nothing is written.
+ */
+async function carryDecision(
+  target: CarryTarget,
+  body: { itemKey: string; state: ClarifyDecisionState; reason: string; itemLabel: string },
+): Promise<CarryResult> {
+  const response = await fetch(`/api/contracts/${target.contractId}/decisions`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ analysisId: target.analysisId, ...body, expectedUpdatedAt: null }),
+  });
+  if (response.status === 409) return "conflict";
+  if (response.status === 422) return "stale";
+  if (!response.ok) {
+    throw new CarryError(response.status === 401 ? CARRY_SESSION_ENDED : CARRY_ERROR);
+  }
+  return "saved";
+}
+
+/**
+ * A paired item's decisions: the one recorded on the earlier draft and, on this draft, either the
+ * decision already recorded or **Carry to this draft**, one deliberate click per item. Nothing when
+ * neither side has a decision.
+ */
+function CarryDecision({
+  target,
+  earlier,
+  later,
+  label,
+  name,
+}: {
+  target: CarryTarget;
+  earlier: ChecklistItemRef;
+  later: ChecklistItemRef;
+  /** The later item's wording, as the checklist saves it with a decision. */
+  label: string;
+  /** A short name for the button's accessible label. */
+  name: string;
+}) {
+  const queryClient = useQueryClient();
+  const [message, setMessage] = useState<string | null>(null);
+  const refresh = () =>
+    invalidateAfterWrite(
+      queryClient,
+      decisionsKey(target.contractId),
+      ["contract", target.contractId, "compare", target.earlierId],
+    );
+  const carry = useMutation({
+    mutationFn: (body: Parameters<typeof carryDecision>[1]) => carryDecision(target, body),
+    onSuccess: async (result) => {
+      setMessage(result === "conflict" ? CARRY_CONFLICT : result === "stale" ? CARRY_STALE : null);
+      // Contract searches and the decisions filter match decisions, so they may be outdated too.
+      if (result === "saved") void invalidateAfterWrite(queryClient, ["contracts"]);
+      await refresh();
+    },
+    onError: (error) => setMessage(error instanceof CarryError ? error.message : CARRY_ERROR),
+  });
+
+  const decision = earlier.decision;
+  if (!decision && !later.decision) return null;
+
+  let action: ReactNode = null;
+  if (later.decision) {
+    action = <DecisionNote heading={LATER_DECISION} decision={later.decision} />;
+  } else if (!decision) {
+    action = null;
+  } else if (!target.canCarry) {
+    action = <p className="text-caption text-muted-foreground">{CARRY_NEEDS_ANALYSIS}</p>;
+  } else if (!later.itemKey) {
+    action = <p className="text-caption text-muted-foreground">{CARRY_AMBIGUOUS}</p>;
+  } else {
+    const itemKey = later.itemKey;
+    action = (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={carry.isPending}
+        onClick={() => {
+          setMessage(null);
+          carry.mutate({
+            itemKey,
+            state: decision.state,
+            reason: decision.reason,
+            itemLabel: decisionItemLabel(label, name),
+          });
+        }}
+      >
+        {carry.isPending ? (
+          <Loader2 className="animate-spin" aria-hidden="true" />
+        ) : (
+          <CornerDownRight aria-hidden="true" />
+        )}
+        Carry to this draft<span className="sr-only"> for {name}</span>
+      </Button>
+    );
+  }
+
+  return (
+    <div className="mt-3 space-y-2">
+      {decision ? <DecisionNote heading={EARLIER_DECISION} decision={decision} /> : null}
+      {action}
+      {message ? (
+        <p role="alert" className="text-caption text-destructive">
+          {message}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+/** Whether either side of a pair holds a decision, so its unchanged list opens by itself. */
+function hasDecision(pair: { earlier: ChecklistItemRef; later: ChecklistItemRef }): boolean {
+  return Boolean(pair.earlier.decision || pair.later.decision);
+}
+
+/** A finding's checklist label and accessible name, as "Before you sign" words them. */
+function findingCarryProps(finding: FindingSide) {
+  const type = finding.type ?? "Risk";
+  return { label: `Finding: ${type}`, name: `finding: ${type}` };
 }
 
 const FACT_LABELS: Record<FactChange["kind"], string> = {
@@ -531,24 +736,45 @@ function CoverageNotes({
 function ComparisonBody({
   comparison,
   titles,
+  contractId,
+  earlierId,
 }: {
   comparison: DraftComparison;
   titles: { earlier: string; later: string };
+  contractId: string;
+  earlierId: string;
 }) {
   const { findings, facts, questions } = comparison;
+  const questionItems = comparison.questionItems;
+  const target: CarryTarget = {
+    contractId,
+    earlierId,
+    analysisId: comparison.later.analysisId,
+    canCarry: comparison.later.canCarryDecisions === true,
+  };
   const changedFindings = findings.paired.filter((pair) => pair.status === "changed");
   const unchangedFindings = findings.paired.filter((pair) => pair.status === "unchanged");
   const factsBy = (status: FactChange["status"]) => facts.filter((fact) => fact.status === status);
   const unchangedFacts = factsBy("unchanged");
 
   const unchangedFindingsToggle = (
-    <UnchangedCount count={unchangedFindings.length} noun={["finding", "findings"]}>
+    <UnchangedCount
+      count={unchangedFindings.length}
+      noun={["finding", "findings"]}
+      defaultOpen={unchangedFindings.some(hasDecision)}
+    >
       {unchangedFindings.map((pair) => (
         <li
           key={`${pair.earlier.number}-${pair.later.number}`}
           className="text-sm text-muted-foreground"
         >
           {pair.later.type ?? "Finding"}
+          <CarryDecision
+            target={target}
+            earlier={pair.earlier}
+            later={pair.later}
+            {...findingCarryProps(pair.later)}
+          />
         </li>
       ))}
     </UnchangedCount>
@@ -563,12 +789,28 @@ function ComparisonBody({
     </UnchangedCount>
   );
   const unchangedQuestionsToggle = (
-    <UnchangedCount count={questions.unchanged.length} noun={["question", "questions"]}>
-      {questions.unchanged.map((question, index) => (
-        <li key={index} className="text-sm text-muted-foreground">
-          {question}
-        </li>
-      ))}
+    <UnchangedCount
+      count={questions.unchanged.length}
+      noun={["question", "questions"]}
+      defaultOpen={questionItems?.unchanged.some(hasDecision) ?? false}
+    >
+      {questions.unchanged.map((question, index) => {
+        const pair = questionItems?.unchanged[index];
+        return (
+          <li key={index} className="text-sm text-muted-foreground">
+            {question}
+            {pair ? (
+              <CarryDecision
+                target={target}
+                earlier={pair.earlier}
+                later={pair.later}
+                label={pair.later.text}
+                name={`question: ${pair.later.text}`}
+              />
+            ) : null}
+          </li>
+        );
+      })}
     </UnchangedCount>
   );
 
@@ -607,6 +849,7 @@ function ComparisonBody({
           {findings.textRemoved.map((finding) => (
             <Item key={finding.number}>
               <FindingBody finding={finding} />
+              <EarlierDecisionNote item={finding} />
             </Item>
           ))}
         </Group>
@@ -618,6 +861,7 @@ function ComparisonBody({
           {findings.notReflagged.map((finding) => (
             <Item key={finding.number}>
               <FindingBody finding={finding} />
+              <EarlierDecisionNote item={finding} />
             </Item>
           ))}
         </Group>
@@ -639,6 +883,12 @@ function ComparisonBody({
                 <FindingBody finding={pair.earlier} label="Earlier draft" />
                 <FindingBody finding={pair.later} label="This draft" />
               </div>
+              <CarryDecision
+                target={target}
+                earlier={pair.earlier}
+                later={pair.later}
+                {...findingCarryProps(pair.later)}
+              />
             </Item>
           ))}
         </Group>
@@ -653,7 +903,10 @@ function ComparisonBody({
               <div className="mt-2 grid gap-4 sm:grid-cols-2">
                 <div className="space-y-3">
                   {group.earlier.map((finding) => (
-                    <FindingBody key={finding.number} finding={finding} label="Earlier draft" />
+                    <div key={finding.number}>
+                      <FindingBody finding={finding} label="Earlier draft" />
+                      <EarlierDecisionNote item={finding} />
+                    </div>
                   ))}
                 </div>
                 <div className="space-y-3">
@@ -713,11 +966,15 @@ function ComparisonBody({
           ))}
         </Group>
         <Group title="No longer asked" count={questions.noLongerAsked.length}>
-          {questions.noLongerAsked.map((question, index) => (
-            <Item key={index}>
-              <p className="text-sm text-foreground">{question}</p>
-            </Item>
-          ))}
+          {questions.noLongerAsked.map((question, index) => {
+            const item = questionItems?.noLongerAsked[index];
+            return (
+              <Item key={index}>
+                <p className="text-sm text-foreground">{question}</p>
+                {item ? <EarlierDecisionNote item={item} /> : null}
+              </Item>
+            );
+          })}
         </Group>
         {unchangedQuestionsToggle}
       </div>
@@ -802,7 +1059,12 @@ export function DraftComparisonSection({
                 </Button>
               </div>
             ) : null}
-            <ComparisonBody comparison={comparison.data} titles={titles} />
+            <ComparisonBody
+              comparison={comparison.data}
+              titles={titles}
+              contractId={contractId}
+              earlierId={earlierId}
+            />
           </div>
         ) : comparison.isError ? (
           <div role="alert" className="flex flex-col items-start gap-3">

@@ -332,27 +332,35 @@ describe("BeforeYouSign decisions", () => {
     expect(screen.queryByText("The club confirmed it in writing.")).toBeNull();
   });
 
-  it("marks cached contract searches stale after a save and a remove, since they match decisions", async () => {
+  it("marks cached contract searches and this contract's comparisons stale after a save and a remove, since they show decisions", async () => {
     const search = ["contracts", "/contracts?standalone=true", "exit"];
+    // "Changes since ‹title›" on this page shows this contract's decisions on its items.
+    const comparison = ["contract", CONTRACT_ID, "compare", "11111111-2222-4333-8444-555555555555"];
+    const stale = () =>
+      [search, comparison].map((key) => queryClient.getQueryState(key)?.isInvalidated);
+    const seed = () => {
+      queryClient.setQueryData(search, { pages: [], pageParams: [] });
+      queryClient.setQueryData(comparison, {});
+    };
     fetchMock.mockResolvedValueOnce(json({ decisions: [] }));
     const { user, queryClient } = renderCard();
-    queryClient.setQueryData(search, { pages: [], pageParams: [] });
+    seed();
     await user.click(await screen.findByRole("button", { name: "Record decision on question 1" }));
     const form = screen.getByRole("form", { name: "Your decision on question 1" });
     await user.click(within(form).getByRole("radio", { name: "Accepted" }));
-    expect(queryClient.getQueryState(search)?.isInvalidated).toBe(false);
+    expect(stale()).toEqual([false, false]);
     const saved = decision({ state: "accepted", reason: "" });
     fetchMock.mockResolvedValueOnce(json(saved));
     await user.click(within(form).getByRole("button", { name: "Save decision on question 1" }));
     expect(await screen.findByRole("button", { name: "Remove decision on question 1" })).toBeInTheDocument();
-    expect(queryClient.getQueryState(search)?.isInvalidated).toBe(true);
+    await waitFor(() => expect(stale()).toEqual([true, true]));
 
-    queryClient.setQueryData(search, { pages: [], pageParams: [] });
-    expect(queryClient.getQueryState(search)?.isInvalidated).toBe(false);
+    seed();
+    expect(stale()).toEqual([false, false]);
     fetchMock.mockResolvedValueOnce(json({ success: true }));
     await user.click(screen.getByRole("button", { name: "Remove decision on question 1" }));
     expect(await screen.findByRole("button", { name: "Record decision on question 1" })).toBeInTheDocument();
-    expect(queryClient.getQueryState(search)?.isInvalidated).toBe(true);
+    await waitFor(() => expect(stale()).toEqual([true, true]));
   });
 
   it("is keyboard-operable", async () => {
