@@ -258,9 +258,14 @@ test("a decision on the earlier draft is carried to the revised draft's matching
   const pageErrors = collectPageErrors(page);
   const violations = await recordCspViolations(page);
   const modelRequests: string[] = [];
+  // A request that could reach a model: a chat turn or an analysis. The contract page's own reads
+  // (its "Chats about this contract" list is GET /api/chat/threads) never do.
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
-    if (pathname.startsWith("/api/chat") || pathname.endsWith("/analyze")) {
+    if (
+      request.method() !== "GET" &&
+      (pathname.startsWith("/api/chat") || pathname.endsWith("/analyze"))
+    ) {
       modelRequests.push(`${request.method()} ${pathname}`);
     }
   });
