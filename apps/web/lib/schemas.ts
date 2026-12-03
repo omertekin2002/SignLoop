@@ -78,10 +78,30 @@ const listedCitationSchema = <K extends string>(item: K) =>
 export const PenaltyEvidenceSchema = listedEvidenceSchema("penalty");
 export type PenaltyEvidence = z.infer<typeof PenaltyEvidenceSchema>;
 export const PenaltyCitationSchema = listedCitationSchema("penalty");
-/** One extra fee's quotation (`summary.payments.fee_evidence`). */
-export const FeeEvidenceSchema = listedEvidenceSchema("fee");
+/**
+ * One extra fee's quotation (`summary.payments.fee_evidence`), with the model's claim of who pays
+ * that fee to whom, on the same rules as the payment's (`PaymentEvidenceSchema`). feeParties
+ * (`lib/payment-parties.ts`) checks the claim against the fee's verified quotation. A malformed
+ * claim is dropped, never fatal.
+ */
+export const FeeEvidenceSchema = listedEvidenceSchema("fee").extend({
+  paid_by: PartyClaimSchema,
+  paid_by_term: PartyClaimSchema,
+  paid_to: PartyClaimSchema,
+  paid_to_term: PartyClaimSchema,
+});
 export type FeeEvidence = z.infer<typeof FeeEvidenceSchema>;
 export const FeeCitationSchema = listedCitationSchema("fee");
+/**
+ * Server-derived: who pays one extra fee to whom (`summary.payments.fee_parties`), one entry per fee
+ * with a verified quotation, each party an exact `parties` entry or null. Reports stored before it
+ * have no list at all.
+ */
+export const FeePartiesSchema = z.object({
+  fee: z.string().min(1),
+  paid_by: z.string().min(1).nullable(),
+  paid_to: z.string().min(1).nullable(),
+});
 /**
  * One obligation's quotation (`obligation_evidence`, at the report's root), with the model's claim
  * of who owes it: `owed_by` is exactly one `parties` entry, or null for a joint duty, passive
@@ -122,6 +142,7 @@ const PenaltyEvidenceListSchema = entriesOf(PenaltyEvidenceSchema);
 const PenaltyCitationListSchema = entriesOf(PenaltyCitationSchema);
 const FeeEvidenceListSchema = entriesOf(FeeEvidenceSchema);
 const FeeCitationListSchema = entriesOf(FeeCitationSchema);
+const FeePartiesListSchema = entriesOf(FeePartiesSchema);
 const ObligationEvidenceListSchema = entriesOf(ObligationEvidenceSchema);
 const ObligationCitationListSchema = entriesOf(ObligationCitationSchema);
 const ObligationAttributionListSchema = entriesOf(ObligationAttributionSchema);
@@ -170,6 +191,7 @@ const BaseAnalysisResultSchema = z.object({
       fees: z.array(z.string()),
       fee_evidence: FeeEvidenceListSchema,
       fee_citations: FeeCitationListSchema,
+      fee_parties: FeePartiesListSchema,
       payment_evidence: PaymentFactEvidenceSchema,
       payment_citation: FactCitationSchema,
     }),
@@ -343,6 +365,7 @@ export const PartialAnalysisResultSchema = z
           fees: z.array(z.string()).optional().default([]),
           fee_evidence: FeeEvidenceListSchema,
           fee_citations: FeeCitationListSchema,
+          fee_parties: FeePartiesListSchema,
           payment_evidence: PaymentFactEvidenceSchema,
           payment_citation: FactCitationSchema,
         })

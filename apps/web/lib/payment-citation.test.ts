@@ -188,6 +188,7 @@ describe("finalizing a payment quotation", () => {
       frequency: "Monthly",
       fees: [],
       fee_citations: [],
+      fee_parties: [],
       payment_citation: {
         contract_id: id,
         revision: contractSourceRevision(contract.text),
@@ -238,6 +239,7 @@ describe("finalizing a payment quotation", () => {
       frequency: "Monthly",
       fees: [],
       fee_citations: [],
+      fee_parties: [],
       payment_citation: null,
     });
     expect(citationForReport(stored, id, PAYMENT_CITATION)).toBeNull();

@@ -135,7 +135,10 @@ export const STUB_PAYER_TERM = "The Client";
 export const STUB_PAYEE = "Example Studio Ltd";
 export const STUB_PAYEE_TERM = "the Provider";
 
-/** The model's claim of who pays whom, carried on each payment quotation the stub proposes. */
+/**
+ * The model's claim of who pays whom, carried on each payment quotation and on the fee quotation the
+ * stub proposes (both name the same payer and payee by the same words).
+ */
 const STUB_PAYMENT_CLAIM = {
   paid_by: STUB_PAYER,
   paid_by_term: STUB_PAYER_TERM,
@@ -160,9 +163,12 @@ export const STUB_PENALTY_QUOTE =
 /** The stub's one extra fee, as the Fees group lists it. */
 export const STUB_FEE = "Late payment fee of 50 GBP";
 
-/** The stub's quotation of the clause stating that fee. */
+/**
+ * The stub's quotation of the clause stating that fee. It names the payer first and the payee after
+ * it, like the payment's, so the server's check keeps both for the fee too.
+ */
 export const STUB_FEE_QUOTE =
-  "A late payment fee of 50 GBP applies to any invoice paid more than 14 days after its due date.";
+  "The Client must pay the Provider a late payment fee of 50 GBP for any invoice paid more than 14 days after its due date.";
 
 /** The stub's one obligation, as the Obligations in the contract card lists it. */
 export const STUB_OBLIGATION = "Design, host and maintain the Client's website";
@@ -245,7 +251,9 @@ function fixtureAnalysis() {
         amount: "1,200 GBP",
         frequency: "Monthly",
         fees: [STUB_FEE],
-        fee_evidence: [{ fee: STUB_FEE, quote: STUB_FEE_QUOTE, segment: "full" }],
+        fee_evidence: [
+          { fee: STUB_FEE, quote: STUB_FEE_QUOTE, segment: "full", ...STUB_PAYMENT_CLAIM },
+        ],
         payment_evidence: { quote: STUB_PAYMENT_QUOTE, segment: "full", ...STUB_PAYMENT_CLAIM },
       },
       term: {

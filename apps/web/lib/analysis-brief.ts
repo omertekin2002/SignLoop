@@ -21,7 +21,12 @@ import {
   storedObligationOwner,
   type ListedObligation,
 } from "@/lib/obligation-attribution";
-import { PAYMENT_PARTIES_NOTE, paymentPartiesLine } from "@/lib/payment-parties";
+import {
+  feePartiesLine,
+  PAYMENT_PARTIES_NOTE,
+  paymentPartiesLine,
+  paymentPartiesNotePlacement,
+} from "@/lib/payment-parties";
 import {
   clarifyBeforeSigning,
   type ClarifyChecklist,
@@ -388,7 +393,7 @@ function listedItemLines(
   fact: KnownListedFact,
   contractId: string,
   indent: string,
-  detail?: (item: unknown) => string,
+  detail?: (item: unknown) => string | null,
 ): string[] {
   const listed = container[fact.list];
   return listedEntryLines(
@@ -408,7 +413,7 @@ function listedEntryLines(
   fact: KnownListedFact,
   contractId: string,
   indent: string,
-  detail?: (item: unknown) => string,
+  detail?: (item: unknown) => string | null,
 ): string[] {
   return entries.flatMap(
     ({ item, index }) => {
@@ -422,9 +427,11 @@ function listedEntryLines(
         listedCitationRef(fact, index),
         `${indent}  `,
       );
-      // A detail line (who owes an obligation) sits under the item, before its quotation.
-      return detail
-        ? [line, `${indent}  - ${detail(item)}`, ...quotation]
+      // A detail line (who owes an obligation, who pays a fee) sits under the item, before its
+      // quotation. An item without one has none.
+      const extra = detail?.(item);
+      return extra
+        ? [line, `${indent}  - ${extra}`, ...quotation]
         : [line, ...quotation];
     },
   );
@@ -441,8 +448,9 @@ function listedLines(
   label: string,
   contractId: string,
   itemIndent: string,
+  detail?: (item: unknown) => string | null,
 ): string[] {
-  const items = listedItemLines(result, group, fact, contractId, itemIndent);
+  const items = listedItemLines(result, group, fact, contractId, itemIndent, detail);
   return items.length ? [label, ...items] : [`${label} None listed`];
 }
 
@@ -577,11 +585,19 @@ function paymentsSection(
   party: string | null,
 ): string[] {
   const payments = record(record(result.summary).payments);
+  // The reading note shows once: under the payment's "Who pays" line, or else on the fees' label.
+  const feesLabel =
+    paymentPartiesNotePlacement(result) === "fees"
+      ? `- **Fees:** ${inline(PAYMENT_PARTIES_NOTE)}`
+      : "- **Fees:**";
   return [
     "## Payments and fees",
     "",
     ...paymentLines(result, payments, contractId, party),
-    ...listedLines(result, payments, LISTED_FEES, "- **Fees:**", contractId, "  "),
+    ...listedLines(result, payments, LISTED_FEES, feesLabel, contractId, "  ", (item) => {
+      const whoPays = feePartiesLine(result, item, party);
+      return whoPays ? `**${inline(whoPays)}**` : null;
+    }),
   ];
 }
 

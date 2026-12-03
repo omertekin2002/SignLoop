@@ -50,6 +50,16 @@ export function sectionOutput(
     fees?: string[];
     /** The section's quotations of the clauses stating its fees, keyed by fee text. */
     feeQuotes?: Record<string, string>;
+    /** Who the section says pays each quoted fee to whom, keyed by fee text. */
+    feeClaims?: Record<
+      string,
+      {
+        paid_by?: string | null;
+        paid_by_term?: string | null;
+        paid_to?: string | null;
+        paid_to_term?: string | null;
+      }
+    >;
     /** The section's quotation of the clause stating its renewal. */
     renewalQuote?: string;
     noticeDays?: number | null;
@@ -84,7 +94,12 @@ export function sectionOutput(
         frequency: options.frequency ?? null,
         fees: options.fees ?? [],
         fee_evidence: Object.entries(options.feeQuotes ?? {}).map(
-          ([fee, quote]) => ({ fee, quote, segment: segment.label }),
+          ([fee, quote]) => ({
+            fee,
+            quote,
+            segment: segment.label,
+            ...options.feeClaims?.[fee],
+          }),
         ),
         payment_evidence: options.paymentQuote
           ? {

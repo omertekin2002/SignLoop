@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { AnalysisResult } from "@/lib/schemas";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
+import { paymentPartiesNotePlacement } from "@/lib/payment-parties";
 import {
   OBLIGATION_OWNER_LEGACY_NOTE,
   OBLIGATION_OWNER_NOTE,
@@ -440,8 +441,8 @@ export function ContractDecisionSections({
   jurisdiction: ReactNode;
   /**
    * The party the person confirmed, when the latest analysis still lists it (`listedConfirmedParty`):
-   * the obligations are grouped by what it delivers and receives, and the payment says "You pay" or
-   * "pays you". Null keeps the flat list and party names.
+   * the obligations are grouped by what it delivers and receives, and the payment and each fee say
+   * "You pay" or "pays you". Null keeps the flat list and party names.
    */
   party?: string | null;
 }) {
@@ -486,7 +487,12 @@ export function ContractDecisionSections({
             <PaymentSource payments={payments} report={result} party={party} />
           </Group>
           <Group title="Fees" className={BOX}>
-            <FeesSource fees={payments.fees} />
+            <FeesSource
+              fees={payments.fees}
+              report={result}
+              party={party}
+              note={paymentPartiesNotePlacement(result) === "fees"}
+            />
           </Group>
         </div>
       </DecisionCard>
