@@ -375,7 +375,7 @@ PPNeueMontreal is a licensed face and is not bundled. `--font-ppneuemontreal` li
 
 ### Theme
 
-Dark is the reference theme and the default. A light theme is a SignLoop extension: `next-themes` sets `.light` or `.dark` on `<html>` (default `dark`, `system` available), and the `.light` block in `globals.css` re-points only the **semantic** tokens (`--background`, `--foreground`, `--muted-foreground`, `--highlight`, …) at a white canvas. Electric Iris stays the single accent; greys, Saffron (`#8f5300`), red and verdant are deepened so text keeps 4.5:1 on white. Users switch from the sidebar toggle or Settings → Appearance. Style with semantic token classes so both themes follow; do not add `dark:` variants or raw Dala palette classes for surfaces or text. WorkOS hosts the authentication forms; configure their branding in the WorkOS dashboard.
+Dark is the reference theme and the default. A light theme is a SignLoop extension: `next-themes` sets `.light` or `.dark` on `<html>` (default `dark`, `system` available), and the `.light` block in `globals.css` re-points only the **semantic** tokens (`--background`, `--foreground`, `--muted-foreground`, `--highlight`, …) at a white canvas. Electric Iris stays the single accent; greys, Saffron (`#8f5300`), red and verdant are deepened so text keeps 4.5:1 on white. Iris used as **text** (small labels, the default badge, link hovers) goes through `--primary-text` (`text-primary-text`), never `text-primary`: Electric Iris is only about 4.6:1 on white and on the void, and drops under 4.5:1 on hover tints, muted fills and its own 15% badge tint, so `--primary-text` is a deepened iris in light (`#6538eb`) and a lifted one in dark (`#9370ff`). `--primary` itself stays Electric Iris for filled buttons, the ring and the quote rule; icons may stay `text-primary`. `lib/theme-contrast.test.ts` checks the text tokens' ratios. Users switch from the sidebar toggle or Settings → Appearance. Style with semantic token classes so both themes follow; do not add `dark:` variants or raw Dala palette classes for surfaces or text. WorkOS hosts the authentication forms; configure their branding in the WorkOS dashboard.
 
 ### SignLoop extensions (not in the Dala source)
 
@@ -388,7 +388,7 @@ Dark is the reference theme and the default. A light theme is a SignLoop extensi
 | `--color-signal-red` | `#ff5c5c` | Destructive actions, high risk (6.9:1 on void) |
 | `--color-verdant-glow` | `#3fc9a6` | Low risk and success text; Deep Verdant itself is too dark to read on black |
 
-Semantic aliases used by components: `background`/`card` = Void, `foreground` = Bone White, `muted-foreground` = Ash Gray, `subtle-foreground` = Silver Mist, `primary`/`ring` = Electric Iris, `highlight` = Saffron Spark, `success` = Verdant Glow, `destructive` = Signal Red, `popover` = Void Raised, `secondary`/`muted`/`accent` = Graphite. `--radius` is 24px.
+Semantic aliases used by components: `background`/`card` = Void, `foreground` = Bone White, `muted-foreground` = Ash Gray, `subtle-foreground` = Silver Mist, `primary`/`ring` = Electric Iris, `primary-text` = iris for text (`#9370ff` dark, `#6538eb` light), `highlight` = Saffron Spark, `success` = Verdant Glow, `destructive` = Signal Red, `popover` = Void Raised, `secondary`/`muted`/`accent` = Graphite. `--radius` is 24px.
 
 ### Rules adapted for a working app
 

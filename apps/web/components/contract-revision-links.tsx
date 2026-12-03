@@ -11,7 +11,7 @@ function titleOf(title: string | null | undefined): string {
 }
 
 const LINK_CLASS =
-  "break-words text-foreground underline underline-offset-4 transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "break-words text-foreground underline underline-offset-4 transition-colors hover:text-primary-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
  * "Earlier draft: ‹title›" and "Revised by: ‹title›, …", linking the drafts of one contract to each
