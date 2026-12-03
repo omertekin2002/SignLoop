@@ -21,6 +21,7 @@ import {
   storedObligationOwner,
   type ListedObligation,
 } from "@/lib/obligation-attribution";
+import { PAYMENT_PARTIES_NOTE, paymentPartiesLine } from "@/lib/payment-parties";
 import {
   clarifyBeforeSigning,
   type ClarifyChecklist,
@@ -496,14 +497,18 @@ function renewalLines(
  * The payment amount and frequency with their evidence, as top-level lines of Payments and fees:
  * both lines, then the verified quotation of the clause stating them or a marker on the frequency
  * line. Unknown payment keeps its unchanged values. Each fee has its own quotation (`listedLines`).
+ * When the analysis records who pays whom and the payment is stated, a "Who pays" line follows, in
+ * the page's wording (`paymentPartiesLine`), with the confirmed `party` as "You".
  */
 function paymentLines(
   result: Partial<AnalysisResult>,
   payments: Record<string, unknown>,
   contractId: string,
+  party: string | null,
 ): string[] {
   const amount = text(payments.amount);
   const frequency = text(payments.frequency);
+  const whoPays = paymentPartiesLine(result, party);
   return [
     `- **Amount:** ${inline(amount ?? NOT_SPECIFIED)}`,
     ...quotedFactLines(
@@ -514,6 +519,9 @@ function paymentLines(
       PAYMENT_CITATION,
       "  ",
     ),
+    ...(whoPays
+      ? [`- **Who pays:** ${inline(whoPays)}`, `  - ${inline(PAYMENT_PARTIES_NOTE)}`]
+      : []),
   ];
 }
 
@@ -566,12 +574,13 @@ function overviewSection(result: Partial<AnalysisResult>, keyPoints: string[]): 
 function paymentsSection(
   result: Partial<AnalysisResult>,
   contractId: string,
+  party: string | null,
 ): string[] {
   const payments = record(record(result.summary).payments);
   return [
     "## Payments and fees",
     "",
-    ...paymentLines(result, payments, contractId),
+    ...paymentLines(result, payments, contractId, party),
     ...listedLines(result, payments, LISTED_FEES, "- **Fees:**", contractId, "  "),
   ];
 }
@@ -1285,7 +1294,7 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     clarifySection(checklist),
     ...(input.decisions ? [decisionsSection(checklist, input, input.decisions)] : []),
     ...(input.comparison ? [comparisonSection(title, input.comparison)] : []),
-    paymentsSection(result, contractId),
+    paymentsSection(result, contractId, input.party ?? null),
     termSection(result, contractId),
     obligationsSection(result, contractId, input.party ?? null),
     keyDatesSection(result, contractId),

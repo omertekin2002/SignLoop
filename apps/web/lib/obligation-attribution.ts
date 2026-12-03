@@ -1,4 +1,5 @@
 // Dependency-free so the server (analysis, sources) and the page and briefs can share it.
+import { namedFirst, termOwnersOf, wholeWordIndex, type TermClaim } from "@/lib/party-terms";
 
 /**
  * Who owes one obligation, as stored in a report's `obligation_attributions`: the exact `parties`
@@ -28,45 +29,7 @@ const strings = (value: unknown): string[] =>
     ? value.filter((item): item is string => typeof item === "string")
     : [];
 
-/** Lower case with runs of whitespace as one space, so "the  Provider" and "The provider" agree. */
-const normalized = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
-
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** Whole-word match bounds in `text` for `words`, ignoring case and whitespace runs. */
-function wholeWordMatch(text: string, words: string): { index: number; end: number } | null {
-  const parts = words.trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return null;
-  const pattern = new RegExp(
-    `(?<![\\p{L}\\p{N}_])${parts.map(escapeRegExp).join("\\s+")}(?![\\p{L}\\p{N}_])`,
-    "iu",
-  );
-  const match = pattern.exec(text);
-  return match ? { index: match.index, end: match.index + match[0].length } : null;
-}
-
-/**
- * Where `words` first appears in `text` as whole words, ignoring case and treating any run of
- * whitespace as one space, or -1. "Client" is found in "the Client's", never in "Clientele".
- */
-export function wholeWordIndex(text: string, words: string): number {
-  return wholeWordMatch(text, words)?.index ?? -1;
-}
-
-/**
- * Whether `other` immediately joins the claimed party in the same compound subject right after its
- * naming words (e.g. "The Provider and the Client shall share the cost").
- */
-function isJointSubjectWith(afterTerm: string, other: string): boolean {
-  const parts = other.trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return false;
-  const otherPattern = parts.map(escapeRegExp).join("\\s+");
-  const joint = new RegExp(
-    `^(?:\\s*,\\s*(?:(?:and\\/or|and|or|&|(?:together|along|jointly)\\s+with|as\\s+well\\s+as)\\s+)?|\\s+(?:and\\/or|and|or|&|(?:together|along|jointly)\\s+with|as\\s+well\\s+as)\\s+)(?:the\\s+)?${otherPattern}(?![\\p{L}\\p{N}_])`,
-    "iu",
-  );
-  return joint.test(afterTerm);
-}
+export { wholeWordIndex };
 
 /** The claim's party: a string, null (stated as nobody in particular), or undefined (no claim). */
 function claimedOwner(claim: OwnerClaim): string | null | undefined {
@@ -80,6 +43,17 @@ function claimedTerm(claim: OwnerClaim): string | null {
   return typeof claim.owed_by_term === "string" && claim.owed_by_term.trim()
     ? claim.owed_by_term
     : null;
+}
+
+/**
+ * The words each `obligation_evidence` entry claims for a party, so other checks (who pays whom,
+ * `lib/payment-parties.ts`) see every term the analysis claims.
+ */
+export function obligationTermClaims(evidence: unknown): TermClaim[] {
+  return (Array.isArray(evidence) ? evidence.filter(isObject) : []).map((claim) => ({
+    party: claimedOwner(claim),
+    term: claimedTerm(claim),
+  }));
 }
 
 /**
@@ -113,19 +87,10 @@ export function attributeObligationsFrom({
   /** The verified quotation of the clause stating an obligation, or null. */
   quoteOf: (obligation: string) => string | null;
 }): ObligationAttribution[] {
-  const partySet = new Set(parties);
-  // Which parties each normalized term is claimed for, across the whole analysis. A claim of no
-  // party (a joint duty) claims its words for nobody.
-  const termOwners = new Map<string, Set<string>>();
-  for (const claim of claims) {
-    const term = claimedTerm(claim);
-    const owner = claimedOwner(claim);
-    if (!term || typeof owner !== "string") continue;
-    const key = normalized(term);
-    const owners = termOwners.get(key) ?? new Set<string>();
-    owners.add(owner);
-    termOwners.set(key, owners);
-  }
+  // Which parties each normalized term is claimed for, across the whole analysis.
+  const termOwners = termOwnersOf(
+    claims.map((claim) => ({ party: claimedOwner(claim), term: claimedTerm(claim) })),
+  );
 
   const owe = (obligation: string): string | null => {
     const quote = quoteOf(obligation);
@@ -136,31 +101,12 @@ export function attributeObligationsFrom({
     );
     if (owners.size !== 1) return null;
     const [owner] = [...owners];
-    if (owner === null || owner === undefined || !partySet.has(owner)) return null;
+    if (owner === null || owner === undefined) return null;
     // The words naming the party: the first claim for this obligation that gives some.
     const term = about.map(claimedTerm).find((value) => value !== null);
     if (!term) return null;
-    const termOwnersOf = termOwners.get(normalized(term));
-    if (termOwnersOf && termOwnersOf.size > 1) return null;
-    const match = wholeWordMatch(quote, term);
-    if (!match) return null;
-    // Other parties' names, and words claimed for any other party, must not come first, appear
-    // inside the claimed words, or join them directly in a compound subject.
-    // (The term's own claims all name `owner`, checked above, so it is never among them.)
-    const others = [
-      ...parties.filter((party) => party !== owner),
-      ...[...termOwners.entries()]
-        .filter(([, claimed]) => [...claimed].some((party) => party !== owner))
-        .map(([key]) => key),
-    ];
-    const afterTerm = quote.slice(match.end);
-    for (const other of others) {
-      if (wholeWordIndex(term, other) >= 0) return null;
-      const otherAt = wholeWordIndex(quote, other);
-      if (otherAt >= 0 && otherAt < match.index) return null;
-      if (isJointSubjectWith(afterTerm, other)) return null;
-    }
-    return owner;
+    // (The term's own claims all name `owner`, checked above, so it is never among the others.)
+    return namedFirst({ quote, party: owner, term, parties, termOwners }) ? owner : null;
   };
 
   return [...new Set(obligations)].map((obligation) => ({

@@ -956,6 +956,91 @@ describe("renderAnalysisBriefMarkdown", () => {
     expect(legacy).toContain("- **Your party:** Member (confirmed by you)");
   });
 
+  it("says who pays whom under the payment, with You for the confirmed party", () => {
+    const clause = "The Member pays Riverside Club £45 each month by direct debit.";
+    const paying = (fields: Record<string, unknown> = {}) => ({
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "The Member"],
+      summary: {
+        ...FULL_RESULT.summary,
+        payments: {
+          amount: "£45",
+          frequency: "Monthly",
+          fees: [],
+          payment_citation: citation(clause, 200),
+        },
+      },
+      payment_parties: { paid_by: "The Member", paid_to: "Riverside Club" },
+      ...fields,
+    });
+    const paymentsOf = (
+      result: Record<string, unknown>,
+      party: string | null = null,
+    ) => section(brief(result, { party }).markdown, "Payments and fees");
+    const NOTE =
+      "  - Who pays is this analysis's reading of the quoted clause; check it against the quotation.";
+
+    expect(paymentsOf(paying()).trim()).toBe(
+      [
+        "## Payments and fees",
+        "",
+        "- **Amount:** £45",
+        "- **Frequency:** Monthly",
+        "  - **Verified quotation** (matched in the extracted contract text; it shows where this value comes from, not that this reading is correct):",
+        `    > ${clause}`,
+        "- **Who pays:** Paid by The Member to Riverside Club",
+        NOTE,
+        "- **Fees:** None listed",
+      ].join("\n"),
+    );
+    expect(paymentsOf(paying(), "The Member")).toContain(
+      `- **Who pays:** You pay Riverside Club\n${NOTE}\n`,
+    );
+    expect(paymentsOf(paying(), "Riverside Club")).toContain(
+      `- **Who pays:** The Member pays you\n${NOTE}\n`,
+    );
+    const payerOnly = paying({ payment_parties: { paid_by: "The Member", paid_to: null } });
+    expect(paymentsOf(payerOnly)).toContain("- **Who pays:** Paid by The Member\n");
+    expect(paymentsOf(payerOnly, "The Member")).toContain("- **Who pays:** You pay this\n");
+    expect(paymentsOf(payerOnly, "Riverside Club")).toContain("- **Who pays:** Paid by The Member\n");
+    const unclear = paying({ payment_parties: { paid_by: null, paid_to: null } });
+    expect(paymentsOf(unclear, "The Member")).toContain(`- **Who pays:** Unclear who pays this\n${NOTE}\n`);
+    // "You" never appears without a confirmed party, and the note appears once.
+    expect(paymentsOf(paying())).not.toMatch(/\bYou\b|\byou\b/);
+    expect(paymentsOf(paying()).split("Who pays is this analysis's reading").length).toBe(2);
+
+    // Markup in a party's name stays inert.
+    expect(
+      paymentsOf(
+        paying({
+          parties: ["*Club*", "The_Member"],
+          payment_parties: { paid_by: "The_Member", paid_to: "*Club*" },
+        }),
+      ),
+    ).toContain("- **Who pays:** Paid by The\\_Member to \\*Club\\*\n");
+  });
+
+  it("adds no who-pays line to a report stored before it, or to an unstated payment", () => {
+    // FULL_RESULT has no payment_parties, like every report analysed before this change.
+    for (const party of [null, "Member"]) {
+      expect(section(brief(FULL_RESULT, { party }).markdown, "Payments and fees")).toBe(
+        section(brief(FULL_RESULT).markdown, "Payments and fees"),
+      );
+    }
+    expect(brief(FULL_RESULT, { party: "Member" }).markdown).not.toContain("Who pays");
+    const unstated = {
+      ...FULL_RESULT,
+      summary: {
+        ...FULL_RESULT.summary,
+        payments: { amount: "Not specified", frequency: null, fees: [] },
+      },
+    };
+    const before = section(brief(unstated).markdown, "Payments and fees");
+    const recorded = { ...unstated, payment_parties: { paid_by: null, paid_to: null } };
+    expect(section(brief(recorded, { party: "Member" }).markdown, "Payments and fees")).toBe(before);
+    expect(before).not.toContain("Who pays");
+  });
+
   it("shows each key date's own verified quotation, marks a date without one, and leaves none identified", () => {
     const datesOf = (fields: Record<string, unknown>) =>
       section(brief({ ...FULL_RESULT, ...fields }).markdown, "Key dates");
