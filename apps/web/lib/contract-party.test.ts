@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  isListedParty,
   MAX_PARTY_LENGTH,
   orderPartyChoices,
   parsePartyUpdate,
@@ -20,14 +19,6 @@ describe("partyChoices", () => {
     ]);
     expect(partyChoices(undefined)).toEqual([]);
     expect(partyChoices("Example Studio Ltd")).toEqual([]);
-  });
-});
-
-describe("isListedParty", () => {
-  it("compares after trimming, and exactly otherwise", () => {
-    expect(isListedParty("Example Studio Ltd", ["  Example Studio Ltd"])).toBe(true);
-    expect(isListedParty("example studio ltd", ["Example Studio Ltd"])).toBe(false);
-    expect(isListedParty(null, ["Example Studio Ltd"])).toBe(false);
   });
 });
 

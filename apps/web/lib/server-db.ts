@@ -1160,10 +1160,10 @@ export async function createContractForUser(input: {
   }
 
   // Owner-rooted inserts share-lock the owner's application_users row; see deleteAccountForUser.
-  // The earlier draft is share-locked in the same statement, so it cannot be deleted before the
-  // insert's foreign-key check; with no earlier draft of this owner, nothing is inserted. The
-  // earlier draft is read through the locked owner, so the owner is always locked first, in the
-  // same order as deleteAccountForUser (owner, then contracts), and the two can't deadlock.
+  // The destination project (when set) is share-locked before the earlier draft, matching
+  // deleteProjectForUser's lock order (projects, then cascading contracts) so the two can't
+  // deadlock. Both are read through the locked owner so the owner is always locked first, in
+  // deleteAccountForUser's order.
   let rows: CreatedContractRecord[];
   try {
     ({ rows } = await sql<CreatedContractRecord>`
@@ -1173,9 +1173,23 @@ export async function createContractForUser(input: {
         where id = ${input.userId}
         for share
       ),
+      project_lock as materialized (
+        select p.id
+        from owner o
+        join projects p on p.user_id = o.id
+        where ${validatedProjectId}::uuid is not null
+          and p.id = ${validatedProjectId}::uuid
+        for share of p
+      ),
+      checked_owner as materialized (
+        select o.id, p.id as project_id
+        from owner o
+        left join project_lock p on true
+        where ${validatedProjectId}::uuid is null or p.id is not null
+      ),
       earlier as materialized (
         select c.id, c.title
-        from owner o
+        from checked_owner o
         join contracts c on c.user_id = o.id
         where ${revisionOf}::uuid is not null
           and c.id = ${revisionOf}::uuid
@@ -1189,8 +1203,8 @@ export async function createContractForUser(input: {
           status,
           revision_of
         )
-        select o.id, ${validatedProjectId}::uuid, ${input.title}, 'DRAFT', (select id from earlier)
-        from owner o
+        select o.id, o.project_id, ${input.title}, 'DRAFT', (select id from earlier)
+        from checked_owner o
         where ${revisionOf}::uuid is null or exists (select 1 from earlier)
         returning
           id,
@@ -1230,6 +1244,12 @@ export async function createContractForUser(input: {
 
   const created = rows[0];
   if (!created) {
+    if (
+      validatedProjectId &&
+      !(await isProjectOwnedByUser(input.userId, validatedProjectId))
+    ) {
+      throw new ProjectNotFoundError();
+    }
     // Without its owner row the owner's contracts are gone too, so the earlier draft is missing.
     if (revisionOf) throw new EarlierDraftNotFoundError();
     throw new Error("Failed to create contract");
@@ -1939,7 +1959,10 @@ export type ClarifyDecisionRecord = {
   updatedAt: string;
 };
 
-export type ClarifyDecisionInput = Omit<ClarifyDecisionSave, "expectedUpdatedAt">;
+export type ClarifyDecisionInput = Omit<
+  ClarifyDecisionSave,
+  "expectedUpdatedAt" | "requireLatestAnalysis"
+>;
 
 export type SaveClarifyDecisionResult =
   | { status: "saved"; decision: ClarifyDecisionRecord }
@@ -1949,6 +1972,8 @@ export type SaveClarifyDecisionResult =
   | { status: "not_found" }
   /** The analysis has no source revision, so no decision made on it could ever match. */
   | { status: "no_revision" }
+  /** `requireLatestAnalysis` was requested, and a newer analysis has since been stored. */
+  | { status: "stale_analysis" }
   /** The key names no item of the analysis's checklist, or more than one. */
   | { status: "unknown_item" | "ambiguous_item" };
 
@@ -1999,6 +2024,7 @@ export async function saveClarifyDecisionForUser(
   contractId: string,
   input: ClarifyDecisionInput,
   expectedUpdatedAt: string | null,
+  options: { requireLatestAnalysis?: boolean } = {},
 ): Promise<SaveClarifyDecisionResult> {
   await ensureSchema();
   const client = await sql.connect();
@@ -2019,6 +2045,36 @@ export async function saveClarifyDecisionForUser(
     if (!analysis) {
       await client.query("ROLLBACK");
       return { status: "not_found" };
+    }
+    if (options.requireLatestAnalysis) {
+      // Share-lock the contract after the owner (matching deleteAccountForUser's order), then read
+      // the latest analysis in a separate statement so PostgreSQL takes a fresh READ COMMITTED
+      // snapshot after any concurrent createAnalysisForContract commits.
+      const { rowCount: contractExists } = await client.query(
+        `SELECT id FROM contracts WHERE id = $1 AND user_id = $2 FOR SHARE`,
+        [contractId, userId],
+      );
+      if (!contractExists) {
+        await client.query("ROLLBACK");
+        return { status: "not_found" };
+      }
+      const { rows: latestRows } = await client.query<{ latestId: string }>(
+        `SELECT id AS "latestId"
+         FROM analyses
+         WHERE contract_id = $1
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1`,
+        [contractId],
+      );
+      const latestId = latestRows[0]?.latestId;
+      if (!latestId) {
+        await client.query("ROLLBACK");
+        return { status: "not_found" };
+      }
+      if (latestId.toLowerCase() !== input.analysisId.toLowerCase()) {
+        await client.query("ROLLBACK");
+        return { status: "stale_analysis" };
+      }
     }
     const resultJson = parseJsonObject(analysis.resultJson);
     const sourceRevision = analysisSourceRevision(contractId, resultJson);

@@ -33,18 +33,39 @@ const normalized = (value: string) => value.trim().replace(/\s+/g, " ").toLowerC
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** Whole-word match bounds in `text` for `words`, ignoring case and whitespace runs. */
+function wholeWordMatch(text: string, words: string): { index: number; end: number } | null {
+  const parts = words.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return null;
+  const pattern = new RegExp(
+    `(?<![\\p{L}\\p{N}_])${parts.map(escapeRegExp).join("\\s+")}(?![\\p{L}\\p{N}_])`,
+    "iu",
+  );
+  const match = pattern.exec(text);
+  return match ? { index: match.index, end: match.index + match[0].length } : null;
+}
+
 /**
  * Where `words` first appears in `text` as whole words, ignoring case and treating any run of
  * whitespace as one space, or -1. "Client" is found in "the Client's", never in "Clientele".
  */
 export function wholeWordIndex(text: string, words: string): number {
-  const parts = words.trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return -1;
-  const pattern = new RegExp(
-    `(?<![\\p{L}\\p{N}_])${parts.map(escapeRegExp).join("\\s+")}(?![\\p{L}\\p{N}_])`,
+  return wholeWordMatch(text, words)?.index ?? -1;
+}
+
+/**
+ * Whether `other` immediately joins the claimed party in the same compound subject right after its
+ * naming words (e.g. "The Provider and the Client shall share the cost").
+ */
+function isJointSubjectWith(afterTerm: string, other: string): boolean {
+  const parts = other.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return false;
+  const otherPattern = parts.map(escapeRegExp).join("\\s+");
+  const joint = new RegExp(
+    `^(?:\\s*,\\s*(?:(?:and\\/or|and|or|&|(?:together|along|jointly)\\s+with|as\\s+well\\s+as)\\s+)?|\\s+(?:and\\/or|and|or|&|(?:together|along|jointly)\\s+with|as\\s+well\\s+as)\\s+)(?:the\\s+)?${otherPattern}(?![\\p{L}\\p{N}_])`,
     "iu",
   );
-  return text.search(pattern);
+  return joint.test(afterTerm);
 }
 
 /** The claim's party: a string, null (stated as nobody in particular), or undefined (no claim). */
@@ -72,7 +93,8 @@ function claimedTerm(claim: OwnerClaim): string | null {
  * 3. the claimed words naming that party (`owed_by_term`) appear in the quotation as whole words,
  *    ignoring case;
  * 4. no other party's name, and no words claimed anywhere in the analysis for another party, appear
- *    in the quotation before those words, or within them;
+ *    in the quotation before those words, within them, or immediately joined to them in a compound
+ *    subject (e.g. "The Provider and the Client shall…");
  * 5. those words are never claimed for two different parties in the analysis.
  *
  * Anything else is Unclear. The rules can only turn a party into Unclear, never into another party.
@@ -120,10 +142,10 @@ export function attributeObligationsFrom({
     if (!term) return null;
     const termOwnersOf = termOwners.get(normalized(term));
     if (termOwnersOf && termOwnersOf.size > 1) return null;
-    const at = wholeWordIndex(quote, term);
-    if (at < 0) return null;
-    // Other parties' names, and words claimed for any other party, must not come first. Nor may the
-    // claimed words themselves name another party.
+    const match = wholeWordMatch(quote, term);
+    if (!match) return null;
+    // Other parties' names, and words claimed for any other party, must not come first, appear
+    // inside the claimed words, or join them directly in a compound subject.
     // (The term's own claims all name `owner`, checked above, so it is never among them.)
     const others = [
       ...parties.filter((party) => party !== owner),
@@ -131,10 +153,12 @@ export function attributeObligationsFrom({
         .filter(([, claimed]) => [...claimed].some((party) => party !== owner))
         .map(([key]) => key),
     ];
+    const afterTerm = quote.slice(match.end);
     for (const other of others) {
       if (wholeWordIndex(term, other) >= 0) return null;
       const otherAt = wholeWordIndex(quote, other);
-      if (otherAt >= 0 && otherAt < at) return null;
+      if (otherAt >= 0 && otherAt < match.index) return null;
+      if (isJointSubjectWith(afterTerm, other)) return null;
     }
     return owner;
   };

@@ -439,6 +439,82 @@ describe.skipIf(!connectionString)("clarify decisions database integration", () 
     expect(await stored(contract.id)).toEqual([]);
   });
 
+  it("refuses a stale analysis when requireLatestAnalysis is set, while still allowing ordinary historical saves", async () => {
+    const userId = await owner();
+    const { contract, analysisIds } = await analysedContract(userId, { times: 2 });
+    const [older, latest] = analysisIds as [string, string];
+
+    const carried = await saveClarifyDecisionForUser(
+      userId,
+      contract.id,
+      decision(older),
+      null,
+      { requireLatestAnalysis: true },
+    );
+    expect(carried).toEqual({ status: "stale_analysis" });
+    expect(await stored(contract.id)).toEqual([]);
+
+    const onLatest = await saveClarifyDecisionForUser(
+      userId,
+      contract.id,
+      decision(latest),
+      null,
+      { requireLatestAnalysis: true },
+    );
+    expect(onLatest).toMatchObject({ status: "saved", decision: { analysisId: latest } });
+
+    const historical = await saveClarifyDecisionForUser(
+      userId,
+      contract.id,
+      decision(older, { itemKey: QUESTION_KEY, itemLabel: QUESTION, state: "open" }),
+      null,
+    );
+    expect(historical).toMatchObject({ status: "saved", decision: { analysisId: older } });
+
+    // A newer analysis committed while a carry waits for the contract lock must still reject it.
+    const raced = await analysedContract(userId);
+    const reanalyzing = await pool.current!.connect();
+    try {
+      await reanalyzing.query("BEGIN");
+      await reanalyzing.query("SELECT id FROM contracts WHERE id = $1 FOR UPDATE", [raced.contract.id]);
+
+      const racing = saveClarifyDecisionForUser(
+        userId,
+        raced.contract.id,
+        decision(raced.analysisId),
+        null,
+        { requireLatestAnalysis: true },
+      );
+      await expect
+        .poll(
+          async () =>
+            (
+              await pool.current!.query(
+                `SELECT count(*)::integer AS count FROM pg_stat_activity
+                 WHERE wait_event_type = 'Lock'
+                   AND query LIKE '%FROM contracts WHERE id = $1 AND user_id = $2 FOR SHARE%'
+                   AND query NOT LIKE '%pg_stat_activity%'`,
+              )
+            ).rows[0]!.count,
+          { timeout: 5000, interval: 20 },
+        )
+        .toBe(1);
+
+      await reanalyzing.query(
+        `INSERT INTO analyses (contract_id, risk_badge, result_json, created_at)
+         VALUES ($1, 'LOW', $2::jsonb, clock_timestamp() + interval '1 second')`,
+        [raced.contract.id, JSON.stringify(analysisFor(raced.contract.id))],
+      );
+      await reanalyzing.query("COMMIT");
+
+      expect(await racing).toEqual({ status: "stale_analysis" });
+      expect(await stored(raced.contract.id)).toEqual([]);
+    } finally {
+      await reanalyzing.query("ROLLBACK").catch(() => {});
+      reanalyzing.release();
+    }
+  });
+
   it("deletes all of an account's decisions, leaves other accounts' decisions, and blocks saves afterwards", async () => {
     const deleted = await owner();
     const kept = await owner();

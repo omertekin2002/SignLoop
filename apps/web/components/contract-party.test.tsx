@@ -215,4 +215,40 @@ describe("ContractParty", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ["contract", CONTRACT_ID] });
     expect(screen.queryByText(/You are/)).not.toBeInTheDocument();
   });
+
+  it("invalidates cached revised drafts pointing to this contract when confirming or clearing party", async () => {
+    const REVISION_ID = "22222222-3333-4444-8555-666666666666";
+    const UNRELATED_ID = "33333333-4444-4555-8666-777777777777";
+    mocks.patch
+      .mockReturnValueOnce(ok({ confirmedParty: "Client Co", partyConfirmedAt: CONFIRMED_AT }))
+      .mockReturnValueOnce(ok({ confirmedParty: null, partyConfirmedAt: null }));
+    const { user, client } = renderParty();
+    client.setQueryData<ContractDetail>(["contract", REVISION_ID], {
+      title: "Lease v2",
+      revisionOf: { id: CONTRACT_ID, title: "Lease v1", confirmedParty: null },
+    });
+    client.setQueryData<ContractDetail>(["contract", UNRELATED_ID], {
+      title: "Other contract",
+      revisionOf: null,
+    });
+
+    await user.click(screen.getByRole("button", { name: "Client Co" }));
+    await waitFor(() =>
+      expect(client.getQueryState(["contract", REVISION_ID])?.isInvalidated).toBe(true),
+    );
+    expect(client.getQueryState(["contract", UNRELATED_ID])?.isInvalidated).toBe(false);
+
+    // Reset the cached revision to fresh, then verify clearing also invalidates it.
+    client.setQueryData<ContractDetail>(["contract", REVISION_ID], {
+      title: "Lease v2",
+      revisionOf: { id: CONTRACT_ID, title: "Lease v1", confirmedParty: "Client Co" },
+    });
+    expect(client.getQueryState(["contract", REVISION_ID])?.isInvalidated).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "Clear party" }));
+    await waitFor(() =>
+      expect(client.getQueryState(["contract", REVISION_ID])?.isInvalidated).toBe(true),
+    );
+    expect(client.getQueryState(["contract", UNRELATED_ID])?.isInvalidated).toBe(false);
+  });
 });

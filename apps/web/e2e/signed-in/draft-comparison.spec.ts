@@ -435,6 +435,7 @@ test("a decision on the earlier draft is carried to the revised draft's matching
     reason,
     itemLabel: `Finding: ${flag.type}`,
     expectedUpdatedAt: null,
+    requireLatestAnalysis: true,
   });
 
   // Without a reload: the item reads as decided here, and the checklist shows it on its item.

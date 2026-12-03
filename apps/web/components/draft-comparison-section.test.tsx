@@ -719,6 +719,7 @@ describe("DraftComparisonSection decisions", () => {
       reason: "Ask them to drop the renewal.",
       itemLabel: "Finding: Auto-renewal",
       expectedUpdatedAt: null,
+      requireLatestAnalysis: true,
     });
     const changed = group(/^Changed \(1\)/);
     expect(changed).toHaveTextContent("Decided on this draft:");
@@ -746,6 +747,7 @@ describe("DraftComparisonSection decisions", () => {
       reason: "We keep the work product.",
       itemLabel: "Who owns the work product?",
       expectedUpdatedAt: null,
+      requireLatestAnalysis: true,
     });
   });
 

@@ -163,6 +163,7 @@ describe("PUT /api/contracts/[id]/decisions", () => {
 
   it.each([
     ["no_revision", /no source revision/],
+    ["stale_analysis", /newer analysis/],
     ["unknown_item", /not on this analysis/],
     ["ambiguous_item", /more than one item/],
   ])("returns 422 for %s", async (status, message) => {
@@ -173,6 +174,25 @@ describe("PUT /api/contracts/[id]/decisions", () => {
 
     expect(response.status).toBe(422);
     expect((await response.json()).error).toMatch(message);
+  });
+
+  it("forwards requireLatestAnalysis when carrying a decision", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    saveClarifyDecisionForUser.mockResolvedValue({ status: "stale_analysis" });
+
+    const response = await PUT(
+      request("PUT", { ...input, expectedUpdatedAt: null, requireLatestAnalysis: true }),
+      params(CONTRACT_ID),
+    );
+
+    expect(response.status).toBe(422);
+    expect(saveClarifyDecisionForUser).toHaveBeenCalledWith(
+      "owner",
+      CONTRACT_ID,
+      input,
+      null,
+      { requireLatestAnalysis: true },
+    );
   });
 
   it("returns 409 with the stored decision when another save overtook this one", async () => {

@@ -113,6 +113,7 @@ const ProjectDetails = () => {
       void invalidateAfterWrite(
         queryClient,
         ["contracts"],
+        ["contract"],
         ["projects"],
         ["chat-thread"],
       );

@@ -444,7 +444,7 @@ export const CARRY_AMBIGUOUS =
 export const CARRY_CONFLICT =
   "This item was already decided on this draft, perhaps in another tab, so nothing was carried. The saved decision is shown.";
 const CARRY_STALE =
-  "This item is no longer on this draft's analysis, so nothing was carried. The comparison has been refreshed.";
+  "This draft's analysis has changed, so nothing was carried. The comparison has been refreshed.";
 const CARRY_ERROR = "The decision could not be carried. Try again.";
 const CARRY_SESSION_ENDED = "Your session has ended. Sign in again to carry decisions.";
 
@@ -511,7 +511,12 @@ async function carryDecision(
   const response = await fetch(`/api/contracts/${target.contractId}/decisions`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ analysisId: target.analysisId, ...body, expectedUpdatedAt: null }),
+    body: JSON.stringify({
+      analysisId: target.analysisId,
+      ...body,
+      expectedUpdatedAt: null,
+      requireLatestAnalysis: true,
+    }),
   });
   if (response.status === 409) return "conflict";
   if (response.status === 422) return "stale";

@@ -24,6 +24,10 @@ const valid = {
 describe("parseClarifyDecisionSave", () => {
   it("accepts a well-formed save, new or against a revision", () => {
     expect(parseClarifyDecisionSave(valid)).toEqual(valid);
+    expect(parseClarifyDecisionSave({ ...valid, requireLatestAnalysis: true })).toEqual({
+      ...valid,
+      requireLatestAnalysis: true,
+    });
     const update = { ...valid, expectedUpdatedAt: "2026-11-27T09:00:00.123+03:00" };
     expect(parseClarifyDecisionSave(update)).toEqual(update);
     for (const state of ["resolved", "accepted", "open"]) {
@@ -47,6 +51,7 @@ describe("parseClarifyDecisionSave", () => {
     ["an empty label", { ...valid, itemLabel: "  " }],
     ["a source revision from the client", { ...valid, sourceRevision: `sha256:${"a".repeat(64)}` }],
     ["an unknown field", { ...valid, userId: "intruder" }],
+    ["a non-boolean requireLatestAnalysis", { ...valid, requireLatestAnalysis: "yes" }],
     ["a bad state", { ...valid, state: "ignored" }],
     ["a missing state", { ...valid, state: undefined }],
     ["a malformed analysis id", { ...valid, analysisId: "not-a-uuid" }],

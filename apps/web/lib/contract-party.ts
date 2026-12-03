@@ -30,11 +30,6 @@ export function partyChoices(parties: unknown): string[] {
   return choices;
 }
 
-/** Whether a confirmed party is still one of the analysis's parties, compared after trimming. */
-export function isListedParty(party: string | null | undefined, parties: unknown): boolean {
-  return typeof party === "string" && partyChoices(parties).includes(party.trim());
-}
-
 /**
  * The choices with `first` moved to the front when it is one of them: a revised draft lists the
  * party confirmed on its earlier draft first, and still waits for the person's click.

@@ -58,9 +58,29 @@ export function ContractParty({
       ).data,
     onMutate: (party) => setPendingParty(party),
     onSuccess: (saved, party) => {
+      const currentDetail = queryClient.getQueryData<ContractDetail>(["contract", contractId]);
       queryClient.setQueryData<ContractDetail>(["contract", contractId], (current) =>
         current ? { ...current, ...saved } : current,
       );
+      // Revised drafts display this contract's confirmed party as a hint; mark cached revisions stale.
+      const revisionIds = new Set(
+        (currentDetail?.revisedBy ?? []).map((draft) => draft.id),
+      );
+      for (const [key, data] of queryClient.getQueriesData<ContractDetail>({ queryKey: ["contract"] })) {
+        if (
+          key.length === 2 &&
+          typeof key[1] === "string" &&
+          data?.revisionOf?.id?.toLowerCase() === contractId.toLowerCase()
+        ) {
+          revisionIds.add(key[1]);
+        }
+      }
+      if (revisionIds.size > 0) {
+        void invalidateAfterWrite(
+          queryClient,
+          ...[...revisionIds].map((revisionId) => ["contract", revisionId] as const),
+        );
+      }
       focusAfterSave.current = party === null ? "first-choice" : "change";
       setChanging(false);
     },

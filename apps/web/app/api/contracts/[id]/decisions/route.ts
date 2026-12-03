@@ -64,14 +64,23 @@ export async function PUT(
     );
   }
 
-  const { expectedUpdatedAt, ...input } = save;
-  const result = await saveClarifyDecisionForUser(userId, id, input, expectedUpdatedAt);
+  const { expectedUpdatedAt, requireLatestAnalysis, ...input } = save;
+  const result = requireLatestAnalysis
+    ? await saveClarifyDecisionForUser(userId, id, input, expectedUpdatedAt, {
+        requireLatestAnalysis: true,
+      })
+    : await saveClarifyDecisionForUser(userId, id, input, expectedUpdatedAt);
   switch (result.status) {
     case "not_found":
       return NextResponse.json({ error: "Contract or analysis not found" }, { status: 404 });
     case "no_revision":
       return NextResponse.json(
         { error: "This analysis has no source revision. Re-analyse the contract to record decisions." },
+        { status: 422 },
+      );
+    case "stale_analysis":
+      return NextResponse.json(
+        { error: "This draft has a newer analysis. Reload the comparison before carrying decisions." },
         { status: 422 },
       );
     case "unknown_item":

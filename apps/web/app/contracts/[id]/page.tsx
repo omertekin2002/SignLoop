@@ -90,6 +90,7 @@ const ContractDetails = () => {
     abortOnUnmount: false,
   });
   const router = useRouter();
+  const [deletedId, setDeletedId] = useState<string | null>(null);
   const [selectedAnalysisId, setSelectedAnalysisId] = useState<string | null>(
     null,
   );
@@ -183,7 +184,7 @@ const ContractDetails = () => {
     error,
   } = useQuery({
     ...contractDetailOptions(id),
-    enabled: !!id,
+    enabled: !!id && deletedId !== id,
   });
 
   const olderHistoryMutation = useMutation({
@@ -394,10 +395,12 @@ const ContractDetails = () => {
       await apiClient.delete(`/contracts/${id}`);
     },
     onSuccess: () => {
+      setDeletedId(id);
       toast.success("Contract deleted");
       void invalidateAfterWrite(
         queryClient,
         ["contracts"],
+        ["contract"],
         ["projects"],
         ["project"],
         ["chat-thread"],
@@ -425,7 +428,7 @@ const ContractDetails = () => {
     }
   }, [selectedAnalysisId, sortedAnalyses]);
 
-  if (isLoading || (viewingOlder && historicalAnalysisQuery.isPending)) {
+  if (isLoading || deletedId === id || (viewingOlder && historicalAnalysisQuery.isPending)) {
     return (
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
         <Skeleton className="h-8 w-48 mb-6" />

@@ -192,6 +192,55 @@ describe("attributeObligations", () => {
     expect(ownerOf(attributions, BUILD)).toBe(PROVIDER);
   });
 
+  it("is Unclear when the cited clause names both parties as the joint subject of the same duty", () => {
+    const shared = "The Provider and the Client shall share the cost.";
+    expect(
+      ownerOf(
+        attributeObligations(
+          report(
+            [buildBy(PROVIDER, "The Provider", shared), payBy(CLIENT, "the Client")],
+            { [BUILD]: shared, [PAY]: PAY_QUOTE },
+          ),
+        ),
+        BUILD,
+      ),
+    ).toBeNull();
+
+    // Direct party names joined as compound subject, with no other obligation claims at all.
+    for (const quote of [
+      "The Provider and the Client shall share the cost.",
+      "The Provider, and the Client, shall share the cost.",
+      "The Provider & the Client shall share the cost.",
+      "Provider and Client shall share the cost.",
+    ]) {
+      expect(
+        ownerOf(
+          attributeObligations({
+            obligations: [BUILD],
+            parties: ["Provider", "Client"],
+            obligation_evidence: [buildBy("Provider", "Provider", quote)],
+            obligation_citations: [{ obligation: BUILD, citation: { status: "verified", quote } }],
+          }),
+          BUILD,
+        ),
+      ).toBeNull();
+    }
+
+    // A single-party duty whose object mentions the other party still keeps its owner.
+    const single = "The Provider shall indemnify the Client against third-party claims.";
+    expect(
+      ownerOf(
+        attributeObligations(
+          report(
+            [buildBy(PROVIDER, "The Provider", single), payBy(CLIENT, "the Client")],
+            { [BUILD]: single, [PAY]: PAY_QUOTE },
+          ),
+        ),
+        BUILD,
+      ),
+    ).toBe(PROVIDER);
+  });
+
   it("returns one entry per distinct obligation, in list order, and nothing for an empty report", () => {
     expect(
       attributeObligations({ ...report([buildBy(PROVIDER, "The Provider")]), obligations: [PAY, BUILD, PAY] }),

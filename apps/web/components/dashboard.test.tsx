@@ -92,12 +92,13 @@ function serveList(listPath: string) {
   };
 }
 
-async function openDashboard() {
-  const user = userEvent.setup();
-  // The app's freshness window: an answer stored as fresh is not requested again for a minute.
-  const client = new QueryClient({
+async function openDashboard(
+  client = new QueryClient({
+    // The app's freshness window: an answer stored as fresh is not requested again for a minute.
     defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
-  });
+  }),
+) {
+  const user = userEvent.setup();
   render(
     <QueryClientProvider client={client}>
       <Dashboard />
@@ -187,6 +188,35 @@ describe("deleting from the dashboard", () => {
       screen.queryByRole("button", { name: "Delete Lease draft" }),
     ).not.toBeInTheDocument();
     expect(mocks.toast.error).not.toHaveBeenCalled();
+  });
+
+  it("invalidates other cached contract details when deleting a contract so revision links refresh", async () => {
+    const list = serveList("/contracts");
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+    });
+    client.setQueryData(["contract", "a"], { title: "Lease draft" });
+    client.setQueryData(["contract", "b"], {
+      title: "Lease renewal",
+      revisionOf: { id: "a", title: "Lease draft" },
+    });
+
+    const user = await openDashboard(client);
+    await user.click(screen.getByRole("button", { name: "Contracts" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Delete Lease draft" }),
+    );
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Delete Contract",
+      }),
+    );
+
+    list.finishDeletion();
+    await waitFor(() =>
+      expect(client.getQueryState(["contract", "b"])?.isInvalidated).toBe(true),
+    );
+    expect(client.getQueryState(["contract", "a"])).toBeUndefined();
   });
 });
 
@@ -539,6 +569,56 @@ describe("opening a chat about a contract", () => {
     await waitFor(() =>
       expect(savedPanel()?.focusContract).toEqual({ contractId, title: null }),
     );
+  });
+
+  it("marks the focused contract unavailable without refetching it when deleted from the sidebar", async () => {
+    const detailGets: string[] = [];
+    mocks.get.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url, "https://app.test");
+      if (pathname === "/settings")
+        return { data: { primaryModel: "model", availablePrimaryModels: ["model"] } };
+      if (pathname === `/contracts/${contractId}`) {
+        detailGets.push(pathname);
+        return { data: { title: "Office lease" } };
+      }
+      if (pathname === "/contracts") {
+        return page([{ id: contractId, title: "Office lease" }]);
+      }
+      return page([]);
+    });
+    mocks.delete.mockResolvedValue({ data: { deleted: true } });
+
+    const user = userEvent.setup();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <Dashboard focusContractId={contractId} />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(savedPanel()?.focusContract).toEqual({ contractId, title: "Office lease" }),
+    );
+    expect(detailGets).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "Open sidebar" }));
+    await user.click(screen.getByRole("button", { name: "Contracts" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Delete Office lease" }),
+    );
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Delete Contract",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(savedPanel()?.focusContract).toEqual({ contractId, title: null }),
+    );
+    expect(mocks.delete).toHaveBeenCalledExactlyOnceWith(`/contracts/${contractId}`);
+    expect(detailGets).toHaveLength(1);
   });
 
   it("drops the focus when the user starts another new chat", async () => {
