@@ -32,9 +32,10 @@ const noticeComparison: Comparison = {
   label: "typical",
 };
 
-function Sections({ result }: { result: unknown }) {
+function Sections({ result, party }: { result: unknown; party?: string | null }) {
   return (
     <ContractDecisionSections
+      party={party}
       contractId="11111111-2222-4333-8444-555555555555"
       // Saved reports and streamed partial results can hold values the schema would reject.
       result={result as Partial<AnalysisResult>}
@@ -343,16 +344,18 @@ describe("ContractDecisionSections obligations", () => {
     return { ...SOURCE, status: "verified" as const, quote, start, end: start + quote.length };
   }
 
-  function renderObligations(fields: Record<string, unknown>) {
+  function renderObligations(fields: Record<string, unknown>, party?: string | null) {
     const result = { source: SOURCE, ...fields };
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    return render(
+    const ui = (who?: string | null) => (
       <QueryClientProvider client={queryClient}>
         <ContractSourceProvider contractId={CONTRACT_ID} analysisId={ANALYSIS_ID} result={result}>
-          <Sections result={result} />
+          <Sections result={result} party={who} />
         </ContractSourceProvider>
-      </QueryClientProvider>,
+      </QueryClientProvider>
     );
+    const rendered = render(ui(party));
+    return { ...rendered, setParty: (who: string | null) => rendered.rerender(ui(who)) };
   }
 
   const view = (index: number) => ({ name: `View matched quotation of obligation ${index + 1}` });
@@ -484,6 +487,124 @@ describe("ContractDecisionSections obligations", () => {
     const text = screen.getByRole("region", { name: OBLIGATIONS }).textContent;
     expect(text).not.toMatch(/\byou(r)?\b/i);
     expect(text).not.toMatch(/verified (party|attribution|owner)/i);
+  });
+
+  describe("grouped by the confirmed party", () => {
+    const HOST = "Host the website";
+    const ATTRIBUTED = {
+      parties: ["Provider", "Client"],
+      obligations: [ACCESS, BUILD],
+      obligation_citations: [
+        { obligation: BUILD, citation: citation(BUILD_QUOTE) },
+        { obligation: ACCESS, citation: citation(ACCESS_QUOTE) },
+      ],
+      obligation_attributions: [
+        { obligation: ACCESS, owed_by: "Client" },
+        { obligation: BUILD, owed_by: "Provider" },
+      ],
+    };
+
+    /** A group or sub-group: the section under the heading with exactly this name. */
+    const group = (heading: string) => section(heading, screen.getByRole("region", { name: OBLIGATIONS }));
+    const headings = () =>
+      within(screen.getByRole("region", { name: OBLIGATIONS }))
+        .queryAllByRole("heading")
+        .map((heading) => `${heading.tagName}:${heading.textContent}`);
+
+    it("shows what you deliver and what you receive, each obligation once with its quotation", () => {
+      renderObligations(ATTRIBUTED, "Provider");
+      const obligations = card(OBLIGATIONS);
+      expect(
+        obligations.getByText(
+          "Who owes each obligation is this analysis's reading of the quoted clause; check it against the quotation.",
+        ),
+      ).toBeInTheDocument();
+      expect(obligations.getByText("Grouped by the party you confirmed: Provider.")).toBeInTheDocument();
+      expect(headings()).toEqual([
+        `H3:${OBLIGATIONS}`,
+        "H4:What you deliver",
+        "H4:What you receive",
+      ]);
+
+      const deliver = group("What you deliver");
+      const [build] = deliver.getAllByRole("listitem");
+      expect(deliver.getAllByRole("listitem")).toHaveLength(1);
+      expect(within(build!).getByText(BUILD)).toBeInTheDocument();
+      expect(within(build!).getByText(`“${BUILD_QUOTE}”`).tagName).toBe("BLOCKQUOTE");
+      // The quotation keeps its position in the stored list, so it opens the same clause.
+      expect(within(build!).getByRole("button", view(1))).toBeInTheDocument();
+
+      const receive = group("What you receive");
+      expect(receive.getByText("Owed by Client")).toBeInTheDocument();
+      const [access] = receive.getAllByRole("listitem");
+      expect(receive.getAllByRole("listitem")).toHaveLength(1);
+      expect(within(access!).getByText(ACCESS)).toBeInTheDocument();
+      expect(within(access!).getByText(`“${ACCESS_QUOTE}”`).tagName).toBe("BLOCKQUOTE");
+      expect(within(access!).getByRole("button", view(0))).toBeInTheDocument();
+
+      expect(obligations.getAllByRole("listitem")).toHaveLength(2);
+      expect(obligations.queryByText("Unclear who owes this")).toBeNull();
+    });
+
+    it("lists the other parties' duties per party, and unclear ones last with their marker", () => {
+      renderObligations(
+        {
+          parties: ["Provider", "Client", "Agency"],
+          obligations: [HOST, BUILD, ACCESS, LATE],
+          obligation_citations: [{ obligation: BUILD, citation: citation(BUILD_QUOTE) }],
+          obligation_attributions: [
+            { obligation: HOST, owed_by: "Agency" },
+            { obligation: BUILD, owed_by: "Provider" },
+            { obligation: ACCESS, owed_by: "Client" },
+            { obligation: LATE, owed_by: null },
+          ],
+        },
+        "Provider",
+      );
+      expect(headings()).toEqual([
+        `H3:${OBLIGATIONS}`,
+        "H4:What you deliver",
+        "H4:What the other parties owe",
+        "H5:Owed by Client",
+        "H5:Owed by Agency",
+        "H4:Unclear who owes this",
+      ]);
+      expect(group("Owed by Client").getByText(ACCESS)).toBeInTheDocument();
+      expect(group("Owed by Agency").getByText(HOST)).toBeInTheDocument();
+      expect(group("What the other parties owe").getAllByRole("listitem")).toHaveLength(2);
+      expect(card(OBLIGATIONS).queryByText("What you receive")).toBeNull();
+      const unclear = group("Unclear who owes this");
+      expect(unclear.getByText(LATE)).toBeInTheDocument();
+      expect(unclear.getByText("No verified quotation")).toBeInTheDocument();
+      expect(card(OBLIGATIONS).getAllByRole("listitem")).toHaveLength(4);
+    });
+
+    it("regroups when the party changes, and keeps the flat list when it is cleared", () => {
+      const { setParty } = renderObligations(ATTRIBUTED, "Provider");
+      expect(group("What you deliver").getByText(BUILD)).toBeInTheDocument();
+      setParty("Client");
+      expect(card(OBLIGATIONS).getByText("Grouped by the party you confirmed: Client.")).toBeInTheDocument();
+      expect(group("What you deliver").getByText(ACCESS)).toBeInTheDocument();
+      expect(group("What you receive").getByText("Owed by Provider")).toBeInTheDocument();
+      setParty(null);
+      expect(headings()).toEqual([`H3:${OBLIGATIONS}`]);
+      expect(card(OBLIGATIONS).queryByText(/Grouped by/)).toBeNull();
+      const [first, second] = card(OBLIGATIONS).getAllByRole("listitem");
+      expect(within(first!).getByText("Owed by Client")).toBeInTheDocument();
+      expect(within(second!).getByText("Owed by Provider")).toBeInTheDocument();
+    });
+
+    it("keeps the flat list for an analysis stored before attributions", () => {
+      renderObligations(
+        { parties: ["Provider", "Client"], obligations: [BUILD] },
+        "Provider",
+      );
+      expect(headings()).toEqual([`H3:${OBLIGATIONS}`]);
+      expect(
+        card(OBLIGATIONS).getByText("This analysis does not record which party owes each obligation."),
+      ).toBeInTheDocument();
+      expect(card(OBLIGATIONS).queryByText(/Grouped by|Owed by|Unclear who owes/)).toBeNull();
+    });
   });
 
   it("shows Unclear for a party the report does not list or an obligation it does not attribute", () => {
