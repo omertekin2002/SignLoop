@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { THEMES, expectNoA11yViolations, startInTheme } from "../axe";
+import { THEMES, expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
 import { SIGNED_IN_ORIGIN } from "./env";
 
@@ -62,19 +62,6 @@ async function chooseContextFile(
   await expect(
     page.getByRole("button", { name: `Change selected context file: ${file.name}` }),
   ).toBeVisible();
-}
-
-// Scans only once the dialog's entrance animation has finished, so axe measures final colours
-// rather than a half-faded frame. Spinners and other infinite animations are skipped.
-async function waitForAnimations(page: Page) {
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
-        .map((animation) => animation.finished),
-    ),
-  );
 }
 
 for (const theme of THEMES) {

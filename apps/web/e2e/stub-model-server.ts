@@ -171,6 +171,9 @@ export const STUB_KEY_DATE_QUOTE = "The Provider may review the monthly fee once
 /** The stub's one question to ask, which the page lists only under Before you sign. */
 export const STUB_QUESTION = "Stub question: can the late-payment interest be reduced?";
 
+/** The fixture analysis's risk badge, as the Analysis History card shows it. */
+export const STUB_RISK_BADGE = "MEDIUM";
+
 export const STUB_ANALYSIS_SUMMARY = "Stub analysis: a twelve-month website services agreement.";
 
 /**
@@ -205,7 +208,7 @@ export function stubAnalysis(prompt = "") {
 /** The analysis of the fixture contract itself. */
 function fixtureAnalysis() {
   return {
-    risk_badge: "MEDIUM",
+    risk_badge: STUB_RISK_BADGE,
     key_points: [
       "Stub key point: the agreement renews automatically each year.",
       "Stub key point: late payments accrue interest every month.",

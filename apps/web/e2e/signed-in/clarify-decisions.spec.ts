@@ -1,9 +1,14 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { expectNoA11yViolations, startInTheme } from "../axe";
+import { expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
-import { STUB_ANALYSIS_FLAGS, STUB_CONTRACT_FIXTURE, STUB_QUESTION } from "../stub-model-server";
+import {
+  STUB_ANALYSIS_FLAGS,
+  STUB_CONTRACT_FIXTURE,
+  STUB_QUESTION,
+  STUB_RISK_BADGE,
+} from "../stub-model-server";
 import { openDashboard, openSidebar, uploadThroughDashboard } from "./dashboard";
 import { SIGNED_IN_ORIGIN } from "./env";
 
@@ -162,6 +167,108 @@ test("a decision on a Before you sign item survives a reload and a re-analysis, 
   await expect(printed).toContainText(REASON);
   page.off("request", recordRequest);
   expect(requested.filter((url) => new URL(url).pathname.startsWith("/api/"))).toEqual([]);
+
+  // Delete analyses from the Analysis History card through the app's own dialogs. A third
+  // analysis lets one row go on its own, then the rest at once. The decision outlives both.
+  const third = analyzeResponse(page, id);
+  await page.getByRole("button", { name: "Re-run Analysis" }).click();
+  expect((await third).status()).toBe(200);
+  await expect.poll(async () => (await analysisIds(page, id)).length).toBe(3);
+  const [latestAnalysis, secondAnalysis] = await analysisIds(page, id);
+  await page.reload();
+  const olderRows = page.getByRole("list", { name: "Older analyses" }).getByRole("listitem");
+  await expect(olderRows).toHaveCount(2);
+  // Newest first, so the first analysis, which the decision was saved on, is the last row.
+  const firstRow = olderRows.last();
+  await expect(firstRow).toContainText(STUB_RISK_BADGE);
+  const firstRowDate = (
+    await firstRow.getByText(/^[A-Z][a-z]{2} \d{1,2}, \d{2}:\d{2}$/).textContent()
+  )!;
+  const deleteOne = page.getByRole("alertdialog", { name: "Delete this analysis?" });
+  const deleteOneText = `This permanently deletes the ${STUB_RISK_BADGE} analysis from ${firstRowDate}. The contract, its text, your notes and your decisions stay. This cannot be undone.`;
+
+  // Cancel deletes nothing (light theme).
+  const deleteRequests: string[] = [];
+  const recordDelete = (request: { method(): string; url(): string }) => {
+    if (request.method() === "DELETE" && new URL(request.url()).pathname.includes("/analysis")) {
+      deleteRequests.push(request.url());
+    }
+  };
+  page.on("request", recordDelete);
+  await firstRow.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(deleteOne).toBeVisible();
+  await expect(deleteOne).toHaveAccessibleDescription(deleteOneText);
+  await waitForAnimations(page);
+  await expectNoA11yViolations(page, { theme: "light" });
+  await deleteOne.getByRole("button", { name: "Cancel" }).click();
+  await expect(deleteOne).toHaveCount(0);
+  await expect(olderRows).toHaveCount(2);
+  expect(deleteRequests).toEqual([]);
+  expect(await analysisIds(page, id)).toHaveLength(3);
+
+  // Confirm deletes only that analysis (dark theme).
+  await startInTheme(page, "dark");
+  await page.reload();
+  await expect(olderRows).toHaveCount(2);
+  await firstRow.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(deleteOne).toHaveAccessibleDescription(deleteOneText);
+  await waitForAnimations(page);
+  await expectNoA11yViolations(page, { theme: "dark" });
+  const deletedOne = page.waitForResponse(
+    (response) =>
+      response.request().method() === "DELETE" &&
+      new URL(response.url()).pathname === `/api/contracts/${id}/analysis/${firstAnalysis}`,
+  );
+  await deleteOne.getByRole("button", { name: "Delete", exact: true }).click();
+  expect((await deletedOne).status()).toBe(200);
+  await expect(deleteOne).toHaveCount(0);
+  await expect(olderRows).toHaveCount(1);
+  await page.reload();
+  await expect(olderRows).toHaveCount(1);
+  expect(await analysisIds(page, id)).toEqual([latestAnalysis, secondAnalysis]);
+  // The decision stays, no longer tied to the deleted analysis, and still shows on its item.
+  expect(await storedDecisions(page, id)).toMatchObject([
+    { analysisId: null, state: "accepted", reason: REASON },
+  ]);
+  await expect(item).toContainText(REASON);
+
+  // Delete older analyses: Cancel deletes nothing (dark theme).
+  const deleteOlder = page.getByRole("alertdialog", { name: "Delete older analyses?" });
+  const deleteOlderText =
+    "This permanently deletes every analysis of this contract except the latest, including any not loaded in the history yet. The latest analysis stays. The contract, its text, your notes and your decisions stay. This cannot be undone.";
+  deleteRequests.length = 0;
+  await page.getByRole("button", { name: "Delete older analyses" }).click();
+  await expect(deleteOlder).toHaveAccessibleDescription(deleteOlderText);
+  await waitForAnimations(page);
+  await expectNoA11yViolations(page, { theme: "dark" });
+  await deleteOlder.getByRole("button", { name: "Cancel" }).click();
+  await expect(deleteOlder).toHaveCount(0);
+  expect(deleteRequests).toEqual([]);
+  expect(await analysisIds(page, id)).toHaveLength(2);
+
+  // Confirm keeps only the latest analysis (light theme).
+  await startInTheme(page, "light");
+  await page.reload();
+  await page.getByRole("button", { name: "Delete older analyses" }).click();
+  await expect(deleteOlder).toHaveAccessibleDescription(deleteOlderText);
+  await waitForAnimations(page);
+  await expectNoA11yViolations(page, { theme: "light" });
+  const deletedOlder = page.waitForResponse(
+    (response) =>
+      response.request().method() === "DELETE" &&
+      new URL(response.url()).pathname === `/api/contracts/${id}/analysis`,
+  );
+  await deleteOlder.getByRole("button", { name: "Delete", exact: true }).click();
+  expect((await deletedOlder).status()).toBe(200);
+  await expect(page.getByRole("heading", { name: "Analysis History" })).toHaveCount(0);
+  page.off("request", recordDelete);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Analysis History" })).toHaveCount(0);
+  expect(await analysisIds(page, id)).toEqual([latestAnalysis]);
+  expect(await storedDecisions(page, id)).toMatchObject([
+    { analysisId: null, state: "accepted", reason: REASON },
+  ]);
+  await expect(item).toContainText(REASON);
 
   // Remove it.
   const removed = decisionsResponse(page, id, "DELETE");
