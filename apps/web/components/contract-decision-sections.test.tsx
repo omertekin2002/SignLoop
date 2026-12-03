@@ -914,6 +914,102 @@ describe("ContractDecisionSections who pays each cancellation penalty", () => {
   });
 });
 
+describe("ContractDecisionSections ways to end it", () => {
+  const TERM_CARD = "Term, renewal and how it ends";
+  const PROVIDER = "Example Studio Ltd";
+  const CLIENT = "The Client";
+  const EARLY = "The Client may end the agreement early";
+  const RENEWAL = "Either party may stop the renewal";
+  const BREACH = "The Provider may end the agreement for unpaid invoices";
+  const UNQUOTED = "The Client may end the agreement if the Provider is sold";
+  const NOTE =
+    "Who holds each right is this analysis's reading of the quoted clause, not legal advice; check it against the quotation.";
+  const ending = (cancellation: Record<string, unknown> = {}) => ({
+    parties: [PROVIDER, CLIENT],
+    summary: {
+      cancellation: {
+        how: "In writing",
+        notice_period_days: null,
+        penalties: [],
+        exit_rights: [EARLY, RENEWAL, BREACH, UNQUOTED],
+        exit_right_holders: [
+          { exit_right: EARLY, held_by: CLIENT },
+          { exit_right: RENEWAL, held_by: "either" },
+          { exit_right: BREACH, held_by: null },
+        ],
+        ...cancellation,
+      },
+    },
+  });
+  const waysBox = () => section("Ways to end it", screen.getByRole("region", { name: TERM_CARD }));
+  const rightItem = (right: string) =>
+    within(waysBox().getByText(right, { exact: true }).closest("li")!);
+  const cancellationHeadings = () =>
+    within(screen.getByRole("heading", { name: "Cancellation" }).parentElement!.parentElement!)
+      .getAllByRole("heading", { level: 5 })
+      .map((heading) => heading.textContent);
+
+  it("lists each right under How to cancel, with its holder line before its quotation and the note once", () => {
+    render(<Sections result={ending()} />);
+    expect(cancellationHeadings()).toEqual([
+      "How to cancel",
+      "Ways to end it",
+      "Notice period",
+      "Penalties",
+    ]);
+    const line = rightItem(EARLY).getByText(`Held by ${CLIENT}`);
+    expect(line.previousElementSibling?.textContent).toBe(EARLY);
+    expect(rightItem(RENEWAL).getByText("Either party")).toBeInTheDocument();
+    expect(rightItem(BREACH).getByText("Unclear who holds this right")).toBeInTheDocument();
+    // A right without a verified quotation has no holder entry, so no line: never "Unclear".
+    expect(rightItem(UNQUOTED).queryByText(/Held by|Either party|Unclear who holds|hold/)).toBeNull();
+    expect(rightItem(UNQUOTED).getByText("No verified quotation")).toBeInTheDocument();
+    expect(card(TERM_CARD).getAllByText(NOTE)).toHaveLength(1);
+    expect(waysBox().getByText(NOTE)).toBeInTheDocument();
+    expect(card(TERM_CARD).queryByText(/\byou\b/i)).not.toBeInTheDocument();
+  });
+
+  it("says You for the confirmed party, and changes with it", () => {
+    const { rerender } = render(<Sections result={ending()} party={CLIENT} />);
+    expect(rightItem(EARLY).getByText("You hold this right")).toBeInTheDocument();
+    expect(rightItem(RENEWAL).getByText("Either party, including you")).toBeInTheDocument();
+    expect(rightItem(BREACH).getByText("Unclear who holds this right")).toBeInTheDocument();
+    rerender(<Sections result={ending()} party={PROVIDER} />);
+    expect(rightItem(EARLY).getByText(`${CLIENT} holds this right`)).toBeInTheDocument();
+    expect(rightItem(RENEWAL).getByText("Either party, including you")).toBeInTheDocument();
+    // Without a confirmed party (the page passes only one the analysis lists), names are shown.
+    rerender(<Sections result={ending()} party={null} />);
+    expect(rightItem(EARLY).getByText(`Held by ${CLIENT}`)).toBeInTheDocument();
+    expect(rightItem(RENEWAL).getByText("Either party")).toBeInTheDocument();
+  });
+
+  it("renders a report stored before exit rights exactly as before", () => {
+    // The Term card's markup, without React's generated ids.
+    const termHtml = (result: unknown, party: string | null) => {
+      const view = render(<Sections result={result} party={party} />);
+      const html = screen
+        .getByRole("region", { name: TERM_CARD })
+        .innerHTML.replace(/_r_[0-9a-z]+_/g, "id");
+      expect(cancellationHeadings()).toEqual(["How to cancel", "Notice period", "Penalties"]);
+      expect(card(TERM_CARD).queryByText(NOTE)).not.toBeInTheDocument();
+      expect(
+        card(TERM_CARD).queryByText(/Ways to end it|Held by|Either party|holds? this right/),
+      ).not.toBeInTheDocument();
+      view.unmount();
+      return html;
+    };
+    const legacy = {
+      parties: [PROVIDER, CLIENT],
+      summary: { cancellation: { how: "In writing", notice_period_days: null, penalties: [] } },
+    };
+    const before = termHtml(legacy, null);
+    expect(termHtml(legacy, CLIENT)).toBe(before);
+    // An empty or blank list adds nothing either.
+    expect(termHtml(ending({ exit_rights: [], exit_right_holders: [] }), CLIENT)).toBe(before);
+    expect(termHtml(ending({ exit_rights: ["  "] }), CLIENT)).toBe(before);
+  });
+});
+
 describe("ContractDecisionSections layout", () => {
   const CONTRACT_ID = "11111111-2222-4333-8444-555555555555";
   const ANALYSIS_ID = "22222222-3333-4444-8555-666666666666";

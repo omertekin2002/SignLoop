@@ -13,6 +13,7 @@ import { isRenewalStated } from "@/lib/renewal";
 import { isPaymentStated } from "@/lib/payment";
 import { isTermStated } from "@/lib/term";
 import {
+  LISTED_EXIT_RIGHTS,
   LISTED_FEES,
   LISTED_OBLIGATIONS,
   LISTED_PENALTIES,
@@ -38,6 +39,11 @@ import {
   paymentTermClaims,
   penaltyTermClaims,
 } from "@/lib/payment-parties";
+import {
+  EXIT_RIGHT_HOLDERS,
+  exitRightHoldersFrom,
+  exitRightTermClaims,
+} from "@/lib/exit-rights";
 import { isRecord } from "@/lib/utils";
 
 const OBLIGATION_ATTRIBUTIONS = "obligation_attributions";
@@ -53,7 +59,9 @@ export function contractSourceRevision(text: string): string {
  * citations instead, each obligation a server-checked party (`obligation_attributions`), the
  * stated payment a server-checked payer and payee (`payment_parties`), and each extra fee and each
  * cancellation penalty with a verified quotation a server-checked payer and payee
- * (`summary.payments.fee_parties`, `summary.cancellation.penalty_parties`).
+ * (`summary.payments.fee_parties`, `summary.cancellation.penalty_parties`). Each exit right gets a
+ * server-verified citation and, with one, a server-checked holder
+ * (`summary.cancellation.exit_right_holders`).
  */
 export function attachAnalysisSources<T extends Record<string, unknown>>(
   result: T,
@@ -123,7 +131,7 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
       },
     };
   };
-  // Each item of a cited list (penalties, fees, obligations) gets the first proposal naming exactly
+  // Each item of a cited list (penalties, exit rights, fees, obligations) gets the first proposal naming exactly
   // its text whose quotation verifies, returned with that proposal (whose claims, such as who pays a
   // fee or a penalty, are read from it alone). `container` is the object holding the list (`listedContainer`):
   // a summary group, or the report for a root list.
@@ -167,16 +175,38 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
     const group = cited[fact.group];
     return group ? { ...cited, [fact.group]: citeItems(fact, group) } : cited;
   };
+  // Exit rights are cited only in a group that mentions them, so a result without them (as reports
+  // stored before them are) gains no keys. A model-sent holder list is never kept: it is replaced
+  // below, or dropped here.
+  const citeExitRights = (cited: Record<string, Record<string, unknown>>) => {
+    const group = cited[LISTED_EXIT_RIGHTS.group];
+    if (!group) return cited;
+    const { [EXIT_RIGHT_HOLDERS]: _untrusted, ...rest } = group;
+    const mentioned = [
+      LISTED_EXIT_RIGHTS.list,
+      LISTED_EXIT_RIGHTS.evidence,
+      LISTED_EXIT_RIGHTS.citations,
+      EXIT_RIGHT_HOLDERS,
+    ].some((key) => key in group);
+    return {
+      ...cited,
+      [LISTED_EXIT_RIGHTS.group]: mentioned
+        ? citeItems(LISTED_EXIT_RIGHTS, rest)
+        : rest,
+    };
+  };
   const citedSummary = summary
     ? {
         ...summary,
-        ...citeListed(
-          LISTED_PENALTIES,
-          citeFact(
-            "cancellation",
-            "notice_evidence",
-            "notice_citation",
-            isNoticePeriodStated,
+        ...citeExitRights(
+          citeListed(
+            LISTED_PENALTIES,
+            citeFact(
+              "cancellation",
+              "notice_evidence",
+              "notice_citation",
+              isNoticePeriodStated,
+            ),
           ),
         ),
         ...citeFact(
@@ -197,14 +227,15 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
         ...citeFact("term", "term_evidence", "term_citation", isTermStated),
       }
     : null;
-  // The words the model claims for a party in who pays what: the payment, every fee and every
-  // penalty. Obligations' own claims are added where they are needed.
+  // The words the model claims for a party in who pays what (the payment, every fee and every
+  // penalty) and who holds each exit right. Obligations' own claims are added where they are needed.
   const payments = isRecord(summary?.payments) ? summary.payments : null;
   const cancellation = isRecord(summary?.cancellation) ? summary.cancellation : null;
   const payingClaims = [
     ...paymentTermClaims(payments?.payment_evidence),
     ...feeTermClaims(payments?.[LISTED_FEES.evidence]),
     ...penaltyTermClaims(cancellation?.[LISTED_PENALTIES.evidence]),
+    ...exitRightTermClaims(cancellation?.[LISTED_EXIT_RIGHTS.evidence]),
   ];
   // Obligations sit at the report's root, so their proposals and citations do too. A result that
   // mentions none of the three fields is left as it is, as a summary without that group is.
@@ -274,6 +305,7 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
           obligation_evidence: result[LISTED_OBLIGATIONS.evidence],
           fee_evidence: payments[LISTED_FEES.evidence],
           penalty_evidence: cancellation?.[LISTED_PENALTIES.evidence],
+          exit_right_evidence: cancellation?.[LISTED_EXIT_RIGHTS.evidence],
         }),
       }
     : {};
@@ -315,12 +347,33 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
     LISTED_PENALTIES,
     withListedParties(LISTED_FEES, citedSummary),
   );
+  // Who holds each exit right: one entry per right with a verified quotation, from the claim on the
+  // proposal that verified it (exitRightHoldersFrom). Only a group that mentions exit rights (one
+  // `citeExitRights` cited) gets the list.
+  const heldSummary = (() => {
+    const group = paidSummary?.[LISTED_EXIT_RIGHTS.group];
+    if (!paidSummary || !cancellation || !isRecord(group)) return paidSummary;
+    if (!(LISTED_EXIT_RIGHTS.citations in group)) return paidSummary;
+    return {
+      ...paidSummary,
+      [LISTED_EXIT_RIGHTS.group]: {
+        ...group,
+        [EXIT_RIGHT_HOLDERS]: exitRightHoldersFrom({
+          items: verifiedItems(LISTED_EXIT_RIGHTS, cancellation).map(
+            ({ item, proposal, citation }) => ({ item, quote: citation.quote, claim: proposal }),
+          ),
+          parties,
+          otherClaims,
+        }),
+      },
+    };
+  })();
   return {
     ...(withoutPayer as typeof keyDates),
     ...payer,
     source,
     ...(flags ? { red_flags: flags } : {}),
-    ...(paidSummary ? { summary: paidSummary as T["summary"] } : {}),
+    ...(heldSummary ? { summary: heldSummary as T["summary"] } : {}),
     proposed_jurisdiction:
       jurisdiction && proposalCitation
         ? { jurisdiction, citation: proposalCitation }

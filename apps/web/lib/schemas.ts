@@ -114,6 +114,27 @@ export const FeeCitationSchema = listedCitationSchema("fee");
 /** Server-derived: who pays one extra fee (`summary.payments.fee_parties`). */
 export const FeePartiesSchema = listedPartiesSchema("fee");
 /**
+ * One exit right's quotation (`summary.cancellation.exit_right_evidence`), with the model's claim of
+ * who holds it: `held_by` is exactly one `parties` entry, `"either"` when the quotation gives the
+ * right to either, each or both parties, or null for passive or unclear wording, and `held_by_term`
+ * the words in the quotation naming that party. exitRightHolderFrom (`lib/exit-rights.ts`) checks
+ * the claim against the verified quotation. A malformed claim is dropped, never fatal.
+ */
+export const ExitRightEvidenceSchema = listedEvidenceSchema("exit_right").extend({
+  held_by: PartyClaimSchema,
+  held_by_term: PartyClaimSchema,
+});
+export type ExitRightEvidence = z.infer<typeof ExitRightEvidenceSchema>;
+export const ExitRightCitationSchema = listedCitationSchema("exit_right");
+/**
+ * Server-derived: who holds one exit right (`summary.cancellation.exit_right_holders`), one entry
+ * per right with a verified quotation: an exact `parties` entry, `"either"`, or null for Unclear.
+ */
+export const ExitRightHolderSchema = z.object({
+  exit_right: z.string().min(1),
+  held_by: z.string().min(1).nullable(),
+});
+/**
  * One obligation's quotation (`obligation_evidence`, at the report's root), with the model's claim
  * of who owes it: `owed_by` is exactly one `parties` entry, or null for a joint duty, passive
  * wording or an unclear clause, and `owed_by_term` the words in the quotation naming that party.
@@ -146,15 +167,19 @@ const entriesOf = <T extends z.ZodType>(entry: T) =>
     )
     .optional()
     .catch(undefined);
-// `penalty_evidence`, `fee_evidence` and `obligation_evidence` are the model's proposals;
-// attachAnalysisSources replaces them with `penalty_citations`, `fee_citations` and
-// `obligation_citations`, one entry per listed item whose proposal verifies.
+// `penalty_evidence`, `fee_evidence`, `exit_right_evidence` and `obligation_evidence` are the model's
+// proposals; attachAnalysisSources replaces them with `penalty_citations`, `fee_citations`,
+// `exit_right_citations` and `obligation_citations`, one entry per listed item whose proposal
+// verifies.
 const PenaltyEvidenceListSchema = entriesOf(PenaltyEvidenceSchema);
 const PenaltyCitationListSchema = entriesOf(PenaltyCitationSchema);
 const PenaltyPartiesListSchema = entriesOf(PenaltyPartiesSchema);
 const FeeEvidenceListSchema = entriesOf(FeeEvidenceSchema);
 const FeeCitationListSchema = entriesOf(FeeCitationSchema);
 const FeePartiesListSchema = entriesOf(FeePartiesSchema);
+const ExitRightEvidenceListSchema = entriesOf(ExitRightEvidenceSchema);
+const ExitRightCitationListSchema = entriesOf(ExitRightCitationSchema);
+const ExitRightHolderListSchema = entriesOf(ExitRightHolderSchema);
 const ObligationEvidenceListSchema = entriesOf(ObligationEvidenceSchema);
 const ObligationCitationListSchema = entriesOf(ObligationCitationSchema);
 const ObligationAttributionListSchema = entriesOf(ObligationAttributionSchema);
@@ -230,6 +255,12 @@ const BaseAnalysisResultSchema = z.object({
       penalty_evidence: PenaltyEvidenceListSchema,
       penalty_citations: PenaltyCitationListSchema,
       penalty_parties: PenaltyPartiesListSchema,
+      // Each way a party may end the agreement or stop it renewing. Reports stored before it have
+      // none of these keys.
+      exit_rights: z.array(z.string()).optional(),
+      exit_right_evidence: ExitRightEvidenceListSchema,
+      exit_right_citations: ExitRightCitationListSchema,
+      exit_right_holders: ExitRightHolderListSchema,
     }),
   }),
 
@@ -317,6 +348,7 @@ export function hasSubstantiveAnalysisContent(result: AnalysisResult): boolean {
     (summary.cancellation.notice_period_days ?? 0) > 0 ||
     isSubstantiveText(summary.cancellation.notice_period_text) ||
     summary.cancellation.penalties.some(isSubstantiveText) ||
+    (summary.cancellation.exit_rights ?? []).some(isSubstantiveText) ||
     result.red_flags.some(
       (flag) =>
         isSubstantiveText(flag.type) || isSubstantiveText(flag.explanation),
@@ -410,6 +442,10 @@ export const PartialAnalysisResultSchema = z
         penalty_evidence: PenaltyEvidenceListSchema,
         penalty_citations: PenaltyCitationListSchema,
         penalty_parties: PenaltyPartiesListSchema,
+        exit_rights: z.array(z.string()).optional(),
+        exit_right_evidence: ExitRightEvidenceListSchema,
+        exit_right_citations: ExitRightCitationListSchema,
+        exit_right_holders: ExitRightHolderListSchema,
       }),
     }),
     red_flags: z

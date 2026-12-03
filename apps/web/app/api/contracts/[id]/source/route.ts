@@ -46,8 +46,8 @@ export async function GET(
     (analysisId === null) !== (flag === null) ||
     // A red flag's index, the governing-law quotation behind the jurisdiction proposal, the clause
     // stating the cancellation notice period, renewal, the payment amount and frequency or the term,
-    // or a cancellation penalty, an extra fee, an obligation or a key date by its index
-    // (`penalty-<n>`, `fee-<n>`, `obligation-<n>`, `key-date-<n>`).
+    // or a cancellation penalty, an extra fee, an obligation, an exit right or a key date by its
+    // index (`penalty-<n>`, `fee-<n>`, `obligation-<n>`, `exit-right-<n>`, `key-date-<n>`).
     (flag !== null &&
       flag !== JURISDICTION_CITATION &&
       flag !== NOTICE_CITATION &&

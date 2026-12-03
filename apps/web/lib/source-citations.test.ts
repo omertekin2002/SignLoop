@@ -12,6 +12,13 @@ import {
   verifyQuote,
 } from "./source-citations";
 import { buildAnalysisPrompt, parseStrictJson } from "./analysis";
+import {
+  isListedCitationRef,
+  LISTED_EXIT_RIGHTS,
+  LISTED_PENALTIES,
+  listedCitationIndex,
+  listedCitationRef,
+} from "./listed-citations";
 import type { AnalysisResult } from "./schemas";
 
 const id = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
@@ -93,6 +100,55 @@ describe("analysis source receipts", () => {
     expect(contractSourceRevision("é\r\n")).not.toBe(
       contractSourceRevision("e\u0301\n"),
     );
+  });
+});
+
+describe("exit-right citation references", () => {
+  const text = "Either party may terminate on 30 days' notice. The Client may terminate early.";
+  const stored = () =>
+    attachAnalysisSources(
+      {
+        summary: {
+          cancellation: {
+            how: "In writing",
+            notice_period_days: null,
+            penalties: ["Two months' fees"],
+            exit_rights: ["The Client may end it early", "Either party may end it on notice"],
+            exit_right_evidence: [
+              { exit_right: "Either party may end it on notice", quote: "Either party may terminate on 30 days' notice.", segment: "full" },
+              { exit_right: "The Client may end it early", quote: "The Client may terminate early.", segment: "full" },
+            ],
+          },
+        },
+      },
+      id,
+      text,
+    );
+
+  it("name an exit right by its index, separately from the other lists", () => {
+    expect(listedCitationRef(LISTED_EXIT_RIGHTS, 3)).toBe("exit-right-3");
+    expect(listedCitationIndex(LISTED_EXIT_RIGHTS, "exit-right-3")).toBe(3);
+    expect(isListedCitationRef("exit-right-0")).toBe(true);
+    for (const other of ["exit-right-", "exit-right-1000", "exit-right--1", "Exit-right-0", "exit-rights-0", "exit_right-0", "right-0"]) {
+      expect(isListedCitationRef(other)).toBe(false);
+    }
+    expect(listedCitationIndex(LISTED_PENALTIES, "exit-right-0")).toBeNull();
+  });
+
+  it("resolve each right's own quotation by its position in the stored list", () => {
+    const result = stored();
+    expect(citationForReport(result, id, "exit-right-0")).toMatchObject({
+      status: "verified",
+      quote: "The Client may terminate early.",
+      start: 47,
+    });
+    expect(citationForReport(result, id, "exit-right-1")).toMatchObject({
+      quote: "Either party may terminate on 30 days' notice.",
+      start: 0,
+    });
+    expect(citationForReport(result, id, "exit-right-2")).toBeNull();
+    // A penalty reference never reads an exit right's quotation.
+    expect(citationForReport(result, id, "penalty-0")).toBeNull();
   });
 });
 

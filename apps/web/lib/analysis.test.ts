@@ -783,3 +783,241 @@ describe("who pays each cancellation penalty in long contracts", () => {
     expect(stored.summary.cancellation.penalty_parties).toEqual([]);
   });
 });
+
+describe("exit rights in the analysis prompt and payload", () => {
+  it("asks for each stated exit right, its quotation and who holds it", () => {
+    const { prompt } = buildAnalysisPrompt("Contract body");
+    expect(prompt).toContain('"summary.cancellation.exit_rights" lists each distinct way a party may end the agreement or stop it renewing');
+    expect(prompt).toContain("List only rights the contract states; never infer one.");
+    expect(prompt).toContain(
+      'Use "either" for "held_by" (and null for "held_by_term") when the quote gives the right to either party, each party or both parties.',
+    );
+    expect(prompt).toContain('"exit_rights": ["..."], "exit_right_evidence": [{ "exit_right":');
+  });
+
+  it("reads exit rights under their camel-case names when the payload needs normalizing", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = parseStrictJson<AnalysisResult>(
+        JSON.stringify({
+          ...validPayload,
+          risk_badge: "moderate",
+          summary: {
+            ...validPayload.summary,
+            cancellation: {
+              ...validPayload.summary.cancellation,
+              exitRights: "The Member may cancel on 30 days' notice",
+              exitRightEvidence: [
+                {
+                  exit_right: "The Member may cancel on 30 days' notice",
+                  quote: "The Member may cancel on 30 days' notice.",
+                  segment: "full",
+                  held_by: "Member",
+                  held_by_term: "Member",
+                },
+                { exit_right: "", quote: "malformed" },
+              ],
+            },
+          },
+        }),
+      );
+      expect(result.summary.cancellation.exit_rights).toEqual([
+        "The Member may cancel on 30 days' notice",
+      ]);
+      expect(result.summary.cancellation.exit_right_evidence).toEqual([
+        {
+          exit_right: "The Member may cancel on 30 days' notice",
+          quote: "The Member may cancel on 30 days' notice.",
+          segment: "full",
+          held_by: "Member",
+          held_by_term: "Member",
+        },
+      ]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("parses a report stored before exit rights without adding them", () => {
+    const result = parseStrictJson<AnalysisResult>(JSON.stringify(validPayload));
+    expect(Object.keys(result.summary.cancellation).filter((key) => key.startsWith("exit_right"))).toEqual(
+      [],
+    );
+  });
+});
+
+describe("who holds each exit right in long contracts", () => {
+  const CONTRACT_ID = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+  const right = "The Customer may end the agreement early on 30 days' notice";
+  const quote = "The Customer may end this agreement early by giving 30 days' written notice.";
+  const claim = { held_by: "Customer", held_by_term: "The Customer" };
+  // The same clause in two sections, so either could supply the merged quotation.
+  const text = contractOf(400, {
+    100: `100.1 Ending early. ${quote}\n`,
+    300: `300.1 Ending early. ${quote}\n`,
+  });
+  const segments = contractAnalysisSegments(text);
+  const sectionOf = (clause: string) =>
+    Number(segments.find((part) => part.text.includes(clause))!.label.slice("section-".length));
+  const first = sectionOf("100.1 Ending early.");
+  const second = sectionOf("300.1 Ending early.");
+  const stating = { exitRights: [right], exitRightQuotes: { [right]: quote } };
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("PRIMARY_LLM_BASE_URL", "https://analysis.test/v1");
+    vi.stubEnv("PRIMARY_LLM_API_KEY", "test-primary-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  async function analyse(
+    merge: "fails" | Record<string, unknown>,
+    bySection: Record<number, Parameters<typeof sectionOutput>[1]>,
+  ) {
+    const double = provider(segments, (call) => {
+      if (call.section === "merge")
+        return merge === "fails" ? failure() : completed(mergeOutput(merge));
+      return completed(sectionOutput(double.segment(call), bySection[call.section] ?? {}));
+    });
+    const { analyzeText } = await import("./analysis");
+    const answer = await analyzeText(text);
+    expect(double.mergeCalls()).toHaveLength(1);
+    const stored = finalizeAnalysisResult(answer.result, { id: CONTRACT_ID, text });
+    return {
+      answer,
+      stored: stored as typeof stored & {
+        summary: {
+          cancellation: {
+            exit_rights?: unknown;
+            exit_right_citations?: unknown;
+            exit_right_holders?: unknown;
+          };
+        };
+      },
+    };
+  }
+
+  const merged = (cancellation: Record<string, unknown> = {}) => ({
+    summary: {
+      ...mergeOutput().summary,
+      cancellation: {
+        how: "In writing",
+        notice_period_days: null,
+        notice_period_text: null,
+        penalties: [],
+        exit_rights: [right],
+        ...cancellation,
+      },
+    },
+  });
+
+  it("stores who holds the right from the chosen section's evidence when the merge call fails", async () => {
+    expect(first).toBeLessThan(second);
+    const { answer, stored } = await analyse("fails", {
+      [first]: { ...stating, exitRightClaims: { [right]: claim } },
+    });
+    expect(answer.result.summary.cancellation.exit_right_evidence).toEqual([
+      { exit_right: right, quote, segment: `section-${first}`, ...claim },
+    ]);
+    expect(stored.summary.cancellation.exit_right_citations).toEqual([
+      { exit_right: right, citation: expect.objectContaining({ status: "verified", quote }) },
+    ]);
+    expect(stored.summary.cancellation.exit_right_holders).toEqual([
+      { exit_right: right, held_by: "Customer" },
+    ]);
+  });
+
+  it("stores it from the chosen section's evidence, never the merge model's lists", async () => {
+    const { stored } = await analyse(
+      merged({
+        exit_right_evidence: [{ exit_right: right, quote: "forged", segment: "section-1", held_by: "Provider" }],
+        exit_right_citations: [{ exit_right: right, citation: { status: "verified", quote: "forged" } }],
+        exit_right_holders: [{ exit_right: right, held_by: "Provider" }],
+      }),
+      { [first]: { ...stating, exitRightClaims: { [right]: claim } } },
+    );
+    expect(stored.summary.cancellation.exit_right_citations).toEqual([
+      { exit_right: right, citation: expect.objectContaining({ status: "verified", quote }) },
+    ]);
+    expect(stored.summary.cancellation.exit_right_holders).toEqual([
+      { exit_right: right, held_by: "Customer" },
+    ]);
+  });
+
+  it("keeps a section's holder only when no section claims a different one for the same right", async () => {
+    for (const merge of ["fails", merged()] as const) {
+      for (const other of [{ held_by: "either", held_by_term: null }, { held_by: null, held_by_term: null }]) {
+        const { answer, stored } = await analyse(merge, {
+          [first]: { ...stating, exitRightClaims: { [right]: claim } },
+          [second]: { ...stating, exitRightClaims: { [right]: other } },
+        });
+        expect(answer.result.summary.cancellation.exit_right_evidence).toEqual([
+          { exit_right: right, quote, segment: `section-${first}`, held_by: null, held_by_term: null },
+        ]);
+        expect(stored.summary.cancellation.exit_right_holders).toEqual([
+          { exit_right: right, held_by: null },
+        ]);
+      }
+      // A section that lists the right without a claim about its holder disagrees with nobody.
+      const { stored } = await analyse(merge, {
+        [first]: { ...stating, exitRightClaims: { [right]: claim } },
+        [second]: stating,
+      });
+      expect(stored.summary.cancellation.exit_right_holders).toEqual([
+        { exit_right: right, held_by: "Customer" },
+      ]);
+    }
+  });
+
+  it("records no quotation or holder for a right the merge reworded", async () => {
+    const { stored } = await analyse(
+      merged({ exit_rights: ["The Customer can leave early"] }),
+      { [first]: { ...stating, exitRightClaims: { [right]: claim } } },
+    );
+    expect(stored.summary.cancellation.exit_rights).toEqual(["The Customer can leave early"]);
+    expect(stored.summary.cancellation.exit_right_citations).toEqual([]);
+    expect(stored.summary.cancellation.exit_right_holders).toEqual([]);
+  });
+
+  it("keeps the sections' rights when the merge answer omits the list", async () => {
+    const { stored } = await analyse(
+      { summary: mergeOutput().summary },
+      { [first]: { ...stating, exitRightClaims: { [right]: claim } } },
+    );
+    expect(stored.summary.cancellation.exit_rights).toEqual([right]);
+    expect(stored.summary.cancellation.exit_right_holders).toEqual([
+      { exit_right: right, held_by: "Customer" },
+    ]);
+  });
+
+  it("keeps the sections' rights when a merge answer that needs normalizing omits the list", async () => {
+    const { stored } = await analyse(
+      { risk_badge: "high", summary: mergeOutput().summary },
+      { [first]: { ...stating, exitRightClaims: { [right]: claim } } },
+    );
+    expect(stored.summary.cancellation.exit_rights).toEqual([right]);
+    expect(stored.summary.cancellation.exit_right_citations).toEqual([
+      { exit_right: right, citation: expect.objectContaining({ status: "verified", quote }) },
+    ]);
+    expect(stored.summary.cancellation.exit_right_holders).toEqual([
+      { exit_right: right, held_by: "Customer" },
+    ]);
+  });
+
+  it("adds no exit-right keys when no section lists any", async () => {
+    for (const merge of ["fails", { summary: mergeOutput().summary }] as const) {
+      const { stored } = await analyse(merge, {});
+      expect(
+        Object.keys(stored.summary.cancellation).filter((key) => key.startsWith("exit_right")),
+      ).toEqual([]);
+    }
+  });
+});

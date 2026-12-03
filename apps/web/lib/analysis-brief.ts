@@ -4,6 +4,7 @@ import { formatAutoRenew, isRenewalStated } from "@/lib/renewal";
 import { isPaymentStated } from "@/lib/payment";
 import { isTermStated } from "@/lib/term";
 import {
+  LISTED_EXIT_RIGHTS,
   LISTED_FEES,
   LISTED_OBLIGATIONS,
   LISTED_PENALTIES,
@@ -11,6 +12,12 @@ import {
   type KnownListedFact,
 } from "@/lib/listed-citations";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
+import {
+  EXIT_RIGHTS_HEADING,
+  EXIT_RIGHTS_NOTE,
+  exitRightHolderLine,
+  listedExitRights,
+} from "@/lib/exit-rights";
 import {
   OBLIGATION_OWNER_LEGACY_NOTE,
   OBLIGATION_OWNER_NOTE,
@@ -620,6 +627,27 @@ function whoPaysDetail(
   };
 }
 
+/**
+ * "Ways to end it" under the cancellation, as the page shows it: the reading note on its label, then
+ * each exit right with its bold holder line and its evidence. Nothing for a report that lists none,
+ * as reports stored before exit rights do.
+ */
+function exitRightsLines(
+  result: Partial<AnalysisResult>,
+  contractId: string,
+  party: string | null,
+): string[] {
+  const listed = listedExitRights(result);
+  if (!listed.length) return [];
+  return [
+    `  - ${EXIT_RIGHTS_HEADING}: ${inline(EXIT_RIGHTS_NOTE)}`,
+    ...listedEntryLines(result, listed, LISTED_EXIT_RIGHTS, contractId, "    ", (item) => {
+      const holder = exitRightHolderLine(result, item, party);
+      return holder ? `**${inline(holder)}**` : null;
+    }),
+  ];
+}
+
 function termSection(
   result: Partial<AnalysisResult>,
   contractId: string,
@@ -640,6 +668,7 @@ function termSection(
     ...renewalLines(result, record(summary.renewal), contractId),
     "- **Cancellation:**",
     `  - How to cancel: ${inline(text(cancellation.how) ?? NOT_SPECIFIED)}`,
+    ...exitRightsLines(result, contractId, party),
     ...noticePeriodLines(result, cancellation, contractId),
     ...listedLines(
       result,

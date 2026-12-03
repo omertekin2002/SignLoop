@@ -2,6 +2,7 @@
 import { isPaymentStated } from "@/lib/payment";
 import { LISTED_FEES, LISTED_PENALTIES } from "@/lib/listed-citations";
 import { obligationTermClaims } from "@/lib/obligation-attribution";
+import { exitRightTermClaims } from "@/lib/exit-rights";
 import {
   namedFirst,
   normalizedTerm,
@@ -209,7 +210,7 @@ export const penaltyTermClaims = listedTermClaims;
  * verified it, one entry per distinct item in the order given, keyed by the list's item key (`fee`,
  * `penalty`). An item without a verified quotation must not be passed: it gets no entry, never an
  * unclear one. `otherClaims` holds every term claim in the analysis (obligations, the payment, every
- * fee and every penalty), so words claimed for two parties anywhere are not trusted on any item.
+ * fee, every penalty and every exit right), so words claimed for two parties anywhere are not trusted on any item.
  */
 export function listedPartiesFrom<F extends PaidListedFact>({
   fact,
@@ -239,8 +240,9 @@ export function listedPartiesFrom<F extends PaidListedFact>({
 /**
  * `paymentPartiesFrom` for a report: its stated payment's claim (`summary.payments.payment_evidence`)
  * and verified quotation (`summary.payments.payment_citation`), its `parties`, and the words its
- * obligations (`obligation_evidence`), extra fees (`fee_evidence`) and cancellation penalties
- * (`penalty_evidence`) claim. An unstated payment is always unclear.
+ * obligations (`obligation_evidence`), extra fees (`fee_evidence`), cancellation penalties
+ * (`penalty_evidence`) and exit rights (`exit_right_evidence`) claim. An unstated payment is always
+ * unclear.
  */
 export function paymentParties({
   payments,
@@ -248,6 +250,7 @@ export function paymentParties({
   obligation_evidence,
   fee_evidence,
   penalty_evidence,
+  exit_right_evidence,
 }: {
   /** The payment group, holding the model's `payment_evidence` and the verified `payment_citation`. */
   payments: unknown;
@@ -257,6 +260,8 @@ export function paymentParties({
   fee_evidence?: unknown;
   /** The model's penalty quotation proposals, whose who-pays claims count as claimed words too. */
   penalty_evidence?: unknown;
+  /** The model's exit-right quotation proposals, whose holder claims count as claimed words too. */
+  exit_right_evidence?: unknown;
 }): PaymentParties {
   if (!isObject(payments) || !isPaymentStated(payments)) return UNCLEAR;
   const citation = payments.payment_citation;
@@ -270,6 +275,7 @@ export function paymentParties({
       ...obligationTermClaims(obligation_evidence),
       ...feeTermClaims(fee_evidence),
       ...penaltyTermClaims(penalty_evidence),
+      ...exitRightTermClaims(exit_right_evidence),
     ],
   });
 }

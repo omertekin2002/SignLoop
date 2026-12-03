@@ -317,9 +317,9 @@ export function createQuoteMatcher(text: string): (quote: string) => boolean {
 /**
  * A cited passage in a stored report: a red flag by index, the jurisdiction proposal, the
  * cancellation notice period, renewal, the payment amount and frequency, the term, or a cancellation
- * penalty, an extra fee or an obligation by its index in the stored `penalties` (`penalty-<n>`),
- * `fees` (`fee-<n>`) or `obligations` (`obligation-<n>`), or a key date by its index in the stored
- * `key_dates` (`key-date-<n>`).
+ * penalty, an extra fee, an obligation or an exit right by its index in the stored `penalties`
+ * (`penalty-<n>`), `fees` (`fee-<n>`), `obligations` (`obligation-<n>`) or `exit_rights`
+ * (`exit-right-<n>`), or a key date by its index in the stored `key_dates` (`key-date-<n>`).
  */
 export type CitationRef =
   | number
