@@ -17,6 +17,20 @@ export async function startInTheme(page: Page, theme: Theme) {
   await page.addInitScript((value) => window.localStorage.setItem("theme", value), theme);
 }
 
+// Resolves once every finite animation has finished, such as a dialog's entrance, so a scan
+// measures final colours rather than a half-faded frame. Spinners and other infinite animations
+// are skipped.
+export async function waitForAnimations(page: Page) {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
+        .map((animation) => animation.finished),
+    ),
+  );
+}
+
 type ScanOptions = {
   // The theme the page should be in; the scan first checks that <html> carries its class.
   theme: Theme;

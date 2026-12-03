@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { expectNoA11yViolations, startInTheme } from "../axe";
+import { expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
 import {
   STUB_ANALYSIS_FLAGS,
@@ -198,6 +198,7 @@ test("a decision on a Before you sign item survives a reload and a re-analysis, 
   await firstRow.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(deleteOne).toBeVisible();
   await expect(deleteOne).toHaveAccessibleDescription(deleteOneText);
+  await waitForAnimations(page);
   await expectNoA11yViolations(page, { theme: "light" });
   await deleteOne.getByRole("button", { name: "Cancel" }).click();
   await expect(deleteOne).toHaveCount(0);
@@ -211,6 +212,7 @@ test("a decision on a Before you sign item survives a reload and a re-analysis, 
   await expect(olderRows).toHaveCount(2);
   await firstRow.getByRole("button", { name: "Delete", exact: true }).click();
   await expect(deleteOne).toHaveAccessibleDescription(deleteOneText);
+  await waitForAnimations(page);
   await expectNoA11yViolations(page, { theme: "dark" });
   const deletedOne = page.waitForResponse(
     (response) =>
@@ -237,6 +239,7 @@ test("a decision on a Before you sign item survives a reload and a re-analysis, 
   deleteRequests.length = 0;
   await page.getByRole("button", { name: "Delete older analyses" }).click();
   await expect(deleteOlder).toHaveAccessibleDescription(deleteOlderText);
+  await waitForAnimations(page);
   await expectNoA11yViolations(page, { theme: "dark" });
   await deleteOlder.getByRole("button", { name: "Cancel" }).click();
   await expect(deleteOlder).toHaveCount(0);
@@ -248,6 +251,7 @@ test("a decision on a Before you sign item survives a reload and a re-analysis, 
   await page.reload();
   await page.getByRole("button", { name: "Delete older analyses" }).click();
   await expect(deleteOlder).toHaveAccessibleDescription(deleteOlderText);
+  await waitForAnimations(page);
   await expectNoA11yViolations(page, { theme: "light" });
   const deletedOlder = page.waitForResponse(
     (response) =>
