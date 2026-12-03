@@ -104,9 +104,11 @@ async function expectStubAnalysis(page: Page) {
     onScreen(page.getByText("Stub key point: the agreement renews automatically each year.", { exact: true })),
   ).toBeVisible();
   // The cards follow the brief's sections, in the same order, then the contract's chats and notes.
+  // "Which party are you?" sits beside Jurisdiction and has no brief section of its own.
   await expect(onScreen(page.getByRole("heading", { level: 3 }))).toHaveText([
     "Overview",
     "Jurisdiction",
+    "Which party are you?",
     "Before you sign: what to clarify",
     "Payments and fees",
     "Term, renewal and how it ends",
