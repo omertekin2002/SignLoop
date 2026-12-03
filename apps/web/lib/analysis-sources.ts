@@ -29,12 +29,14 @@ import {
   obligationTermClaims,
 } from "@/lib/obligation-attribution";
 import {
-  FEE_PARTIES,
-  feePartiesFrom,
   feeTermClaims,
+  listedPartiesFrom,
+  listedPartiesKey,
   PAYMENT_PARTIES,
+  type PaidListedFact,
   paymentParties,
   paymentTermClaims,
+  penaltyTermClaims,
 } from "@/lib/payment-parties";
 import { isRecord } from "@/lib/utils";
 
@@ -49,8 +51,9 @@ export function contractSourceRevision(text: string): string {
  * jurisdiction proposal, the cancellation notice period, each cancellation penalty, renewal,
  * payment, each extra fee, the term, each obligation and each key date get server-verified
  * citations instead, each obligation a server-checked party (`obligation_attributions`), the
- * stated payment a server-checked payer and payee (`payment_parties`), and each extra fee with a
- * verified quotation a server-checked payer and payee (`summary.payments.fee_parties`).
+ * stated payment a server-checked payer and payee (`payment_parties`), and each extra fee and each
+ * cancellation penalty with a verified quotation a server-checked payer and payee
+ * (`summary.payments.fee_parties`, `summary.cancellation.penalty_parties`).
  */
 export function attachAnalysisSources<T extends Record<string, unknown>>(
   result: T,
@@ -122,7 +125,7 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
   };
   // Each item of a cited list (penalties, fees, obligations) gets the first proposal naming exactly
   // its text whose quotation verifies, returned with that proposal (whose claims, such as who pays a
-  // fee, are read from it alone). `container` is the object holding the list (`listedContainer`):
+  // fee or a penalty, are read from it alone). `container` is the object holding the list (`listedContainer`):
   // a summary group, or the report for a root list.
   const verifiedItems = (fact: ListedFact, container: Record<string, unknown>) => {
     const listed = container[fact.list];
@@ -194,6 +197,15 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
         ...citeFact("term", "term_evidence", "term_citation", isTermStated),
       }
     : null;
+  // The words the model claims for a party in who pays what: the payment, every fee and every
+  // penalty. Obligations' own claims are added where they are needed.
+  const payments = isRecord(summary?.payments) ? summary.payments : null;
+  const cancellation = isRecord(summary?.cancellation) ? summary.cancellation : null;
+  const payingClaims = [
+    ...paymentTermClaims(payments?.payment_evidence),
+    ...feeTermClaims(payments?.[LISTED_FEES.evidence]),
+    ...penaltyTermClaims(cancellation?.[LISTED_PENALTIES.evidence]),
+  ];
   // Obligations sit at the report's root, so their proposals and citations do too. A result that
   // mentions none of the three fields is left as it is, as a summary without that group is.
   const mentionsObligations = [
@@ -203,7 +215,8 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
   ].some((key) => key in result);
   // Who owes each obligation is decided here too, from the model's claims on its proposals and the
   // verified quotations (attributeObligations); a model-sent `obligation_attributions` is never
-  // kept. It can only say a party the quotation supports, or Unclear.
+  // kept. It can only say a party the quotation supports, or Unclear. Words a who-pays claim gives
+  // another party are not trusted for an obligation either.
   const obligations = (() => {
     if (!mentionsObligations) return result;
     const { [OBLIGATION_ATTRIBUTIONS]: _untrusted, ...cited } = citeItems(
@@ -217,7 +230,7 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
         parties: result.parties,
         obligation_evidence: result[LISTED_OBLIGATIONS.evidence],
         obligation_citations: cited[LISTED_OBLIGATIONS.citations],
-      }),
+      }, payingClaims),
     } as unknown as T;
   })();
   // Key dates sit at the report's root too. Each listed date (by its exact type and date) gets the
@@ -244,12 +257,11 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
   // Who pays whom on the stated payment is decided here too, from the model's claim on its
   // quotation and the verified quotation (paymentParties); a model-sent `payment_parties` is never
   // kept. Only a result with a payment group gets one. Words claimed for a party by an obligation,
-  // the payment or any fee all count when deciding whether they name one party.
+  // the payment, any fee or any penalty all count when deciding whether they name one party.
   const { [PAYMENT_PARTIES]: _untrustedPayer, ...withoutPayer } = keyDates as Record<
     string,
     unknown
   >;
-  const payments = isRecord(summary?.payments) ? summary.payments : null;
   const citedPayments = isRecord(citedSummary?.payments) ? citedSummary.payments : null;
   const payer = payments
     ? {
@@ -261,43 +273,54 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
           parties: result.parties,
           obligation_evidence: result[LISTED_OBLIGATIONS.evidence],
           fee_evidence: payments[LISTED_FEES.evidence],
+          penalty_evidence: cancellation?.[LISTED_PENALTIES.evidence],
         }),
       }
     : {};
-  // Who pays each extra fee: one entry per fee with a verified quotation, from the claim on the
-  // proposal that verified it (feePartiesFrom); a model-sent `fee_parties` is never kept.
-  const feeSummary =
-    payments && citedSummary && citedPayments
-      ? {
-          ...citedSummary,
-          payments: {
-            ...citedPayments,
-            [FEE_PARTIES]: feePartiesFrom({
-              fees: verifiedItems(LISTED_FEES, payments).map(
-                ({ item, proposal, citation }) => ({
-                  fee: item,
-                  quote: citation.quote,
-                  claim: proposal,
-                }),
-              ),
-              parties: Array.isArray(result.parties)
-                ? result.parties.filter((party): party is string => typeof party === "string")
-                : [],
-              otherClaims: [
-                ...obligationTermClaims(result[LISTED_OBLIGATIONS.evidence]),
-                ...paymentTermClaims(payments.payment_evidence),
-                ...feeTermClaims(payments[LISTED_FEES.evidence]),
-              ],
-            }),
-          },
-        }
-      : citedSummary;
+  // Who pays each extra fee and each cancellation penalty: one entry per item with a verified
+  // quotation, from the claim on the proposal that verified it (listedPartiesFrom); a model-sent
+  // `fee_parties` or `penalty_parties` is never kept: the key is always replaced here.
+  const parties = Array.isArray(result.parties)
+    ? result.parties.filter((party): party is string => typeof party === "string")
+    : [];
+  const otherClaims = [
+    ...obligationTermClaims(result[LISTED_OBLIGATIONS.evidence]),
+    ...payingClaims,
+  ];
+  const withListedParties = (
+    fact: PaidListedFact,
+    cited: Record<string, unknown> | null,
+  ): Record<string, unknown> | null => {
+    const proposed = summary?.[fact.group];
+    const group = cited?.[fact.group];
+    if (!cited || !isRecord(proposed) || !isRecord(group)) return cited;
+    return {
+      ...cited,
+      [fact.group]: {
+        ...group,
+        [listedPartiesKey(fact)]: listedPartiesFrom({
+          fact,
+          items: verifiedItems(fact, proposed).map(({ item, proposal, citation }) => ({
+            item,
+            quote: citation.quote,
+            claim: proposal,
+          })),
+          parties,
+          otherClaims,
+        }),
+      },
+    };
+  };
+  const paidSummary = withListedParties(
+    LISTED_PENALTIES,
+    withListedParties(LISTED_FEES, citedSummary),
+  );
   return {
     ...(withoutPayer as typeof keyDates),
     ...payer,
     source,
     ...(flags ? { red_flags: flags } : {}),
-    ...(feeSummary ? { summary: feeSummary as T["summary"] } : {}),
+    ...(paidSummary ? { summary: paidSummary as T["summary"] } : {}),
     proposed_jurisdiction:
       jurisdiction && proposalCitation
         ? { jurisdiction, citation: proposalCitation }

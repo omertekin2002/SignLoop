@@ -29,6 +29,10 @@ const EARLY_EXIT_QUOTE =
   "If the Client ends this agreement early, the Client must pay an early termination fee equal to two months' fees.";
 const EQUIPMENT = "Unreturned equipment charged at cost";
 const EQUIPMENT_QUOTE = "Unreturned equipment is charged at cost.";
+const PROVIDER = "Example Studio Ltd";
+const CLIENT = "The Client";
+const NOTE =
+  "Who pays is this analysis's reading of the quoted clause; check it against the quotation.";
 
 function citation(quote: string) {
   const start = TEXT.indexOf(quote);
@@ -41,11 +45,16 @@ function citation(quote: string) {
   };
 }
 
-function renderPenalties(cancellation: {
-  penalties?: unknown;
-  penalty_citations?: unknown;
-}) {
-  const result = { source: SOURCE, summary: { cancellation } };
+function renderPenalties(
+  cancellation: {
+    penalties?: unknown;
+    penalty_citations?: unknown;
+    penalty_parties?: unknown;
+  },
+  /** Pass the stored report (and the confirmed party) to PenaltiesSource, as the page does. */
+  withReport?: { party?: string | null },
+) {
+  const result = { source: SOURCE, parties: [PROVIDER, CLIENT], summary: { cancellation } };
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -56,7 +65,15 @@ function renderPenalties(cancellation: {
         analysisId={ANALYSIS_ID}
         result={result}
       >
-        <PenaltiesSource penalties={cancellation.penalties} />
+        {withReport ? (
+          <PenaltiesSource
+            penalties={cancellation.penalties}
+            report={result}
+            party={withReport.party ?? null}
+          />
+        ) : (
+          <PenaltiesSource penalties={cancellation.penalties} />
+        )}
       </ContractSourceProvider>
     </QueryClientProvider>,
   );
@@ -185,4 +202,43 @@ describe("PenaltiesSource", () => {
       expect(document.querySelector("blockquote")).toBeNull();
     },
   );
+});
+
+describe("PenaltiesSource who pays", () => {
+  const cited = {
+    penalties: [EARLY_EXIT, EQUIPMENT],
+    penalty_citations: [{ penalty: EARLY_EXIT, citation: citation(EARLY_EXIT_QUOTE) }],
+    penalty_parties: [{ penalty: EARLY_EXIT, paid_by: CLIENT, paid_to: null }],
+  };
+
+  it("says who pays a penalty under its text, before its quotation, with the note once", () => {
+    renderPenalties(cited, {});
+    const [first, second] = screen.getAllByRole("listitem");
+    const line = within(first!).getByText(`Paid by ${CLIENT}`);
+    expect(line.previousElementSibling?.textContent).toBe(EARLY_EXIT);
+    expect(line.nextElementSibling?.querySelector("blockquote")).toHaveTextContent(EARLY_EXIT_QUOTE);
+    // The unquoted penalty has no entry, so no line.
+    expect(within(second!).queryByText(/Paid by|Unclear who pays|You pay|pays you/)).toBeNull();
+    expect(screen.getAllByText(NOTE)).toHaveLength(1);
+  });
+
+  it("says You pay this for the confirmed payer", () => {
+    renderPenalties(cited, { party: CLIENT });
+    expect(screen.getByText("You pay this")).toBeInTheDocument();
+    expect(screen.queryByText(`Paid by ${CLIENT}`)).not.toBeInTheDocument();
+  });
+
+  it("renders a report stored before penalty_parties byte-for-byte as without a report", () => {
+    const html = (withReport?: { party?: string | null }) => {
+      const { penalty_parties: _unused, ...legacy } = cited;
+      const view = renderPenalties(legacy, withReport);
+      const markup = view.container.innerHTML.replace(/_r_[0-9a-z]+_/g, "id");
+      view.unmount();
+      return markup;
+    };
+    const before = html();
+    expect(before).not.toContain(NOTE);
+    expect(html({})).toBe(before);
+    expect(html({ party: CLIENT })).toBe(before);
+  });
 });

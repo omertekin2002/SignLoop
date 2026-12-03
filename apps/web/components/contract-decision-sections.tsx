@@ -441,8 +441,8 @@ export function ContractDecisionSections({
   jurisdiction: ReactNode;
   /**
    * The party the person confirmed, when the latest analysis still lists it (`listedConfirmedParty`):
-   * the obligations are grouped by what it delivers and receives, and the payment and each fee say
-   * "You pay" or "pays you". Null keeps the flat list and party names.
+   * the obligations are grouped by what it delivers and receives, and the payment, each fee and each
+   * penalty say "You pay" or "pays you". Null keeps the flat list and party names.
    */
   party?: string | null;
 }) {
@@ -541,7 +541,11 @@ export function ContractDecisionSections({
               <h5 className="text-xs font-medium text-muted-foreground">
                 Penalties
               </h5>
-              <PenaltiesSource penalties={cancellation.penalties} />
+              <PenaltiesSource
+                penalties={cancellation.penalties}
+                report={result}
+                party={party}
+              />
             </section>
           </Group>
         </div>

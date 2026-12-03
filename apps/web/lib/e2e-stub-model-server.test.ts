@@ -238,6 +238,10 @@ describe("the end-to-end stub model", () => {
       },
     ]);
     expect(stored.summary.cancellation).not.toHaveProperty("penalty_evidence");
+    // Who pays that penalty: its quotation names the Client first and no payee.
+    expect(stored.summary.cancellation).toHaveProperty("penalty_parties", [
+      { penalty: STUB_PENALTY, paid_by: STUB_PAYER, paid_to: null },
+    ]);
 
     // And its one extra fee, keyed by the fee's exact text, beside the payment's own quotation.
     expect(stored.summary.payments.fees).toEqual([STUB_FEE]);
@@ -319,7 +323,8 @@ describe("the end-to-end stub model", () => {
     const earlier = await analyse(earlierId, earlierText);
     const later = await analyse(laterId, laterText);
     expect(stub.requests().map((request) => request.kind)).toEqual(["analysis", "analysis"]);
-    // The revised payment clause, and the reworded fee clause, name the same payer and payee.
+    // The revised payment clause, and the reworded fee clause, name the same payer and payee; the
+    // unchanged penalty clause names the same payer.
     for (const draft of [earlier, later]) {
       expect(draft.analysis.resultJson).toHaveProperty("payment_parties", {
         paid_by: STUB_PAYER,
@@ -327,6 +332,9 @@ describe("the end-to-end stub model", () => {
       });
       expect(draft.analysis.resultJson).toHaveProperty("summary.payments.fee_parties", [
         { fee: STUB_FEE, paid_by: STUB_PAYER, paid_to: STUB_PAYEE },
+      ]);
+      expect(draft.analysis.resultJson).toHaveProperty("summary.cancellation.penalty_parties", [
+        { penalty: STUB_PENALTY, paid_by: STUB_PAYER, paid_to: null },
       ]);
     }
 

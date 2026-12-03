@@ -74,34 +74,45 @@ const listedCitationSchema = <K extends string>(item: K) =>
   z.object({ [item]: z.string().min(1) } as Record<K, z.ZodString>).extend({
     citation: CitationSchema,
   });
-/** One cancellation penalty's quotation (`summary.cancellation.penalty_evidence`). */
-export const PenaltyEvidenceSchema = listedEvidenceSchema("penalty");
-export type PenaltyEvidence = z.infer<typeof PenaltyEvidenceSchema>;
-export const PenaltyCitationSchema = listedCitationSchema("penalty");
 /**
- * One extra fee's quotation (`summary.payments.fee_evidence`), with the model's claim of who pays
- * that fee to whom, on the same rules as the payment's (`PaymentEvidenceSchema`). feeParties
- * (`lib/payment-parties.ts`) checks the claim against the fee's verified quotation. A malformed
- * claim is dropped, never fatal.
+ * The model's claim of who pays one listed item (an extra fee, a cancellation penalty) to whom, on
+ * the same rules as the payment's (`PaymentEvidenceSchema`). listedPartiesFrom
+ * (`lib/payment-parties.ts`) checks the claim against the item's verified quotation. A malformed
+ * claim is dropped, never fatal, and older proposals without one still parse.
  */
-export const FeeEvidenceSchema = listedEvidenceSchema("fee").extend({
+const paidClaimFields = {
   paid_by: PartyClaimSchema,
   paid_by_term: PartyClaimSchema,
   paid_to: PartyClaimSchema,
   paid_to_term: PartyClaimSchema,
-});
+};
+/**
+ * Server-derived: who pays one listed item to whom, one entry per item with a verified quotation,
+ * each party an exact `parties` entry or null. Reports stored before it have no list at all.
+ */
+const listedPartiesSchema = <K extends string>(item: K) =>
+  z.object({ [item]: z.string().min(1) } as Record<K, z.ZodString>).extend({
+    paid_by: z.string().min(1).nullable(),
+    paid_to: z.string().min(1).nullable(),
+  });
+/**
+ * One cancellation penalty's quotation (`summary.cancellation.penalty_evidence`), with the model's
+ * claim of who pays that penalty to whom (`paidClaimFields`).
+ */
+export const PenaltyEvidenceSchema = listedEvidenceSchema("penalty").extend(paidClaimFields);
+export type PenaltyEvidence = z.infer<typeof PenaltyEvidenceSchema>;
+export const PenaltyCitationSchema = listedCitationSchema("penalty");
+/** Server-derived: who pays one cancellation penalty (`summary.cancellation.penalty_parties`). */
+export const PenaltyPartiesSchema = listedPartiesSchema("penalty");
+/**
+ * One extra fee's quotation (`summary.payments.fee_evidence`), with the model's claim of who pays
+ * that fee to whom (`paidClaimFields`).
+ */
+export const FeeEvidenceSchema = listedEvidenceSchema("fee").extend(paidClaimFields);
 export type FeeEvidence = z.infer<typeof FeeEvidenceSchema>;
 export const FeeCitationSchema = listedCitationSchema("fee");
-/**
- * Server-derived: who pays one extra fee to whom (`summary.payments.fee_parties`), one entry per fee
- * with a verified quotation, each party an exact `parties` entry or null. Reports stored before it
- * have no list at all.
- */
-export const FeePartiesSchema = z.object({
-  fee: z.string().min(1),
-  paid_by: z.string().min(1).nullable(),
-  paid_to: z.string().min(1).nullable(),
-});
+/** Server-derived: who pays one extra fee (`summary.payments.fee_parties`). */
+export const FeePartiesSchema = listedPartiesSchema("fee");
 /**
  * One obligation's quotation (`obligation_evidence`, at the report's root), with the model's claim
  * of who owes it: `owed_by` is exactly one `parties` entry, or null for a joint duty, passive
@@ -140,6 +151,7 @@ const entriesOf = <T extends z.ZodType>(entry: T) =>
 // `obligation_citations`, one entry per listed item whose proposal verifies.
 const PenaltyEvidenceListSchema = entriesOf(PenaltyEvidenceSchema);
 const PenaltyCitationListSchema = entriesOf(PenaltyCitationSchema);
+const PenaltyPartiesListSchema = entriesOf(PenaltyPartiesSchema);
 const FeeEvidenceListSchema = entriesOf(FeeEvidenceSchema);
 const FeeCitationListSchema = entriesOf(FeeCitationSchema);
 const FeePartiesListSchema = entriesOf(FeePartiesSchema);
@@ -217,6 +229,7 @@ const BaseAnalysisResultSchema = z.object({
       penalties: z.array(z.string()),
       penalty_evidence: PenaltyEvidenceListSchema,
       penalty_citations: PenaltyCitationListSchema,
+      penalty_parties: PenaltyPartiesListSchema,
     }),
   }),
 
@@ -396,6 +409,7 @@ export const PartialAnalysisResultSchema = z
         penalties: z.array(z.string()).optional().default([]),
         penalty_evidence: PenaltyEvidenceListSchema,
         penalty_citations: PenaltyCitationListSchema,
+        penalty_parties: PenaltyPartiesListSchema,
       }),
     }),
     red_flags: z
