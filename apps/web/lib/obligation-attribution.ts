@@ -241,3 +241,104 @@ export const OBLIGATION_OWNER_NOTE =
 /** The line a report stored before attributions keeps. */
 export const OBLIGATION_OWNER_LEGACY_NOTE =
   "This analysis does not record which party owes each obligation.";
+
+/** One listed obligation and its position in the stored `obligations`, which names its quotation. */
+export type ListedObligation = { item: string; index: number };
+
+/**
+ * One group of "Obligations in the contract" once the person has confirmed their party: a heading,
+ * an optional "Owed by ‹party›" line under it, and its obligations in list order, either as one list
+ * (`heading: null`) or as one sub-list per party, each headed "Owed by ‹party›".
+ */
+export type ObligationGroup = {
+  key: "deliver" | "receive" | "others" | "unclear";
+  heading: string;
+  ownerLine: string | null;
+  lists: { heading: string | null; items: ListedObligation[] }[];
+};
+
+export const OBLIGATIONS_DELIVER_HEADING = "What you deliver";
+export const OBLIGATIONS_RECEIVE_HEADING = "What you receive";
+export const OBLIGATIONS_OTHERS_HEADING = "What the other parties owe";
+export const OBLIGATIONS_UNCLEAR_HEADING = obligationOwnerLabel(null);
+
+/** The line above the groups naming whose view they take. */
+export function obligationGroupsNote(party: string): string {
+  return `Grouped by the party you confirmed: ${party}.`;
+}
+
+/**
+ * A report's obligations grouped for the party the person confirmed (`party`, already checked
+ * against the latest analysis's parties): "What you deliver" (stored owner exactly `party`), "What
+ * you receive" (one other named party) or "What the other parties owe" (one sub-list per party, in
+ * the report's `parties` order), then "Unclear who owes this" (stored as Unclear, not attributed,
+ * or naming `party` with different spacing). Each group appears only when it has obligations, and
+ * every listed obligation is in exactly one, in list order. Returns null when the page and briefs
+ * keep the flat list: no party, a report stored before attributions, or no listed obligations.
+ * The page (`ObligationsSource`) and the briefs (`obligationsSection`) share it.
+ */
+export function groupObligationsByParty(
+  report: unknown,
+  party: string | null | undefined,
+): ObligationGroup[] | null {
+  if (typeof party !== "string" || !party || !recordsObligationOwners(report)) return null;
+  const listed = isObject(report) && Array.isArray(report.obligations) ? report.obligations : [];
+  const deliver: ListedObligation[] = [];
+  const unclear: ListedObligation[] = [];
+  const owed = new Map<string, ListedObligation[]>();
+  let count = 0;
+  listed.forEach((item: unknown, index) => {
+    if (typeof item !== "string" || !item.trim()) return;
+    count += 1;
+    const entry = { item, index };
+    const owner = storedObligationOwner(report, item);
+    if (owner === party) deliver.push(entry);
+    // The same name with other spacing is not another party, nor exactly the confirmed one.
+    else if (typeof owner === "string" && owner.trim() !== party) {
+      owed.set(owner, [...(owed.get(owner) ?? []), entry]);
+    } else unclear.push(entry);
+  });
+  if (!count) return null;
+
+  const parties = strings(isObject(report) ? report.parties : undefined);
+  const others = [...owed.keys()].sort(
+    (a, b) => parties.indexOf(a) - parties.indexOf(b),
+  );
+  const groups: ObligationGroup[] = [];
+  if (deliver.length) {
+    groups.push({
+      key: "deliver",
+      heading: OBLIGATIONS_DELIVER_HEADING,
+      ownerLine: null,
+      lists: [{ heading: null, items: deliver }],
+    });
+  }
+  if (others.length === 1) {
+    const [other] = others as [string];
+    groups.push({
+      key: "receive",
+      heading: OBLIGATIONS_RECEIVE_HEADING,
+      ownerLine: obligationOwnerLabel(other),
+      lists: [{ heading: null, items: owed.get(other)! }],
+    });
+  } else if (others.length > 1) {
+    groups.push({
+      key: "others",
+      heading: OBLIGATIONS_OTHERS_HEADING,
+      ownerLine: null,
+      lists: others.map((other) => ({
+        heading: obligationOwnerLabel(other),
+        items: owed.get(other)!,
+      })),
+    });
+  }
+  if (unclear.length) {
+    groups.push({
+      key: "unclear",
+      heading: OBLIGATIONS_UNCLEAR_HEADING,
+      ownerLine: null,
+      lists: [{ heading: null, items: unclear }],
+    });
+  }
+  return groups;
+}

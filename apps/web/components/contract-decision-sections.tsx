@@ -16,6 +16,8 @@ import { regionalComparisonsView } from "@/lib/regional-comparisons";
 import {
   OBLIGATION_OWNER_LEGACY_NOTE,
   OBLIGATION_OWNER_NOTE,
+  groupObligationsByParty,
+  obligationGroupsNote,
   recordsObligationOwners,
 } from "@/lib/obligation-attribution";
 import { cn, getRiskColor } from "@/lib/utils";
@@ -420,6 +422,7 @@ export function ContractDecisionSections({
   model,
   stale,
   jurisdiction,
+  party = null,
 }: {
   contractId: string;
   /** The analysis shown, which the checklist's Ask links and the owner's decisions name. */
@@ -435,6 +438,11 @@ export function ContractDecisionSections({
   /** The contract or its context changed after this analysis ran. */
   stale: boolean;
   jurisdiction: ReactNode;
+  /**
+   * The party the person confirmed, when the latest analysis still lists it (`listedConfirmedParty`):
+   * the obligations are grouped by what it delivers and receives. Null keeps the flat list.
+   */
+  party?: string | null;
 }) {
   const summary = record(result.summary);
   const payments = record(summary.payments);
@@ -541,7 +549,10 @@ export function ContractDecisionSections({
             ? OBLIGATION_OWNER_NOTE
             : OBLIGATION_OWNER_LEGACY_NOTE}
         </p>
-        <ObligationsSource report={result} />
+        {party && groupObligationsByParty(result, party) ? (
+          <p className="mb-4 text-muted-foreground">{obligationGroupsNote(party)}</p>
+        ) : null}
+        <ObligationsSource report={result} party={party} />
       </DecisionCard>
 
       <DecisionCard

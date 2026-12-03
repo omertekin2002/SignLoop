@@ -444,7 +444,7 @@ for (const theme of THEMES) {
 }
 
 for (const theme of THEMES) {
-  test(`the owner says which party they are in one click, sees it after a reload, and clears it (${theme} theme)`, async ({
+  test(`the owner says which party they are in one click, sees the obligations grouped by it after a reload and in the brief, and clears it (${theme} theme)`, async ({
     page,
   }) => {
     const pageErrors = collectPageErrors(page);
@@ -482,25 +482,83 @@ for (const theme of THEMES) {
       (request) =>
         request.method() === "PATCH" && new URL(request.url()).pathname === `/api/contracts/${id}`,
     );
+    // Until then, "Obligations in the contract" is the flat list with a label on each obligation.
+    const obligations = page.getByRole("region", { name: "Obligations in the contract" });
+    const groupHeadings = obligations.getByRole("heading", { level: 4 });
+    const obligationGroup = (heading: string) =>
+      obligations
+        .locator("section")
+        .filter({ has: page.getByRole("heading", { level: 4, name: heading, exact: true }) });
+    await expect(groupHeadings).toHaveCount(0);
+    await expect(obligations.getByText(`Owed by ${STUB_OBLIGATION_OWNER}`, { exact: true })).toBeVisible();
+
     await choices.filter({ hasText: STUB_OBLIGATION_OWNER }).click();
     expect((await saving).postDataJSON()).toEqual({ party: STUB_OBLIGATION_OWNER });
     await expect(card.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
     await expect(choices).toHaveCount(0);
 
-    // It is stored: a fresh load and the API both show it.
+    // The obligations regroup at once: the quoted one the stub's first party owes is what you deliver,
+    // the unquoted one is unclear, and each keeps its quotation or marker. The stub names no other
+    // party as owing anything, so there is no "What you receive".
+    const expectGrouped = async () => {
+      await expect(
+        obligations.getByText(`Grouped by the party you confirmed: ${STUB_OBLIGATION_OWNER}.`, { exact: true }),
+      ).toBeVisible();
+      await expect(groupHeadings).toHaveText(["What you deliver", "Unclear who owes this"]);
+      const deliver = obligationGroup("What you deliver").getByRole("listitem");
+      await expect(deliver).toHaveCount(1);
+      await expect(deliver.getByText(STUB_OBLIGATION, { exact: true })).toBeVisible();
+      await expect(
+        deliver.locator("blockquote").filter({ hasText: new RegExp(`^“${escapeRegExp(STUB_OBLIGATION_QUOTE)}”$`) }),
+      ).toHaveCount(1);
+      await expect(deliver.getByRole("button", { name: "View matched quotation of obligation 1" })).toBeVisible();
+      const unclear = obligationGroup("Unclear who owes this").getByRole("listitem");
+      await expect(unclear).toHaveCount(1);
+      await expect(unclear.getByText(STUB_UNQUOTED_OBLIGATION, { exact: true })).toBeVisible();
+      await expect(unclear.getByText("No verified quotation", { exact: true })).toBeVisible();
+      await expect(obligations.getByRole("listitem")).toHaveCount(2);
+    };
+    await expectGrouped();
+
+    // It is stored: a fresh load and the API both show it, and the obligations stay grouped.
     await page.reload();
     await expect(card.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
     const stored = await page.request.get(`/api/contracts/${id}`);
     expect(await stored.json()).toMatchObject({ confirmedParty: STUB_OBLIGATION_OWNER });
+    await expectGrouped();
     await page.waitForLoadState("networkidle");
     await expectNoA11yViolations(page, { theme });
 
-    // Clear removes it, and the choice is offered again.
+    // The downloaded brief names the party and has the same groups, in the same order.
+    const downloading = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download brief" }).click();
+    const download = await downloading;
+    expect(await download.failure()).toBeNull();
+    const brief = await readFile((await download.path())!, "utf8");
+    expect(brief).toContain(`- **Your party:** ${STUB_OBLIGATION_OWNER} (confirmed by you)\n`);
+    const obligationsBrief = brief.slice(brief.indexOf("## Obligations in the contract"));
+    expect(obligationsBrief).toContain(`Grouped by the party you confirmed: ${STUB_OBLIGATION_OWNER}.\n`);
+    expect(obligationsBrief).toContain(`### What you deliver\n\n- ${STUB_OBLIGATION}\n`);
+    expect(obligationsBrief).toContain(
+      `### Unclear who owes this\n\n- ${STUB_UNQUOTED_OBLIGATION} (**No verified quotation**)\n`,
+    );
+    expect(obligationsBrief.indexOf("### What you deliver")).toBeLessThan(
+      obligationsBrief.indexOf("### Unclear who owes this"),
+    );
+    expect(obligationsBrief).not.toContain("What you receive");
+
+    // Clear removes it, the choice is offered again, and the flat list is back without a reload.
     await card.getByRole("button", { name: "Clear party" }).click();
     await expect(choices).toHaveText([STUB_OBLIGATION_OWNER, "The Client"]);
     await expect(card.getByText(/You are/)).toHaveCount(0);
+    await expect(groupHeadings).toHaveCount(0);
+    await expect(obligations.getByText(/Grouped by/)).toHaveCount(0);
+    await expect(obligations.getByText(`Owed by ${STUB_OBLIGATION_OWNER}`, { exact: true })).toBeVisible();
+    await expect(obligations.getByText("Unclear who owes this", { exact: true })).toBeVisible();
     const cleared = await page.request.get(`/api/contracts/${id}`);
     expect(await cleared.json()).toMatchObject({ confirmedParty: null, partyConfirmedAt: null });
+    await page.waitForLoadState("networkidle");
+    await expectNoA11yViolations(page, { theme });
 
     expectNoCspViolations(violations, `the party card (${theme} theme)`);
     expect(pageErrors).toEqual([]);

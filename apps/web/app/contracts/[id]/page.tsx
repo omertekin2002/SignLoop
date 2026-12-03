@@ -65,6 +65,7 @@ import { ContractNotes } from "@/components/contract-notes";
 import { ContractChats } from "@/components/contract-chats";
 import { ContractJurisdiction } from "@/components/contract-jurisdiction";
 import { ContractParty } from "@/components/contract-party";
+import { listedConfirmedParty } from "@/lib/contract-party";
 import { AnalysisCoverageNotice } from "@/components/analysis-coverage-notice";
 import { ContractRevisionLinks } from "@/components/contract-revision-links";
 import { UploadDialog } from "@/components/upload-dialog";
@@ -499,6 +500,13 @@ const ContractDetails = () => {
     />
   );
 
+  // The confirmed party while the latest analysis still lists it: the Obligations section and the
+  // briefs group by it, whichever report is on screen, and keep the flat list otherwise.
+  const youParty = listedConfirmedParty(
+    contract.confirmedParty,
+    latestAnalysisRecord?.resultJson?.parties,
+  );
+
   // Always the latest analysis's parties, whichever report is on screen: that is what the API
   // checks a confirmation against.
   const party = (
@@ -574,6 +582,7 @@ const ContractDetails = () => {
                 historical={isViewingHistoricalAnalysis}
                 decisions={briefDecisions}
                 comparison={briefComparison}
+                party={youParty}
               />
               <PrintBrief
                 contract={{ ...contract, id }}
@@ -581,6 +590,7 @@ const ContractDetails = () => {
                 historical={isViewingHistoricalAnalysis}
                 decisions={briefDecisions}
                 comparison={briefComparison}
+                party={youParty}
               />
               {analysis && !isViewingHistoricalAnalysis ? (
                 <Button
@@ -740,6 +750,7 @@ const ContractDetails = () => {
                   : null
               }
               stale={contract.status !== "ANALYZED"}
+              party={youParty}
               jurisdiction={
                 <>
                   {jurisdiction}

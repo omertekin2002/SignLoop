@@ -14,9 +14,12 @@ import { keyDateCitationRef } from "@/lib/key-date-citations";
 import {
   OBLIGATION_OWNER_LEGACY_NOTE,
   OBLIGATION_OWNER_NOTE,
+  groupObligationsByParty,
+  obligationGroupsNote,
   obligationOwnerLabel,
   recordsObligationOwners,
   storedObligationOwner,
+  type ListedObligation,
 } from "@/lib/obligation-attribution";
 import {
   clarifyBeforeSigning,
@@ -126,6 +129,12 @@ export type AnalysisBriefInput = {
    * person's decisions. Left out, the brief has no such section.
    */
   comparison?: BriefComparison;
+  /**
+   * The party the person confirmed, when the latest analysis still lists it (`listedConfirmedParty`):
+   * the identity section names it and the obligations are grouped by it, as on the page. Left out
+   * or null, the brief is unchanged.
+   */
+  party?: string | null;
 };
 
 function text(value: unknown): string | null {
@@ -248,6 +257,9 @@ function identitySection(input: AnalysisBriefInput, title: string): string[] {
     ),
     `- **Risk level:** ${inline(risk)}`,
   ];
+  if (input.party) {
+    lines.push(`- **Your party:** ${inline(input.party)} (confirmed by you)`);
+  }
   // The schema restricts a revision to "sha256:" and hex digits, so a code span is safe.
   if (revision.success) lines.push(`- **Source revision:** \`${revision.data}\``);
   if (input.contract.status !== "ANALYZED") {
@@ -378,8 +390,27 @@ function listedItemLines(
   detail?: (item: unknown) => string,
 ): string[] {
   const listed = container[fact.list];
-  return (Array.isArray(listed) ? listed : []).flatMap(
-    (item: unknown, index) => {
+  return listedEntryLines(
+    result,
+    (Array.isArray(listed) ? listed : []).map((item: unknown, index) => ({ item, index })),
+    fact,
+    contractId,
+    indent,
+    detail,
+  );
+}
+
+/** `listedItemLines` for chosen entries, each keeping its position in the stored list. */
+function listedEntryLines(
+  result: Partial<AnalysisResult>,
+  entries: readonly { item: unknown; index: number }[],
+  fact: KnownListedFact,
+  contractId: string,
+  indent: string,
+  detail?: (item: unknown) => string,
+): string[] {
+  return entries.flatMap(
+    ({ item, index }) => {
       const value = text(item);
       if (!value) return [];
       const [line = "", ...quotation] = quotedFactLines(
@@ -575,12 +606,36 @@ function termSection(
 /**
  * Each obligation with its evidence and, when the analysis records it, who owes it ("Owed by
  * ‹party›" or "Unclear who owes this"), as the page shows. A report stored before attributions
- * keeps its earlier line and no labels.
+ * keeps its earlier line and no labels. With the confirmed `party`, an attributed report's
+ * obligations are grouped as the page groups them (`groupObligationsByParty`).
  */
 function obligationsSection(
   result: Partial<AnalysisResult>,
   contractId: string,
+  party: string | null,
 ): string[] {
+  const groups = groupObligationsByParty(result, party);
+  if (groups && party) {
+    const items = (listed: readonly ListedObligation[]) =>
+      listedEntryLines(result, listed, LISTED_OBLIGATIONS, contractId, "");
+    return [
+      "## Obligations in the contract",
+      "",
+      OBLIGATION_OWNER_NOTE,
+      "",
+      inline(obligationGroupsNote(party)),
+      ...groups.flatMap((group) => [
+        "",
+        `### ${inline(group.heading)}`,
+        ...(group.ownerLine ? ["", `**${inline(group.ownerLine)}**`] : []),
+        ...group.lists.flatMap((list) => [
+          "",
+          ...(list.heading ? [`#### ${inline(list.heading)}`, ""] : []),
+          ...items(list.items),
+        ]),
+      ]),
+    ];
+  }
   const attributed = recordsObligationOwners(result);
   const obligations = listedItemLines(
     result,
@@ -1232,7 +1287,7 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     ...(input.comparison ? [comparisonSection(title, input.comparison)] : []),
     paymentsSection(result, contractId),
     termSection(result, contractId),
-    obligationsSection(result, contractId),
+    obligationsSection(result, contractId, input.party ?? null),
     keyDatesSection(result, contractId),
     findingsSection(result, contractId),
     [

@@ -835,6 +835,127 @@ describe("renderAnalysisBriefMarkdown", () => {
     expect(legacy).not.toMatch(/Owed by|Unclear who owes/);
   });
 
+  it("groups the obligations by the confirmed party, and names it under the brief's title", () => {
+    const pay = "Pay monthly dues";
+    const kit = "Return club kit when leaving";
+    const open = "Open the gym every day";
+    const towels = "Provide towels";
+    const payClause = "The Member pays the monthly dues by direct debit.";
+    const attributed = {
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "The Member"],
+      obligations: [open, pay, kit],
+      obligation_citations: [{ obligation: pay, citation: citation(payClause, 200) }],
+      obligation_attributions: [
+        { obligation: open, owed_by: "Riverside Club" },
+        { obligation: pay, owed_by: "The Member" },
+        { obligation: kit, owed_by: null },
+      ],
+    };
+    const grouped = brief(attributed, { party: "The Member" }).markdown;
+    expect(section(grouped, "Obligations in the contract")).toBe(
+      [
+        "",
+        "## Obligations in the contract",
+        "",
+        "Who owes each obligation is this analysis's reading of the quoted clause; check it against the quotation.",
+        "",
+        "Grouped by the party you confirmed: The Member.",
+        "",
+        "### What you deliver",
+        "",
+        `- ${pay}`,
+        "  - **Verified quotation** (matched in the extracted contract text; it shows where this value comes from, not that this reading is correct):",
+        `    > ${payClause}`,
+        "",
+        "### What you receive",
+        "",
+        "**Owed by Riverside Club**",
+        "",
+        `- ${open} (**No verified quotation**)`,
+        "",
+        "### Unclear who owes this",
+        "",
+        `- ${kit} (**No verified quotation**)`,
+        "",
+      ].join("\n"),
+    );
+    expect(section(grouped, "Overview")).not.toContain("Your party");
+    expect(grouped.split("\n## ")[0]).toContain(
+      "- **Risk level:** HIGH\n- **Your party:** The Member (confirmed by you)\n",
+    );
+
+    // Three parties: one sub-list per other party, in the analysis's order.
+    const three = section(
+      brief(
+        {
+          ...attributed,
+          parties: ["Riverside Club", "The Member", "Towel Co"],
+          obligations: [towels, open, pay],
+          obligation_attributions: [
+            { obligation: towels, owed_by: "Towel Co" },
+            { obligation: open, owed_by: "Riverside Club" },
+            { obligation: pay, owed_by: "The Member" },
+          ],
+        },
+        { party: "The Member" },
+      ).markdown,
+      "Obligations in the contract",
+    );
+    expect(three).toContain(
+      [
+        "### What the other parties owe",
+        "",
+        "#### Owed by Riverside Club",
+        "",
+        `- ${open} (**No verified quotation**)`,
+        "",
+        "#### Owed by Towel Co",
+        "",
+        `- ${towels} (**No verified quotation**)`,
+        "",
+      ].join("\n"),
+    );
+    expect(three).not.toContain("What you receive");
+    expect(three.indexOf("### What you deliver")).toBeLessThan(three.indexOf("### What the other parties owe"));
+
+    // Markup in a party's name stays inert in the note, the headings and the identity line.
+    const marked = brief(
+      {
+        ...attributed,
+        parties: ["*Club*", "The_Member"],
+        obligation_attributions: [
+          { obligation: open, owed_by: "*Club*" },
+          { obligation: pay, owed_by: "The_Member" },
+        ],
+      },
+      { party: "The_Member" },
+    ).markdown;
+    expect(marked).toContain("- **Your party:** The\\_Member (confirmed by you)");
+    expect(marked).toContain("Grouped by the party you confirmed: The\\_Member.");
+    expect(marked).toContain("**Owed by \\*Club\\***");
+  });
+
+  it("is unchanged without a confirmed party, and keeps the flat list for a legacy analysis", () => {
+    const attributed = {
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "The Member"],
+      obligations: ["Pay monthly dues"],
+      obligation_attributions: [{ obligation: "Pay monthly dues", owed_by: "The Member" }],
+    };
+    const before = brief(attributed);
+    expect(brief(attributed, { party: null })).toEqual(before);
+    expect(brief(attributed, { party: undefined })).toEqual(before);
+    expect(before.markdown).not.toMatch(/Your party|Grouped by|What you (deliver|receive)/);
+
+    // An analysis stored before attributions keeps its flat list; only the identity line is added.
+    const legacy = brief(FULL_RESULT, { party: "Member" }).markdown;
+    expect(section(legacy, "Obligations in the contract")).toBe(
+      section(brief(FULL_RESULT).markdown, "Obligations in the contract"),
+    );
+    expect(legacy).toContain("- **Your party:** Member (confirmed by you)");
+  });
+
   it("shows each key date's own verified quotation, marks a date without one, and leaves none identified", () => {
     const datesOf = (fields: Record<string, unknown>) =>
       section(brief({ ...FULL_RESULT, ...fields }).markdown, "Key dates");

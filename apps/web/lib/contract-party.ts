@@ -31,6 +31,19 @@ export function partyChoices(parties: unknown): string[] {
 }
 
 /**
+ * The confirmed party when the latest analysis still lists it among `partyChoices`, else null: the
+ * same guard as the "You are" line, and the party the Obligations section and briefs group by.
+ */
+export function listedConfirmedParty(
+  confirmed: unknown,
+  latestParties: unknown,
+): string | null {
+  return typeof confirmed === "string" && partyChoices(latestParties).includes(confirmed)
+    ? confirmed
+    : null;
+}
+
+/**
  * The choices with `first` moved to the front when it is one of them: a revised draft lists the
  * party confirmed on its earlier draft first, and still waits for the person's click.
  */

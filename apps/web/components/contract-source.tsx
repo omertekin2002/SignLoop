@@ -34,9 +34,11 @@ import {
 } from "@/lib/listed-citations";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
 import {
+  groupObligationsByParty,
   obligationOwnerLabel,
   recordsObligationOwners,
   storedObligationOwner,
+  type ListedObligation,
 } from "@/lib/obligation-attribution";
 import { cn, isRecord } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -504,6 +506,34 @@ function ListedSources({
     : [];
   if (!listed.length) return <>{empty}</>;
   return (
+    <ListedItems
+      fact={fact}
+      listed={listed}
+      noun={noun}
+      className={className}
+      detail={detail}
+    />
+  );
+}
+
+/**
+ * Listed items, each with the quotation its position in the stored list names. Shared by the flat
+ * lists and the obligation groups, so an item keeps its quotation and label in either.
+ */
+function ListedItems({
+  fact,
+  listed,
+  noun,
+  className,
+  detail,
+}: {
+  fact: KnownListedFact;
+  listed: readonly ListedObligation[];
+  noun: string;
+  className: string;
+  detail?: (item: string) => ReactNode;
+}) {
+  return (
     <ul className={className}>
       {listed.map(({ item, index }) => (
         <li key={index}>
@@ -550,14 +580,65 @@ export function FeesSource({ fees }: { fees: unknown }) {
   );
 }
 
+const OBLIGATION_LIST = "list-disc space-y-3 pl-5";
+
 /**
  * A report's obligations, each with its own quotation (`ListedSources`) and, when the report records
  * who owes its obligations, "Owed by ‹party›" or "Unclear who owes this" beside it. A report stored
- * before attributions shows no label.
+ * before attributions shows no label. With `party`, the confirmed party the latest analysis still
+ * lists, an attributed report's obligations are grouped instead (`groupObligationsByParty`): what
+ * that party delivers, what it receives, and what is unclear, each obligation once with the same
+ * quotation or marker.
  */
-export function ObligationsSource({ report }: { report: unknown }) {
+export function ObligationsSource({
+  report,
+  party = null,
+}: {
+  report: unknown;
+  party?: string | null;
+}) {
   const obligations = isRecord(report) ? report.obligations : undefined;
   const attributed = recordsObligationOwners(report);
+  const groups = groupObligationsByParty(report, party);
+  if (groups) {
+    return (
+      <div className="space-y-5">
+        {groups.map((group) => (
+          <section key={group.key}>
+            <h4 className="text-sm font-medium text-foreground">{group.heading}</h4>
+            {group.ownerLine ? (
+              <p className="mt-1 text-xs text-muted-foreground">{group.ownerLine}</p>
+            ) : null}
+            <div className="mt-2 space-y-4">
+              {group.lists.map((list) =>
+                list.heading ? (
+                  <section key={list.heading}>
+                    <h5 className="text-xs font-medium text-muted-foreground">
+                      {list.heading}
+                    </h5>
+                    <ListedItems
+                      fact={LISTED_OBLIGATIONS}
+                      listed={list.items}
+                      noun="obligation"
+                      className={cn(OBLIGATION_LIST, "mt-2")}
+                    />
+                  </section>
+                ) : (
+                  <ListedItems
+                    key="items"
+                    fact={LISTED_OBLIGATIONS}
+                    listed={list.items}
+                    noun="obligation"
+                    className={OBLIGATION_LIST}
+                  />
+                ),
+              )}
+            </div>
+          </section>
+        ))}
+      </div>
+    );
+  }
   return (
     <ListedSources
       fact={LISTED_OBLIGATIONS}
@@ -585,7 +666,7 @@ export function ObligationsSource({ report }: { report: unknown }) {
           None identified in this analysis.
         </p>
       }
-      className="list-disc space-y-3 pl-5"
+      className={OBLIGATION_LIST}
     />
   );
 }

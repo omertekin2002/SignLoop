@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   attributeObligations,
   attributeObligationsFrom,
+  groupObligationsByParty,
+  obligationGroupsNote,
   obligationOwnerLabel,
   recordsObligationOwners,
   storedObligationOwner,
@@ -323,5 +325,256 @@ describe("stored attributions", () => {
   it("labels a party or Unclear, never \"you\"", () => {
     expect(obligationOwnerLabel(PROVIDER)).toBe(`Owed by ${PROVIDER}`);
     expect(obligationOwnerLabel(null)).toBe("Unclear who owes this");
+  });
+});
+
+describe("groupObligationsByParty", () => {
+  const AGENCY = "Northwind Hosting Ltd";
+  const HOST = "Host the website";
+  const REVIEW = "Review the designs";
+  const INSURE = "Keep insurance in force";
+
+  const report = (attributions: { obligation: string; owed_by: string | null }[], extra = {}) => ({
+    parties: PARTIES,
+    obligations: attributions.map((entry) => entry.obligation),
+    obligation_attributions: attributions,
+    ...extra,
+  });
+
+  /** Each group as its heading, owner line, and its lists' headings and items with their indexes. */
+  const shape = (groups: ReturnType<typeof groupObligationsByParty>) =>
+    groups?.map((group) => ({
+      heading: group.heading,
+      ownerLine: group.ownerLine,
+      lists: group.lists.map((list) => ({
+        heading: list.heading,
+        items: list.items.map(({ item, index }) => `${index}:${item}`),
+      })),
+    }));
+
+  const flatCount = (groups: ReturnType<typeof groupObligationsByParty>) =>
+    (groups ?? []).flatMap((group) => group.lists.flatMap((list) => list.items)).length;
+
+  it("groups two parties into what you deliver, what you receive and unclear, in list order", () => {
+    const groups = groupObligationsByParty(
+      report([
+        { obligation: PAY, owed_by: CLIENT },
+        { obligation: BUILD, owed_by: PROVIDER },
+        { obligation: REVIEW, owed_by: null },
+        { obligation: HOST, owed_by: PROVIDER },
+      ]),
+      PROVIDER,
+    );
+    expect(shape(groups)).toEqual([
+      {
+        heading: "What you deliver",
+        ownerLine: null,
+        lists: [{ heading: null, items: [`1:${BUILD}`, `3:${HOST}`] }],
+      },
+      {
+        heading: "What you receive",
+        ownerLine: `Owed by ${CLIENT}`,
+        lists: [{ heading: null, items: [`0:${PAY}`] }],
+      },
+      {
+        heading: "Unclear who owes this",
+        ownerLine: null,
+        lists: [{ heading: null, items: [`2:${REVIEW}`] }],
+      },
+    ]);
+    expect(flatCount(groups)).toBe(4);
+    // The other side's view of the same report.
+    expect(shape(groupObligationsByParty(report([
+      { obligation: PAY, owed_by: CLIENT },
+      { obligation: BUILD, owed_by: PROVIDER },
+    ]), CLIENT))?.map((group) => [group.heading, group.ownerLine])).toEqual([
+      ["What you deliver", null],
+      ["What you receive", `Owed by ${PROVIDER}`],
+    ]);
+  });
+
+  it("lists each other party's duties under its own heading when there are three parties", () => {
+    const groups = groupObligationsByParty(
+      report(
+        [
+          { obligation: HOST, owed_by: AGENCY },
+          { obligation: PAY, owed_by: CLIENT },
+          { obligation: BUILD, owed_by: PROVIDER },
+          { obligation: INSURE, owed_by: AGENCY },
+        ],
+        { parties: [PROVIDER, CLIENT, AGENCY] },
+      ),
+      PROVIDER,
+    );
+    expect(shape(groups)).toEqual([
+      {
+        heading: "What you deliver",
+        ownerLine: null,
+        lists: [{ heading: null, items: [`2:${BUILD}`] }],
+      },
+      {
+        heading: "What the other parties owe",
+        ownerLine: null,
+        // In the report's `parties` order, each keeping its obligations' list order.
+        lists: [
+          { heading: `Owed by ${CLIENT}`, items: [`1:${PAY}`] },
+          { heading: `Owed by ${AGENCY}`, items: [`0:${HOST}`, `3:${INSURE}`] },
+        ],
+      },
+    ]);
+    // With three parties named but only one other owing anything, it is "What you receive".
+    expect(
+      groupObligationsByParty(
+        report(
+          [
+            { obligation: BUILD, owed_by: PROVIDER },
+            { obligation: HOST, owed_by: AGENCY },
+          ],
+          { parties: [PROVIDER, CLIENT, AGENCY] },
+        ),
+        PROVIDER,
+      )?.map((group) => [group.heading, group.ownerLine]),
+    ).toEqual([
+      ["What you deliver", null],
+      ["What you receive", `Owed by ${AGENCY}`],
+    ]);
+  });
+
+  it("puts everything under Unclear when nothing is attributed, never under you", () => {
+    const groups = groupObligationsByParty(
+      report([
+        { obligation: BUILD, owed_by: null },
+        { obligation: PAY, owed_by: null },
+      ]),
+      PROVIDER,
+    );
+    expect(shape(groups)).toEqual([
+      {
+        heading: "Unclear who owes this",
+        ownerLine: null,
+        lists: [{ heading: null, items: [`0:${BUILD}`, `1:${PAY}`] }],
+      },
+    ]);
+  });
+
+  it("puts nothing under deliver for a confirmed party the attributions never name", () => {
+    const groups = groupObligationsByParty(
+      report(
+        [
+          { obligation: BUILD, owed_by: PROVIDER },
+          { obligation: PAY, owed_by: CLIENT },
+          { obligation: REVIEW, owed_by: null },
+        ],
+        { parties: [PROVIDER, CLIENT, AGENCY] },
+      ),
+      AGENCY,
+    );
+    expect(groups?.map((group) => group.heading)).toEqual([
+      "What the other parties owe",
+      "Unclear who owes this",
+    ]);
+    expect(flatCount(groups)).toBe(3);
+    // Matching is exact: another case or spacing of the confirmed party is never "you".
+    for (const near of [PROVIDER.toUpperCase(), ` ${PROVIDER}`, "Example Studio"]) {
+      expect(
+        groupObligationsByParty(report([{ obligation: BUILD, owed_by: PROVIDER }]), near)?.[0]
+          ?.heading,
+      ).not.toBe("What you deliver");
+    }
+  });
+
+  it("treats an obligation missing from the attributions, or owed by an unlisted party, as Unclear", () => {
+    const groups = groupObligationsByParty(
+      {
+        parties: PARTIES,
+        obligations: [BUILD, PAY, REVIEW],
+        obligation_attributions: [
+          { obligation: BUILD, owed_by: PROVIDER },
+          { obligation: REVIEW, owed_by: "Someone else" },
+        ],
+      },
+      PROVIDER,
+    );
+    expect(shape(groups)).toEqual([
+      {
+        heading: "What you deliver",
+        ownerLine: null,
+        lists: [{ heading: null, items: [`0:${BUILD}`] }],
+      },
+      {
+        heading: "Unclear who owes this",
+        ownerLine: null,
+        lists: [{ heading: null, items: [`1:${PAY}`, `2:${REVIEW}`] }],
+      },
+    ]);
+  });
+
+  it("keeps a party named with other spacing out of the other parties, as Unclear", () => {
+    const spaced = ` ${PROVIDER}`;
+    const groups = groupObligationsByParty(
+      {
+        parties: [spaced, CLIENT],
+        obligations: [BUILD, PAY],
+        obligation_attributions: [
+          { obligation: BUILD, owed_by: spaced },
+          { obligation: PAY, owed_by: CLIENT },
+        ],
+      },
+      PROVIDER,
+    );
+    expect(groups?.map((group) => [group.heading, group.ownerLine])).toEqual([
+      ["What you receive", `Owed by ${CLIENT}`],
+      ["Unclear who owes this", null],
+    ]);
+  });
+
+  it("lists a duplicated obligation once per entry, each with its own position", () => {
+    const groups = groupObligationsByParty(
+      {
+        parties: PARTIES,
+        obligations: [BUILD, PAY, BUILD],
+        obligation_attributions: [
+          { obligation: BUILD, owed_by: PROVIDER },
+          { obligation: PAY, owed_by: CLIENT },
+        ],
+      },
+      PROVIDER,
+    );
+    expect(shape(groups)?.[0]).toEqual({
+      heading: "What you deliver",
+      ownerLine: null,
+      lists: [{ heading: null, items: [`0:${BUILD}`, `2:${BUILD}`] }],
+    });
+    expect(flatCount(groups)).toBe(3);
+  });
+
+  it("skips blank entries and keeps the flat list when there is nothing to group", () => {
+    const attributed = report([{ obligation: BUILD, owed_by: PROVIDER }]);
+    expect(
+      shape(
+        groupObligationsByParty(
+          { ...attributed, obligations: ["", BUILD, "  ", 7, null] },
+          PROVIDER,
+        ),
+      ),
+    ).toEqual([
+      {
+        heading: "What you deliver",
+        ownerLine: null,
+        lists: [{ heading: null, items: [`1:${BUILD}`] }],
+      },
+    ]);
+    // No party, a report stored before attributions, or no obligations: the flat list.
+    expect(groupObligationsByParty(attributed, null)).toBeNull();
+    expect(groupObligationsByParty(attributed, undefined)).toBeNull();
+    expect(groupObligationsByParty(attributed, "")).toBeNull();
+    expect(groupObligationsByParty({ parties: PARTIES, obligations: [BUILD] }, PROVIDER)).toBeNull();
+    expect(groupObligationsByParty({ ...attributed, obligations: [] }, PROVIDER)).toBeNull();
+    expect(groupObligationsByParty({ ...attributed, obligations: "x" }, PROVIDER)).toBeNull();
+    expect(groupObligationsByParty(null, PROVIDER)).toBeNull();
+  });
+
+  it("names the confirmed party in its note", () => {
+    expect(obligationGroupsNote(PROVIDER)).toBe(`Grouped by the party you confirmed: ${PROVIDER}.`);
   });
 });
