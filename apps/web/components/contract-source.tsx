@@ -41,7 +41,9 @@ import {
   type ListedObligation,
 } from "@/lib/obligation-attribution";
 import {
-  feePartiesLine,
+  anyListedPartiesLine,
+  listedPartiesLine,
+  type PaidListedFact,
   PAYMENT_PARTIES_NOTE,
   paymentPartiesLine,
 } from "@/lib/payment-parties";
@@ -570,22 +572,64 @@ function ListedItems({
   );
 }
 
-/** A report's cancellation penalties, each with its own quotation (`ListedSources`). */
-export function PenaltiesSource({ penalties }: { penalties: unknown }) {
+/**
+ * The "who pays" line under one item of a cited list (`listedPartiesLine`), or null when it shows
+ * none.
+ */
+function whoPaysLine(
+  fact: PaidListedFact,
+  report: unknown,
+  item: string,
+  party: string | null,
+): ReactNode {
+  const whoPays = listedPartiesLine(fact, report, item, party);
+  return whoPays ? (
+    <p className="mt-1 text-xs font-medium text-foreground">{whoPays}</p>
+  ) : null;
+}
+
+/**
+ * A report's cancellation penalties, each with its own quotation (`ListedSources`). When `report`
+ * records who pays a penalty (`listedPartiesLine`), one line under it says so ("Paid by ‹payer› to
+ * ‹payee›", or "You pay this" with the confirmed `party`), before its quotation, and the reading
+ * note shows once above the list. A penalty without a verified quotation, or a report stored before
+ * penalty parties, shows no such line.
+ */
+export function PenaltiesSource({
+  penalties,
+  report,
+  party = null,
+}: {
+  penalties: unknown;
+  /** The stored report, whose `summary.cancellation.penalty_parties` says who pays each penalty. */
+  report?: unknown;
+  /** The party the person confirmed, when the latest analysis still lists it. */
+  party?: string | null;
+}) {
   return (
-    <ListedSources
-      fact={LISTED_PENALTIES}
-      items={penalties}
-      noun="penalty"
-      empty={<p className="text-sm">None listed</p>}
-      className="list-disc space-y-3 pl-5 text-sm"
-    />
+    <>
+      {report !== undefined && anyListedPartiesLine(LISTED_PENALTIES, report) && (
+        <p className="mb-2 text-xs text-muted-foreground">{PAYMENT_PARTIES_NOTE}</p>
+      )}
+      <ListedSources
+        fact={LISTED_PENALTIES}
+        items={penalties}
+        noun="penalty"
+        empty={<p className="text-sm">None listed</p>}
+        className="list-disc space-y-3 pl-5 text-sm"
+        detail={
+          report === undefined
+            ? undefined
+            : (item) => whoPaysLine(LISTED_PENALTIES, report, item, party)
+        }
+      />
+    </>
   );
 }
 
 /**
  * A report's extra fees, each with its own quotation (`ListedSources`). When `report` records who
- * pays a fee (`feePartiesLine`), one line under it says so ("Paid by ‹payer› to ‹payee›", or "You
+ * pays a fee (`listedPartiesLine`), one line under it says so ("Paid by ‹payer› to ‹payee›", or "You
  * pay ‹payee›" with the confirmed `party`), before its quotation. A fee without a verified
  * quotation, or a report stored before fee parties, shows no such line. `note` shows the reading
  * note above the list, for when the payment does not already show it.
@@ -620,12 +664,7 @@ export function FeesSource({
         detail={
           report === undefined
             ? undefined
-            : (item) => {
-                const whoPays = feePartiesLine(report, item, party);
-                return whoPays ? (
-                  <p className="mt-1 text-xs font-medium text-foreground">{whoPays}</p>
-                ) : null;
-              }
+            : (item) => whoPaysLine(LISTED_FEES, report, item, party)
         }
       />
     </>

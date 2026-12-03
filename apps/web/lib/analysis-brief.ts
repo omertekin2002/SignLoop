@@ -22,7 +22,9 @@ import {
   type ListedObligation,
 } from "@/lib/obligation-attribution";
 import {
-  feePartiesLine,
+  anyListedPartiesLine,
+  listedPartiesLine,
+  type PaidListedFact,
   PAYMENT_PARTIES_NOTE,
   paymentPartiesLine,
   paymentPartiesNotePlacement,
@@ -594,19 +596,41 @@ function paymentsSection(
     "## Payments and fees",
     "",
     ...paymentLines(result, payments, contractId, party),
-    ...listedLines(result, payments, LISTED_FEES, feesLabel, contractId, "  ", (item) => {
-      const whoPays = feePartiesLine(result, item, party);
-      return whoPays ? `**${inline(whoPays)}**` : null;
-    }),
+    ...listedLines(
+      result,
+      payments,
+      LISTED_FEES,
+      feesLabel,
+      contractId,
+      "  ",
+      whoPaysDetail(LISTED_FEES, result, party),
+    ),
   ];
+}
+
+/** The bold "who pays" line under one fee or penalty (`listedPartiesLine`), or null for none. */
+function whoPaysDetail(
+  fact: PaidListedFact,
+  result: Partial<AnalysisResult>,
+  party: string | null,
+): (item: unknown) => string | null {
+  return (item) => {
+    const whoPays = listedPartiesLine(fact, result, item, party);
+    return whoPays ? `**${inline(whoPays)}**` : null;
+  };
 }
 
 function termSection(
   result: Partial<AnalysisResult>,
   contractId: string,
+  party: string | null,
 ): string[] {
   const summary = record(result.summary);
   const cancellation = record(summary.cancellation);
+  // The reading note shows once, on the penalties' label, when any penalty says who pays it.
+  const penaltiesLabel = anyListedPartiesLine(LISTED_PENALTIES, result)
+    ? `  - Penalties: ${inline(PAYMENT_PARTIES_NOTE)}`
+    : "  - Penalties:";
   return [
     "## Term, renewal and how it ends",
     "",
@@ -621,9 +645,10 @@ function termSection(
       result,
       cancellation,
       LISTED_PENALTIES,
-      "  - Penalties:",
+      penaltiesLabel,
       contractId,
       "    ",
+      whoPaysDetail(LISTED_PENALTIES, result, party),
     ),
   ];
 }
@@ -1311,7 +1336,7 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     ...(input.decisions ? [decisionsSection(checklist, input, input.decisions)] : []),
     ...(input.comparison ? [comparisonSection(title, input.comparison)] : []),
     paymentsSection(result, contractId, input.party ?? null),
-    termSection(result, contractId),
+    termSection(result, contractId, input.party ?? null),
     obligationsSection(result, contractId, input.party ?? null),
     keyDatesSection(result, contractId),
     findingsSection(result, contractId),

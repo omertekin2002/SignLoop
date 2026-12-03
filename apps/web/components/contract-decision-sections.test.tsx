@@ -812,6 +812,108 @@ describe("ContractDecisionSections who pays each extra fee", () => {
   });
 });
 
+describe("ContractDecisionSections who pays each cancellation penalty", () => {
+  const TERM_CARD = "Term, renewal and how it ends";
+  const PAYMENTS = "Payments and fees";
+  const PROVIDER = "Example Studio Ltd";
+  const CLIENT = "The Client";
+  const EARLY = "Early termination fee of 500 GBP";
+  const CHARGE = "Cancellation charge of 100 GBP";
+  const BREAK = "Break fee of 2,000 GBP";
+  const LATE = "Late payment fee of 50 GBP";
+  const NOTE =
+    "Who pays is this analysis's reading of the quoted clause; check it against the quotation.";
+  const ending = (cancellation: Record<string, unknown> = {}, payments: Record<string, unknown> = {}) => ({
+    parties: [PROVIDER, CLIENT],
+    summary: {
+      payments: {
+        amount: "Not specified",
+        frequency: null,
+        fees: [LATE],
+        fee_parties: [{ fee: LATE, paid_by: CLIENT, paid_to: PROVIDER }],
+        ...payments,
+      },
+      cancellation: {
+        how: "In writing",
+        notice_period_days: null,
+        penalties: [EARLY, CHARGE, BREAK],
+        penalty_parties: [
+          { penalty: EARLY, paid_by: CLIENT, paid_to: PROVIDER },
+          { penalty: CHARGE, paid_by: null, paid_to: null },
+        ],
+        ...cancellation,
+      },
+    },
+  });
+  const penaltiesBox = () => section("Penalties", screen.getByRole("region", { name: TERM_CARD }));
+  const penaltyItem = (penalty: string) =>
+    within(penaltiesBox().getByText(penalty, { exact: true }).closest("li")!);
+
+  it("shows who pays under each penalty with an entry, before its quotation, with the note once", () => {
+    render(<Sections result={ending()} />);
+    const early = penaltyItem(EARLY);
+    const line = early.getByText(`Paid by ${CLIENT} to ${PROVIDER}`);
+    expect(line.previousElementSibling?.textContent).toBe(EARLY);
+    expect(penaltyItem(CHARGE).getByText("Unclear who pays this")).toBeInTheDocument();
+    // A penalty without a verified quotation has no entry, so no line: never "Unclear".
+    expect(penaltyItem(BREAK).queryByText(/Paid by|Unclear who pays|You pay|pays you/)).toBeNull();
+    expect(card(TERM_CARD).getAllByText(NOTE)).toHaveLength(1);
+    expect(penaltiesBox().getByText(NOTE)).toBeInTheDocument();
+    expect(card(TERM_CARD).queryByText(/\byou\b/i)).not.toBeInTheDocument();
+    // Payments and fees keeps its own note, once, with the fees.
+    expect(card(PAYMENTS).getAllByText(NOTE)).toHaveLength(1);
+  });
+
+  it("says You for the confirmed party, and changes with it", () => {
+    const { rerender } = render(<Sections result={ending()} party={CLIENT} />);
+    expect(penaltyItem(EARLY).getByText(`You pay ${PROVIDER}`)).toBeInTheDocument();
+    rerender(<Sections result={ending()} party={PROVIDER} />);
+    expect(penaltyItem(EARLY).getByText(`${CLIENT} pays you`)).toBeInTheDocument();
+    rerender(
+      <Sections
+        result={ending({ penalty_parties: [{ penalty: EARLY, paid_by: CLIENT, paid_to: null }] })}
+        party={CLIENT}
+      />,
+    );
+    expect(penaltyItem(EARLY).getByText("You pay this")).toBeInTheDocument();
+    // A party the analysis does not list is never "you": the page passes only a listed one, and
+    // the label names the parties.
+    rerender(<Sections result={ending()} party={null} />);
+    expect(penaltyItem(EARLY).getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+  });
+
+  it("shows no note when no listed penalty has a line, and leaves the fees' note alone", () => {
+    render(<Sections result={ending({ penalty_parties: [] }, { fee_parties: undefined })} />);
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+  });
+
+  it("renders a report stored before penalty_parties exactly as before", () => {
+    // The Term card's markup, without React's generated ids.
+    const termHtml = (result: unknown, party: string | null) => {
+      const view = render(<Sections result={result} party={party} />);
+      const html = screen
+        .getByRole("region", { name: TERM_CARD })
+        .innerHTML.replace(/_r_[0-9a-z]+_/g, "id");
+      expect(card(TERM_CARD).queryByText(NOTE)).not.toBeInTheDocument();
+      expect(
+        card(TERM_CARD).queryByText(/Paid by|pays you|You pay|Unclear who pays/),
+      ).not.toBeInTheDocument();
+      view.unmount();
+      return html;
+    };
+    const legacy = ending({ penalty_parties: undefined });
+    const before = termHtml(legacy, null);
+    expect(termHtml(legacy, CLIENT)).toBe(before);
+    expect(termHtml(ending({ penalty_parties: [] }), CLIENT)).toBe(before);
+    expect(
+      termHtml(
+        ending({ penalty_parties: [{ penalty: "Another penalty", paid_by: CLIENT, paid_to: PROVIDER }] }),
+        CLIENT,
+      ),
+    ).toBe(before);
+  });
+});
+
 describe("ContractDecisionSections layout", () => {
   const CONTRACT_ID = "11111111-2222-4333-8444-555555555555";
   const ANALYSIS_ID = "22222222-3333-4444-8555-666666666666";

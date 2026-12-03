@@ -69,7 +69,8 @@ export function obligationTermClaims(evidence: unknown): TermClaim[] {
  * 4. no other party's name, and no words claimed anywhere in the analysis for another party, appear
  *    in the quotation before those words, within them, or immediately joined to them in a compound
  *    subject (e.g. "The Provider and the Client shall…");
- * 5. those words are never claimed for two different parties in the analysis.
+ * 5. those words are never claimed for two different parties in the analysis (obligations, and
+ *    `otherClaims`: the payment's, every fee's and every penalty's who-pays claims).
  *
  * Anything else is Unclear. The rules can only turn a party into Unclear, never into another party.
  * Returns one entry per distinct obligation, in list order.
@@ -79,6 +80,7 @@ export function attributeObligationsFrom({
   parties,
   claims,
   quoteOf,
+  otherClaims = [],
 }: {
   obligations: readonly string[];
   parties: readonly string[];
@@ -86,11 +88,14 @@ export function attributeObligationsFrom({
   claims: readonly OwnerClaim[];
   /** The verified quotation of the clause stating an obligation, or null. */
   quoteOf: (obligation: string) => string | null;
+  /** Every other claim in the analysis that some words name a party (who pays what). */
+  otherClaims?: readonly TermClaim[];
 }): ObligationAttribution[] {
   // Which parties each normalized term is claimed for, across the whole analysis.
-  const termOwners = termOwnersOf(
-    claims.map((claim) => ({ party: claimedOwner(claim), term: claimedTerm(claim) })),
-  );
+  const termOwners = termOwnersOf([
+    ...claims.map((claim) => ({ party: claimedOwner(claim), term: claimedTerm(claim) })),
+    ...otherClaims,
+  ]);
 
   const owe = (obligation: string): string | null => {
     const quote = quoteOf(obligation);
@@ -105,7 +110,8 @@ export function attributeObligationsFrom({
     // The words naming the party: the first claim for this obligation that gives some.
     const term = about.map(claimedTerm).find((value) => value !== null);
     if (!term) return null;
-    // (The term's own claims all name `owner`, checked above, so it is never among the others.)
+    // (The term's own obligation claims all name `owner`, checked above; words also claimed for
+    // another party elsewhere are refused by `namedFirst`.)
     return namedFirst({ quote, party: owner, term, parties, termOwners }) ? owner : null;
   };
 
@@ -118,13 +124,17 @@ export function attributeObligationsFrom({
 /**
  * `attributeObligationsFrom` for a report whose obligation quotations are verified: its
  * `obligation_evidence` entries are the claims and its `obligation_citations` the quotations.
+ * `otherClaims` are the words the rest of the analysis claims for a party (who pays what).
  */
-export function attributeObligations(result: {
-  obligations?: unknown;
-  parties?: unknown;
-  obligation_evidence?: unknown;
-  obligation_citations?: unknown;
-}): ObligationAttribution[] {
+export function attributeObligations(
+  result: {
+    obligations?: unknown;
+    parties?: unknown;
+    obligation_evidence?: unknown;
+    obligation_citations?: unknown;
+  },
+  otherClaims: readonly TermClaim[] = [],
+): ObligationAttribution[] {
   const quotes = new Map<string, string>();
   for (const entry of Array.isArray(result.obligation_citations)
     ? result.obligation_citations
@@ -146,6 +156,7 @@ export function attributeObligations(result: {
       ? result.obligation_evidence.filter(isObject)
       : [],
     quoteOf: (obligation) => quotes.get(obligation) ?? null,
+    otherClaims,
   });
 }
 

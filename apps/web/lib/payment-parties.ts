@@ -1,5 +1,6 @@
 // Dependency-free so the server (analysis, sources) and the page and briefs can share it.
 import { isPaymentStated } from "@/lib/payment";
+import { LISTED_FEES, LISTED_PENALTIES } from "@/lib/listed-citations";
 import { obligationTermClaims } from "@/lib/obligation-attribution";
 import {
   namedFirst,
@@ -44,10 +45,33 @@ export const PAYMENT_PARTIES = "payment_parties";
 export type FeeParties = PaymentParties & { fee: string };
 
 /**
+ * Who pays one cancellation penalty to whom, as stored in `summary.cancellation.penalty_parties`:
+ * the penalty's exact text and the `parties` entries read from its verified quotation, or null.
+ */
+export type PenaltyParties = PaymentParties & { penalty: string };
+
+/**
  * The `summary.payments` key holding one `FeeParties` per fee with a verified quotation, derived on
  * the server and never taken from the model.
  */
 export const FEE_PARTIES = "fee_parties";
+
+/**
+ * The `summary.cancellation` key holding one `PenaltyParties` per penalty with a verified quotation,
+ * derived on the server and never taken from the model.
+ */
+export const PENALTY_PARTIES = "penalty_parties";
+
+/**
+ * A cited list whose items each say who pays them (`listedPartiesFrom`): the extra fees and the
+ * cancellation penalties. Each item's who-pays claim rides on its quotation proposal.
+ */
+export type PaidListedFact = typeof LISTED_FEES | typeof LISTED_PENALTIES;
+
+/** The key, beside the list in its `summary` group, holding who pays each item of a `PaidListedFact`. */
+export function listedPartiesKey(fact: PaidListedFact): typeof FEE_PARTIES | typeof PENALTY_PARTIES {
+  return fact.item === LISTED_FEES.item ? FEE_PARTIES : PENALTY_PARTIES;
+}
 
 const UNCLEAR: PaymentParties = { paid_by: null, paid_to: null };
 
@@ -73,11 +97,14 @@ const sanitizedParties = (
   return { paid_by: paidBy, paid_to: paidTo === paidBy ? null : paidTo };
 };
 
-/** A report's `summary.payments` group, or null. */
-const paymentsOf = (report: unknown): Record<string, unknown> | null => {
+/** A report's `summary` group (`payments`, `cancellation`), or null. */
+const summaryGroupOf = (report: unknown, group: string): Record<string, unknown> | null => {
   const summary = isObject(report) && isObject(report.summary) ? report.summary : null;
-  return summary && isObject(summary.payments) ? summary.payments : null;
+  return summary && isObject(summary[group]) ? summary[group] : null;
 };
+
+/** A report's `summary.payments` group, or null. */
+const paymentsOf = (report: unknown) => summaryGroupOf(report, "payments");
 
 /**
  * Decides who pays whom from the model's claim, keeping a party only when the verified quotation
@@ -159,47 +186,68 @@ export function paymentTermClaims(claim: unknown): TermClaim[] {
   ];
 }
 
-/** The words every fee quotation proposal (`summary.payments.fee_evidence`) claims for a party. */
-export function feeTermClaims(feeEvidence: unknown): TermClaim[] {
-  return Array.isArray(feeEvidence) ? feeEvidence.flatMap(paymentTermClaims) : [];
+/**
+ * The words every quotation proposal of a cited list claims for a party (`paid_by_term`,
+ * `paid_to_term`): `summary.payments.fee_evidence` or `summary.cancellation.penalty_evidence`.
+ */
+function listedTermClaims(evidence: unknown): TermClaim[] {
+  return Array.isArray(evidence) ? evidence.flatMap(paymentTermClaims) : [];
 }
 
+/** The words every fee quotation proposal (`summary.payments.fee_evidence`) claims for a party. */
+export const feeTermClaims = listedTermClaims;
+
 /**
- * Who pays each extra fee to whom: `paymentPartiesFrom` run on each fee's verified quotation and the
- * claim on the very proposal that verified it, one entry per distinct fee in the order given. A fee
- * without a verified quotation must not be passed: it gets no entry, never an unclear one.
- * `otherClaims` holds every term claim in the analysis (obligations, the payment and every fee), so
- * words claimed for two parties anywhere are not trusted on any fee.
+ * The words every penalty quotation proposal (`summary.cancellation.penalty_evidence`) claims for a
+ * party.
  */
-export function feePartiesFrom({
-  fees,
+export const penaltyTermClaims = listedTermClaims;
+
+/**
+ * Who pays each item of a cited list (each extra fee, each cancellation penalty) to whom:
+ * `paymentPartiesFrom` run on each item's verified quotation and the claim on the very proposal that
+ * verified it, one entry per distinct item in the order given, keyed by the list's item key (`fee`,
+ * `penalty`). An item without a verified quotation must not be passed: it gets no entry, never an
+ * unclear one. `otherClaims` holds every term claim in the analysis (obligations, the payment, every
+ * fee and every penalty), so words claimed for two parties anywhere are not trusted on any item.
+ */
+export function listedPartiesFrom<F extends PaidListedFact>({
+  fact,
+  items,
   parties,
   otherClaims = [],
 }: {
-  /** Each fee with a verified quotation (`quote`) and the proposal that verified it (`claim`). */
-  fees: readonly { fee: string; quote: string; claim: unknown }[];
+  fact: F;
+  /** Each item with a verified quotation (`quote`) and the proposal that verified it (`claim`). */
+  items: readonly { item: string; quote: string; claim: unknown }[];
   parties: readonly string[];
   otherClaims?: readonly TermClaim[];
-}): FeeParties[] {
+}): (PaymentParties & Record<F["item"], string>)[] {
   const seen = new Set<string>();
-  return fees.flatMap(({ fee, quote, claim }) => {
-    if (seen.has(fee)) return [];
-    seen.add(fee);
-    return [{ fee, ...paymentPartiesFrom({ quote, parties, claim, otherClaims }) }];
+  return items.flatMap(({ item, quote, claim }) => {
+    if (seen.has(item)) return [];
+    seen.add(item);
+    return [
+      {
+        [fact.item]: item,
+        ...paymentPartiesFrom({ quote, parties, claim, otherClaims }),
+      } as PaymentParties & Record<F["item"], string>,
+    ];
   });
 }
 
 /**
  * `paymentPartiesFrom` for a report: its stated payment's claim (`summary.payments.payment_evidence`)
  * and verified quotation (`summary.payments.payment_citation`), its `parties`, and the words its
- * obligations (`obligation_evidence`) and extra fees (`fee_evidence`) claim. An unstated payment is
- * always unclear.
+ * obligations (`obligation_evidence`), extra fees (`fee_evidence`) and cancellation penalties
+ * (`penalty_evidence`) claim. An unstated payment is always unclear.
  */
 export function paymentParties({
   payments,
   parties,
   obligation_evidence,
   fee_evidence,
+  penalty_evidence,
 }: {
   /** The payment group, holding the model's `payment_evidence` and the verified `payment_citation`. */
   payments: unknown;
@@ -207,6 +255,8 @@ export function paymentParties({
   obligation_evidence?: unknown;
   /** The model's fee quotation proposals, whose who-pays claims count as claimed words too. */
   fee_evidence?: unknown;
+  /** The model's penalty quotation proposals, whose who-pays claims count as claimed words too. */
+  penalty_evidence?: unknown;
 }): PaymentParties {
   if (!isObject(payments) || !isPaymentStated(payments)) return UNCLEAR;
   const citation = payments.payment_citation;
@@ -219,6 +269,7 @@ export function paymentParties({
     otherClaims: [
       ...obligationTermClaims(obligation_evidence),
       ...feeTermClaims(fee_evidence),
+      ...penaltyTermClaims(penalty_evidence),
     ],
   });
 }
@@ -234,44 +285,47 @@ export function storedPaymentParties(report: unknown): PaymentParties | undefine
 }
 
 /**
- * Who a stored report says pays the extra fee with exactly this text: its parties, null when the
- * report records fee parties but none for this fee (it had no verified quotation), or undefined
- * when the report records none at all (analysed before `fee_parties` existed). Like
- * `storedPaymentParties`, a party the report does not list is null, and so is a payee without a
- * payer or equal to it.
+ * Who a stored report says pays the item of a cited list (`PaidListedFact`) with exactly this text:
+ * its parties, null when the report records parties for that list but none for this item (it had
+ * no verified quotation), or undefined when the report records none at all (analysed before
+ * `fee_parties` or `penalty_parties` existed). Like `storedPaymentParties`, a party the report does
+ * not list is null, and so is a payee without a payer or equal to it.
  */
-export function storedFeeParties(
+export function storedListedParties(
+  fact: PaidListedFact,
   report: unknown,
-  fee: unknown,
+  item: unknown,
 ): PaymentParties | null | undefined {
-  const payments = paymentsOf(report);
-  if (!payments || !Array.isArray(payments[FEE_PARTIES])) return undefined;
-  if (typeof fee !== "string") return null;
-  const entry = (payments[FEE_PARTIES] as unknown[]).find(
-    (candidate) => isObject(candidate) && candidate.fee === fee,
+  const container = summaryGroupOf(report, fact.group);
+  const stored = container?.[listedPartiesKey(fact)];
+  if (!Array.isArray(stored)) return undefined;
+  if (typeof item !== "string") return null;
+  const entry = stored.find(
+    (candidate) => isObject(candidate) && candidate[fact.item] === item,
   );
   if (!isObject(entry)) return null;
   return sanitizedParties(entry, strings(isObject(report) ? report.parties : undefined));
 }
 
 /**
- * The "who pays" line under one extra fee on the page and in both briefs, in `paymentPartiesLabel`'s
- * wording, or null when none shows: a report stored before `fee_parties`, or a fee without a
- * verified quotation.
+ * The "who pays" line under one item of a cited list (an extra fee, a cancellation penalty) on the
+ * page and in both briefs, in `paymentPartiesLabel`'s wording, or null when none shows: a report
+ * stored before that list's parties, or an item without a verified quotation.
  */
-export function feePartiesLine(
+export function listedPartiesLine(
+  fact: PaidListedFact,
   report: unknown,
-  fee: unknown,
+  item: unknown,
   party: string | null | undefined = null,
 ): string | null {
-  const stored = storedFeeParties(report, fee);
+  const stored = storedListedParties(fact, report, item);
   return stored ? paymentPartiesLabel(stored, party) : null;
 }
 
-/** Whether any listed extra fee of a stored report shows a "who pays" line (`feePartiesLine`). */
-export function anyFeePartiesLine(report: unknown): boolean {
-  const fees = paymentsOf(report)?.fees;
-  return strings(fees).some((fee) => feePartiesLine(report, fee) !== null);
+/** Whether any listed item of a stored report's cited list shows a "who pays" line. */
+export function anyListedPartiesLine(fact: PaidListedFact, report: unknown): boolean {
+  const items = summaryGroupOf(report, fact.group)?.[fact.list];
+  return strings(items).some((item) => listedPartiesLine(fact, report, item) !== null);
 }
 
 /**
@@ -280,7 +334,7 @@ export function anyFeePartiesLine(report: unknown): boolean {
  */
 export function paymentPartiesNotePlacement(report: unknown): "payment" | "fees" | null {
   if (paymentPartiesLine(report) !== null) return "payment";
-  return anyFeePartiesLine(report) ? "fees" : null;
+  return anyListedPartiesLine(LISTED_FEES, report) ? "fees" : null;
 }
 
 /**

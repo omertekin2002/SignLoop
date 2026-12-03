@@ -160,6 +160,18 @@ export const STUB_PENALTY = "Early termination fee equal to two months' fees";
 export const STUB_PENALTY_QUOTE =
   "If the Client ends this agreement before the end of the current term, the Client must pay an early termination fee equal to two months' fees.";
 
+/**
+ * Who the stub says pays that penalty: the Client, named first in its quotation. The quotation
+ * names no payee, so the claim gives none and the page says "Paid by The Client".
+ */
+export const STUB_PENALTY_PAYER_TERM = "Client";
+const STUB_PENALTY_CLAIM = {
+  paid_by: STUB_PAYER,
+  paid_by_term: STUB_PENALTY_PAYER_TERM,
+  paid_to: null,
+  paid_to_term: null,
+};
+
 /** The stub's one extra fee, as the Fees group lists it. */
 export const STUB_FEE = "Late payment fee of 50 GBP";
 
@@ -273,7 +285,9 @@ function fixtureAnalysis() {
         notice_period_text: "60 days",
         notice_evidence: { quote: STUB_NOTICE_QUOTE, segment: "full" },
         penalties: [STUB_PENALTY],
-        penalty_evidence: [{ penalty: STUB_PENALTY, quote: STUB_PENALTY_QUOTE, segment: "full" }],
+        penalty_evidence: [
+          { penalty: STUB_PENALTY, quote: STUB_PENALTY_QUOTE, segment: "full", ...STUB_PENALTY_CLAIM },
+        ],
       },
     },
     red_flags: STUB_ANALYSIS_FLAGS.map(({ type, explanation, quote }, index) => ({

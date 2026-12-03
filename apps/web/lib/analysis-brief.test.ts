@@ -1151,6 +1151,122 @@ describe("renderAnalysisBriefMarkdown", () => {
     expect(before.trim().split("\n").slice(4, 6)).toEqual(["- **Fees:**", `  - ${late}`]);
   });
 
+  it("says who pays each cancellation penalty under it, before its quotation, with the note once", () => {
+    const early = "Early exit fee of two months' dues";
+    const kit = "Unreturned kit charged at cost";
+    const lost = "Lost card fee of £5";
+    const earlyClause = "If the Member leaves early, the Member must pay Riverside Club two months' dues.";
+    const kitClause = "Kit not returned within 30 days is charged at cost.";
+    const QUOTED =
+      "**Verified quotation** (matched in the extracted contract text; it shows where this value comes from, not that this reading is correct):";
+    const NOTE =
+      "Who pays is this analysis's reading of the quoted clause; check it against the quotation.";
+    const ending = (cancellation: Record<string, unknown> = {}, fields: Record<string, unknown> = {}) => ({
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "The Member"],
+      summary: {
+        ...FULL_RESULT.summary,
+        payments: { amount: null, frequency: null, fees: [] },
+        cancellation: {
+          how: "Write to the club.",
+          notice_period_days: null,
+          penalties: [early, kit, lost],
+          penalty_citations: [
+            { penalty: early, citation: citation(earlyClause, 300) },
+            { penalty: kit, citation: citation(kitClause, 200) },
+          ],
+          penalty_parties: [
+            { penalty: early, paid_by: "The Member", paid_to: "Riverside Club" },
+            { penalty: kit, paid_by: null, paid_to: null },
+          ],
+          ...cancellation,
+        },
+      },
+      ...fields,
+    });
+    const termOf = (result: Record<string, unknown>, party: string | null = null) =>
+      section(brief(result, { party }).markdown, "Term, renewal and how it ends");
+
+    const plain = termOf(ending());
+    expect(plain).toContain(
+      [
+        `  - Penalties: ${NOTE}`,
+        `    - ${early}`,
+        "      - **Paid by The Member to Riverside Club**",
+        `      - ${QUOTED}`,
+        `        > ${earlyClause}`,
+        `    - ${kit}`,
+        "      - **Unclear who pays this**",
+        `      - ${QUOTED}`,
+        `        > ${kitClause}`,
+        `    - ${lost} (**No verified quotation**)`,
+      ].join("\n"),
+    );
+    // A penalty without a verified quotation has no entry, so no line and never "Unclear".
+    expect(plain.split(lost)[1]).not.toMatch(/Paid by|Unclear who pays/);
+    expect(plain.split(NOTE)).toHaveLength(2);
+    expect(plain).not.toMatch(/\bYou\b|\byou\b/);
+
+    expect(termOf(ending(), "The Member")).toContain(`    - ${early}\n      - **You pay Riverside Club**\n`);
+    expect(termOf(ending(), "Riverside Club")).toContain(`    - ${early}\n      - **The Member pays you**\n`);
+    expect(
+      termOf(
+        ending({ penalty_parties: [{ penalty: early, paid_by: "The Member", paid_to: null }] }),
+        "The Member",
+      ),
+    ).toContain(`    - ${early}\n      - **You pay this**\n`);
+
+    // The Payments and fees note is unchanged by penalty lines: none there, without its own line.
+    expect(section(brief(ending()).markdown, "Payments and fees")).not.toContain(NOTE);
+
+    // Markup in a party's name stays inert.
+    expect(
+      termOf(
+        ending(
+          { penalty_parties: [{ penalty: early, paid_by: "The_Member", paid_to: "*Club*" }] },
+          { parties: ["*Club*", "The_Member"] },
+        ),
+      ),
+    ).toContain("      - **Paid by The\\_Member to \\*Club\\***\n");
+  });
+
+  it("adds no penalty who-pays line to a report stored before penalty_parties", () => {
+    const early = "Early exit fee of two months' dues";
+    const earlyClause = "If the Member leaves early, the Member must pay Riverside Club two months' dues.";
+    const legacy = {
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "The Member"],
+      summary: {
+        ...FULL_RESULT.summary,
+        cancellation: {
+          how: "Write to the club.",
+          notice_period_days: null,
+          penalties: [early],
+          penalty_citations: [{ penalty: early, citation: citation(earlyClause, 300) }],
+        },
+      },
+    };
+    const termOf = (result: Record<string, unknown>, party: string | null = null) =>
+      section(brief(result, { party }).markdown, "Term, renewal and how it ends");
+    const before = termOf(legacy);
+    // Exactly the lines a report rendered before penalty parties existed.
+    expect(before).toContain(
+      [
+        "- **Cancellation:**",
+        "  - How to cancel: Write to the club.",
+        "  - Notice period: Not specified",
+        "  - Penalties:",
+        `    - ${early}`,
+        "      - **Verified quotation** (matched in the extracted contract text; it shows where this value comes from, not that this reading is correct):",
+        `        > ${earlyClause}`,
+      ].join("\n"),
+    );
+    expect(before).not.toMatch(/Who pays|Paid by|Unclear who pays|You pay|pays you/);
+    expect(termOf(legacy, "The Member")).toBe(before);
+    // So does a printed brief: it renders the same Markdown (renderAnalysisBriefMarkdown).
+    expect(brief(legacy, { party: "The Member" }).markdown).not.toMatch(/Paid by|You pay|pays you/);
+  });
+
   it("shows each key date's own verified quotation, marks a date without one, and leaves none identified", () => {
     const datesOf = (fields: Record<string, unknown>) =>
       section(brief({ ...FULL_RESULT, ...fields }).markdown, "Key dates");

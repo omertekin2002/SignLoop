@@ -69,6 +69,16 @@ export function sectionOutput(
     penalties?: string[];
     /** The section's quotations of the clauses stating its penalties, keyed by penalty text. */
     penaltyQuotes?: Record<string, string>;
+    /** Who the section says pays each quoted penalty to whom, keyed by penalty text. */
+    penaltyClaims?: Record<
+      string,
+      {
+        paid_by?: string | null;
+        paid_by_term?: string | null;
+        paid_to?: string | null;
+        paid_to_term?: string | null;
+      }
+    >;
     obligations?: string[];
     /** The section's quotations of the clauses stating its obligations, keyed by obligation text. */
     obligationQuotes?: Record<string, string>;
@@ -133,7 +143,12 @@ export function sectionOutput(
           : null,
         penalties: options.penalties ?? [],
         penalty_evidence: Object.entries(options.penaltyQuotes ?? {}).map(
-          ([penalty, quote]) => ({ penalty, quote, segment: segment.label }),
+          ([penalty, quote]) => ({
+            penalty,
+            quote,
+            segment: segment.label,
+            ...options.penaltyClaims?.[penalty],
+          }),
         ),
       },
     },
