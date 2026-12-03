@@ -998,6 +998,20 @@ describe("who holds each exit right in long contracts", () => {
     ]);
   });
 
+  it("keeps the sections' rights when a merge answer that needs normalizing omits the list", async () => {
+    const { stored } = await analyse(
+      { risk_badge: "high", summary: mergeOutput().summary },
+      { [first]: { ...stating, exitRightClaims: { [right]: claim } } },
+    );
+    expect(stored.summary.cancellation.exit_rights).toEqual([right]);
+    expect(stored.summary.cancellation.exit_right_citations).toEqual([
+      { exit_right: right, citation: expect.objectContaining({ status: "verified", quote }) },
+    ]);
+    expect(stored.summary.cancellation.exit_right_holders).toEqual([
+      { exit_right: right, held_by: "Customer" },
+    ]);
+  });
+
   it("adds no exit-right keys when no section lists any", async () => {
     for (const merge of ["fails", { summary: mergeOutput().summary }] as const) {
       const { stored } = await analyse(merge, {});

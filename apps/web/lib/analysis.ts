@@ -808,9 +808,15 @@ function normalizeAnalysisPayload(parsed: unknown): AnalysisResult {
           pickFirst(cancellation, ["penalty_evidence", "penaltyEvidence"]),
           PenaltyEvidenceSchema,
         ),
-        exit_rights: toStringArray(
-          pickFirst(cancellation, ["exit_rights", "exitRights"]),
-        ),
+        // An omitted list stays omitted, so a sectioned merge still falls back to the sections'
+        // rights (mergedExitRights) when its answer needed normalizing for another field.
+        ...(pickFirst(cancellation, ["exit_rights", "exitRights"]) === undefined
+          ? {}
+          : {
+              exit_rights: toStringArray(
+                pickFirst(cancellation, ["exit_rights", "exitRights"]),
+              ),
+            }),
         exit_right_evidence: parsedEntries(
           pickFirst(cancellation, ["exit_right_evidence", "exitRightEvidence"]),
           ExitRightEvidenceSchema,
