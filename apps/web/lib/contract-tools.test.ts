@@ -106,6 +106,15 @@ describe("contract focus note", () => {
     expect(confirmed).not.toContain("has not confirmed");
   });
 
+  it("never names the party the owner confirmed, even when a record carrying it is passed", () => {
+    // The focus record has no party column; this pins that one added by mistake stays unread.
+    const withParty = { ...focus, confirmedParty: "Example Studio Ltd", partyConfirmedAt: "2026-12-03T10:00:00.000Z" };
+    const note = contractFocusNote(withParty);
+    expect(note).not.toContain("Example Studio Ltd");
+    expect(note).not.toMatch(/\bparty\b/i);
+    expect(note).toBe(contractFocusNote(focus));
+  });
+
   it("adds the focus note after the contract tool note only for a focused, signed-in chat", () => {
     const plain = contractToolExtension("owner").note!;
     expect(contractToolExtension("owner", focus).note).toBe(

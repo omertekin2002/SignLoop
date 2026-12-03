@@ -64,6 +64,7 @@ import { useBriefDecisions } from "@/components/clarify-decisions";
 import { ContractNotes } from "@/components/contract-notes";
 import { ContractChats } from "@/components/contract-chats";
 import { ContractJurisdiction } from "@/components/contract-jurisdiction";
+import { ContractParty } from "@/components/contract-party";
 import { AnalysisCoverageNotice } from "@/components/analysis-coverage-notice";
 import { ContractRevisionLinks } from "@/components/contract-revision-links";
 import { UploadDialog } from "@/components/upload-dialog";
@@ -495,6 +496,25 @@ const ContractDetails = () => {
     />
   );
 
+  // Always the latest analysis's parties, whichever report is on screen: that is what the API
+  // checks a confirmation against.
+  const party = (
+    <ContractParty
+      contractId={id}
+      confirmed={
+        typeof contract.confirmedParty === "string" ? contract.confirmedParty : null
+      }
+      latestParties={
+        latestAnalysisRecord ? (latestAnalysisRecord.resultJson?.parties ?? []) : null
+      }
+      earlierParty={
+        typeof contract.revisionOf?.confirmedParty === "string"
+          ? contract.revisionOf.confirmedParty
+          : null
+      }
+    />
+  );
+
   return (
     <ContractSourceProvider key={`${id}:${analysis?.id ?? "none"}:${contract.updatedAt ?? ""}`} contractId={id} analysisId={analysis?.id} result={resultJson}>
     <div className="app-page pb-12">
@@ -717,7 +737,12 @@ const ContractDetails = () => {
                   : null
               }
               stale={contract.status !== "ANALYZED"}
-              jurisdiction={jurisdiction}
+              jurisdiction={
+                <>
+                  {jurisdiction}
+                  {party}
+                </>
+              }
             />
           </>
         ) : (
@@ -769,8 +794,10 @@ const ContractDetails = () => {
           </Card>
         )}
 
-        {/* With an analysis, the Jurisdiction card sits in its decision group, after the Overview. */}
+        {/* With an analysis, the Jurisdiction and party cards sit in their decision group, after the
+            Overview. */}
         {!analysis && jurisdiction}
+        {!analysis && party}
 
         {/* After the last decision group: the questions asked about this contract and their
             answers, before the owner's own notes, which stay last. */}
