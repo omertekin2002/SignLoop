@@ -7,7 +7,8 @@ import {
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { UploadDialog } from "@/components/upload-dialog";
+import { EARLIER_DRAFT_GONE, UploadDialog } from "@/components/upload-dialog";
+import { EarlierDraftNotFoundError } from "@/lib/errors";
 import type { UploadConfig } from "@/lib/upload-client";
 
 const mocks = vi.hoisted(() => ({
@@ -79,7 +80,7 @@ describe("UploadDialog", () => {
   it("shows the upload limit from the upload config", async () => {
     await openDialog();
     expect(
-      screen.getByText("PDF, DOC, DOCX, TXT, or images up to 10 MB"),
+      screen.getByText("PDF, DOC, DOCX, TXT, Markdown, or images up to 10 MB"),
     ).toBeInTheDocument();
     expect(screen.getByText(PROMPT)).toBeInTheDocument();
   });
@@ -95,13 +96,22 @@ describe("UploadDialog", () => {
     expect(mocks.toast.error).not.toHaveBeenCalled();
   });
 
+  it("selects a Markdown file", async () => {
+    const { user, fileInput, nameInput } = await openDialog();
+    await user.upload(fileInput, makeFile("Services Agreement.md", 2048, "text/markdown"));
+
+    expect(screen.getByText("Services Agreement.md")).toBeInTheDocument();
+    expect(nameInput).toHaveValue("Services Agreement");
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+  });
+
   it("rejects an unsupported file type and keeps the previous selection", async () => {
     const { user, fileInput, nameInput } = await openDialog();
     await user.upload(fileInput, makeFile("lease.pdf", 2048));
     await user.upload(fileInput, makeFile("payload.exe", 2048, "application/octet-stream"));
 
     expect(mocks.toast.error).toHaveBeenCalledWith(
-      "Unsupported file type. Choose a PDF, DOC, DOCX, TXT, or supported image file.",
+      "Unsupported file type. Choose a PDF, DOC, DOCX, TXT, Markdown, or supported image file.",
     );
     expect(screen.getByText("lease.pdf")).toBeInTheDocument();
     expect(screen.queryByText("payload.exe")).not.toBeInTheDocument();
@@ -267,5 +277,118 @@ describe("UploadDialog", () => {
     expect(mocks.toast.success).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Upload Contract" })).toBeInTheDocument();
     expect(screen.getByText("lease.pdf")).toBeInTheDocument();
+  });
+
+});
+
+describe("UploadDialog revision mode", () => {
+  const EARLIER = { id: "11111111-2222-4333-8444-555555555555", title: "Office lease" };
+  const PROJECT_ID = "99999999-8888-4777-8666-555555555555";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  async function openRevisionDialog(projectId: string | null = PROJECT_ID) {
+    const user = userEvent.setup({ applyAccept: false });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    const onUploaded = vi.fn();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <UploadDialog revisionOf={EARLIER} projectId={projectId} onUploaded={onUploaded}>
+          <button type="button">Upload revised draft</button>
+        </UploadDialog>
+      </QueryClientProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Upload revised draft" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Upload revised draft of Office lease",
+    });
+    await screen.findByText(/up to 10 MB/);
+    return {
+      user,
+      queryClient,
+      dialog,
+      onUploaded,
+      fileInput: screen.getByLabelText("Contract File"),
+      nameInput: screen.getByLabelText("Contract Name"),
+      uploadButton: screen.getByRole("button", { name: "Upload Contract" }),
+    };
+  }
+
+  it("names the earlier draft and defaults the name to its revised title, kept on file choice", async () => {
+    const { user, fileInput, nameInput } = await openRevisionDialog();
+    expect(nameInput).toHaveValue("Office lease (revised)");
+    await user.upload(fileInput, makeFile("lease-v2.pdf", 2048));
+    expect(nameInput).toHaveValue("Office lease (revised)");
+  });
+
+  it("sends the earlier draft and its project, then opens the new contract and refreshes the earlier one", async () => {
+    mocks.uploadContract.mockResolvedValue({ success: true, contractId: "new-contract" });
+    const { user, queryClient, fileInput, nameInput, uploadButton, onUploaded } =
+      await openRevisionDialog();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const file = makeFile("lease-v2.pdf", 2048);
+    await user.upload(fileInput, file);
+    await user.clear(nameInput);
+    await user.type(nameInput, "Office lease v2");
+    await user.click(uploadButton);
+
+    await waitFor(() => expect(onUploaded).toHaveBeenCalledWith("new-contract"));
+    expect(mocks.uploadContract).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        file,
+        title: "Office lease v2",
+        projectId: PROJECT_ID,
+        revisionOf: EARLIER.id,
+        config: uploadConfig,
+      }),
+    );
+    await waitFor(() =>
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ["contract", EARLIER.id] }),
+    );
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["contracts"] });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("sends no project when the earlier draft has none", async () => {
+    mocks.uploadContract.mockResolvedValue({ success: true, contractId: "new-contract" });
+    const { user, fileInput, uploadButton, onUploaded } = await openRevisionDialog(null);
+    await user.upload(fileInput, makeFile("lease-v2.pdf", 2048));
+    await user.click(uploadButton);
+
+    await waitFor(() => expect(onUploaded).toHaveBeenCalled());
+    const [input] = mocks.uploadContract.mock.calls[0]!;
+    expect(input).not.toHaveProperty("projectId");
+    expect(input).toMatchObject({ revisionOf: EARLIER.id });
+  });
+
+  it("says the earlier draft is gone and stays open when it was deleted meanwhile", async () => {
+    mocks.uploadContract.mockRejectedValue(new EarlierDraftNotFoundError());
+    const { user, fileInput, uploadButton, onUploaded } = await openRevisionDialog();
+    await user.upload(fileInput, makeFile("lease-v2.pdf", 2048));
+    await user.click(uploadButton);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(EARLIER_DRAFT_GONE);
+    expect(onUploaded).not.toHaveBeenCalled();
+    expect(mocks.toast.success).not.toHaveBeenCalled();
+    expect(mocks.toast.error).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("dialog", { name: "Upload revised draft of Office lease" }),
+    ).toBeInTheDocument();
+  });
+
+  it("leaves the dashboard dialog without a project or earlier draft", async () => {
+    mocks.uploadContract.mockResolvedValue({ success: true });
+    const { user, fileInput, uploadButton } = await openDialog();
+    await user.upload(fileInput, makeFile("lease.pdf", 2048));
+    await user.click(uploadButton);
+
+    await waitFor(() => expect(mocks.uploadContract).toHaveBeenCalledOnce());
+    const [input] = mocks.uploadContract.mock.calls[0]!;
+    expect(input).not.toHaveProperty("projectId");
+    expect(input).not.toHaveProperty("revisionOf");
   });
 });

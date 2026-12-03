@@ -4,6 +4,7 @@ import { compareDrafts, type DraftComparisonSide } from "@/lib/draft-comparison"
 import {
   getAnalysisForUser,
   getContractWithLatestAnalysisForUser,
+  listClarifyDecisionsForUser,
 } from "@/lib/server-db";
 import { isUuid } from "@/lib/utils";
 
@@ -46,6 +47,11 @@ async function loadSide(
  * `ANALYZED`, is reported `stale` and makes the comparison `partial`. A missing, foreign, text-less or unanalysed contract on either side is the same 404, so
  * the answer never says whether another user's id exists; the same id twice or a malformed query
  * is a 400.
+ *
+ * Each side's findings and questions carry the decision the owner recorded on that item of that
+ * contract's "Before you sign" checklist, attached as the contract page attaches it, so the page can
+ * offer to carry an earlier decision to the revised draft. Decisions are read owner-scoped from the
+ * two contracts only, and are never sent to a model.
  */
 export async function GET(
   req: Request,
@@ -87,5 +93,14 @@ export async function GET(
   ]);
   if (!earlier || !later) return notFound();
 
-  return reply(compareDrafts(earlier, later));
+  const [earlierDecisions, laterDecisions] = await Promise.all([
+    listClarifyDecisionsForUser(userId, earlier.contractId),
+    listClarifyDecisionsForUser(userId, later.contractId),
+  ]);
+  // Deleted between the reads.
+  if (!earlierDecisions || !laterDecisions) return notFound();
+
+  return reply(
+    compareDrafts(earlier, later, { earlier: earlierDecisions, later: laterDecisions }),
+  );
 }

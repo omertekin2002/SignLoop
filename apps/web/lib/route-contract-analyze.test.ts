@@ -1219,7 +1219,7 @@ describe("POST /api/contracts/[id]/analyze", () => {
   });
 });
 
-import { PROGRESS_MEDIA_TYPE, isAnalysisOperationResult } from "./operation-progress";
+import { PROGRESS_ACTIVITY_PARAMETER, PROGRESS_MEDIA_TYPE, isAnalysisOperationResult } from "./operation-progress";
 import { readOperationResponse } from "./operation-progress-client";
 const progressAnalysisRequest = (query = "", init: RequestInit = {}) => postRequest(query, { ...init, headers: { Accept: PROGRESS_MEDIA_TYPE } });
 
@@ -1282,6 +1282,36 @@ describe("analysis progress", () => {
     await response.text();
     expect(info).toHaveBeenCalledWith("Generation timings", expect.objectContaining({ route: "analysis", outcome: "success" }));
     expect(release).toHaveBeenCalledOnce();
+  });
+  it("relays the analysis's activity, batched, only to a page that asked for it", async () => {
+    arrangeRunnableContract();
+    const call = (status: "running" | "done") =>
+      ({ kind: "call", id: "contract", label: "Reading the contract", status, model: "gpt-5", attempt: 1 }) as const;
+    analyzeText.mockImplementation(async (_text, _jurisdiction, options) => {
+      options.onActivity?.(call("running"));
+      options.onActivity?.({ kind: "reasoning", id: "contract", text: "**Reading** " });
+      options.onActivity?.({ kind: "reasoning", id: "contract", text: "the fees" });
+      options.onActivity?.(call("done"));
+      return analysisOutput();
+    });
+    const onActivity = vi.fn();
+    const followed = await POST(
+      postRequest("", { headers: { Accept: `${PROGRESS_MEDIA_TYPE}; ${PROGRESS_ACTIVITY_PARAMETER}` } }),
+      params(CONTRACT_ID),
+    );
+    expect(await readOperationResponse(followed, { onActivity, validate: isAnalysisOperationResult }))
+      .toMatchObject({ analysisId: NEW_ANALYSIS_ID });
+    expect(onActivity.mock.calls.flat()).toEqual([
+      call("running"),
+      { kind: "reasoning", id: "contract", text: "**Reading** the fees" },
+      call("done"),
+    ]);
+
+    analyzeText.mockClear();
+    const plain = await POST(progressAnalysisRequest(), params(CONTRACT_ID));
+    expect(await readOperationResponse(plain, { validate: isAnalysisOperationResult }))
+      .toMatchObject({ analysisId: NEW_ANALYSIS_ID });
+    expect(analyzeText.mock.calls[0]![2]).not.toHaveProperty("onActivity");
   });
   it.each(["gate", "after-lease"])("retains the %s reuse path without streaming or provider work", async (path) => {
     arrangeRunnableContract();

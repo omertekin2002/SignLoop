@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   STUB_ANALYSIS_FLAGS,
+  STUB_ANALYSIS_REASONING,
   STUB_ANALYSIS_SUMMARY,
   STUB_CONTRACT_FIXTURE,
   STUB_FEE,
@@ -9,6 +10,7 @@ import {
   STUB_MODEL,
   STUB_NOTICE_QUOTE,
   STUB_OBLIGATION,
+  STUB_OBLIGATION_OWNER,
   STUB_OBLIGATION_QUOTE,
   STUB_UNQUOTED_OBLIGATION,
   STUB_KEY_DATE,
@@ -253,6 +255,12 @@ describe("the end-to-end stub model", () => {
       },
     ]);
     expect(stored).not.toHaveProperty("obligation_evidence");
+    // The quoted obligation is attributed to the party its quotation names first; the unquoted one
+    // is Unclear.
+    expect(stored.obligation_attributions).toEqual([
+      { obligation: STUB_OBLIGATION, owed_by: STUB_OBLIGATION_OWNER },
+      { obligation: STUB_UNQUOTED_OBLIGATION, owed_by: null },
+    ]);
 
     // And its one key date, keyed by its exact type and date, from a clause no other fact quotes.
     expect(stored.key_dates).toEqual([
@@ -336,6 +344,35 @@ describe("the end-to-end stub model", () => {
       new: [STUB_REVISED_QUESTION],
       noLongerAsked: [STUB_QUESTION],
     });
+  });
+
+  it("streams the same analysis with its reasoning summary when the page follows the analysis's activity", async () => {
+    const { analyzeText } = await import("@/lib/analysis");
+    const { applyAnalysisActivity } = await import("@/lib/analysis-activity");
+    const text = readFileSync(STUB_CONTRACT_FIXTURE, "utf8").trim();
+    const plain = await analyzeText(text, undefined, { primaryModel: STUB_MODEL });
+    let calls: import("@/lib/analysis-activity").AnalysisActivityCall[] = [];
+
+    const followed = await analyzeText(text, undefined, {
+      primaryModel: STUB_MODEL,
+      onActivity: (event) => {
+        calls = applyAnalysisActivity(calls, event);
+      },
+    });
+    expect(followed.result).toEqual(plain.result);
+    expect(followed.model).toBe(STUB_MODEL);
+    expect(calls).toEqual([
+      {
+        id: "contract",
+        label: "Reading the contract",
+        status: "done",
+        model: STUB_MODEL,
+        attempt: 1,
+        failedModels: [],
+        reasoning: STUB_ANALYSIS_REASONING.join("\n\n"),
+      },
+    ]);
+    expect(stub.requests().map((request) => request.kind)).toEqual(["analysis", "analysis"]);
   });
 
   it("reports what it received over HTTP, and refuses a non-streaming request that is not JSON mode", async () => {

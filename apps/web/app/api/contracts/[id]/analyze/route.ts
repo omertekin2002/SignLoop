@@ -5,6 +5,10 @@ import { requireUserId } from "@/lib/api-auth";
 import { isUuid } from "@/lib/utils";
 import { finalizeAnalysisResult } from "@/lib/analysis-sources";
 import { analyzeText } from "@/lib/analysis";
+import {
+  createAnalysisActivityRelay,
+  type ReportAnalysisActivity,
+} from "@/lib/analysis-activity";
 import { admissionRejectedResponse, admitAnalysis } from "@/lib/chat-admission";
 import {
   rateLimitHeaders,
@@ -44,8 +48,8 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  return operationProgressResponse(req, (request, report) =>
-    executePost(request, { params }, report),
+  return operationProgressResponse(req, (request, report, activity) =>
+    executePost(request, { params }, report, activity),
   );
 }
 
@@ -53,6 +57,8 @@ async function executePost(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
   progress?: ReportProgress,
+  // Only a page that asked for activity gets it: the analysis's model calls and reasoning.
+  activity?: ReportAnalysisActivity,
 ) {
   const timings = new GenerationTimings("analysis");
   timings.enabled = true;
@@ -196,21 +202,26 @@ async function executePost(
         if (progress) operationSignal.throwIfAborted();
         progress?.("analyzing");
         timings.outcome = "error";
+        const relay = activity ? createAnalysisActivityRelay(activity) : null;
         const { result, provider, model, promptTokens, completionTokens } =
-          await timings.measure("generation", () =>
-            analyzeText(contractText, region ? { region } : undefined, {
-              primaryModel: selectedPrimaryModel,
-              signal: operationSignal,
-              deadline:
-                startedAt + OPERATION_TIMEOUT_MS - ANALYSIS_DEADLINE_MARGIN_MS,
-              contextDocuments: contextDocuments.map((document) => ({
-                title: document.title,
-                documentType: document.documentType,
-                text: document.extractedText,
-                originalCharacterCount: document.originalCharacterCount,
-              })),
-            }),
-          );
+          await timings
+            .measure("generation", () =>
+              analyzeText(contractText, region ? { region } : undefined, {
+                primaryModel: selectedPrimaryModel,
+                signal: operationSignal,
+                deadline:
+                  startedAt + OPERATION_TIMEOUT_MS - ANALYSIS_DEADLINE_MARGIN_MS,
+                contextDocuments: contextDocuments.map((document) => ({
+                  title: document.title,
+                  documentType: document.documentType,
+                  text: document.extractedText,
+                  originalCharacterCount: document.originalCharacterCount,
+                })),
+                ...(relay ? { onActivity: relay.report } : {}),
+              }),
+            )
+            // Send the last batched reasoning, and nothing after the calls have settled.
+            .finally(() => relay?.close());
         timings.mark("generation_complete");
         const finalizedResult = finalizeAnalysisResult(
           result,

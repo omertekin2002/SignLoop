@@ -59,6 +59,7 @@ const RevisionSchema = z.iso.datetime({ offset: true });
 
 // The source revision is not accepted: the server reads it from the stored analysis.
 // expectedUpdatedAt is the updatedAt the client last read: null when the item had no decision yet.
+// requireLatestAnalysis is set by cross-draft carry so a save cannot land on a superseded analysis.
 const ClarifyDecisionSaveSchema = z.strictObject({
   analysisId: z.uuid(),
   itemKey: ItemKeySchema,
@@ -66,6 +67,7 @@ const ClarifyDecisionSaveSchema = z.strictObject({
   reason: ReasonSchema,
   itemLabel: LabelSchema,
   expectedUpdatedAt: RevisionSchema.nullable(),
+  requireLatestAnalysis: z.boolean().optional(),
 });
 
 export type ClarifyDecisionSave = z.infer<typeof ClarifyDecisionSaveSchema>;

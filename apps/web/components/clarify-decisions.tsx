@@ -255,13 +255,15 @@ function useDecisionWrites(contractId: string) {
   // Contract searches match decisions' reasons and labels, and the still-open decisions filter
   // matches their state, so a cached search or filtered list would be outdated once a decision
   // changes.
-  const refreshSearches = () => void invalidateAfterWrite(queryClient, ["contracts"]);
+  // A comparison open on this contract's page ("Changes since ‹title›") shows its decisions too.
+  const refreshDependents = () =>
+    void invalidateAfterWrite(queryClient, ["contracts"], ["contract", contractId, "compare"]);
   const apply = async (result: WriteResult, removedId?: string) => {
     if (result.status === "saved") {
-      refreshSearches();
+      refreshDependents();
       await writeThrough(() => storeInCache(queryClient, contractId, result.decision), false);
     } else if (result.status === "removed" && removedId) {
-      refreshSearches();
+      refreshDependents();
       await writeThrough(() => dropFromCache(queryClient, contractId, removedId), false);
     } else if (result.status === "stale") {
       // The analysis shown was replaced elsewhere: reload it and the decisions.
@@ -271,7 +273,7 @@ function useDecisionWrites(contractId: string) {
   /** Shows what a 409 returned as stored, then refetches the whole list. */
   const reload = (stored: StoredClarifyDecision | null, replacedId: string | null) => {
     // The decision changed elsewhere, so this tab's searches may hold the old one.
-    refreshSearches();
+    refreshDependents();
     void writeThrough(() => {
       if (stored) storeInCache(queryClient, contractId, stored);
       else if (replacedId) dropFromCache(queryClient, contractId, replacedId);

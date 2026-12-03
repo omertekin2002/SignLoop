@@ -28,7 +28,7 @@ test("the dashboard and the open upload dialog raise no CSP violations", async (
 
   await page.getByRole("button", { name: "New Contract" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Upload Contract" });
-  await expect(dialog.getByText("PDF, DOC, DOCX, TXT, or images up to 4 MB")).toBeVisible();
+  await expect(dialog.getByText("PDF, DOC, DOCX, TXT, Markdown, or images up to 4 MB")).toBeVisible();
   await settle(page);
   expectNoCspViolations(violations, "the upload dialog");
 });

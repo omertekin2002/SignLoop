@@ -2,6 +2,11 @@
 
 import { useOperationProgress, isOperationCanceled } from "@/lib/use-operation-progress";
 import { OperationStatus } from "@/components/operation-status";
+import { AnalysisActivityPanel } from "@/components/analysis-activity-panel";
+import {
+  DeleteAnalysisDialog,
+  DeleteOlderAnalysesDialog,
+} from "@/components/analysis-history-delete";
 import { postOperation } from "@/lib/operation-progress-client";
 import { isAnalysisOperationResult } from "@/lib/operation-progress";
 
@@ -42,6 +47,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import {
   ArrowLeft,
+  FilePlus2,
   GitCompareArrows,
   MessagesSquare,
   Play,
@@ -58,11 +64,15 @@ import { useBriefDecisions } from "@/components/clarify-decisions";
 import { ContractNotes } from "@/components/contract-notes";
 import { ContractChats } from "@/components/contract-chats";
 import { ContractJurisdiction } from "@/components/contract-jurisdiction";
+import { ContractParty } from "@/components/contract-party";
 import { AnalysisCoverageNotice } from "@/components/analysis-coverage-notice";
+import { ContractRevisionLinks } from "@/components/contract-revision-links";
+import { UploadDialog } from "@/components/upload-dialog";
 import {
   DraftComparePicker,
   DraftComparisonSection,
   EARLIER_DRAFT_UNAVAILABLE,
+  useBriefComparison,
 } from "@/components/draft-comparison-section";
 import type { AnalysisResult } from "@/lib/schemas";
 import {
@@ -80,6 +90,7 @@ const ContractDetails = () => {
     abortOnUnmount: false,
   });
   const router = useRouter();
+  const [deletedId, setDeletedId] = useState<string | null>(null);
   const [selectedAnalysisId, setSelectedAnalysisId] = useState<string | null>(
     null,
   );
@@ -173,7 +184,7 @@ const ContractDetails = () => {
     error,
   } = useQuery({
     ...contractDetailOptions(id),
-    enabled: !!id,
+    enabled: !!id && deletedId !== id,
   });
 
   const olderHistoryMutation = useMutation({
@@ -280,6 +291,20 @@ const ContractDetails = () => {
     latestAnalysisRecord?.id &&
     analysis.id !== latestAnalysisRecord.id,
   );
+  // The brief compares with the draft on screen, or else the linked earlier draft; only the latest
+  // analysis gets that section, as only it gets "Changes since ‹title›" on the page.
+  const revisionOf = contract?.revisionOf ?? null;
+  const briefEarlierId = compareId ?? revisionOf?.id ?? null;
+  const briefComparison = useBriefComparison({
+    contractId: id,
+    earlierId: briefEarlierId,
+    earlierTitle:
+      revisionOf && briefEarlierId?.toLowerCase() === revisionOf.id.toLowerCase()
+        ? revisionOf.title
+        : null,
+    analysisId: latestAnalysisRecord?.id,
+    enabled: Boolean(analysis?.resultJson) && !viewingOlder && !isViewingHistoricalAnalysis,
+  });
 
   const resultJson: Partial<AnalysisResult> | null =
     analysis?.resultJson && typeof analysis.resultJson === "object"
@@ -370,10 +395,12 @@ const ContractDetails = () => {
       await apiClient.delete(`/contracts/${id}`);
     },
     onSuccess: () => {
+      setDeletedId(id);
       toast.success("Contract deleted");
       void invalidateAfterWrite(
         queryClient,
         ["contracts"],
+        ["contract"],
         ["projects"],
         ["project"],
         ["chat-thread"],
@@ -401,7 +428,7 @@ const ContractDetails = () => {
     }
   }, [selectedAnalysisId, sortedAnalyses]);
 
-  if (isLoading || (viewingOlder && historicalAnalysisQuery.isPending)) {
+  if (isLoading || deletedId === id || (viewingOlder && historicalAnalysisQuery.isPending)) {
     return (
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
         <Skeleton className="h-8 w-48 mb-6" />
@@ -472,6 +499,25 @@ const ContractDetails = () => {
     />
   );
 
+  // Always the latest analysis's parties, whichever report is on screen: that is what the API
+  // checks a confirmation against.
+  const party = (
+    <ContractParty
+      contractId={id}
+      confirmed={
+        typeof contract.confirmedParty === "string" ? contract.confirmedParty : null
+      }
+      latestParties={
+        latestAnalysisRecord ? (latestAnalysisRecord.resultJson?.parties ?? []) : null
+      }
+      earlierParty={
+        typeof contract.revisionOf?.confirmedParty === "string"
+          ? contract.revisionOf.confirmedParty
+          : null
+      }
+    />
+  );
+
   return (
     <ContractSourceProvider key={`${id}:${analysis?.id ?? "none"}:${contract.updatedAt ?? ""}`} contractId={id} analysisId={analysis?.id} result={resultJson}>
     <div className="app-page pb-12">
@@ -494,6 +540,10 @@ const ContractDetails = () => {
                 <span>•</span>
                 <Badge variant="outline">{contract.status || "UNKNOWN"}</Badge>
               </div>
+              <ContractRevisionLinks
+                revisionOf={contract.revisionOf}
+                revisedBy={contract.revisedBy}
+              />
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -507,17 +557,30 @@ const ContractDetails = () => {
                 </Button>
               ) : null}
               <OpenContractSource />
+              <UploadDialog
+                key={id}
+                revisionOf={{ id, title: contractTitle }}
+                projectId={contract.projectId}
+                onUploaded={(newId) => router.push(`/contracts/${encodeURIComponent(newId)}`)}
+              >
+                <Button variant="outline">
+                  <FilePlus2 className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Upload revised draft
+                </Button>
+              </UploadDialog>
               <DownloadBriefButton
                 contract={{ ...contract, id }}
                 analysis={analysis}
                 historical={isViewingHistoricalAnalysis}
                 decisions={briefDecisions}
+                comparison={briefComparison}
               />
               <PrintBrief
                 contract={{ ...contract, id }}
                 analysis={analysis}
                 historical={isViewingHistoricalAnalysis}
                 decisions={briefDecisions}
+                comparison={briefComparison}
               />
               {analysis && !isViewingHistoricalAnalysis ? (
                 <Button
@@ -609,6 +672,11 @@ const ContractDetails = () => {
           <AnalysisCoverageNotice coverage={contract.analysisCoverage} rerun />
         )}
 
+        {/* A re-run keeps the current analysis on screen; its activity shows above it. */}
+        {analysis && analyzeMutation.isPending ? (
+          <AnalysisActivityPanel calls={analysisOperation.activity} />
+        ) : null}
+
         {/* Analysis Result Section */}
         {analysis ? (
           <>
@@ -672,7 +740,12 @@ const ContractDetails = () => {
                   : null
               }
               stale={contract.status !== "ANALYZED"}
-              jurisdiction={jurisdiction}
+              jurisdiction={
+                <>
+                  {jurisdiction}
+                  {party}
+                </>
+              }
             />
           </>
         ) : (
@@ -688,6 +761,10 @@ const ContractDetails = () => {
                     This can take a few minutes. We’ll refresh automatically
                     when it’s ready.
                   </p>
+                  <AnalysisActivityPanel
+                    calls={analysisOperation.activity}
+                    className="mt-6 w-full max-w-2xl"
+                  />
                 </>
               ) : (
                 <>
@@ -720,8 +797,10 @@ const ContractDetails = () => {
           </Card>
         )}
 
-        {/* With an analysis, the Jurisdiction card sits in its decision group, after the Overview. */}
+        {/* With an analysis, the Jurisdiction and party cards sit in their decision group, after the
+            Overview. */}
         {!analysis && jurisdiction}
+        {!analysis && party}
 
         {/* After the last decision group: the questions asked about this contract and their
             answers, before the owner's own notes, which stay last. */}
@@ -740,74 +819,57 @@ const ContractDetails = () => {
                   Manage older analyses for this contract
                 </CardDescription>
               </div>
-              <Button
-                variant="destructive"
-                size="sm"
-                disabled={deleteOlderAnalysesMutation.isPending}
-                onClick={() => {
-                  const ok = window.confirm(
-                    "Delete all older analyses for this contract? This cannot be undone.",
-                  );
-                  if (!ok) return;
-                  deleteOlderAnalysesMutation.mutate();
-                }}
-              >
-                Delete older analyses
-              </Button>
+              <DeleteOlderAnalysesDialog
+                pending={deleteOlderAnalysesMutation.isPending}
+                onConfirm={() => deleteOlderAnalysesMutation.mutate()}
+              />
             </CardHeader>
             <CardContent>
               <div className="space-y-3">
-                {olderAnalyses.map((a) => (
-                  <div
-                    key={a.id}
-                    className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-3"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <Badge
-                          className={getRiskColor(a.riskBadge, { hover: true })}
-                        >
-                          {a.riskBadge || "UNKNOWN"}
-                        </Badge>
-                        <span className="text-sm text-muted-foreground">
-                          {formatDate(a.createdAt, "MMM d, HH:mm")}
-                        </span>
-                      </div>
-                      {!!a.llmModel && (
-                        <div className="text-xs text-muted-foreground">
-                          Model: {a.llmModel}
+                <ul className="space-y-3" aria-label="Older analyses">
+                  {olderAnalyses.map((a) => (
+                    <li
+                      key={a.id}
+                      className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <Badge
+                            className={getRiskColor(a.riskBadge, { hover: true })}
+                          >
+                            {a.riskBadge || "UNKNOWN"}
+                          </Badge>
+                          <span className="text-sm text-muted-foreground">
+                            {formatDate(a.createdAt, "MMM d, HH:mm")}
+                          </span>
                         </div>
-                      )}
-                    </div>
+                        {!!a.llmModel && (
+                          <div className="text-xs text-muted-foreground">
+                            Model: {a.llmModel}
+                          </div>
+                        )}
+                      </div>
 
-                    <div className="flex items-center gap-2">
-                      <Button
-                        variant={
-                          analysis?.id === a.id ? "secondary" : "outline"
-                        }
-                        size="sm"
-                        onClick={() => setSelectedAnalysisId(a.id)}
-                      >
-                        {analysis?.id === a.id ? "Viewing" : "View"}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={deleteAnalysisMutation.isPending}
-                        onClick={() => {
-                          const ok = window.confirm(
-                            "Delete this analysis? This cannot be undone.",
-                          );
-                          if (!ok) return;
-                          deleteAnalysisMutation.mutate(a.id);
-                        }}
-                      >
-                        <Trash2 className="mr-2 h-4 w-4" />
-                        Delete
-                      </Button>
-                    </div>
-                  </div>
-                ))}
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant={
+                            analysis?.id === a.id ? "secondary" : "outline"
+                          }
+                          size="sm"
+                          onClick={() => setSelectedAnalysisId(a.id)}
+                        >
+                          {analysis?.id === a.id ? "Viewing" : "View"}
+                        </Button>
+                        <DeleteAnalysisDialog
+                          riskBadge={a.riskBadge || "UNKNOWN"}
+                          dateLabel={formatDate(a.createdAt, "MMM d, HH:mm")}
+                          pending={deleteAnalysisMutation.isPending}
+                          onConfirm={() => deleteAnalysisMutation.mutate(a.id)}
+                        />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
                 {contract.analysesHasMore && (
                   <Button
                     variant="outline"
@@ -827,6 +889,7 @@ const ContractDetails = () => {
       {analysis && !isViewingHistoricalAnalysis ? (
         <DraftComparePicker
           contractId={id}
+          linked={contract.revisionOf}
           open={comparePickerOpen}
           onOpenChange={setComparePickerOpen}
           onPick={(earlierId) => {

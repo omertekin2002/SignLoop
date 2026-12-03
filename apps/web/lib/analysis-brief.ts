@@ -12,6 +12,13 @@ import {
 } from "@/lib/listed-citations";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
 import {
+  OBLIGATION_OWNER_LEGACY_NOTE,
+  OBLIGATION_OWNER_NOTE,
+  obligationOwnerLabel,
+  recordsObligationOwners,
+  storedObligationOwner,
+} from "@/lib/obligation-attribution";
+import {
   clarifyBeforeSigning,
   type ClarifyChecklist,
   KEY_DATE_LABELS,
@@ -41,6 +48,25 @@ import {
   CLARIFY_DECISION_STATE_LABELS,
   type ClarifyDecisionState,
 } from "@/lib/clarify-decisions";
+import type {
+  ChecklistItemRef,
+  DraftComparison,
+  DraftComparisonSideSummary,
+  FactChange,
+  FindingSide,
+} from "@/lib/draft-comparison";
+import {
+  COMPARISON_GROUPS,
+  EARLIER_DECISION,
+  FACT_LABELS,
+  factValue,
+  NOT_A_REDLINE,
+  PARTIAL_COMPARISON,
+  PARTIAL_COMPARISON_DETAIL,
+  SAME_TEXT_NOTE,
+  staleSideNote,
+  unsourcedSideNote,
+} from "@/lib/draft-comparison-labels";
 import { formatDate, isRecord } from "@/lib/utils";
 
 /** The stored disclaimer's schema default, for reports saved without one. */
@@ -64,6 +90,15 @@ export type BriefDecisions =
   | { status: "loading" }
   | { status: "error" };
 
+/**
+ * The comparison of this contract's latest analysis with an earlier draft's
+ * (`GET /api/contracts/:id/compare`), or why it is not available. `unavailable` means the earlier
+ * draft was deleted or has no analysis.
+ */
+export type BriefComparison =
+  | { status: "loaded"; earlierTitle: string | null; comparison: DraftComparison }
+  | { status: "loading" | "error" | "unavailable"; earlierTitle?: string | null };
+
 export type AnalysisBriefInput = {
   /** What the contract page already holds; `id` checks that citations belong to this contract. */
   contract: {
@@ -86,6 +121,11 @@ export type AnalysisBriefInput = {
    * "Before you sign". Left out, the brief has no such section.
    */
   decisions?: BriefDecisions;
+  /**
+   * What changed since an earlier draft, listed under "Changes from the earlier draft" after the
+   * person's decisions. Left out, the brief has no such section.
+   */
+  comparison?: BriefComparison;
 };
 
 function text(value: unknown): string | null {
@@ -335,21 +375,25 @@ function listedItemLines(
   fact: KnownListedFact,
   contractId: string,
   indent: string,
+  detail?: (item: unknown) => string,
 ): string[] {
   const listed = container[fact.list];
   return (Array.isArray(listed) ? listed : []).flatMap(
     (item: unknown, index) => {
       const value = text(item);
-      return value
-        ? quotedFactLines(
-            `${indent}- ${inline(value)}`,
-            true,
-            result,
-            contractId,
-            listedCitationRef(fact, index),
-            `${indent}  `,
-          )
-        : [];
+      if (!value) return [];
+      const [line = "", ...quotation] = quotedFactLines(
+        `${indent}- ${inline(value)}`,
+        true,
+        result,
+        contractId,
+        listedCitationRef(fact, index),
+        `${indent}  `,
+      );
+      // A detail line (who owes an obligation) sits under the item, before its quotation.
+      return detail
+        ? [line, `${indent}  - ${detail(item)}`, ...quotation]
+        : [line, ...quotation];
     },
   );
 }
@@ -528,22 +572,31 @@ function termSection(
   ];
 }
 
-/** Each obligation with its evidence. The analysis does not say which party owes it. */
+/**
+ * Each obligation with its evidence and, when the analysis records it, who owes it ("Owed by
+ * ‹party›" or "Unclear who owes this"), as the page shows. A report stored before attributions
+ * keeps its earlier line and no labels.
+ */
 function obligationsSection(
   result: Partial<AnalysisResult>,
   contractId: string,
 ): string[] {
+  const attributed = recordsObligationOwners(result);
   const obligations = listedItemLines(
     result,
     record(result),
     LISTED_OBLIGATIONS,
     contractId,
     "",
+    attributed
+      ? (item) =>
+          `**${inline(obligationOwnerLabel(storedObligationOwner(result, item) ?? null))}**`
+      : undefined,
   );
   return [
     "## Obligations in the contract",
     "",
-    "This analysis does not record which party owes each obligation.",
+    attributed ? OBLIGATION_OWNER_NOTE : OBLIGATION_OWNER_LEGACY_NOTE,
     "",
     ...(obligations.length ? obligations : ["None identified in this analysis."]),
   ];
@@ -832,12 +885,319 @@ function decisionsSection(
   return lines;
 }
 
+/** A list that may be missing from a stored or fetched comparison. */
+function list<T>(value: readonly T[] | null | undefined): readonly T[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/** One side's verified quotation of a compared item, or the marker that it has none. */
+function comparedQuotation(quote: string | null | undefined, indent: string): string[] {
+  const value = text(quote);
+  return value
+    ? [`${indent}- Verified quotation:`, ...blockquote(value).map((line) => `${indent}  ${line}`)]
+    : [`${indent}- ${NO_VERIFIED_QUOTATION}`];
+}
+
+/**
+ * The person's decision on an earlier draft's item, read-only and labelled as theirs on that
+ * draft: the brief never says it applies to this one.
+ */
+function earlierDecisionLines(item: ChecklistItemRef | null | undefined, indent: string): string[] {
+  const decision = item?.decision;
+  if (!decision) return [];
+  const state = CLARIFY_DECISION_STATE_LABELS[decision.state] ?? "Unknown";
+  const reason = typeof decision.reason === "string" ? decision.reason.trim() : "";
+  return [
+    `${indent}- ${EARLIER_DECISION} ${state}`,
+    ...(reason
+      ? [
+          `${indent}  - Your reason:`,
+          ...blockquote(reason).map((line) => `${indent}    ${line}`),
+        ]
+      : [`${indent}  - Your reason: None given.`]),
+  ];
+}
+
+/** A compared finding: its type and severity, explanation and verified quotation. */
+function comparedFindingLines(finding: FindingSide, indent: string, label?: string): string[] {
+  const severity =
+    typeof finding.severity === "number" && Number.isFinite(finding.severity)
+      ? `severity ${finding.severity}/10`
+      : "severity not provided";
+  const explanation = text(finding.explanation);
+  return [
+    `${indent}- ${label ? `${label}: ` : ""}**${inline(text(finding.type) ?? "Finding")}** (${severity})`,
+    ...(explanation ? [`${indent}  - ${inline(explanation)}`] : []),
+    ...comparedQuotation(finding.quotation, `${indent}  `),
+  ];
+}
+
+/** A compared fact: each side's value and verified quotation. */
+function comparedFactLines(change: FactChange): string[] {
+  const side = (label: string, which: "before" | "after") => {
+    const value = factValue(change, which);
+    return [
+      `  - ${label}: ${value === null ? "Not stated" : inline(value)}`,
+      ...(change[which] ? comparedQuotation(change[which]!.quotation, "    ") : []),
+    ];
+  };
+  return [
+    `- **${FACT_LABELS[change.kind] ?? "Fact"}**`,
+    ...side("Earlier draft", "before"),
+    ...side("This draft", "after"),
+  ];
+}
+
+/** One group of changes under its page label and count, or nothing when it is empty. */
+function comparisonGroup(
+  group: { title: string; description?: string },
+  count: number,
+  items: string[],
+): string[] {
+  if (!count) return [];
+  return [
+    "",
+    `#### ${group.title} (${count})`,
+    ...(group.description ? ["", group.description] : []),
+    "",
+    ...items,
+  ];
+}
+
+/** Coverage first: the partial and stale notices, each side's gaps, then that it is not a redline. */
+function comparisonNotices(
+  comparison: DraftComparison,
+  titles: { earlier: string; later: string },
+): string[] {
+  const sides: { side: DraftComparisonSideSummary | undefined; title: string }[] = [
+    { side: comparison.earlier, title: titles.earlier },
+    { side: comparison.later, title: titles.later },
+  ];
+  const notes: string[] = [];
+  if (comparison.partial) {
+    notes.push(`**${PARTIAL_COMPARISON}.** ${PARTIAL_COMPARISON_DETAIL}`, "");
+  }
+  const items = [
+    ...sides.flatMap(({ side, title }) => (side?.stale ? [`- ${inline(staleSideNote(title))}`] : [])),
+    ...sides.flatMap(({ side, title }) =>
+      list(side?.coverageGaps).map(
+        (gap) => `- **${inline(title)} · ${inline(gap.label)}:** ${inline(gap.text)}`,
+      ),
+    ),
+    ...sides.flatMap(({ side, title }) =>
+      side && side.sourceRevision === null ? [`- ${inline(unsourcedSideNote(title))}`] : [],
+    ),
+    ...(comparison.revisionsDiffer === false ? [`- ${SAME_TEXT_NOTE}`] : []),
+  ];
+  if (items.length) notes.push(...items, "");
+  notes.push(`**${NOT_A_REDLINE}**`);
+  return notes;
+}
+
+/** Whether the comparison lists anything other than unchanged items, as the page decides it. */
+function comparisonHasDifferences(comparison: DraftComparison): boolean {
+  const findings = comparison.findings;
+  return (
+    list(findings?.textRemoved).length > 0 ||
+    list(findings?.notReflagged).length > 0 ||
+    list(findings?.new).length > 0 ||
+    list(findings?.ambiguous).length > 0 ||
+    list(findings?.paired).some((pair) => pair.status === "changed") ||
+    list(comparison.facts).some((fact) => fact.status !== "unchanged") ||
+    list(comparison.questions?.new).length > 0 ||
+    list(comparison.questions?.noLongerAsked).length > 0
+  );
+}
+
+function comparisonFindingsLines(comparison: DraftComparison): string[] {
+  const findings = comparison.findings;
+  const paired = list(findings?.paired);
+  const changed = paired.filter((pair) => pair.status === "changed");
+  const unchanged = paired.filter((pair) => pair.status !== "changed");
+  const earlierOnly = (finding: FindingSide) => [
+    ...comparedFindingLines(finding, ""),
+    ...earlierDecisionLines(finding, "  "),
+  ];
+  const groups = [
+    ...comparisonGroup(
+      COMPARISON_GROUPS.findingsTextRemoved,
+      list(findings?.textRemoved).length,
+      list(findings?.textRemoved).flatMap(earlierOnly),
+    ),
+    ...comparisonGroup(
+      COMPARISON_GROUPS.findingsNotReflagged,
+      list(findings?.notReflagged).length,
+      list(findings?.notReflagged).flatMap(earlierOnly),
+    ),
+    ...comparisonGroup(
+      COMPARISON_GROUPS.findingsNew,
+      list(findings?.new).length,
+      list(findings?.new).flatMap((finding) => comparedFindingLines(finding, "")),
+    ),
+    ...comparisonGroup(
+      COMPARISON_GROUPS.findingsChanged,
+      changed.length,
+      changed.flatMap((pair) => [
+        `- **${inline(text(pair.later.type) ?? "Finding")}**`,
+        ...comparedFindingLines(pair.earlier, "  ", "Earlier draft"),
+        ...earlierDecisionLines(pair.earlier, "    "),
+        ...comparedFindingLines(pair.later, "  ", "This draft"),
+      ]),
+    ),
+    ...comparisonGroup(
+      COMPARISON_GROUPS.findingsAmbiguous,
+      list(findings?.ambiguous).length,
+      list(findings?.ambiguous).flatMap((group) => [
+        `- **${inline(text(group.type) ?? "Finding")}**`,
+        ...list(group.earlier).flatMap((finding) => [
+          ...comparedFindingLines(finding, "  ", "Earlier draft"),
+          ...earlierDecisionLines(finding, "    "),
+        ]),
+        ...list(group.later).flatMap((finding) =>
+          comparedFindingLines(finding, "  ", "This draft"),
+        ),
+      ]),
+    ),
+    ...comparisonGroup(
+      { title: "Unchanged findings" },
+      unchanged.length,
+      unchanged.flatMap((pair) => [
+        `- ${inline(text(pair.later.type) ?? "Finding")}`,
+        ...earlierDecisionLines(pair.earlier, "  "),
+      ]),
+    ),
+  ];
+  return [
+    "### Findings",
+    ...(groups.length ? groups : ["", "Neither analysis lists a finding."]),
+  ];
+}
+
+function comparisonFactsLines(comparison: DraftComparison): string[] {
+  const facts = list(comparison.facts);
+  const by = (status: FactChange["status"]) => facts.filter((fact) => fact.status === status);
+  const unchanged = by("unchanged").length;
+  const groups = [
+    ...comparisonGroup(
+      COMPARISON_GROUPS.factsChanged,
+      by("changed").length,
+      by("changed").flatMap(comparedFactLines),
+    ),
+    ...comparisonGroup(
+      COMPARISON_GROUPS.factsAdded,
+      by("added").length,
+      by("added").flatMap(comparedFactLines),
+    ),
+    ...comparisonGroup(
+      COMPARISON_GROUPS.factsRemoved,
+      by("removed").length,
+      by("removed").flatMap(comparedFactLines),
+    ),
+    ...comparisonGroup(
+      COMPARISON_GROUPS.factsWordingChanged,
+      by("wordingChanged").length,
+      by("wordingChanged").flatMap(comparedFactLines),
+    ),
+  ];
+  if (unchanged) {
+    groups.push(
+      "",
+      `${unchanged} unchanged ${unchanged === 1 ? "fact" : "facts"}: the same value on both drafts, not listed here.`,
+    );
+  }
+  return [
+    "### Cited facts",
+    ...(groups.length ? groups : ["", "Neither analysis states a cited fact."]),
+  ];
+}
+
+function comparisonQuestionsLines(comparison: DraftComparison): string[] {
+  const questions = comparison.questions;
+  const items = comparison.questionItems;
+  const noLongerAsked = list(questions?.noLongerAsked);
+  const unchanged = list(questions?.unchanged);
+  const groups = [
+    ...comparisonGroup(
+      COMPARISON_GROUPS.questionsNew,
+      list(questions?.new).length,
+      list(questions?.new).map((question) => `- ${inline(question)}`),
+    ),
+    ...comparisonGroup(
+      COMPARISON_GROUPS.questionsNoLongerAsked,
+      noLongerAsked.length,
+      noLongerAsked.flatMap((question, index) => [
+        `- ${inline(question)}`,
+        ...earlierDecisionLines(list(items?.noLongerAsked)[index], "  "),
+      ]),
+    ),
+    ...comparisonGroup(
+      { title: "Unchanged questions" },
+      unchanged.length,
+      unchanged.flatMap((question, index) => [
+        `- ${inline(question)}`,
+        ...earlierDecisionLines(list(items?.unchanged)[index]?.earlier, "  "),
+      ]),
+    ),
+  ];
+  return [
+    "### Questions to ask",
+    ...(groups.length ? groups : ["", "Neither analysis suggests a question."]),
+  ];
+}
+
+/**
+ * What changed since the earlier draft, as "Changes since ‹title›" shows it on the page: coverage,
+ * partial and stale notices and the "not a redline" line first, then findings, cited facts and
+ * questions in the page's groups and labels. "Quotation removed from the text" and "Not flagged
+ * this time" stay apart; unchanged facts are only counted. Decisions shown are the person's own on
+ * the earlier draft, labelled so. Everything from the contract, the model or the person is escaped.
+ */
+function comparisonSection(title: string, comparison: BriefComparison): string[] {
+  const earlierTitle = text(comparison.earlierTitle) ?? "the earlier draft";
+  const lines = ["## Changes from the earlier draft", ""];
+  if (comparison.status !== "loaded") {
+    lines.push(
+      comparison.status === "loading"
+        ? `The comparison with ${inline(earlierTitle)} is not included: it had not finished loading when this brief was made. Try again in a moment.`
+        : comparison.status === "error"
+          ? `The comparison with ${inline(earlierTitle)} is not included: it could not be loaded.`
+          : `The comparison with ${inline(earlierTitle)} is not included: that earlier draft was deleted, or it no longer has an analysis.`,
+    );
+    return lines;
+  }
+  const data = comparison.comparison;
+  lines.push(
+    `Changes since ${inline(earlierTitle)}, the earlier draft, in this draft's latest analysis.`,
+    "",
+    ...comparisonNotices(data, {
+      earlier: text(comparison.earlierTitle) ?? "The earlier draft",
+      later: title,
+    }),
+  );
+  if (!comparisonHasDifferences(data)) {
+    lines.push(
+      "",
+      "The two stored analyses list no differences. This compares the analyses, not the text, so it does not show that the text is unchanged.",
+    );
+  }
+  lines.push(
+    "",
+    ...comparisonFindingsLines(data),
+    "",
+    ...comparisonFactsLines(data),
+    "",
+    ...comparisonQuestionsLines(data),
+  );
+  return lines;
+}
+
 /**
  * The stored analysis as a portable Markdown decision brief. Pure: it reads only its input and
  * runs no inference. Every piece of contract or model text, and every decision reason, is escaped,
  * so it cannot change the brief's structure, and the coverage notices and extraction warning are
  * never dropped. With `decisions`, the person's own decisions follow "Before you sign" and change
- * no other section.
+ * no other section; with `comparison`, "Changes from the earlier draft" follows them, and changes
+ * no other section either.
  */
 export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
   filename: string;
@@ -869,6 +1229,7 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     jurisdictionSection(result, contractId),
     clarifySection(checklist),
     ...(input.decisions ? [decisionsSection(checklist, input, input.decisions)] : []),
+    ...(input.comparison ? [comparisonSection(title, input.comparison)] : []),
     paymentsSection(result, contractId),
     termSection(result, contractId),
     obligationsSection(result, contractId),

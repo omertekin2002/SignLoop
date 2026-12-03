@@ -62,7 +62,7 @@ test("a dropped contract uploads through the multipart path, within its 4 MB lim
   await openSidebarSection(page, "Contracts");
   await page.getByRole("button", { name: "New Contract" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Upload Contract" });
-  await expect(dialog.getByText("PDF, DOC, DOCX, TXT, or images up to 4 MB")).toBeVisible();
+  await expect(dialog.getByText("PDF, DOC, DOCX, TXT, Markdown, or images up to 4 MB")).toBeVisible();
   const fileInput = dialog.locator('input[type="file"]');
 
   await fileInput.setInputFiles({

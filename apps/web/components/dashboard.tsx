@@ -327,6 +327,9 @@ const Dashboard = ({
   const [focusContractId, setFocusContractId] = useState(
     initialFocusContractId ?? null,
   );
+  const [deletedFocusContractId, setDeletedFocusContractId] = useState<
+    string | null
+  >(null);
   // A focused new chat starts selected, so the newest thread is not opened in its place.
   const [isNewSavedChatSelected, setIsNewSavedChatSelected] = useState(
     Boolean(initialFocusContractId),
@@ -450,19 +453,25 @@ const Dashboard = ({
     ? settingsData?.primaryModel || availableModels[0] || "OpenRouter"
     : "Temporary chat";
 
+  const focusContractDeleted = Boolean(
+    focusContractId &&
+    deletedFocusContractId?.toLowerCase() === focusContractId.toLowerCase(),
+  );
   // Only the contract id came in the URL; the title is read from the user's own contract.
   const focusContractQuery = useQuery({
     ...contractDetailOptions(focusContractId ?? ""),
-    enabled: canUseSavedWorkspace && Boolean(focusContractId),
+    enabled:
+      canUseSavedWorkspace && Boolean(focusContractId) && !focusContractDeleted,
   });
   const focusContract = focusContractId
     ? {
         contractId: focusContractId,
-        // Check 404 before cached data: TanStack Query keeps stale `data` alongside `error`
-        // when a refetch fails after the contract was deleted.
+        // Check local deletion and 404 before cached data: TanStack Query keeps stale `data`
+        // alongside `error` when a refetch fails after the contract was deleted.
         title:
+          focusContractDeleted ||
           (focusContractQuery.error as ApiError | null)?.response?.status ===
-          404
+            404
             ? null
             : focusContractQuery.data
               ? focusContractQuery.data.title?.trim() || "Untitled contract"
@@ -476,7 +485,9 @@ const Dashboard = ({
     initialFocusAsk && focusContractId === initialFocusContractId
       ? initialFocusAsk
       : null;
-  const focusDetail = focusContractQuery.data;
+  const focusDetail = focusContractDeleted
+    ? undefined
+    : focusContractQuery.data;
   const askAnalysisId = focusAsk?.analysisId ?? null;
   const listedAskAnalysis = focusDetail?.analyses?.find(
     (analysis) => analysis.id === askAnalysisId,
@@ -724,17 +735,25 @@ const Dashboard = ({
     },
     onSuccess: (_data, contract) => {
       setContractToDelete(null);
+      if (
+        focusContractId &&
+        focusContractId.toLowerCase() === contract.id.toLowerCase()
+      ) {
+        setDeletedFocusContractId(focusContractId);
+      }
       // Search results include contracts in projects, whose page and list counts also change,
-      // and cached chat threads or an open focused draft may reference the deleted contract.
+      // surviving contracts may link to or compare against the deleted draft, and cached chat
+      // threads or an open focused draft may reference it.
       void invalidateAfterWrite(
         queryClient,
         ["contracts"],
-        ["contract", contract.id],
+        ["contract"],
         ["chat-thread"],
         ...(contract.projectId
           ? [["project", contract.projectId], ["projects"]]
           : []),
       );
+      queryClient.removeQueries({ queryKey: ["contract", contract.id] });
     },
     onError: (error: unknown) => {
       toast.error(getApiErrorMessage(error, "Failed to delete contract"));

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { THEMES, expectNoA11yViolations, startInTheme } from "../axe";
+import { THEMES, expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
 import { SIGNED_IN_ORIGIN } from "./env";
 
@@ -48,7 +48,7 @@ async function listContextDocuments(page: Page, projectId: string): Promise<Cont
 async function openProject(page: Page, id: string, title: string) {
   await page.goto(`/projects/${id}`);
   await expect(page.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
-  await expect(page.getByText("PDF, DOC, DOCX, or TXT up to 4 MB")).toBeVisible();
+  await expect(page.getByText("PDF, DOC, DOCX, TXT, or Markdown up to 4 MB")).toBeVisible();
 }
 
 // Chooses a file through the context form's own picker button, as a user would.
@@ -62,19 +62,6 @@ async function chooseContextFile(
   await expect(
     page.getByRole("button", { name: `Change selected context file: ${file.name}` }),
   ).toBeVisible();
-}
-
-// Scans only once the dialog's entrance animation has finished, so axe measures final colours
-// rather than a half-faded frame. Spinners and other infinite animations are skipped.
-async function waitForAnimations(page: Page) {
-  await page.evaluate(() =>
-    Promise.all(
-      document
-        .getAnimations()
-        .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
-        .map((animation) => animation.finished),
-    ),
-  );
 }
 
 for (const theme of THEMES) {

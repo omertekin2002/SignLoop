@@ -47,7 +47,8 @@ const stored = new Map<string, Uint8Array<ArrayBuffer>>([
 
 const workspace: AccountExportData = {
   contracts: [
-    { id: "c1", projectId: "p1", title: "Lease", status: "ANALYZED", textContent: "Clause 1.", extractionWarning: null, confirmedJurisdiction: "Ontario", jurisdictionConfirmedAt: at, createdAt: at, updatedAt: at },
+    { id: "c1", projectId: "p1", title: "Lease", status: "ANALYZED", textContent: "Clause 1.", extractionWarning: null, confirmedJurisdiction: "Ontario", jurisdictionConfirmedAt: at, confirmedParty: "Example Studio Ltd", partyConfirmedAt: at, revisionOf: null, createdAt: at, updatedAt: at },
+    { id: "c2", projectId: "p1", title: "Lease v2", status: "DRAFT", textContent: null, extractionWarning: null, confirmedJurisdiction: null, jurisdictionConfirmedAt: null, confirmedParty: null, partyConfirmedAt: null, revisionOf: "c1", createdAt: at, updatedAt: at },
   ],
   contractFiles: [
     { id: "f1", contractId: "c1", fileName: "lease.pdf", contentType: "application/pdf", sizeBytes: contractPdf.length, extractionMethod: "pdf_text", extractionConfidence: null, createdAt: at, storageKey: "https://store.private.blob.vercel-storage.com/contracts/c1/lease.pdf" },
@@ -153,7 +154,7 @@ describe("GET /api/account/export", () => {
 
     expect(json(entries, `${root}/contracts.json`)).toEqual([
       {
-        id: "c1", projectId: "p1", title: "Lease", status: "ANALYZED", text: "Clause 1.", extractionWarning: null, confirmedJurisdiction: "Ontario", jurisdictionConfirmedAt: at, createdAt: at, updatedAt: at,
+        id: "c1", projectId: "p1", title: "Lease", status: "ANALYZED", text: "Clause 1.", extractionWarning: null, confirmedJurisdiction: "Ontario", jurisdictionConfirmedAt: at, confirmedParty: "Example Studio Ltd", partyConfirmedAt: at, revisionOf: null, createdAt: at, updatedAt: at,
         files: [
           { id: "f1", fileName: "lease.pdf", contentType: "application/pdf", sizeBytes: contractPdf.length, extractionMethod: "pdf_text", extractionConfidence: null, uploadedAt: at, path: "files/contracts/c1/lease.pdf" },
           { id: "f2", fileName: "../lease.pdf", contentType: "application/pdf", sizeBytes: 1, extractionMethod: null, extractionConfidence: null, uploadedAt: at, path: "files/contracts/c1/_lease.pdf" },
@@ -163,6 +164,12 @@ describe("GET /api/account/export", () => {
           { id: "cd1", analysisId: "a1", itemKey: "v1:unstated:term", sourceRevision: `sha256:${"a".repeat(64)}`, state: "accepted", reason: "Monthly is fine.", itemLabel: "Term: Not specified", createdAt: at, updatedAt: at },
           { id: "cd2", analysisId: null, itemKey: "v1:question:0123456789abcdef", sourceRevision: `sha256:${"b".repeat(64)}`, state: "open", reason: "", itemLabel: "Who pays for repairs?", createdAt: at, updatedAt: at },
         ],
+      },
+      {
+        id: "c2", projectId: "p1", title: "Lease v2", status: "DRAFT", text: null, extractionWarning: null, confirmedJurisdiction: null, jurisdictionConfirmedAt: null, confirmedParty: null, partyConfirmedAt: null, revisionOf: "c1", createdAt: at, updatedAt: at,
+        files: [],
+        notes: null,
+        decisions: [],
       },
     ]);
     expect(json(entries, `${root}/analyses.json`)).toEqual(workspace.analyses);
@@ -195,6 +202,8 @@ describe("GET /api/account/export", () => {
 
     // The legacy file without a contract was gone from storage: listed, not invented.
     const readme = entries.get(`${root}/README.txt`)!.toString();
+    expect(readme).toContain('"revisionOf" is the id of the earlier draft');
+    expect(readme).toContain('"confirmedParty" is the');
     expect(readme).toContain("These files were deleted or could not be found");
     expect(readme).toContain("  files/contracts/unlinked/old.pdf");
     expect(entries.has(`${root}/files/contracts/unlinked/old.pdf`)).toBe(false);

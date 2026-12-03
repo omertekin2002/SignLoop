@@ -21,6 +21,7 @@ import {
   PenaltyEvidenceSchema,
   AnalysisResult,
   type KeyDateEvidence,
+  type ObligationEvidence,
 } from "@/lib/schemas";
 import {
   LISTED_FEES,
@@ -30,6 +31,7 @@ import {
   type KnownListedFact,
 } from "@/lib/listed-citations";
 import { namesKeyDate } from "@/lib/key-date-citations";
+import { attributeObligationsFrom } from "@/lib/obligation-attribution";
 import {
   extractResponseOutputText,
   LlmResponseValidationError,
@@ -40,6 +42,7 @@ import {
 import { isSubstantiveText } from "@/lib/substantive-text";
 import { getErrorMessage, isRecord } from "@/lib/utils";
 import { TEXT_REASONING_EFFORT } from "@repo/chat-engine/reasoning-policy";
+import type { ReportAnalysisActivity } from "@/lib/analysis-activity";
 
 // Per-request ceiling for one analysis call, sized against the route's 270s operation deadline so
 // two candidates can be tried in full before it fires. The OpenAI client's own default is 60s,
@@ -302,6 +305,7 @@ Required JSON rules:
 - For each entry in "summary.cancellation.penalties", add one entry to "summary.cancellation.penalty_evidence": its "penalty" repeats that penalty's text exactly, character for character, and its "quote" is the exact sentence or clause stating that penalty, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no penalties are listed, "penalty_evidence" is an empty array.
 - For each entry in "summary.payments.fees", add one entry to "summary.payments.fee_evidence": its "fee" repeats that fee's text exactly, character for character, and its "quote" is the exact sentence or clause stating that fee, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no fees are listed, "fee_evidence" is an empty array.
 - For each entry in "obligations", add one entry to "obligation_evidence": its "obligation" repeats that obligation's text exactly, character for character, and its "quote" is the exact sentence or clause stating that obligation, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no obligations are listed, "obligation_evidence" is an empty array.
+- In each "obligation_evidence" entry, "owed_by" names the party that must perform that duty, copied exactly from one entry of "parties", and "owed_by_term" is the exact words in that entry's "quote" that name that party (for example "The Provider"). Use null for both when the duty is joint, when the clause is passive with no named actor, or when it is unclear who must perform it. Never guess.
 - For each entry in "key_dates", add one entry to "key_date_evidence": its "type" and "date" repeat that key date's "type" and "date" exactly, character for character, and its "quote" is the exact sentence or clause that states the date or that it is derived from, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no key dates are listed, "key_date_evidence" is an empty array.
 - "proposed_jurisdiction" is the jurisdiction named in the contract's governing-law (choice-of-law) clause, as the clause words it, with that clause quoted as evidence under the same quotation rules. The user confirms or changes it later.
 - Use null for "proposed_jurisdiction" when no supplied CONTRACT segment contains a governing-law clause. Do not infer it from addresses, courts, currency, or where the parties are, and do not take it from project context or metadata.
@@ -328,7 +332,7 @@ Expected shape:
   "key_dates": [{ "type": "OTHER", "date": "YYYY-MM-DD or description", "derived_from": null }],
   "key_date_evidence": [{ "type": "the key date's type exactly as listed in key_dates", "date": "the key date's date exactly as listed in key_dates", "quote": "exact wording of the clause stating that date or that it is derived from", "segment": "${segment.label}" }],
   "obligations": ["..."],
-  "obligation_evidence": [{ "obligation": "the obligation's text exactly as listed in obligations", "quote": "exact wording of the clause stating that obligation", "segment": "${segment.label}" }],
+  "obligation_evidence": [{ "obligation": "the obligation's text exactly as listed in obligations", "quote": "exact wording of the clause stating that obligation", "segment": "${segment.label}", "owed_by": "the party that must perform it, exactly as listed in parties, or null", "owed_by_term": "the exact words in quote naming that party, or null" }],
   "parties": ["..."],
   "disclaimer": "This is an AI analysis, not legal advice."
 }
@@ -956,10 +960,98 @@ function isLikelyUnsupportedJsonModeError(error: unknown): boolean {
   );
 }
 
+function isLikelyUnsupportedReasoningSummaryError(error: unknown): boolean {
+  const status = isRecord(error) ? error.status : undefined;
+  if (typeof status === "number" && status !== 400 && status !== 422) {
+    return false;
+  }
+  const details = [
+    getErrorMessage(error),
+    isRecord(error) && typeof error.param === "string" ? error.param : "",
+  ].join(" ");
+  return (
+    /(reasoning\.summary|reasoning_summary|summary)/i.test(details) &&
+    /(unsupported|not supported|not support|does not support|unknown|unrecognized|invalid|not available|not allowed)/i.test(details)
+  );
+}
+
 type LlmRequestOptions = {
   signal?: AbortSignal;
   onUsage?: (usage: OpenAI.Responses.ResponseUsage | undefined) => void;
+  /**
+   * Stream the response and receive its reasoning summaries as they arrive. Without it the call
+   * is one unstreamed request, as before activity existed.
+   */
+  onReasoning?: (text: string) => void;
+  /** Called once, when a streamed call's answer text starts to arrive. */
+  onWriting?: () => void;
+  /** Bounds a streamed call's whole body; the client's own timeout ends once headers arrive. */
+  timeoutMs?: number;
 };
+
+type AnalysisRequestBody = Omit<OpenAI.Responses.ResponseCreateParamsNonStreaming, "stream">;
+
+/**
+ * One streamed Responses call. Reasoning summary text goes to onReasoning, parts separated by a
+ * blank line; the result is the response the stream finished with, as an unstreamed call returns
+ * it (with the streamed text added if the provider's final event leaves its output out).
+ */
+async function streamAnalysisResponse(
+  openai: OpenAI,
+  body: AnalysisRequestBody,
+  options: { signal?: AbortSignal; timeoutMs?: number; onWriting?: () => void },
+  onReasoning: (text: string) => void,
+): Promise<OpenAI.Responses.Response> {
+  const signals = [
+    ...(options.signal ? [options.signal] : []),
+    ...(options.timeoutMs ? [AbortSignal.timeout(options.timeoutMs)] : []),
+  ];
+  const stream = await openai.responses.create(
+    { ...body, stream: true },
+    signals.length ? { signal: AbortSignal.any(signals) } : {},
+  );
+  let final: OpenAI.Responses.Response | undefined;
+  let text = "";
+  let summaryParts = 0;
+  for await (const event of stream) {
+    switch (event.type) {
+      case "response.reasoning_summary_part.added":
+        if (summaryParts++ > 0) onReasoning("\n\n");
+        break;
+      case "response.reasoning_summary_text.delta":
+        if (event.delta) onReasoning(event.delta);
+        break;
+      case "response.output_text.delta":
+        if (!text) options.onWriting?.();
+        text += event.delta;
+        break;
+      case "response.completed":
+      case "response.incomplete":
+      case "response.failed":
+        final = event.response;
+        break;
+      case "error":
+        throw new Error(`Analysis stream failed: ${event.message}`);
+    }
+  }
+  if (!final) throw new Error("The analysis stream ended before the response finished");
+  if (text.trim() && !extractResponseOutputText(final)) {
+    return {
+      ...final,
+      output: [
+        ...(final.output ?? []),
+        {
+          type: "message",
+          id: `msg_${final.id}`,
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text, annotations: [] }],
+        },
+      ],
+    };
+  }
+  return final;
+}
 
 async function createResponsesPreferringJson(
   openai: OpenAI,
@@ -968,33 +1060,42 @@ async function createResponsesPreferringJson(
   input: string,
   requestOptions?: LlmRequestOptions,
 ) {
-  const { onUsage, ...sdkOptions } = requestOptions ?? {};
+  const { onUsage, onReasoning, onWriting, timeoutMs, ...sdkOptions } =
+    requestOptions ?? {};
+  // Drop JSON mode, then reasoning summaries, only when the provider rejects that option.
+  let json = true;
+  let summary = Boolean(onReasoning);
   let response: OpenAI.Responses.Response;
-  try {
-    response = await openai.responses.create(
-      {
-        model,
-        instructions,
-        input,
-        max_output_tokens: MAX_ANALYSIS_OUTPUT_TOKENS,
-        reasoning: { effort: TEXT_REASONING_EFFORT },
-        text: { format: { type: "json_object" } },
-      },
-      sdkOptions,
-    );
-  } catch (error) {
-    if (!isLikelyUnsupportedJsonModeError(error)) throw error;
-    console.warn("Model/provider rejected JSON mode, retrying without it");
-    response = await openai.responses.create(
-      {
-        model,
-        instructions,
-        input,
-        max_output_tokens: MAX_ANALYSIS_OUTPUT_TOKENS,
-        reasoning: { effort: TEXT_REASONING_EFFORT },
-      },
-      sdkOptions,
-    );
+  for (;;) {
+    const body: AnalysisRequestBody = {
+      model,
+      instructions,
+      input,
+      max_output_tokens: MAX_ANALYSIS_OUTPUT_TOKENS,
+      reasoning: summary
+        ? { effort: TEXT_REASONING_EFFORT, summary: "auto" }
+        : { effort: TEXT_REASONING_EFFORT },
+      ...(json ? { text: { format: { type: "json_object" } } } : {}),
+    };
+    try {
+      response = onReasoning
+        ? await streamAnalysisResponse(
+            openai,
+            body,
+            { signal: sdkOptions.signal, timeoutMs, onWriting },
+            onReasoning,
+          )
+        : await openai.responses.create(body, sdkOptions);
+      break;
+    } catch (error) {
+      if (json && isLikelyUnsupportedJsonModeError(error)) {
+        console.warn("Model/provider rejected JSON mode, retrying without it");
+        json = false;
+      } else if (summary && isLikelyUnsupportedReasoningSummaryError(error)) {
+        console.warn("Model/provider rejected reasoning summaries, retrying without them");
+        summary = false;
+      } else throw error;
+    }
   }
   onUsage?.(response.usage);
   return response;
@@ -1162,7 +1263,12 @@ type AnalysisAnswer = {
 type RunAnalysisCall = <T>(
   prompt: string,
   parse: (content: string) => T,
-  call: { signal?: AbortSignal; timeoutMs: number },
+  call: {
+    signal?: AbortSignal;
+    timeoutMs: number;
+    /** How this call appears in the page's activity, when the caller reports activity. */
+    activity?: { id: string; label: string };
+  },
 ) => Promise<{ result: T; provider: LlmProvider; model: string }>;
 
 function firstAnalysisSection(text: string): AnalysisSection {
@@ -1474,6 +1580,38 @@ function listedEvidence<F extends KnownListedFact>(
   });
 }
 
+/**
+ * The quotations behind merged obligations (`listedEvidence`), each carrying who owes it only when
+ * the section quotation supports it (attributeObligationsFrom) and no section's claim about the
+ * same obligation names a different party, or claims the naming words for another party. Anything
+ * else is Unclear (`owed_by: null`), which the stored report's own check (attachAnalysisSources)
+ * keeps: it can only turn a party into Unclear.
+ */
+function obligationEvidence(
+  obligations: readonly string[],
+  parties: readonly string[],
+  sections: readonly AnalysedSection[],
+): ObligationEvidence[] {
+  const evidence = listedEvidence(LISTED_OBLIGATIONS, obligations, sections);
+  const quotes = new Map(
+    evidence.map((entry) => [entry.obligation, entry.quote] as const),
+  );
+  const owners = new Map(
+    attributeObligationsFrom({
+      obligations,
+      parties,
+      claims: sections.flatMap(({ result }) => result.obligation_evidence ?? []),
+      quoteOf: (obligation) => quotes.get(obligation) ?? null,
+    }).map(({ obligation, owed_by }) => [obligation, owed_by] as const),
+  );
+  // A quotation that claims no party is left as it is: the stored report finds it Unclear anyway.
+  return evidence.map((entry) =>
+    "owed_by" in entry
+      ? { ...entry, owed_by: owners.get(entry.obligation) ?? null }
+      : entry,
+  );
+}
+
 /** A key date as a section or merge lists it. */
 type KeyDate = AnalysisResult["key_dates"][number];
 
@@ -1553,6 +1691,7 @@ export function mergeSectionResults(
   );
   const fees = uniqueText(all((result) => result.summary.payments.fees));
   const obligations = uniqueText(all((result) => result.obligations));
+  const parties = uniqueText(all((result) => result.parties));
   const keyDates = uniqueBy(
     all((result) => result.key_dates),
     (date) => `${date.type}|${normalizedKey(date.date)}`,
@@ -1629,8 +1768,8 @@ export function mergeSectionResults(
     key_dates: keyDates,
     key_date_evidence: keyDateEvidence(keyDates, sections),
     obligations,
-    obligation_evidence: listedEvidence(LISTED_OBLIGATIONS, obligations, sections),
-    parties: uniqueText(all((result) => result.parties)),
+    obligation_evidence: obligationEvidence(obligations, parties, sections),
+    parties,
     disclaimer: first.disclaimer,
   };
 }
@@ -1661,6 +1800,7 @@ export function buildMergePrompt(
       coverage_notices: _notices,
       obligation_evidence: _obligationEvidence,
       obligation_citations: _obligationCitations,
+      obligation_attributions: _obligationAttributions,
       key_date_evidence: _keyDateEvidence,
       key_date_citations: _keyDateCitations,
       summary,
@@ -1728,6 +1868,7 @@ ${rules}
 Merge rules:
 - "red_flag_ids" lists the IDs of the section red flags to keep, most important first. Keep every distinct risk. When several flags describe the same clause or the same risk, keep only the best-supported one. Never invent an ID: the flags, with their quotations, are copied from the sections by ID.
 - Keep each distinct key point, question, email template, key date, obligation, and party once; merge items that say the same thing.
+- Copy each party's name in "parties" exactly as a section writes it, character for character; do not reword or abbreviate it. Which party owes each obligation is matched to that exact name afterwards.
 - Write one "summary" for the whole contract. A fact stated in any section applies to the whole contract, so prefer a stated value over null or "Not specified" from another section. If sections state conflicting values, use null and explain the conflict in "key_points".
 - "risk_badge" is the overall risk of the whole contract and must be exactly one of: "LOW", "MEDIUM", "HIGH".
 - Do not mention that the contract was analysed in sections.
@@ -1811,6 +1952,7 @@ function parseMergedAnalysis(
     coverage_notices: _modelNotices,
     obligation_evidence: _modelObligationEvidence,
     obligation_citations: _modelObligationCitations,
+    obligation_attributions: _modelObligationAttributions,
     key_date_evidence: _modelKeyDateEvidence,
     key_date_citations: _modelKeyDateCitations,
     ...rest
@@ -1851,6 +1993,7 @@ function parseMergedAnalysis(
   } = merged.summary.term;
   const summary = { ...merged.summary, payments, term, renewal, cancellation };
   const obligations = uniqueText(merged.obligations);
+  const parties = uniqueText(merged.parties);
   return {
     ...merged,
     ...(coverageNotices.length ? { coverage_notices: coverageNotices } : {}),
@@ -1887,8 +2030,8 @@ function parseMergedAnalysis(
     },
     key_date_evidence: keyDateEvidence(merged.key_dates, sections),
     obligations,
-    obligation_evidence: listedEvidence(LISTED_OBLIGATIONS, obligations, sections),
-    parties: uniqueText(merged.parties),
+    obligation_evidence: obligationEvidence(obligations, parties, sections),
+    parties,
   };
 }
 
@@ -1905,7 +2048,11 @@ async function analyzeSections(
   metadata: { contractType?: string; region?: string } | undefined,
   contextDocuments: readonly AnalysisContextDocument[] | undefined,
   run: RunAnalysisCall,
-  options: { signal?: AbortSignal; deadline: number },
+  options: {
+    signal?: AbortSignal;
+    deadline: number;
+    onActivity?: ReportAnalysisActivity;
+  },
 ): Promise<AnalysisAnswer & { coverageNotices: string[] }> {
   const sectionDeadline = deadlineSignal(
     options.deadline - MERGE_RESERVE_MS,
@@ -1917,12 +2064,23 @@ async function analyzeSections(
     index < analysable ? { status: "unanalysed" } : { status: "over_limit" },
   );
   let next = 0;
+  const sectionActivity = (index: number) => ({
+    id: `section-${index + 1}`,
+    label: `Reading section ${index + 1} of ${segments.length}`,
+  });
+  const skipped = (index: number) =>
+    options.onActivity?.({
+      kind: "call",
+      ...sectionActivity(index),
+      status: "skipped",
+    });
   const worker = async () => {
     while (next < analysable) {
       const index = next++;
       if (sectionDeadline.signal.aborted) {
         options.signal?.throwIfAborted();
         outcomes[index] = { status: "unanalysed" };
+        skipped(index);
         continue;
       }
       const { prompt } = buildAnalysisPrompt(text, metadata, contextDocuments, {
@@ -1935,12 +2093,14 @@ async function analyzeSections(
           answer: await run(prompt, parseSectionAnalysis, {
             signal: sectionDeadline.signal,
             timeoutMs: ANALYSIS_REQUEST_TIMEOUT_MS,
+            activity: sectionActivity(index),
           }),
         };
       } catch (error) {
         if (options.signal?.aborted) throw error;
         if (sectionDeadline.deadlineReached()) {
           outcomes[index] = { status: "unanalysed" };
+          skipped(index);
         } else {
           console.warn("Contract section analysis failed", {
             section: index + 1,
@@ -1994,6 +2154,7 @@ async function analyzeSections(
         {
           signal: mergeDeadline.signal,
           timeoutMs: Math.min(ANALYSIS_REQUEST_TIMEOUT_MS, remaining),
+          activity: { id: "merge", label: "Combining the sections" },
         },
       );
       return { ...merged, coverageNotices };
@@ -2031,6 +2192,11 @@ export async function analyzeText(
      * SECTIONED_ANALYSIS_BUDGET_MS from now; a contract analysed in one call ignores it.
      */
     deadline?: number;
+    /**
+     * Receives each model call's progress and its reasoning summaries, which makes every call a
+     * streamed one. Without it calls are unstreamed and ask for no summaries.
+     */
+    onActivity?: ReportAnalysisActivity;
   },
 ): Promise<{
   result: AnalysisResult;
@@ -2048,24 +2214,66 @@ export async function analyzeText(
       completionTokens = (completionTokens ?? 0) + usage.output_tokens;
   };
   const selectedPrimaryModel = resolvePrimaryModel(options?.primaryModel);
-  const run: RunAnalysisCall = (prompt, parse, { signal, timeoutMs }) =>
-    runWithPrimaryAndOpenRouterFallback(
-      selectedPrimaryModel,
-      (client, runModel) =>
-        runAnalysisWithResponsesModel(
-          client,
-          runModel,
-          prompt,
-          { onUsage, signal },
-          parse,
-        ),
-      {
-        signal,
-        shouldFallback: (error) =>
-          !(error instanceof LlmResponseValidationError),
-        timeoutMs,
-      },
-    );
+  const onActivity = options?.onActivity;
+  const run: RunAnalysisCall = async (
+    prompt,
+    parse,
+    { signal, timeoutMs, activity },
+  ) => {
+    const report = activity && onActivity;
+    // Each model the fallback chain tries is a new attempt of the same call.
+    let attempt = 0;
+    let model: string | undefined;
+    const reportCall = (
+      status: "running" | "writing" | "done" | "failed",
+    ) =>
+      report?.({
+        kind: "call",
+        ...activity!,
+        status,
+        ...(model ? { model } : {}),
+        attempt: Math.max(attempt, 1),
+      });
+    try {
+      const answer = await runWithPrimaryAndOpenRouterFallback(
+        selectedPrimaryModel,
+        (client, runModel) => {
+          attempt += 1;
+          model = runModel;
+          reportCall("running");
+          return runAnalysisWithResponsesModel(
+            client,
+            runModel,
+            prompt,
+            {
+              onUsage,
+              signal,
+              ...(report
+                ? {
+                    timeoutMs,
+                    onReasoning: (text: string) =>
+                      report({ kind: "reasoning", id: activity!.id, text }),
+                    onWriting: () => reportCall("writing"),
+                  }
+                : {}),
+            },
+            parse,
+          );
+        },
+        {
+          signal,
+          shouldFallback: (error) =>
+            !(error instanceof LlmResponseValidationError),
+          timeoutMs,
+        },
+      );
+      reportCall("done");
+      return answer;
+    } catch (error) {
+      reportCall("failed");
+      throw error;
+    }
+  };
 
   const segments = contractAnalysisSegments(text);
   const { result, provider, model, coverageNotices } =
@@ -2080,6 +2288,7 @@ export async function analyzeText(
           const answer = await run(prompt, parseStrictJson<AnalysisResult>, {
             signal: options?.signal,
             timeoutMs: ANALYSIS_REQUEST_TIMEOUT_MS,
+            activity: { id: "contract", label: "Reading the contract" },
           });
           return { ...answer, coverageNotices };
         })()
@@ -2093,6 +2302,7 @@ export async function analyzeText(
             signal: options?.signal,
             deadline:
               options?.deadline ?? Date.now() + SECTIONED_ANALYSIS_BUDGET_MS,
+            ...(onActivity ? { onActivity } : {}),
           },
         );
 

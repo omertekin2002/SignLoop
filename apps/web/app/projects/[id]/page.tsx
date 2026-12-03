@@ -113,6 +113,7 @@ const ProjectDetails = () => {
       void invalidateAfterWrite(
         queryClient,
         ["contracts"],
+        ["contract"],
         ["projects"],
         ["chat-thread"],
       );
@@ -490,7 +491,7 @@ const ProjectDetails = () => {
                             Click to select contract file
                           </p>
                           <p className="text-xs text-muted-foreground">
-                            PDF, DOC, DOCX, TXT, or images
+                            PDF, DOC, DOCX, TXT, Markdown, or images
                             {uploadConfig
                               ? ` up to ${formatUploadLimit(uploadConfig)}`
                               : ""}
@@ -501,7 +502,7 @@ const ProjectDetails = () => {
                     <input
                       ref={contractFileRef}
                       type="file"
-                      accept=".pdf,.txt,.doc,.docx,.jpg,.jpeg,.png,.gif,.webp,.tif,.tiff"
+                      accept=".pdf,.txt,.md,.markdown,.doc,.docx,.jpg,.jpeg,.png,.gif,.webp,.tif,.tiff"
                       className="hidden"
                       onChange={handleContractFileChange}
                     />
@@ -666,7 +667,7 @@ const ProjectDetails = () => {
                             Click to select context file
                           </p>
                           <p className="text-xs text-muted-foreground">
-                            PDF, DOC, DOCX, or TXT
+                            PDF, DOC, DOCX, TXT, or Markdown
                             {uploadConfig
                               ? ` up to ${formatUploadLimit(uploadConfig)}`
                               : ""}
@@ -677,7 +678,7 @@ const ProjectDetails = () => {
                     <input
                       ref={contextFileRef}
                       type="file"
-                      accept=".pdf,.txt,.doc,.docx"
+                      accept=".pdf,.txt,.md,.markdown,.doc,.docx"
                       className="hidden"
                       onChange={handleContextFileChange}
                     />

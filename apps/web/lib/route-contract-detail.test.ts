@@ -6,6 +6,7 @@ const {
   getContractByIdForUser,
   deleteContractForUser,
   setContractJurisdictionForUser,
+  setContractPartyForUser,
   flushStorageDeletions,
 } = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -13,6 +14,7 @@ const {
   getContractByIdForUser: vi.fn(),
   deleteContractForUser: vi.fn(),
   setContractJurisdictionForUser: vi.fn(),
+  setContractPartyForUser: vi.fn(),
   flushStorageDeletions: vi.fn(),
 }));
 
@@ -25,6 +27,7 @@ vi.mock("@/lib/server-db", () => ({
   getContractByIdForUser,
   deleteContractForUser,
   setContractJurisdictionForUser,
+  setContractPartyForUser,
 }));
 vi.mock("@/lib/storage-cleanup", () => ({ flushStorageDeletions }));
 
@@ -174,6 +177,26 @@ describe("GET /api/contracts/[id]", () => {
     for (const key of ["text", "textContent", "text_content", "sectionedText"]) {
       expect(body).not.toHaveProperty(key);
     }
+  });
+
+  it("returns the earlier draft it revises and the drafts that revise it, with titles", async () => {
+    const links = {
+      revisionOf: { id: "33e3e947-f71f-4ecd-a901-adbf24edbb8a", title: "Master services agreement v1" },
+      revisedBy: [
+        {
+          id: "44e3e947-f71f-4ecd-a901-adbf24edbb8a",
+          title: "Master services agreement v3",
+          createdAt: "2026-10-02T10:00:00.000Z",
+        },
+      ],
+    };
+    auth.mockResolvedValue({ userId: "owner" });
+    getContractByIdForUser.mockResolvedValue({ ...contractRecord(), ...links });
+
+    const response = await GET(getRequest(), params(CONTRACT_ID));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject(links);
   });
 
   it("accepts an upper-case contract uuid", async () => {
@@ -346,6 +369,17 @@ describe("PATCH /api/contracts/[id]", () => {
     expect(setContractJurisdictionForUser).not.toHaveBeenCalled();
   });
 
+  it("offers no way to set or change the earlier draft a contract revises", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    const earlierId = "33e3e947-f71f-4ecd-a901-adbf24edbb8a";
+
+    for (const body of [{ revisionOf: earlierId }, { jurisdiction: "Ontario", revisionOf: earlierId }]) {
+      const response = await PATCH(patchRequest(body), params(CONTRACT_ID));
+      expect(response.status).toBe(400);
+    }
+    expect(setContractJurisdictionForUser).not.toHaveBeenCalled();
+  });
+
   it("returns 404 for a malformed id without querying the database", async () => {
     auth.mockResolvedValue({ userId: "owner" });
 
@@ -444,5 +478,132 @@ describe("PATCH /api/contracts/[id]", () => {
       contractId: CONTRACT_ID,
       jurisdiction: null,
     });
+  });
+});
+
+describe("PATCH /api/contracts/[id] with a party", () => {
+  const patchRequest = (body: unknown) =>
+    new Request(`http://localhost/api/contracts/${CONTRACT_ID}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+  const confirmedAt = "2026-12-03T10:00:00.000Z";
+
+  it("returns JSON 401 without touching the database when signed out", async () => {
+    auth.mockResolvedValue({ userId: null });
+
+    const response = await PATCH(patchRequest({ party: "Example Studio Ltd" }), params(CONTRACT_ID));
+
+    expect(response.status).toBe(401);
+    expect(setContractPartyForUser).not.toHaveBeenCalled();
+  });
+
+  it("stores a party the latest analysis names, trimmed, and returns it with its time", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    setContractPartyForUser.mockResolvedValue({
+      status: "saved",
+      confirmedParty: "Example Studio Ltd",
+      partyConfirmedAt: confirmedAt,
+    });
+
+    const response = await PATCH(
+      patchRequest({ party: "  Example Studio Ltd " }),
+      params(CONTRACT_ID),
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      confirmedParty: "Example Studio Ltd",
+      partyConfirmedAt: confirmedAt,
+    });
+    expect(setContractPartyForUser).toHaveBeenCalledWith({
+      userId: "owner",
+      contractId: CONTRACT_ID,
+      party: "Example Studio Ltd",
+    });
+    expect(setContractJurisdictionForUser).not.toHaveBeenCalled();
+  });
+
+  it("clears the party with null", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    setContractPartyForUser.mockResolvedValue({
+      status: "saved",
+      confirmedParty: null,
+      partyConfirmedAt: null,
+    });
+
+    const response = await PATCH(patchRequest({ party: null }), params(CONTRACT_ID));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ confirmedParty: null, partyConfirmedAt: null });
+    expect(setContractPartyForUser).toHaveBeenCalledWith({
+      userId: "owner",
+      contractId: CONTRACT_ID,
+      party: null,
+    });
+  });
+
+  it("answers 409 when the latest analysis does not list the party, or there is no analysis", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    setContractPartyForUser.mockResolvedValue({ status: "not_listed" });
+
+    const response = await PATCH(patchRequest({ party: "Someone Else" }), params(CONTRACT_ID));
+
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toMatch(/parties the latest analysis names/);
+  });
+
+  it("returns 404 for another user's contract and for a malformed id", async () => {
+    auth.mockResolvedValue({ userId: "intruder" });
+    setContractPartyForUser.mockResolvedValue({ status: "not_found" });
+
+    const response = await PATCH(patchRequest({ party: "Example Studio Ltd" }), params(CONTRACT_ID));
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Contract not found" });
+    expect(setContractPartyForUser).toHaveBeenCalledWith({
+      userId: "intruder",
+      contractId: CONTRACT_ID,
+      party: "Example Studio Ltd",
+    });
+
+    setContractPartyForUser.mockClear();
+    const malformed = await PATCH(patchRequest({ party: "Example Studio Ltd" }), params("not-a-uuid"));
+    expect(malformed.status).toBe(404);
+    expect(setContractPartyForUser).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a number", { party: 7 }],
+    ["an object", { party: { name: "Example Studio Ltd" } }],
+    ["a blank string", { party: "   " }],
+    ["a value over 200 characters", { party: "x".repeat(201) }],
+    ["both a party and a jurisdiction", { party: "Example Studio Ltd", jurisdiction: "Ontario" }],
+    ["an extra field", { party: "Example Studio Ltd", role: "me" }],
+    ["an array body", [{ party: "Example Studio Ltd" }]],
+  ])("returns 400 for %s without writing", async (_label, body) => {
+    auth.mockResolvedValue({ userId: "owner" });
+
+    const response = await PATCH(patchRequest(body), params(CONTRACT_ID));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toHaveProperty("error");
+    expect(setContractPartyForUser).not.toHaveBeenCalled();
+    expect(setContractJurisdictionForUser).not.toHaveBeenCalled();
+  });
+
+  it("accepts a 200-character party", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    const party = "é".repeat(200);
+    setContractPartyForUser.mockResolvedValue({
+      status: "saved",
+      confirmedParty: party,
+      partyConfirmedAt: confirmedAt,
+    });
+
+    const response = await PATCH(patchRequest({ party }), params(CONTRACT_ID));
+
+    expect(response.status).toBe(200);
+    expect(setContractPartyForUser).toHaveBeenCalledWith({ userId: "owner", contractId: CONTRACT_ID, party });
   });
 });

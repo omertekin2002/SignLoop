@@ -16,6 +16,9 @@ import { isUuid } from "@/lib/utils";
 
 export const maxDuration = 180;
 
+const UNSUPPORTED_CHAT_FILE =
+  "Attach a PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP file.";
+
 /** Extract an authenticated upload; persist bytes only when the caller owns a saved thread. */
 export async function POST(req: Request) {
   const authed = await requireUserId();
@@ -32,12 +35,12 @@ export async function POST(req: Request) {
     );
   try {
     const upload = await prepareExtractedUpload(req, {
-      allowedExtensions: ["pdf", "txt", "docx", "png", "jpg", "jpeg", "webp"],
+      allowedExtensions: ["pdf", "txt", "md", "markdown", "docx", "png", "jpg", "jpeg", "webp"],
       allowedMimeTypes: [
         ...Object.values(CHAT_FILE_TYPES),
         ...CHAT_IMAGE_TYPES,
       ],
-      unsupportedTypeError: "Attach a PDF, TXT, DOCX, PNG, JPEG, or WebP file.",
+      unsupportedTypeError: UNSUPPORTED_CHAT_FILE,
     });
     if (!upload.ok)
       return NextResponse.json(
@@ -51,7 +54,7 @@ export async function POST(req: Request) {
       )
     )
       return NextResponse.json(
-        { error: "Attach a PDF, TXT, DOCX, PNG, JPEG, or WebP file." },
+        { error: UNSUPPORTED_CHAT_FILE },
         { status: 400 },
       );
     if (

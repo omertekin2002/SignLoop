@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { THEMES, expectNoA11yViolations, startInTheme } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
@@ -14,6 +15,7 @@ import {
   STUB_MODEL,
   STUB_NOTICE_QUOTE,
   STUB_OBLIGATION,
+  STUB_OBLIGATION_OWNER,
   STUB_OBLIGATION_QUOTE,
   STUB_PAYMENT_QUOTE,
   STUB_PENALTY,
@@ -65,6 +67,7 @@ type StoredContract = {
     resultJson: {
       red_flags?: { citation?: { status?: string; quote?: string } | null }[];
       obligation_citations?: { obligation?: string; citation?: { status?: string; quote?: string } }[];
+      obligation_attributions?: { obligation?: string; owed_by?: string | null }[];
       key_date_citations?: { type?: string; date?: string; citation?: { status?: string; quote?: string } }[];
       summary?: {
         payments?: {
@@ -101,9 +104,11 @@ async function expectStubAnalysis(page: Page) {
     onScreen(page.getByText("Stub key point: the agreement renews automatically each year.", { exact: true })),
   ).toBeVisible();
   // The cards follow the brief's sections, in the same order, then the contract's chats and notes.
+  // "Which party are you?" sits beside Jurisdiction and has no brief section of its own.
   await expect(onScreen(page.getByRole("heading", { level: 3 }))).toHaveText([
     "Overview",
     "Jurisdiction",
+    "Which party are you?",
     "Before you sign: what to clarify",
     "Payments and fees",
     "Term, renewal and how it ends",
@@ -173,6 +178,17 @@ async function expectStubAnalysis(page: Page) {
     obligation.locator("blockquote").filter({ hasText: new RegExp(`^“${escapeRegExp(STUB_OBLIGATION_QUOTE)}”$`) }),
   ).toHaveCount(1);
   await expect(obligation.getByRole("button", { name: "View matched quotation of obligation 1" })).toBeVisible();
+  // Beside its quotation, the party the quotation names first owes it; the card says this is the
+  // analysis's reading, and never says "you".
+  await expect(obligation.getByText(`Owed by ${STUB_OBLIGATION_OWNER}`, { exact: true })).toBeVisible();
+  await expect(
+    obligations.getByText(
+      "Who owes each obligation is this analysis's reading of the quoted clause; check it against the quotation.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(obligations.getByText("This analysis does not record which party owes each obligation.")).toHaveCount(0);
+  await expect(obligations).not.toContainText(/\byou(r)?\b/i);
   // So is the key date, in the Key dates card, beside the analysis's own explanation, which is
   // labelled as such rather than shown as contract text.
   const keyDate = onScreen(
@@ -196,6 +212,8 @@ async function expectStubAnalysis(page: Page) {
   );
   await expect(unquoted.getByText("No verified quotation", { exact: true })).toBeVisible();
   await expect(unquoted.locator("blockquote")).toHaveCount(0);
+  await expect(unquoted.getByText("Unclear who owes this", { exact: true })).toBeVisible();
+  await expect(unquoted.getByText(/Owed by/)).toHaveCount(0);
   await expect(onScreen(page.getByRole("button", { name: "View matched quotation of obligation 2" }))).toHaveCount(0);
   // Before you sign lists that obligation, every finding (highest severity first, each linking to its
   // entry in the Findings and draft emails card) and the stub's question, which appears nowhere else.
@@ -332,6 +350,21 @@ for (const theme of THEMES) {
     await page.waitForLoadState("networkidle");
     await expectNoA11yViolations(page, { theme });
 
+    // The downloaded brief carries the same labels and line, built from the page's data.
+    const downloading = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download brief" }).click();
+    const download = await downloading;
+    expect(await download.failure()).toBeNull();
+    const brief = await readFile((await download.path())!, "utf8");
+    const obligationsBrief = brief.slice(brief.indexOf("## Obligations in the contract"));
+    expect(obligationsBrief).toContain(
+      "Who owes each obligation is this analysis's reading of the quoted clause; check it against the quotation.",
+    );
+    expect(obligationsBrief).toContain(`- ${STUB_OBLIGATION}\n  - **Owed by ${STUB_OBLIGATION_OWNER}**\n`);
+    expect(obligationsBrief).toContain(
+      `- ${STUB_UNQUOTED_OBLIGATION} (**No verified quotation**)\n  - **Unclear who owes this**\n`,
+    );
+
     // A finding's link in Before you sign goes to that finding in the Findings and draft emails card.
     const second = STUB_ANALYSIS_FLAGS[1];
     await page
@@ -388,6 +421,10 @@ for (const theme of THEMES) {
         citation: expect.objectContaining({ status: "verified", quote: STUB_OBLIGATION_QUOTE }),
       },
     ]);
+    expect(stored.analyses[0]!.resultJson.obligation_attributions).toEqual([
+      { obligation: STUB_OBLIGATION, owed_by: STUB_OBLIGATION_OWNER },
+      { obligation: STUB_UNQUOTED_OBLIGATION, owed_by: null },
+    ]);
     expect(stored.analyses[0]!.resultJson.key_date_citations).toEqual([
       {
         ...STUB_KEY_DATE,
@@ -402,6 +439,70 @@ for (const theme of THEMES) {
     expect(received[0]!.question).toContain(contents.trim());
 
     expectNoCspViolations(violations, `an analysed contract page (${theme} theme)`);
+    expect(pageErrors).toEqual([]);
+  });
+}
+
+for (const theme of THEMES) {
+  test(`the owner says which party they are in one click, sees it after a reload, and clears it (${theme} theme)`, async ({
+    page,
+  }) => {
+    const pageErrors = collectPageErrors(page);
+    const violations = await recordCspViolations(page);
+    await startInTheme(page, theme);
+    const stamp = `party-${theme}-${Date.now()}`;
+    const title = `E2E party contract ${stamp}`;
+    const reference = `Agreement reference: E2E-${stamp}.`;
+    const id = await uploadThroughDashboard(page, title, `${FIXTURE_TEXT}\n\n${reference}\n`);
+    await page.goto(`/contracts/${id}`);
+    const card = page.getByRole("region", { name: "Which party are you?" });
+    const choices = card.getByRole("group", { name: "Which party are you?" }).getByRole("button");
+
+    // Before an analysis there is nothing to pick from.
+    await expect(card.getByText(/appears once an analysis names the parties/)).toBeVisible();
+    await expect(choices).toHaveCount(0);
+
+    const analysed = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/contracts/${id}/analyze`,
+    );
+    await page.getByRole("button", { name: "Start Analysis" }).click();
+    expect((await analysed).status()).toBe(200);
+    await expect(page.getByText("Analysis complete", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+    // One button per party the stub's analysis names; nobody is "you" until one is picked.
+    await expect(choices).toHaveText([STUB_OBLIGATION_OWNER, "The Client"]);
+    await expect(card.getByText(/You are/)).toHaveCount(0);
+    await page.waitForLoadState("networkidle");
+    await expectNoA11yViolations(page, { theme });
+
+    // One click confirms it.
+    const saving = page.waitForRequest(
+      (request) =>
+        request.method() === "PATCH" && new URL(request.url()).pathname === `/api/contracts/${id}`,
+    );
+    await choices.filter({ hasText: STUB_OBLIGATION_OWNER }).click();
+    expect((await saving).postDataJSON()).toEqual({ party: STUB_OBLIGATION_OWNER });
+    await expect(card.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
+    await expect(choices).toHaveCount(0);
+
+    // It is stored: a fresh load and the API both show it.
+    await page.reload();
+    await expect(card.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
+    const stored = await page.request.get(`/api/contracts/${id}`);
+    expect(await stored.json()).toMatchObject({ confirmedParty: STUB_OBLIGATION_OWNER });
+    await page.waitForLoadState("networkidle");
+    await expectNoA11yViolations(page, { theme });
+
+    // Clear removes it, and the choice is offered again.
+    await card.getByRole("button", { name: "Clear party" }).click();
+    await expect(choices).toHaveText([STUB_OBLIGATION_OWNER, "The Client"]);
+    await expect(card.getByText(/You are/)).toHaveCount(0);
+    const cleared = await page.request.get(`/api/contracts/${id}`);
+    expect(await cleared.json()).toMatchObject({ confirmedParty: null, partyConfirmedAt: null });
+
+    expectNoCspViolations(violations, `the party card (${theme} theme)`);
     expect(pageErrors).toEqual([]);
   });
 }

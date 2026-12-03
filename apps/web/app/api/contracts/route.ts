@@ -10,7 +10,7 @@ import {
   isContractStatusFilter,
   MAX_CONTRACT_SEARCH_LENGTH,
 } from "@/lib/contract-search";
-import { ProjectNotFoundError } from "@/lib/errors";
+import { EarlierDraftNotFoundError, ProjectNotFoundError } from "@/lib/errors";
 import { isUuid } from "@/lib/utils";
 
 export async function GET(req: Request) {
@@ -66,7 +66,11 @@ export async function POST(req: Request) {
   if (authed instanceof NextResponse) return authed;
   const { userId } = authed;
 
-  const body = await parseJsonBody<{ title?: string; projectId?: string | null }>(req);
+  const body = await parseJsonBody<{
+    title?: string;
+    projectId?: string | null;
+    revisionOf?: string | null;
+  }>(req);
   if (!body) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
@@ -79,13 +83,28 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid project id" }, { status: 400 });
   }
 
+  // The owner's earlier draft this contract revises. It is set only here, at creation; the project
+  // is still the caller's projectId, never taken from the earlier draft.
+  const revisionOf = body.revisionOf ?? null;
+  if (revisionOf !== null && !isUuid(revisionOf)) {
+    return NextResponse.json({ error: "Invalid earlier draft id" }, { status: 400 });
+  }
+
   try {
-    const contract = await createContractForUser({ userId, title, projectId });
+    const contract = await createContractForUser({
+      userId,
+      title,
+      projectId,
+      ...(revisionOf ? { revisionOf } : {}),
+    });
 
     return NextResponse.json(contract, { status: 201 });
   } catch (error: unknown) {
     if (error instanceof ProjectNotFoundError) {
       return NextResponse.json({ error: "Project not found" }, { status: 404 });
+    }
+    if (error instanceof EarlierDraftNotFoundError) {
+      return NextResponse.json({ error: "Earlier draft not found" }, { status: 404 });
     }
     throw error;
   }

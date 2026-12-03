@@ -31,6 +31,7 @@ describe("clipboard files", () => {
     ["image/webp", "webp"],
     ["application/pdf", "pdf"],
     ["text/plain", "txt"],
+    ["text/markdown", "md"],
     [
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       "docx",

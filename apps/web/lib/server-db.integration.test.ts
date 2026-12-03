@@ -77,6 +77,7 @@ import {
   listProjectsByUserId,
   saveContractUploadForUser,
   setContractJurisdictionForUser,
+  setContractPartyForUser,
   addContextDocumentToProject,
 } from "./server-db";
 import { resolveWorkOSUserId } from "./auth-identity";
@@ -411,6 +412,104 @@ describe.skipIf(!connectionString)("database integration", () => {
     ).rejects.toThrow(/contracts_jurisdiction_confirmation_check/);
   });
 
+  it("confirms, changes, and clears the party the owner is, only from the latest analysis's parties", async () => {
+    const item = await contract();
+    expect(await getContractByIdForUser("owner", item.id)).toMatchObject({
+      confirmedParty: null,
+      partyConfirmedAt: null,
+    });
+    // With no analysis there is nothing to pick from.
+    expect(
+      await setContractPartyForUser({ userId: "owner", contractId: item.id, party: "Example Studio Ltd" }),
+    ).toEqual({ status: "not_listed" });
+
+    const first = await createAnalysisForContract({
+      userId: "owner",
+      contractId: item.id,
+      expectedRevision: (await getContractWithLatestAnalysisForUser("owner", item.id))!.revision,
+      riskBadge: "LOW",
+      resultJson: { risk_badge: "LOW", parties: [" Example Studio Ltd ", "Client Co", "Unknown"] },
+      llmProvider: "test",
+      llmModel: "test",
+    });
+    expect(first.id).toBeTruthy();
+    const before = await getContractWithLatestAnalysisForUser("owner", item.id);
+
+    // Another user's contract looks missing, and nothing is stored for it.
+    expect(
+      await setContractPartyForUser({ userId: "intruder", contractId: item.id, party: "Client Co" }),
+    ).toEqual({ status: "not_found" });
+    expect(
+      await setContractPartyForUser({ userId: "intruder", contractId: item.id, party: null }),
+    ).toEqual({ status: "not_found" });
+    // Only an exact parties entry (compared after trimming), never a placeholder or a variant.
+    for (const party of ["Unknown", "client co", "Example Studio"]) {
+      expect(await setContractPartyForUser({ userId: "owner", contractId: item.id, party })).toEqual({
+        status: "not_listed",
+      });
+    }
+    expect(await getContractByIdForUser("owner", item.id)).toMatchObject({ confirmedParty: null });
+
+    const saved = await setContractPartyForUser({
+      userId: "owner",
+      contractId: item.id,
+      party: "Example Studio Ltd",
+    });
+    expect(saved).toMatchObject({ status: "saved", confirmedParty: "Example Studio Ltd" });
+    expect(saved.status === "saved" && saved.partyConfirmedAt).toBeTruthy();
+    expect(await getContractByIdForUser("owner", item.id)).toMatchObject({
+      confirmedParty: "Example Studio Ltd",
+    });
+    // Confirming does not move the analysis revision, and the analysis never reads it.
+    const after = await getContractWithLatestAnalysisForUser("owner", item.id);
+    expect(after?.revision).toBe(before!.revision);
+    expect(after).not.toHaveProperty("confirmedParty");
+    const { rows: updated } = await pool.current!.query(
+      "SELECT updated_at FROM contracts WHERE id = $1",
+      [item.id],
+    );
+    expect(new Date(updated[0].updated_at).toISOString()).toBe(new Date(before!.updatedAt).toISOString());
+
+    expect(
+      await setContractPartyForUser({ userId: "owner", contractId: item.id, party: "Client Co" }),
+    ).toMatchObject({ status: "saved", confirmedParty: "Client Co" });
+    expect(
+      await setContractPartyForUser({ userId: "owner", contractId: item.id, party: null }),
+    ).toEqual({ status: "saved", confirmedParty: null, partyConfirmedAt: null });
+
+    // A re-analysis that renames the parties: the old name can no longer be confirmed.
+    await createAnalysisForContract({
+      userId: "owner",
+      contractId: item.id,
+      expectedRevision: (await getContractWithLatestAnalysisForUser("owner", item.id))!.revision,
+      riskBadge: "LOW",
+      resultJson: { risk_badge: "LOW", parties: ["Example Studio Limited"] },
+      llmProvider: "test",
+      llmModel: "test",
+    });
+    expect(
+      await setContractPartyForUser({ userId: "owner", contractId: item.id, party: "Client Co" }),
+    ).toEqual({ status: "not_listed" });
+    expect(
+      await setContractPartyForUser({ userId: "owner", contractId: item.id, party: "Example Studio Limited" }),
+    ).toMatchObject({ status: "saved", confirmedParty: "Example Studio Limited" });
+
+    // Migration 027 bounds the value and keeps it paired with its confirmation time.
+    await expect(
+      pool.current!.query("UPDATE contracts SET confirmed_party = $2, party_confirmed_at = now() WHERE id = $1", [item.id, "x".repeat(201)]),
+    ).rejects.toThrow(/check constraint/);
+    await expect(
+      pool.current!.query("UPDATE contracts SET confirmed_party = 'Client Co', party_confirmed_at = NULL WHERE id = $1", [item.id]),
+    ).rejects.toThrow(/contracts_party_confirmation_check/);
+    await expect(
+      pool.current!.query("UPDATE contracts SET confirmed_party = NULL, party_confirmed_at = now() WHERE id = $1", [item.id]),
+    ).rejects.toThrow(/contracts_party_confirmation_check/);
+    const { rows: migrations } = await pool.current!.query(
+      "SELECT filename FROM schema_migrations WHERE filename = '027_contract_confirmed_party.sql'",
+    );
+    expect(migrations).toHaveLength(1);
+  });
+
   it("serves bounded source pages with Unicode/hash agreement and owner isolation", async () => {
     const item = await contract();
     const text = "😀e\u0301東京" + "x".repeat(20000) + "TAIL FEE";
@@ -669,6 +768,11 @@ describe.skipIf(!connectionString)("database integration", () => {
     const userId = "focus-owner";
     const item = await createContractForUser({ userId, title: "Office lease" });
     await setContractJurisdictionForUser({ userId, contractId: item.id, jurisdiction: "Ontario" });
+    // A confirmed party never reaches a chat: the focus records below hold no confirmedParty.
+    await pool.current!.query(
+      "UPDATE contracts SET confirmed_party = 'Example Studio Ltd', party_confirmed_at = now() WHERE id = $1",
+      [item.id],
+    );
     const other = await createContractForUser({ userId, title: "Other" });
     const foreign = await createContractForUser({ userId: "focus-intruder", title: "Not yours" });
 
@@ -4369,6 +4473,10 @@ describe.skipIf(!connectionString)("database integration", () => {
       });
       const contract = await createContractForUser({ userId, title: "Lease", projectId: project.id });
       await setContractJurisdictionForUser({ userId, contractId: contract.id, jurisdiction: `Ontario ${tag}` });
+      await pool.current!.query(
+        "UPDATE contracts SET confirmed_party = $2, party_confirmed_at = now() WHERE id = $1",
+        [contract.id, `Studio ${tag}`],
+      );
       const uploads: Buffer[] = [];
       // Two uploads with one name: both originals are exported, the second renamed. Uploads are
       // write-once now, so clearing the text stands in for a contract re-uploaded before that.
@@ -4431,6 +4539,9 @@ describe.skipIf(!connectionString)("database integration", () => {
       ]);
       expect(data.contracts[0]).toMatchObject({ confirmedJurisdiction: `Ontario ${owner.tag}` });
       expect(data.contracts[0]!.jurisdictionConfirmedAt).toBeTruthy();
+      expect(data.contracts[0]).toMatchObject({ confirmedParty: `Studio ${owner.tag}` });
+      expect(data.contracts[0]!.partyConfirmedAt).toBeTruthy();
+      expect(data.contracts[1]).toMatchObject({ confirmedParty: null, partyConfirmedAt: null });
       expect(data.contractFiles.map((row) => row.contractId)).toEqual([owner.contract.id, owner.contract.id]);
       expect(data.contractNotes).toEqual([
         { contractId: owner.contract.id, ...owner.notes, createdAt: expect.any(Date), updatedAt: expect.any(Date) },

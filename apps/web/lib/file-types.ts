@@ -37,6 +37,12 @@ const PDF_MIME_TYPE_ALIASES = new Set<string>([
   "application/vnd.pdf",
 ]);
 
+// Markdown is plain text to every parser and check: it is stored and read as text/plain.
+const MARKDOWN_MIME_TYPE_ALIASES = new Set<string>([
+  "text/markdown",
+  "text/x-markdown",
+]);
+
 const DOCX_MIME_TYPE_ALIASES = new Set<string>([
   DOCX_MIME_TYPE,
   "application/vnd.ms-word.document.12",
@@ -46,6 +52,8 @@ const DOCX_MIME_TYPE_ALIASES = new Set<string>([
 const MIME_TYPES_BY_EXTENSION = new Map<string, string>([
   ["pdf", PDF_MIME_TYPE],
   ["txt", TEXT_MIME_TYPE],
+  ["md", TEXT_MIME_TYPE],
+  ["markdown", TEXT_MIME_TYPE],
   ["doc", DOC_MIME_TYPE],
   ["docx", DOCX_MIME_TYPE],
   ["jpg", "image/jpeg"],
@@ -75,6 +83,7 @@ export const DECLARABLE_UPLOAD_MIME_TYPES: readonly string[] = [
     ...DOC_MIME_TYPE_ALIASES,
     ...PDF_MIME_TYPE_ALIASES,
     ...DOCX_MIME_TYPE_ALIASES,
+    ...MARKDOWN_MIME_TYPE_ALIASES,
     "image/jpg",
     "image/pjpeg",
     "image/x-jpeg",
@@ -106,6 +115,9 @@ function canonicalizeSupportedMimeType(
   }
   if (DOCX_MIME_TYPE_ALIASES.has(normalizedMimeType)) {
     return DOCX_MIME_TYPE;
+  }
+  if (MARKDOWN_MIME_TYPE_ALIASES.has(normalizedMimeType)) {
+    return TEXT_MIME_TYPE;
   }
   if (
     normalizedMimeType === "image/jpg" ||

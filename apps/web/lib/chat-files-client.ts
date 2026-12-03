@@ -31,12 +31,12 @@ export function chatAttachmentAdapter(): AttachmentAdapter {
         throw new Error("Attach at most four files per message.");
       }
       if (
-        !/\.(pdf|txt|docx|png|jpe?g|webp)$/i.test(file.name) ||
+        !/\.(pdf|txt|md|markdown|docx|png|jpe?g|webp)$/i.test(file.name) ||
         !file.size ||
         file.size > MAX_MULTIPART_UPLOAD_FILE_SIZE
       ) {
         const message =
-          "Attach a non-empty PDF, TXT, DOCX, PNG, JPEG, or WebP up to 4 MB.";
+          "Attach a non-empty PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP up to 4 MB.";
         toast.error(message);
         throw new Error(message);
       }

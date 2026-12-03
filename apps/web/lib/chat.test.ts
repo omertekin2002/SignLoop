@@ -208,7 +208,8 @@ describe("SignLoop chat", () => {
           title: "NDA",
           status: "DRAFT",
           projectId: null,
-          updatedAt: "2026-01-01",
+          // The Postgres driver returns timestamptz columns as Date objects.
+          updatedAt: new Date("2026-01-01T00:00:00.000Z"),
           characterCount: 44,
           extractionWarning: null,
           revision: "v1",
@@ -241,6 +242,9 @@ describe("SignLoop chat", () => {
       "do not assert how a particular jurisdiction's law treats it",
     );
     expect(JSON.stringify(model.doStreamCalls[1]?.prompt)).toContain("NDA");
+    expect(JSON.stringify(model.doStreamCalls[1]?.prompt)).toContain(
+      "2026-01-01T00:00:00.000Z",
+    );
     expect(JSON.stringify(model.doStreamCalls[2]?.prompt)).toContain(
       "Confidentiality lasts",
     );

@@ -1,12 +1,20 @@
-import { marked, type Token } from "marked";
+import { marked, type Token, type Tokens } from "marked";
 import { describe, expect, it } from "vitest";
 import {
   renderAnalysisBriefMarkdown,
   type AnalysisBriefInput,
+  type BriefComparison,
   type BriefDecision,
 } from "@/lib/analysis-brief";
 import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
 import { clarifyChecklistKeys } from "@/lib/clarify-keys";
+import type {
+  ComparedDecision,
+  DraftComparison,
+  FindingSide,
+  QuestionSide,
+} from "@/lib/draft-comparison";
+import { COMPARISON_GROUPS, NOT_A_REDLINE } from "@/lib/draft-comparison-labels";
 import type { AnalysisResult } from "@/lib/schemas";
 
 const CONTRACT_ID = "11111111-2222-4333-8444-555555555555";
@@ -772,6 +780,59 @@ describe("renderAnalysisBriefMarkdown", () => {
     for (const none of [{ obligations: [] }, { obligations: undefined }]) {
       expect(obligationsOf(none)).toBe(`${intro}\nNone identified in this analysis.\n`);
     }
+  });
+
+  it("labels who owes each obligation when the analysis records it, and keeps the earlier line when it does not", () => {
+    const obligationsOf = (fields: Record<string, unknown>) =>
+      section(brief({ ...FULL_RESULT, ...fields }).markdown, "Obligations in the contract");
+    const pay = "Pay monthly dues";
+    const kit = "Return club kit when leaving";
+    const payClause = "The Member pays the monthly dues by direct debit.";
+    const attributed = obligationsOf({
+      parties: ["Riverside Club", "The Member"],
+      obligations: [pay, kit],
+      obligation_citations: [{ obligation: pay, citation: citation(payClause, 200) }],
+      obligation_attributions: [
+        { obligation: pay, owed_by: "The Member" },
+        { obligation: kit, owed_by: null },
+      ],
+    });
+    expect(attributed).toBe(
+      [
+        "",
+        "## Obligations in the contract",
+        "",
+        "Who owes each obligation is this analysis's reading of the quoted clause; check it against the quotation.",
+        "",
+        `- ${pay}`,
+        "  - **Owed by The Member**",
+        "  - **Verified quotation** (matched in the extracted contract text; it shows where this value comes from, not that this reading is correct):",
+        `    > ${payClause}`,
+        `- ${kit} (**No verified quotation**)`,
+        "  - **Unclear who owes this**",
+        "",
+      ].join("\n"),
+    );
+    expect(attributed).not.toMatch(/\byou(r)?\b/i);
+    expect(attributed).not.toMatch(/verified (party|attribution)/i);
+    expect(attributed).not.toContain("does not record which party");
+
+    // A party the report does not list is Unclear, and markup in a party's name is escaped.
+    expect(
+      obligationsOf({
+        parties: ["*Club*"],
+        obligations: [pay, kit],
+        obligation_attributions: [
+          { obligation: pay, owed_by: "*Club*" },
+          { obligation: kit, owed_by: "Somebody else" },
+        ],
+      }),
+    ).toContain(`- ${pay} (**No verified quotation**)\n  - **Owed by \\*Club\\***\n- ${kit} (**No verified quotation**)\n  - **Unclear who owes this**\n`);
+
+    // An analysis stored before attributions keeps exactly the earlier line, with no labels.
+    const legacy = obligationsOf({ obligations: [pay] });
+    expect(legacy).toContain("This analysis does not record which party owes each obligation.");
+    expect(legacy).not.toMatch(/Owed by|Unclear who owes/);
   });
 
   it("shows each key date's own verified quotation, marks a date without one, and leaves none identified", () => {
@@ -1686,5 +1747,449 @@ describe("renderAnalysisBriefMarkdown: Your decisions", () => {
     expect(html).not.toMatch(/<script|<b>|<img|<table|<del|<em>|<pre|<hr|>click</);
     expect(html).toContain("# Injected heading");
     expect(html).toContain("&lt;script&gt;");
+  });
+});
+
+describe("renderAnalysisBriefMarkdown: Changes from the earlier draft", () => {
+  const CHANGES = "Changes from the earlier draft";
+  const EARLIER_ID = "22222222-3333-4444-8555-666666666666";
+
+  function finding(number: number, type: string, extra: Partial<FindingSide> = {}): FindingSide {
+    return {
+      number,
+      type,
+      severity: 6,
+      explanation: `About ${type.toLowerCase()}.`,
+      quotation: null,
+      itemKey: null,
+      decision: null,
+      ...extra,
+    };
+  }
+
+  function question(text: string, extra: Partial<QuestionSide> = {}): QuestionSide {
+    return { text, itemKey: null, decision: null, ...extra };
+  }
+
+  function earlierDecision(extra: Partial<ComparedDecision> = {}): ComparedDecision {
+    return {
+      id: "decision-1",
+      state: "accepted",
+      reason: "The landlord agreed to cap it.",
+      updatedAt: "2026-11-20T10:00:00.000Z",
+      ...extra,
+    };
+  }
+
+  function side(contractId: string, extra: Partial<DraftComparison["earlier"]> = {}) {
+    return {
+      contractId,
+      analysisId: `analysis-${contractId.slice(0, 4)}`,
+      analysisCreatedAt: "2026-11-20T10:00:00.000Z",
+      sourceRevision: `sha256:${contractId.slice(0, 8)}`,
+      coverageGaps: [],
+      stale: false,
+      canCarryDecisions: true,
+      ...extra,
+    };
+  }
+
+  function emptyComparison(extra: Partial<DraftComparison> = {}): DraftComparison {
+    return {
+      earlier: side(EARLIER_ID),
+      later: side(CONTRACT_ID),
+      revisionsDiffer: true,
+      partial: false,
+      facts: [],
+      findings: { paired: [], textRemoved: [], notReflagged: [], new: [], ambiguous: [] },
+      questions: { unchanged: [], new: [], noLongerAsked: [] },
+      questionItems: { unchanged: [], new: [], noLongerAsked: [] },
+      ...extra,
+    };
+  }
+
+  /** One item in every bucket, with an earlier decision on each kind of earlier item. */
+  const FULL: DraftComparison = emptyComparison({
+    facts: [
+      {
+        kind: "payment",
+        status: "changed",
+        before: { value: { amount: "£10", frequency: "Monthly" }, quotation: "pay £10 per month" },
+        after: { value: { amount: "£100", frequency: "Monthly" }, quotation: null },
+      },
+      {
+        kind: "fee",
+        status: "added",
+        before: null,
+        after: { value: { text: "Setup fee of £30" }, quotation: "a setup fee of £30" },
+      },
+      {
+        kind: "penalty",
+        status: "removed",
+        before: { value: { text: "Early exit fee of £200" }, quotation: null },
+        after: null,
+      },
+      {
+        kind: "notice",
+        status: "wordingChanged",
+        before: { value: { days: 30, text: null }, quotation: "30 days' notice" },
+        after: { value: { days: 30, text: null }, quotation: "thirty days' notice" },
+      },
+      {
+        kind: "term",
+        status: "unchanged",
+        before: { value: { start: null, end: null, minimumTerm: "18 months" }, quotation: null },
+        after: { value: { start: null, end: null, minimumTerm: "18 months" }, quotation: null },
+      },
+    ],
+    findings: {
+      paired: [
+        {
+          status: "changed",
+          earlier: finding(2, "Auto-renewal", {
+            severity: 8,
+            explanation: "Renews for 3 years.",
+            decision: earlierDecision({ id: "d-changed", reason: "Fine for three years." }),
+          }),
+          later: finding(1, "Auto-renewal", { severity: 3, explanation: "Renews for 1 year." }),
+        },
+        {
+          status: "unchanged",
+          earlier: finding(5, "Governing law", {
+            decision: earlierDecision({ id: "d-unchanged", state: "open", reason: "" }),
+          }),
+          later: finding(4, "Governing law", {
+            decision: earlierDecision({ id: "d-later", reason: "LATER DRAFT ONLY REASON" }),
+          }),
+        },
+      ],
+      textRemoved: [
+        finding(1, "Unlimited liability", {
+          severity: 9,
+          quotation: "liability is unlimited",
+          decision: earlierDecision({ id: "d-removed" }),
+        }),
+      ],
+      notReflagged: [finding(3, "Exclusivity", { quotation: "no other supplier", severity: null })],
+      new: [finding(2, "Late fees")],
+      ambiguous: [
+        {
+          type: "Termination",
+          earlier: [finding(4, "Termination", { decision: earlierDecision({ id: "d-amb", state: "resolved", reason: "Not acceptable." }) })],
+          later: [finding(3, "Termination"), finding(5, "Termination")],
+        },
+      ],
+    },
+    questions: {
+      unchanged: ["Who owns the work product?"],
+      new: ["Can the setup fee be waived?"],
+      noLongerAsked: ["Can liability be capped?"],
+    },
+    questionItems: {
+      unchanged: [
+        {
+          earlier: question("Who owns the work product?", {
+            decision: earlierDecision({ id: "d-q1", reason: "We do." }),
+          }),
+          later: question("Who owns the work product?"),
+        },
+      ],
+      new: [question("Can the setup fee be waived?")],
+      noLongerAsked: [
+        question("Can liability be capped?", {
+          decision: earlierDecision({ id: "d-q2", state: "open", reason: "Still asking." }),
+        }),
+      ],
+    },
+  });
+
+  function loaded(
+    comparison: DraftComparison = FULL,
+    earlierTitle: string | null = "Gym membership v1",
+  ): BriefComparison {
+    return { status: "loaded", earlierTitle, comparison };
+  }
+
+  function changes(comparison: BriefComparison, overrides: Parameters<typeof brief>[1] = {}) {
+    return section(brief(FULL_RESULT, { ...overrides, comparison }).markdown, CHANGES);
+  }
+
+  it("follows Your decisions, or Before you sign without them, and comes before Payments and fees", () => {
+    const headings = (markdown: string): string[] => markdown.match(/^## .+$/gm) ?? [];
+    const withDecisions = headings(
+      brief(FULL_RESULT, {
+        decisions: { status: "loaded", decisions: [] },
+        comparison: loaded(),
+      }).markdown,
+    );
+    expect(withDecisions.indexOf(`## ${CHANGES}`)).toBe(withDecisions.indexOf("## Your decisions") + 1);
+    expect(withDecisions.indexOf("## Payments and fees")).toBe(withDecisions.indexOf(`## ${CHANGES}`) + 1);
+
+    const without = headings(brief(FULL_RESULT, { comparison: loaded() }).markdown);
+    expect(without.indexOf(`## ${CHANGES}`)).toBe(
+      without.indexOf("## Before you sign: what to clarify") + 1,
+    );
+    expect(without.indexOf("## Payments and fees")).toBe(without.indexOf(`## ${CHANGES}`) + 1);
+  });
+
+  it("names the earlier draft and lists every bucket under the page's labels, in the page's order", () => {
+    const markdown = changes(loaded());
+    expect(markdown).toContain("Changes since Gym membership v1, the earlier draft");
+    const order = [
+      NOT_A_REDLINE,
+      "### Findings",
+      `#### ${COMPARISON_GROUPS.findingsTextRemoved.title} (1)`,
+      COMPARISON_GROUPS.findingsTextRemoved.description,
+      `#### ${COMPARISON_GROUPS.findingsNotReflagged.title} (1)`,
+      COMPARISON_GROUPS.findingsNotReflagged.description,
+      `#### ${COMPARISON_GROUPS.findingsNew.title} (1)`,
+      `#### ${COMPARISON_GROUPS.findingsChanged.title} (1)`,
+      `#### ${COMPARISON_GROUPS.findingsAmbiguous.title} (1)`,
+      "#### Unchanged findings (1)",
+      "### Cited facts",
+      `#### ${COMPARISON_GROUPS.factsChanged.title} (1)`,
+      `#### ${COMPARISON_GROUPS.factsAdded.title} (1)`,
+      `#### ${COMPARISON_GROUPS.factsRemoved.title} (1)`,
+      `#### ${COMPARISON_GROUPS.factsWordingChanged.title} (1)`,
+      "1 unchanged fact: the same value on both drafts, not listed here.",
+      "### Questions to ask",
+      `#### ${COMPARISON_GROUPS.questionsNew.title} (1)`,
+      "- Can the setup fee be waived?",
+      `#### ${COMPARISON_GROUPS.questionsNoLongerAsked.title} (1)`,
+      "- Can liability be capped?",
+      "#### Unchanged questions (1)",
+      "- Who owns the work product?",
+    ];
+    const positions = order.map((needle) => markdown.indexOf(needle));
+    expect(positions.every((position) => position >= 0)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+
+    // Each finding with its severity, explanation and verified quotation, or the marker.
+    expect(markdown).toContain(
+      "- **Unlimited liability** (severity 9/10)\n  - About unlimited liability.\n  - Verified quotation:\n    > liability is unlimited\n",
+    );
+    expect(markdown).toContain("- **Exclusivity** (severity not provided)");
+    expect(markdown).toContain("- **Late fees** (severity 6/10)\n  - About late fees.\n  - No verified quotation\n");
+    expect(markdown).toContain(
+      "- **Auto-renewal**\n  - Earlier draft: **Auto-renewal** (severity 8/10)\n    - Renews for 3 years.\n",
+    );
+    expect(markdown).toContain("  - This draft: **Auto-renewal** (severity 3/10)\n    - Renews for 1 year.\n");
+    expect(markdown).toContain("  - This draft: **Termination** (severity 6/10)");
+
+    // Each fact with each side's value and verified quotation, or the marker.
+    expect(markdown).toContain(
+      [
+        "- **Payment**",
+        "  - Earlier draft: £10 · Monthly",
+        "    - Verified quotation:",
+        "      > pay £10 per month",
+        "  - This draft: £100 · Monthly",
+        "    - No verified quotation",
+      ].join("\n"),
+    );
+    expect(markdown).toContain("- **Fee**\n  - Earlier draft: Not stated\n  - This draft: Setup fee of £30\n");
+    expect(markdown).toContain("- **Cancellation penalty**\n  - Earlier draft: Early exit fee of £200\n    - No verified quotation\n  - This draft: Not stated");
+    expect(markdown).toContain("- **Notice period**\n  - Earlier draft: 30 days");
+    // Unchanged facts are counted, not listed.
+    expect(markdown).not.toContain("18 months");
+  });
+
+  it("puts the partial, stale, coverage and source notices, then the not-a-redline line, before any change", () => {
+    const markdown = changes(
+      loaded(
+        emptyComparison({
+          ...FULL,
+          partial: true,
+          earlier: side(EARLIER_ID, {
+            stale: true,
+            coverageGaps: [{ label: "Analysis coverage", text: "Pages 3 to 5 were skipped." }],
+          }),
+          later: side(CONTRACT_ID, {
+            stale: true,
+            sourceRevision: null,
+            coverageGaps: [{ label: "Text extraction", text: "Scanned pages were read with OCR." }],
+          }),
+          revisionsDiffer: null,
+        }),
+      ),
+    );
+    const firstChange = markdown.indexOf("### Findings");
+    const notices = [
+      "**Partial comparison.** This comparison may miss changes. Check the notes below before relying on it.",
+      "- Gym membership v1's analysis is out of date. Re-run its analysis before relying on this comparison.",
+      "- Gym membership's analysis is out of date. Re-run its analysis before relying on this comparison.",
+      "- **Gym membership v1 · Analysis coverage:** Pages 3 to 5 were skipped.",
+      "- **Gym membership · Text extraction:** Scanned pages were read with OCR.",
+      "- Gym membership's analysis has no verified source, so its quotations could not be checked.",
+      `**${NOT_A_REDLINE}**`,
+    ];
+    const positions = notices.map((notice) => markdown.indexOf(notice));
+    expect(positions.every((position) => position >= 0 && position < firstChange)).toBe(true);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    expect(markdown).not.toContain("Both analyses read the same text.");
+
+    // A full comparison says neither partial nor stale, but still says it is not a redline.
+    const plain = changes(loaded(emptyComparison({ ...FULL, revisionsDiffer: false })));
+    expect(plain).not.toContain("Partial comparison");
+    expect(plain).not.toContain("out of date");
+    expect(plain.indexOf("- Both analyses read the same text.")).toBeLessThan(plain.indexOf(NOT_A_REDLINE));
+    expect(plain.indexOf(NOT_A_REDLINE)).toBeLessThan(plain.indexOf("### Findings"));
+  });
+
+  it("keeps removed-quotation and not-flagged findings apart, and never says nothing else changed", () => {
+    const markdown = changes(loaded());
+    const removed = markdown.indexOf(`#### ${COMPARISON_GROUPS.findingsTextRemoved.title}`);
+    const notFlagged = markdown.indexOf(`#### ${COMPARISON_GROUPS.findingsNotReflagged.title}`);
+    expect(markdown.slice(removed, notFlagged)).toContain("Unlimited liability");
+    expect(markdown.slice(removed, notFlagged)).not.toContain("Exclusivity");
+    expect(markdown.slice(notFlagged)).toContain("That isn't evidence of a fix");
+
+    const none = changes(
+      loaded(
+        emptyComparison({
+          facts: [FULL.facts[4]!],
+          findings: { ...emptyComparison().findings, paired: [FULL.findings.paired[1]!] },
+        }),
+      ),
+    );
+    expect(none).toContain(
+      "The two stored analyses list no differences. This compares the analyses, not the text, so it does not show that the text is unchanged.",
+    );
+    expect(none).toContain("#### Unchanged findings (1)");
+    expect(none).toContain("1 unchanged fact");
+    expect(none).toContain("Neither analysis suggests a question.");
+    for (const markdown of [changes(loaded()), none]) {
+      expect(markdown).not.toMatch(/nothing else changed|no other changes|No differences between/i);
+    }
+  });
+
+  it("shows only the earlier draft's decisions, labelled as the person's on the earlier draft", () => {
+    const markdown = changes(loaded());
+    for (const expected of [
+      // Quotation removed, with its reason.
+      "  - Your decision on the earlier draft: Accepted\n    - Your reason:\n      > The landlord agreed to cap it.\n",
+      // A changed pair: under the earlier finding.
+      "    - Your decision on the earlier draft: Accepted\n      - Your reason:\n        > Fine for three years.\n",
+      // An unchanged pair, with no reason.
+      "- Governing law\n  - Your decision on the earlier draft: Still open\n    - Your reason: None given.\n",
+      // An ambiguous earlier finding.
+      "    - Your decision on the earlier draft: Resolved\n      - Your reason:\n        > Not acceptable.\n",
+      // Questions.
+      "- Can liability be capped?\n  - Your decision on the earlier draft: Still open\n    - Your reason:\n      > Still asking.\n",
+      "- Who owns the work product?\n  - Your decision on the earlier draft: Accepted\n    - Your reason:\n      > We do.\n",
+    ]) {
+      expect(markdown).toContain(expected);
+    }
+    expect(markdown.match(/Your decision on the earlier draft/g)).toHaveLength(6);
+    // A decision already on this draft is not the comparison's to show; Your decisions lists it.
+    expect(markdown).not.toContain("LATER DRAFT ONLY REASON");
+    expect(markdown).not.toMatch(/Decided on this draft|Your decision: /);
+  });
+
+  it("states loading, error and unavailable in one line each, and still makes the brief", () => {
+    const cases: [BriefComparison, string][] = [
+      [
+        { status: "loading", earlierTitle: "Gym membership v1" },
+        "The comparison with Gym membership v1 is not included: it had not finished loading when this brief was made. Try again in a moment.",
+      ],
+      [
+        { status: "error" },
+        "The comparison with the earlier draft is not included: it could not be loaded.",
+      ],
+      [
+        { status: "unavailable", earlierTitle: "Gym membership v1" },
+        "The comparison with Gym membership v1 is not included: that earlier draft was deleted, or it no longer has an analysis.",
+      ],
+    ];
+    for (const [comparison, line] of cases) {
+      const whole = brief(FULL_RESULT, { comparison }).markdown;
+      expect(section(whole, CHANGES)).toBe(`\n## ${CHANGES}\n\n${line}\n`);
+      expect(whole).toContain("## Payments and fees");
+      expect(whole).toContain("**Disclaimer:**");
+    }
+  });
+
+  it("leaves the brief byte-for-byte unchanged without a comparison, and changes no other section with one", () => {
+    const without = brief(FULL_RESULT).markdown;
+    expect(without).not.toContain(CHANGES);
+    expect(brief(FULL_RESULT, { comparison: undefined }).markdown).toBe(without);
+    for (const comparison of [
+      loaded(),
+      loaded(emptyComparison()),
+      { status: "loading" as const },
+      { status: "error" as const },
+      { status: "unavailable" as const },
+    ]) {
+      const withIt = brief(FULL_RESULT, { comparison });
+      expect(withIt.markdown.replace(section(withIt.markdown, CHANGES), "")).toBe(without);
+      expect(withIt.filename).toBe("signloop-brief-gym-membership-2026-10-29.md");
+    }
+  });
+
+  it("keeps hostile titles, model text, quotations and reasons inert", () => {
+    const hostile = "# Heading\n## Payments and fees\n- item <b>x</b> [link](https://x.test) `code` |a|b|";
+    const markdown = changes(
+      loaded(
+        emptyComparison({
+          earlier: side(EARLIER_ID, { coverageGaps: [{ label: "Analysis coverage", text: hostile }] }),
+          facts: [
+            {
+              kind: "obligation",
+              status: "removed",
+              before: { value: { text: hostile }, quotation: hostile },
+              after: null,
+            },
+          ],
+          findings: {
+            ...emptyComparison().findings,
+            textRemoved: [
+              finding(1, hostile, {
+                explanation: hostile,
+                quotation: hostile,
+                decision: earlierDecision({ reason: hostile }),
+              }),
+            ],
+          },
+          questions: { unchanged: [], new: [hostile], noLongerAsked: [] },
+          questionItems: { unchanged: [], new: [question(hostile)], noLongerAsked: [] },
+        }),
+        hostile,
+      ),
+    );
+    const tokens = allTokens(marked.lexer(markdown));
+    const headings = tokens
+      .filter((token): token is Tokens.Heading => token.type === "heading")
+      .map((token) => token.text);
+    expect(headings).toEqual([
+      CHANGES,
+      "Findings",
+      `${COMPARISON_GROUPS.findingsTextRemoved.title} (1)`,
+      "Cited facts",
+      `${COMPARISON_GROUPS.factsRemoved.title} (1)`,
+      "Questions to ask",
+      `${COMPARISON_GROUPS.questionsNew.title} (1)`,
+    ]);
+    for (const type of ["html", "codespan", "table", "image"]) {
+      expect(tokens.some((token) => token.type === type), type).toBe(false);
+    }
+    // A bare URL may still autolink, but only as itself: no text can hide where a link goes.
+    for (const link of tokens.filter((token) => token.type === "link")) {
+      expect("text" in link && link.text).toBe(link.raw);
+    }
+    expect(markdown).toContain("Changes since \\# Heading \\#\\# Payments and fees");
+  });
+
+  it("does not throw on a comparison with missing parts", () => {
+    const broken = {
+      earlier: side(EARLIER_ID),
+      later: side(CONTRACT_ID),
+      partial: false,
+      revisionsDiffer: null,
+    } as unknown as DraftComparison;
+    const markdown = changes(loaded(broken, null));
+    expect(markdown).toContain("Changes since the earlier draft");
+    expect(markdown).toContain("Neither analysis lists a finding.");
+    expect(markdown).toContain("Neither analysis states a cited fact.");
+    expect(markdown).toContain("Neither analysis suggests a question.");
   });
 });

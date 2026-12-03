@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
@@ -458,6 +458,20 @@ describe("chat search", () => {
       "The fee rises **only** once a year, and the fee is capped…",
     );
     expect(answered.querySelector("strong")).toBeNull();
+
+    // The owner's words sit in a filled panel; the answer's in an unfilled hairline panel, never a
+    // dashed outline, which DESIGN.md keeps for file drop zones.
+    const askedExcerpt = within(asked)
+      .getByText("Matched in your message")
+      .closest(".rounded-md");
+    const answerExcerpt = within(answered)
+      .getByText("Matched in the answer")
+      .closest(".rounded-md");
+    expect(askedExcerpt).toHaveClass("border", "bg-secondary/40");
+    expect(askedExcerpt).not.toHaveClass("border-dashed");
+    expect(answerExcerpt).toHaveClass("border");
+    expect(answerExcerpt).not.toHaveClass("border-dashed");
+    expect(answerExcerpt).not.toHaveClass("bg-secondary/40");
 
     // A title match shows nothing extra.
     const titled = screen.getByRole("button", { name: "Fee schedule" });

@@ -7,6 +7,8 @@ const CLIPBOARD_EXTENSIONS: Record<string, string> = {
       extension,
     ]),
   ),
+  // Name a pasted Markdown blob .md so the upload accepts it; the server reads it as plain text.
+  "text/markdown": "md",
   "image/png": "png",
   "image/jpeg": "jpg",
   "image/webp": "webp",

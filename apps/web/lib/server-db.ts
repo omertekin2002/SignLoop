@@ -33,6 +33,7 @@ import {
   type ClarifyDecisionState,
 } from "@/lib/clarify-decisions";
 import { analysisSourceRevision } from "@/lib/clarify-keys";
+import { partyChoices } from "@/lib/contract-party";
 import {
   CONTRACT_ADDED_FILTERS,
   CONTRACT_DECISION_FILTERS,
@@ -50,6 +51,7 @@ import {
 import {
   ChatThreadNotFoundError,
   ContractRevisionChangedError,
+  EarlierDraftNotFoundError,
   ProjectNotFoundError,
 } from "@/lib/errors";
 
@@ -435,13 +437,31 @@ export type ContractJurisdictionRecord = {
   jurisdictionConfirmedAt: string | null;
 };
 
-export type ContractRecord = ContractSummaryRecord & ContractJurisdictionRecord & {
+/**
+ * The party the owner confirmed they are (migration 027), picked from the latest analysis's
+ * `parties`. It is shown to the owner only: no chat or analysis prompt receives it.
+ */
+export type ContractPartyRecord = {
+  confirmedParty: string | null;
+  partyConfirmedAt: string | null;
+};
+
+export type ContractRecord = ContractSummaryRecord &
+  ContractJurisdictionRecord &
+  ContractPartyRecord & {
   /** Quality warning for the current extracted text, recorded by its upload. */
   extractionWarning: string | null;
   /** How much of the current text one analysis covers; counts and offsets only, never text. */
   analysisCoverage: AnalysisCoverage;
   analysesHasMore: boolean;
   analyses: AnalysisRecord[];
+  /**
+   * The owner's earlier draft this contract revises, with the party confirmed on it (a hint for
+   * this draft's picker; nothing is copied); null when it has none or it was deleted.
+   */
+  revisionOf: ContractEarlierDraftRecord | null;
+  /** The owner's later drafts that revise this contract, oldest first, at most MAX_REVISED_BY. */
+  revisedBy: ContractRevisedByRecord[];
 };
 
 export type ProjectSummaryRecord = {
@@ -1100,14 +1120,37 @@ export async function listContractsByUserId(
   };
 }
 
+/** The earlier draft a contract revises (migration 026), or null when it has none or it was deleted. */
+export type ContractRevisionLink = { id: string; title: string };
+
+/** The earlier draft on a contract's page: the link plus the party the owner confirmed on it. */
+export type ContractEarlierDraftRecord = ContractRevisionLink & { confirmedParty: string | null };
+
+/** A later contract created as a revised draft of this one. */
+export type ContractRevisedByRecord = { id: string; title: string; createdAt: string };
+
+/** "Revised by" lists at most this many later drafts, oldest first. */
+export const MAX_REVISED_BY = 20;
+
+export type CreatedContractRecord = ContractSummaryRecord & {
+  revisionOf: ContractRevisionLink | null;
+};
+
+/**
+ * Create a draft contract. `revisionOf` links it to the owner's earlier draft it revises: the link
+ * is checked and set in the insert itself and never changes afterwards (there is no update path),
+ * so another user's contract and a missing one both throw EarlierDraftNotFoundError.
+ */
 export async function createContractForUser(input: {
   userId: string;
   title: string;
   projectId?: string | null;
-}): Promise<ContractSummaryRecord> {
+  revisionOf?: string | null;
+}): Promise<CreatedContractRecord> {
   await ensureSchema();
 
   const validatedProjectId: string | null = input.projectId ?? null;
+  const revisionOf: string | null = input.revisionOf ?? null;
 
   if (
     validatedProjectId &&
@@ -1117,27 +1160,98 @@ export async function createContractForUser(input: {
   }
 
   // Owner-rooted inserts share-lock the owner's application_users row; see deleteAccountForUser.
-  const { rows } = await sql<ContractSummaryRecord>`
-    insert into contracts (
-      user_id,
-      project_id,
-      title,
-      status
-    )
-    select id, ${validatedProjectId}::uuid, ${input.title}, 'DRAFT'
-    from application_users where id = ${input.userId} for share
-    returning
-      id,
-      user_id as "userId",
-      project_id as "projectId",
-      title,
-      status,
-      created_at as "createdAt",
-      updated_at as "updatedAt"
-  `;
+  // The destination project (when set) is share-locked before the earlier draft, matching
+  // deleteProjectForUser's lock order (projects, then cascading contracts) so the two can't
+  // deadlock. Both are read through the locked owner so the owner is always locked first, in
+  // deleteAccountForUser's order.
+  let rows: CreatedContractRecord[];
+  try {
+    ({ rows } = await sql<CreatedContractRecord>`
+      with owner as materialized (
+        select id
+        from application_users
+        where id = ${input.userId}
+        for share
+      ),
+      project_lock as materialized (
+        select p.id
+        from owner o
+        join projects p on p.user_id = o.id
+        where ${validatedProjectId}::uuid is not null
+          and p.id = ${validatedProjectId}::uuid
+        for share of p
+      ),
+      checked_owner as materialized (
+        select o.id, p.id as project_id
+        from owner o
+        left join project_lock p on true
+        where ${validatedProjectId}::uuid is null or p.id is not null
+      ),
+      earlier as materialized (
+        select c.id, c.title
+        from checked_owner o
+        join contracts c on c.user_id = o.id
+        where ${revisionOf}::uuid is not null
+          and c.id = ${revisionOf}::uuid
+        for share of c
+      ),
+      inserted as (
+        insert into contracts (
+          user_id,
+          project_id,
+          title,
+          status,
+          revision_of
+        )
+        select o.id, o.project_id, ${input.title}, 'DRAFT', (select id from earlier)
+        from checked_owner o
+        where ${revisionOf}::uuid is null or exists (select 1 from earlier)
+        returning
+          id,
+          user_id,
+          project_id,
+          title,
+          status,
+          revision_of,
+          created_at,
+          updated_at
+      )
+      select
+        i.id,
+        i.user_id as "userId",
+        i.project_id as "projectId",
+        i.title,
+        i.status,
+        case when e.id is null then null else json_build_object('id', e.id, 'title', e.title) end
+          as "revisionOf",
+        i.created_at as "createdAt",
+        i.updated_at as "updatedAt"
+      from inserted i
+      left join earlier e on e.id = i.revision_of
+    `);
+  } catch (error) {
+    // The project or the earlier draft was deleted between its check and the insert.
+    if ((error as { code?: string }).code === "23503") {
+      const constraint = (error as { constraint?: string }).constraint;
+      if (constraint === "contracts_revision_of_fkey") throw new EarlierDraftNotFoundError();
+      if (constraint === "contracts_project_fk") throw new ProjectNotFoundError();
+      // A driver that leaves the constraint out: the project is the one checked apart from the insert.
+      if (constraint === undefined && validatedProjectId) throw new ProjectNotFoundError();
+      if (constraint === undefined && revisionOf) throw new EarlierDraftNotFoundError();
+    }
+    throw error;
+  }
 
   const created = rows[0];
   if (!created) {
+    if (
+      validatedProjectId &&
+      !(await isProjectOwnedByUser(input.userId, validatedProjectId))
+    ) {
+      throw new ProjectNotFoundError();
+    }
+    // Without its owner row the owner's contracts are gone too, so the earlier draft is missing.
+    if (revisionOf) throw new EarlierDraftNotFoundError();
     throw new Error("Failed to create contract");
   }
 
@@ -1156,30 +1270,40 @@ export async function getContractByIdForUser(
   // this response: it is read only when it is longer than one section, to count its sections.
   const { rows: contractRows } = await sql<
     ContractSummaryRecord &
-      ContractJurisdictionRecord & {
+      ContractJurisdictionRecord &
+      ContractPartyRecord & {
         extractionWarning: string | null;
         characterCount: number;
         sectionedText: string | null;
+        revisionOf: ContractEarlierDraftRecord | null;
       }
   >`
     select
-      id,
-      user_id as "userId",
-      project_id as "projectId",
-      title,
-      status,
-      extraction_warning as "extractionWarning",
-      coalesce(char_length(text_content), 0)::integer as "characterCount",
+      c.id,
+      c.user_id as "userId",
+      c.project_id as "projectId",
+      c.title,
+      c.status,
+      c.extraction_warning as "extractionWarning",
+      coalesce(char_length(c.text_content), 0)::integer as "characterCount",
       case
-        when char_length(text_content) > ${CONTRACT_ANALYSIS_LIMIT}::integer then text_content
+        when char_length(c.text_content) > ${CONTRACT_ANALYSIS_LIMIT}::integer then c.text_content
       end as "sectionedText",
-      confirmed_jurisdiction as "confirmedJurisdiction",
-      jurisdiction_confirmed_at as "jurisdictionConfirmedAt",
-      created_at as "createdAt",
-      updated_at as "updatedAt"
-    from contracts
-    where id = ${contractId}
-      and user_id = ${userId}
+      c.confirmed_jurisdiction as "confirmedJurisdiction",
+      c.jurisdiction_confirmed_at as "jurisdictionConfirmedAt",
+      c.confirmed_party as "confirmedParty",
+      c.party_confirmed_at as "partyConfirmedAt",
+      c.created_at as "createdAt",
+      c.updated_at as "updatedAt",
+      (
+        select json_build_object('id', e.id, 'title', e.title, 'confirmedParty', e.confirmed_party)
+        from contracts e
+        where e.id = c.revision_of
+          and e.user_id = c.user_id
+      ) as "revisionOf"
+    from contracts c
+    where c.id = ${contractId}
+      and c.user_id = ${userId}
     limit 1
   `;
 
@@ -1193,10 +1317,17 @@ export async function getContractByIdForUser(
     () => sectionedText ?? "",
   );
 
-  const analysisRows = await fetchAnalysisRowsByContractId(
-    contractId,
-    analysisOffset,
-  );
+  const [analysisRows, { rows: revisedBy }] = await Promise.all([
+    fetchAnalysisRowsByContractId(contractId, analysisOffset),
+    sql<ContractRevisedByRecord>`
+      select id, title, created_at as "createdAt"
+      from contracts
+      where revision_of = ${contractId}
+        and user_id = ${userId}
+      order by created_at asc, id asc
+      limit ${MAX_REVISED_BY}
+    `,
+  ]);
 
   const analyses = analysisRows.slice(0, 50).map(mapAnalysisRow);
 
@@ -1205,6 +1336,7 @@ export async function getContractByIdForUser(
     analysisCoverage,
     analyses,
     analysesHasMore: analysisRows.length > 50,
+    revisedBy,
   };
 }
 
@@ -1253,7 +1385,8 @@ export type ChatContractSummaryRecord = {
   title: string;
   status: string;
   projectId: string | null;
-  updatedAt: string;
+  /** The driver parses timestamptz into a Date, which is not a JSON value a tool may return. */
+  updatedAt: Date;
   characterCount: number;
   extractionWarning: string | null;
 };
@@ -1642,6 +1775,81 @@ export async function setContractJurisdictionForUser(input: {
   return rows[0] ?? null;
 }
 
+export type SetContractPartyResult =
+  | ({ status: "saved" } & ContractPartyRecord)
+  /** The contract is missing or another user's. */
+  | { status: "not_found" }
+  /** The party is not one of the latest analysis's parties, or the contract has no analysis. */
+  | { status: "not_listed" };
+
+/**
+ * Confirm, change, or clear (null) the party the owner says they are in a contract. A party must
+ * be one of the latest analysis's parties (`partyChoices`); the update re-checks that the latest
+ * analysis is still the one read, so a re-analysis landing in between cannot slip a stale name
+ * in. Like the jurisdiction, it describes the contract rather than its text, so the analysis
+ * revision (updated_at) is left alone, and a revised draft never inherits it.
+ */
+export async function setContractPartyForUser(input: {
+  userId: string;
+  contractId: string;
+  party: string | null;
+}): Promise<SetContractPartyResult> {
+  await ensureSchema();
+
+  let latestAnalysisId: string | null = null;
+  if (input.party !== null) {
+    const { rows } = await sql<{ analysisId: string | null; parties: unknown }>`
+      select latest.id as "analysisId", latest.parties
+      from contracts c
+      left join lateral (
+        select a.id, a.result_json->'parties' as parties
+        from analyses a
+        where a.contract_id = c.id
+        order by a.created_at desc, a.id desc
+        limit 1
+      ) latest on true
+      where c.id = ${input.contractId}
+        and c.user_id = ${input.userId}
+      limit 1
+    `;
+    const row = rows[0];
+    if (!row) return { status: "not_found" };
+    if (!row.analysisId || !partyChoices(row.parties).includes(input.party)) {
+      return { status: "not_listed" };
+    }
+    latestAnalysisId = row.analysisId;
+  }
+
+  const { rows } = await sql<ContractPartyRecord>`
+    update contracts c
+    set confirmed_party = ${input.party}::text,
+      party_confirmed_at = case when ${input.party}::text is null then null else now() end
+    where c.id = ${input.contractId}
+      and c.user_id = ${input.userId}
+      and (
+        ${latestAnalysisId}::uuid is null
+        or (
+          select a.id
+          from analyses a
+          where a.contract_id = c.id
+          order by a.created_at desc, a.id desc
+          limit 1
+        ) = ${latestAnalysisId}::uuid
+      )
+    returning
+      c.confirmed_party as "confirmedParty",
+      c.party_confirmed_at as "partyConfirmedAt"
+  `;
+  const saved = rows[0];
+  if (saved) return { status: "saved", ...saved };
+  if (input.party === null) return { status: "not_found" };
+  // Nothing updated: either the contract went, or a newer analysis replaced the one checked.
+  const { rows: still } = await sql`
+    select 1 from contracts where id = ${input.contractId} and user_id = ${input.userId}
+  `;
+  return still.length ? { status: "not_listed" } : { status: "not_found" };
+}
+
 /** A contract's notes; empty with null timestamps until the owner first saves them. */
 export type ContractNotesRecord = ContractNotes & {
   contractId: string;
@@ -1751,7 +1959,10 @@ export type ClarifyDecisionRecord = {
   updatedAt: string;
 };
 
-export type ClarifyDecisionInput = Omit<ClarifyDecisionSave, "expectedUpdatedAt">;
+export type ClarifyDecisionInput = Omit<
+  ClarifyDecisionSave,
+  "expectedUpdatedAt" | "requireLatestAnalysis"
+>;
 
 export type SaveClarifyDecisionResult =
   | { status: "saved"; decision: ClarifyDecisionRecord }
@@ -1761,6 +1972,8 @@ export type SaveClarifyDecisionResult =
   | { status: "not_found" }
   /** The analysis has no source revision, so no decision made on it could ever match. */
   | { status: "no_revision" }
+  /** `requireLatestAnalysis` was requested, and a newer analysis has since been stored. */
+  | { status: "stale_analysis" }
   /** The key names no item of the analysis's checklist, or more than one. */
   | { status: "unknown_item" | "ambiguous_item" };
 
@@ -1811,6 +2024,7 @@ export async function saveClarifyDecisionForUser(
   contractId: string,
   input: ClarifyDecisionInput,
   expectedUpdatedAt: string | null,
+  options: { requireLatestAnalysis?: boolean } = {},
 ): Promise<SaveClarifyDecisionResult> {
   await ensureSchema();
   const client = await sql.connect();
@@ -1831,6 +2045,36 @@ export async function saveClarifyDecisionForUser(
     if (!analysis) {
       await client.query("ROLLBACK");
       return { status: "not_found" };
+    }
+    if (options.requireLatestAnalysis) {
+      // Share-lock the contract after the owner (matching deleteAccountForUser's order), then read
+      // the latest analysis in a separate statement so PostgreSQL takes a fresh READ COMMITTED
+      // snapshot after any concurrent createAnalysisForContract commits.
+      const { rowCount: contractExists } = await client.query(
+        `SELECT id FROM contracts WHERE id = $1 AND user_id = $2 FOR SHARE`,
+        [contractId, userId],
+      );
+      if (!contractExists) {
+        await client.query("ROLLBACK");
+        return { status: "not_found" };
+      }
+      const { rows: latestRows } = await client.query<{ latestId: string }>(
+        `SELECT id AS "latestId"
+         FROM analyses
+         WHERE contract_id = $1
+         ORDER BY created_at DESC, id DESC
+         LIMIT 1`,
+        [contractId],
+      );
+      const latestId = latestRows[0]?.latestId;
+      if (!latestId) {
+        await client.query("ROLLBACK");
+        return { status: "not_found" };
+      }
+      if (latestId.toLowerCase() !== input.analysisId.toLowerCase()) {
+        await client.query("ROLLBACK");
+        return { status: "stale_analysis" };
+      }
     }
     const resultJson = parseJsonObject(analysis.resultJson);
     const sourceRevision = analysisSourceRevision(contractId, resultJson);
@@ -2716,6 +2960,10 @@ export type AccountExportData = {
     extractionWarning: string | null;
     confirmedJurisdiction: string | null;
     jurisdictionConfirmedAt: string | null;
+    confirmedParty: string | null;
+    partyConfirmedAt: string | null;
+    /** The id of the earlier draft this contract revises, or null. */
+    revisionOf: string | null;
     createdAt: string;
     updatedAt: string;
   }>;
@@ -2754,8 +3002,9 @@ export type AccountExportData = {
 const ACCOUNT_EXPORT_QUERIES = {
   contracts: `SELECT id, project_id AS "projectId", title, status, text_content AS "textContent",
       extraction_warning AS "extractionWarning", confirmed_jurisdiction AS "confirmedJurisdiction",
-      jurisdiction_confirmed_at AS "jurisdictionConfirmedAt", created_at AS "createdAt",
-      updated_at AS "updatedAt"
+      jurisdiction_confirmed_at AS "jurisdictionConfirmedAt", confirmed_party AS "confirmedParty",
+      party_confirmed_at AS "partyConfirmedAt", revision_of AS "revisionOf",
+      created_at AS "createdAt", updated_at AS "updatedAt"
     FROM contracts WHERE user_id = $1 ORDER BY created_at, id`,
   contractFiles: `SELECT id, contract_id AS "contractId", file_name AS "fileName",
       content_type AS "contentType", size_bytes AS "sizeBytes", extraction_method AS "extractionMethod",

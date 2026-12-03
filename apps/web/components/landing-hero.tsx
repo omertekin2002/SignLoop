@@ -20,7 +20,7 @@ const manifesto = [
   "Reading every line takes hours you don't have. Skimming costs you later.",
 ];
 
-const formats = ["PDF", "DOCX", "DOC", "TXT", "JPG", "PNG", "TIFF"];
+const formats = ["PDF", "DOCX", "DOC", "TXT", "MD", "JPG", "PNG", "TIFF"];
 
 const analysisOutputs = [
   "Red flags, ranked by severity",
@@ -594,7 +594,7 @@ export function LandingHero({ backdrop }: { backdrop: HTMLElement | null }) {
                   key={output}
                   className="flex items-baseline gap-5 py-4 text-body font-extralight"
                 >
-                  <span className="text-caption tabular-nums text-primary">
+                  <span className="text-caption tabular-nums text-primary-text">
                     0{index + 1}
                   </span>
                   {output}

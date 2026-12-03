@@ -1,17 +1,25 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  CARRY_AMBIGUOUS,
+  CARRY_CONFLICT,
+  CARRY_NEEDS_ANALYSIS,
   DraftComparePicker,
   DraftComparisonSection,
   EARLIER_DRAFT_UNAVAILABLE,
+  LINKED_DRAFT_LABEL,
   NOT_A_REDLINE,
+  useBriefComparison,
 } from "@/components/draft-comparison-section";
 import type {
+  ComparedDecision,
   DraftComparison,
+  DraftComparisonQuestions,
   FindingSide,
+  QuestionSide,
 } from "@/lib/draft-comparison";
 
 const mocks = vi.hoisted(() => ({ get: vi.fn() }));
@@ -47,7 +55,25 @@ function finding(number: number, type: string, extra: Partial<FindingSide> = {})
     severity: 6,
     explanation: `About ${type.toLowerCase()}.`,
     quotation: null,
+    itemKey: null,
+    decision: null,
     ...extra,
+  };
+}
+
+function question(text: string, extra: Partial<QuestionSide> = {}): QuestionSide {
+  return { text, itemKey: null, decision: null, ...extra };
+}
+
+/** The per-item shape of `questions`, with no keys or decisions. */
+function questionItemsOf(questions: DraftComparisonQuestions): DraftComparison["questionItems"] {
+  return {
+    unchanged: questions.unchanged.map((text) => ({
+      earlier: question(text),
+      later: question(text),
+    })),
+    new: questions.new.map((text) => question(text)),
+    noLongerAsked: questions.noLongerAsked.map((text) => question(text)),
   };
 }
 
@@ -59,12 +85,14 @@ function side(contractId: string, extra: Partial<DraftComparison["earlier"]> = {
     sourceRevision: `sha256:${contractId.slice(0, 8)}`,
     coverageGaps: [],
     stale: false,
+    canCarryDecisions: true,
     ...extra,
   };
 }
 
-/** A comparison with no differences at all. */
+/** A comparison with no differences at all; `questionItems` follows `questions` unless given. */
 function emptyComparison(extra: Partial<DraftComparison> = {}): DraftComparison {
+  const questions = extra.questions ?? { unchanged: [], new: [], noLongerAsked: [] };
   return {
     earlier: side(EARLIER_ID),
     later: side(LATER_ID),
@@ -72,7 +100,8 @@ function emptyComparison(extra: Partial<DraftComparison> = {}): DraftComparison 
     partial: false,
     facts: [],
     findings: { paired: [], textRemoved: [], notReflagged: [], new: [], ambiguous: [] },
-    questions: { unchanged: [], new: [], noLongerAsked: [] },
+    questions,
+    questionItems: questionItemsOf(questions),
     ...extra,
   };
 }
@@ -474,10 +503,316 @@ describe("DraftComparisonSection", () => {
   });
 });
 
+describe("DraftComparisonSection decisions", () => {
+  const ANALYSIS_LATER = side(LATER_ID).analysisId;
+  const DECISIONS_URL = `/api/contracts/${LATER_ID}/decisions`;
+  const decision = (state: ComparedDecision["state"], reason: string): ComparedDecision => ({
+    id: `decision-${reason.length}`,
+    state,
+    reason,
+    updatedAt: "2026-11-21T10:00:00.000Z",
+  });
+  const RENEWAL_KEY = "v1:finding:00000000000000a2";
+  const QUESTION_KEY = "v1:question:00000000000000b1";
+
+  /** An item in every decision case. */
+  function decided(
+    overrides: { renewalLater?: Partial<FindingSide>; later?: Partial<DraftComparison["later"]> } = {},
+  ): DraftComparison {
+    const questions = {
+      unchanged: ["Who owns the work product?"],
+      new: ["Can the setup fee be waived?"],
+      noLongerAsked: ["Can liability be capped?"],
+    };
+    return emptyComparison({
+      later: side(LATER_ID, overrides.later),
+      findings: {
+        paired: [
+          {
+            status: "changed",
+            earlier: finding(2, "Auto-renewal", {
+              itemKey: "v1:finding:00000000000000a1",
+              decision: decision("open", "Ask them to drop the renewal."),
+            }),
+            later: finding(1, "Auto-renewal", { itemKey: RENEWAL_KEY, ...overrides.renewalLater }),
+          },
+          {
+            status: "unchanged",
+            earlier: finding(3, "Liability cap", {
+              itemKey: "v1:finding:00000000000000c1",
+              decision: decision("resolved", "They agreed to cap liability."),
+            }),
+            later: finding(2, "Liability cap", {
+              itemKey: "v1:finding:00000000000000c2",
+              decision: decision("accepted", "Capped at fees paid, fine."),
+            }),
+          },
+          {
+            status: "unchanged",
+            earlier: finding(4, "Governing law", {
+              itemKey: "v1:finding:00000000000000d1",
+              decision: decision("accepted", "English law is fine."),
+            }),
+            later: finding(3, "Governing law", { itemKey: null }),
+          },
+          {
+            status: "unchanged",
+            earlier: finding(5, "Payment terms", { itemKey: "v1:finding:00000000000000e1" }),
+            later: finding(4, "Payment terms", { itemKey: "v1:finding:00000000000000e2" }),
+          },
+        ],
+        textRemoved: [
+          finding(1, "Unlimited liability", {
+            quotation: "liability is unlimited",
+            decision: decision("open", "Push back on unlimited liability."),
+          }),
+        ],
+        notReflagged: [
+          finding(6, "Exclusivity", {
+            quotation: "no other supplier",
+            decision: decision("resolved", "Exclusivity limited to one region."),
+          }),
+        ],
+        new: [finding(5, "Late fees")],
+        ambiguous: [],
+      },
+      questions,
+      questionItems: {
+        unchanged: [
+          {
+            earlier: question("Who owns the work product?", {
+              itemKey: "v1:question:00000000000000b0",
+              decision: decision("accepted", "We keep the work product."),
+            }),
+            later: question("Who owns the work product?", { itemKey: QUESTION_KEY }),
+          },
+        ],
+        new: [question("Can the setup fee be waived?")],
+        noLongerAsked: [
+          question("Can liability be capped?", {
+            itemKey: "v1:question:00000000000000f0",
+            decision: decision("open", "Still waiting on the cap answer."),
+          }),
+        ],
+      },
+    });
+  }
+
+  const fetchMock = vi.fn();
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  function renderWithClient() {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    // The "Before you sign" card's decisions list for this contract, already loaded.
+    client.setQueryData(["clarify-decisions", LATER_ID], []);
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={client}>
+        <DraftComparisonSection
+          contractId={LATER_ID}
+          contractTitle="Lease v2"
+          earlierId={EARLIER_ID}
+          onStop={vi.fn()}
+          onUnavailable={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    return { client, user };
+  }
+
+  const carryButtons = () =>
+    within(section()).queryAllByRole("button", { name: /^Carry to this draft/ });
+  const compareCalls = () =>
+    mocks.get.mock.calls.filter(([url]) => String(url).startsWith(`/contracts/${LATER_ID}/compare`))
+      .length;
+
+  it("offers Carry to this draft only on paired items with an earlier decision, a key and no decision here", async () => {
+    serve({ comparison: decided() });
+    renderWithClient();
+    await screen.findByText("Late fees");
+
+    expect(carryButtons().map((button) => button.textContent)).toEqual([
+      "Carry to this draft for finding: Auto-renewal",
+      "Carry to this draft for question: Who owns the work product?",
+    ]);
+    // Unchanged items holding decisions are listed without opening their toggles.
+    const changed = group(/^Changed \(1\)/);
+    expect(changed).toHaveTextContent("Your decision on the earlier draft:");
+    expect(changed).toHaveTextContent("Still open");
+    expect(changed).toHaveTextContent("Ask them to drop the renewal.");
+    expect(within(section()).getByText("They agreed to cap liability.")).toBeInTheDocument();
+    expect(within(section()).getByText("Decided on this draft:")).toBeInTheDocument();
+    expect(within(section()).getByText("Capped at fees paid, fine.")).toBeInTheDocument();
+    expect(within(section()).getByText("English law is fine.")).toBeInTheDocument();
+    expect(within(section()).getByText(CARRY_AMBIGUOUS)).toBeInTheDocument();
+    expect(within(section()).getByText("We keep the work product.")).toBeInTheDocument();
+    expect(within(section()).queryByRole("button", { name: /carry all/i })).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("shows earlier decisions read-only on removed, not-flagged and no-longer-asked items, never as fixed", async () => {
+    serve({ comparison: decided() });
+    renderWithClient();
+    await screen.findByText("Late fees");
+
+    for (const [name, reason] of [
+      [/^Quotation removed from the text/, "Push back on unlimited liability."],
+      [/^Not flagged this time/, "Exclusivity limited to one region."],
+      [/^No longer asked/, "Still waiting on the cap answer."],
+    ] as const) {
+      const region = group(name);
+      expect(region).toHaveTextContent("Your decision on the earlier draft:");
+      expect(within(region).getByText(reason)).toBeInTheDocument();
+      expect(within(region).queryByRole("button")).toBeNull();
+      expect(region).not.toHaveTextContent(/fixed/i);
+    }
+    expect(group(/^Not flagged this time/)).toHaveTextContent("isn't evidence of a fix");
+  });
+
+  it("says why nothing can be carried while this draft's analysis is stale or unsourced", async () => {
+    serve({ comparison: decided({ later: { stale: true, canCarryDecisions: false } }) });
+    renderWithClient();
+    await screen.findByText("Late fees");
+
+    expect(carryButtons()).toHaveLength(0);
+    // Auto-renewal, Governing law and the unchanged question; Liability cap is decided here already.
+    expect(within(section()).getAllByText(CARRY_NEEDS_ANALYSIS)).toHaveLength(3);
+    expect(within(section()).getByText("Ask them to drop the renewal.")).toBeInTheDocument();
+  });
+
+  it("saves exactly the earlier decision on this draft's item, then shows it as decided here", async () => {
+    serve({ comparison: decided() });
+    const { client, user } = renderWithClient();
+    await screen.findByText("Late fees");
+    const before = compareCalls();
+    fetchMock.mockResolvedValueOnce(json({ id: "saved" }));
+    // After the save, the comparison finds the carried decision on this draft's item.
+    serve({
+      comparison: decided({
+        renewalLater: { decision: decision("open", "Ask them to drop the renewal.") },
+      }),
+    });
+
+    await user.click(carryButtons()[0]!);
+
+    await waitFor(() => expect(carryButtons()).toHaveLength(1));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe(DECISIONS_URL);
+    expect(init).toMatchObject({ method: "PUT" });
+    expect(JSON.parse(init.body)).toEqual({
+      analysisId: ANALYSIS_LATER,
+      itemKey: RENEWAL_KEY,
+      state: "open",
+      reason: "Ask them to drop the renewal.",
+      itemLabel: "Finding: Auto-renewal",
+      expectedUpdatedAt: null,
+      requireLatestAnalysis: true,
+    });
+    const changed = group(/^Changed \(1\)/);
+    expect(changed).toHaveTextContent("Decided on this draft:");
+    expect(compareCalls()).toBeGreaterThan(before);
+    // The "Before you sign" card's list refetches, so it shows the decision on its item.
+    expect(client.getQueryState(["clarify-decisions", LATER_ID])?.isInvalidated).toBe(true);
+    expect(within(section()).queryByRole("alert")).toBeNull();
+    // Nothing but the one decision save: no chat or analysis request.
+    expect(fetchMock.mock.calls.map(([each]) => each)).toEqual([DECISIONS_URL]);
+  });
+
+  it("carries an unchanged question's decision with the question as its label", async () => {
+    serve({ comparison: decided() });
+    const { user } = renderWithClient();
+    await screen.findByText("Late fees");
+    fetchMock.mockResolvedValueOnce(json({ id: "saved" }));
+
+    await user.click(carryButtons()[1]!);
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({
+      analysisId: ANALYSIS_LATER,
+      itemKey: QUESTION_KEY,
+      state: "accepted",
+      reason: "We keep the work product.",
+      itemLabel: "Who owns the work product?",
+      expectedUpdatedAt: null,
+      requireLatestAnalysis: true,
+    });
+  });
+
+  it("shows a conflict when the item was already decided here, and refetches", async () => {
+    serve({ comparison: decided() });
+    const { user } = renderWithClient();
+    await screen.findByText("Late fees");
+    const before = compareCalls();
+    fetchMock.mockResolvedValueOnce(json({ error: "changed", decision: null }, 409));
+    serve({
+      comparison: decided({ renewalLater: { decision: decision("resolved", "Settled in another tab.") } }),
+    });
+
+    await user.click(carryButtons()[0]!);
+
+    expect(await within(section()).findByRole("alert")).toHaveTextContent(CARRY_CONFLICT);
+    expect(await within(section()).findByText("Settled in another tab.")).toBeInTheDocument();
+    expect(compareCalls()).toBeGreaterThan(before);
+  });
+
+  it("shows any other failure inline and leaves the button usable", async () => {
+    serve({ comparison: decided() });
+    const { user } = renderWithClient();
+    await screen.findByText("Late fees");
+    fetchMock.mockResolvedValueOnce(json({ error: "boom" }, 500));
+
+    await user.click(carryButtons()[0]!);
+
+    expect(await within(section()).findByRole("alert")).toHaveTextContent(
+      "The decision could not be carried. Try again.",
+    );
+    await waitFor(() => expect(carryButtons()[0]).toBeEnabled());
+    expect(carryButtons()).toHaveLength(2);
+  });
+
+  it("disables only the item whose carry is in flight", async () => {
+    serve({ comparison: decided() });
+    const { user } = renderWithClient();
+    await screen.findByText("Late fees");
+    fetchMock.mockReturnValueOnce(new Promise(() => {}));
+
+    await user.click(carryButtons()[0]!);
+
+    await waitFor(() => expect(carryButtons()[0]).toBeDisabled());
+    expect(carryButtons()[1]).toBeEnabled();
+  });
+});
+
 describe("DraftComparePicker", () => {
-  function servePicker(items: { id: string; title: string }[]) {
+  function servePicker(
+    items: { id: string; title: string }[],
+    details: Record<string, { title: string; analyses: { id: string }[] } | "missing"> = {},
+  ) {
     mocks.get.mockImplementation(async (url: string) => {
       const { pathname, searchParams } = new URL(url, "https://app.test");
+      const detailId = pathname.match(/^\/contracts\/([^/]+)$/)?.[1];
+      if (detailId && details[detailId]) {
+        const detail = details[detailId];
+        if (detail === "missing") {
+          throw Object.assign(new Error("Request failed with status code 404"), {
+            response: { status: 404, data: { error: "Contract not found" } },
+          });
+        }
+        return { data: { ...detail, createdAt: "2026-10-20T09:00:00.000Z" } };
+      }
       if (pathname !== "/contracts") throw new Error(`unexpected ${url}`);
       const limit = Number(searchParams.get("limit"));
       const offset = Number(searchParams.get("offset"));
@@ -498,7 +833,7 @@ describe("DraftComparePicker", () => {
     });
   }
 
-  function renderPicker() {
+  function renderPicker(linked?: { id: string; title: string }) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const user = userEvent.setup();
     const onPick = vi.fn();
@@ -506,6 +841,7 @@ describe("DraftComparePicker", () => {
       <QueryClientProvider client={client}>
         <DraftComparePicker
           contractId={LATER_ID}
+          linked={linked}
           open
           onOpenChange={() => {}}
           onPick={onPick}
@@ -561,5 +897,178 @@ describe("DraftComparePicker", () => {
     expect(
       await screen.findByText(/You have no other analysed contracts yet/),
     ).toBeInTheDocument();
+  });
+
+  it("lists the linked earlier draft first, once, and picks it only when chosen", async () => {
+    servePicker(
+      [
+        { id: OTHER_ID, title: "Supplier agreement" },
+        { id: EARLIER_ID, title: "Lease v1" },
+      ],
+      { [EARLIER_ID]: { title: "Lease v1", analyses: [{ id: "analysis-1" }] } },
+    );
+    const { user, onPick } = renderPicker({ id: EARLIER_ID, title: "Lease v1" });
+
+    const list = await screen.findByRole("list", { name: "Analysed contracts" });
+    const linked = await within(list).findByRole("button", {
+      name: new RegExp(`${LINKED_DRAFT_LABEL.replace(/[()]/g, "\\$&")}.*Lease v1`),
+    });
+    await waitFor(() => expect(linked).toBeEnabled());
+    const options = within(list).getAllByRole("button");
+    expect(options.map((option) => option.textContent)).toEqual([
+      expect.stringContaining(LINKED_DRAFT_LABEL),
+      expect.stringContaining("Supplier agreement"),
+    ]);
+    expect(within(list).getAllByText("Lease v1")).toHaveLength(1);
+    expect(onPick).not.toHaveBeenCalled();
+
+    await user.click(linked);
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(EARLIER_ID);
+  });
+
+  it("shows a linked draft with no analysis disabled, as not analysed yet", async () => {
+    servePicker([{ id: OTHER_ID, title: "Supplier agreement" }], {
+      [EARLIER_ID]: { title: "Lease v1", analyses: [] },
+    });
+    const { user, onPick } = renderPicker({ id: EARLIER_ID, title: "Lease v1" });
+
+    expect(await screen.findByText("Not analysed yet")).toBeInTheDocument();
+    const linked = screen.getByRole("button", { name: /Earlier draft \(linked\)/ });
+    expect(linked).toBeDisabled();
+    await user.click(linked);
+    expect(onPick).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /Supplier agreement/ })).toBeEnabled();
+  });
+
+  it("shows only the linked draft when it is the only other one, and not-analysed", async () => {
+    servePicker([{ id: LATER_ID, title: "Lease v2" }], {
+      [EARLIER_ID]: { title: "Lease v1", analyses: [] },
+    });
+    renderPicker({ id: EARLIER_ID, title: "Lease v1" });
+    expect(await screen.findByText("Not analysed yet")).toBeInTheDocument();
+    expect(screen.queryByText(/You have no other analysed contracts yet/)).toBeNull();
+  });
+
+  it("leaves out a linked draft that was deleted", async () => {
+    servePicker([{ id: OTHER_ID, title: "Supplier agreement" }], { [EARLIER_ID]: "missing" });
+    renderPicker({ id: EARLIER_ID, title: "Lease v1" });
+    await screen.findByText("Supplier agreement");
+    await waitFor(() =>
+      expect(screen.queryByText(LINKED_DRAFT_LABEL)).not.toBeInTheDocument(),
+    );
+  });
+
+  it("hides the linked draft while a search does not match it", async () => {
+    servePicker(
+      [
+        { id: OTHER_ID, title: "Supplier agreement" },
+        { id: EARLIER_ID, title: "Lease v1" },
+      ],
+      { [EARLIER_ID]: { title: "Lease v1", analyses: [{ id: "analysis-1" }] } },
+    );
+    const { user } = renderPicker({ id: EARLIER_ID, title: "Lease v1" });
+    await screen.findByText(LINKED_DRAFT_LABEL);
+
+    await user.type(screen.getByLabelText("Search analysed contracts"), "supplier");
+    await waitFor(() => expect(screen.queryByText(LINKED_DRAFT_LABEL)).toBeNull());
+    expect(await screen.findByText("Supplier agreement")).toBeInTheDocument();
+  });
+
+  it("never offers the current contract as its own linked draft", async () => {
+    servePicker([{ id: OTHER_ID, title: "Supplier agreement" }]);
+    renderPicker({ id: LATER_ID, title: "Lease v2" });
+    await screen.findByText("Supplier agreement");
+    expect(screen.queryByText(LINKED_DRAFT_LABEL)).toBeNull();
+    expect(screen.queryByText("Lease v2")).toBeNull();
+  });
+});
+
+describe("useBriefComparison", () => {
+  const compareCalls = () =>
+    mocks.get.mock.calls.filter(([url]) => String(url).includes("/compare"));
+
+  function renderBriefHook(
+    props: Partial<Parameters<typeof useBriefComparison>[0]> = {},
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  ) {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    return renderHook(
+      (next: Partial<Parameters<typeof useBriefComparison>[0]>) =>
+        useBriefComparison({
+          contractId: LATER_ID,
+          earlierId: EARLIER_ID,
+          earlierTitle: "Lease v1 (linked)",
+          analysisId: FULL.later.analysisId,
+          enabled: true,
+          ...next,
+        }),
+      { wrapper, initialProps: props },
+    );
+  }
+
+  it("loads the comparison with the earlier draft, named by the title the page knows", async () => {
+    serve();
+    const { result } = renderBriefHook();
+    expect(result.current).toEqual({ status: "loading", earlierTitle: "Lease v1 (linked)" });
+    await waitFor(() => expect(result.current?.status).toBe("loaded"));
+    expect(result.current).toEqual({
+      status: "loaded",
+      earlierTitle: "Lease v1 (linked)",
+      comparison: FULL,
+    });
+    expect(compareCalls()).toHaveLength(1);
+    // It never fetches the earlier contract's detail for a title.
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes no request, and gives no comparison, without an earlier draft or for a historical analysis", () => {
+    serve();
+    const { result, rerender } = renderBriefHook({ earlierId: null });
+    expect(result.current).toBeUndefined();
+    rerender({ enabled: false });
+    expect(result.current).toBeUndefined();
+    rerender({ earlierId: LATER_ID });
+    expect(result.current).toBeUndefined();
+    expect(mocks.get).not.toHaveBeenCalled();
+  });
+
+  it("shares the section's request and its earlier title when the comparison is on screen", async () => {
+    serve();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <DraftComparisonSection
+          contractId={LATER_ID}
+          contractTitle="Lease v2"
+          earlierId={EARLIER_ID}
+          onStop={vi.fn()}
+          onUnavailable={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    const { result } = renderBriefHook({ earlierTitle: null }, client);
+    await waitFor(() => expect(result.current?.status).toBe("loaded"));
+    await waitFor(() => expect(result.current?.earlierTitle).toBe("Lease v1"));
+    expect(compareCalls()).toHaveLength(1);
+  });
+
+  it("reports a deleted or unanalysed earlier draft as unavailable, and any other failure as an error", async () => {
+    serve({ compareError: Object.assign(new Error("Not found"), { response: { status: 404 } }) });
+    const gone = renderBriefHook();
+    await waitFor(() =>
+      expect(gone.result.current).toEqual({ status: "unavailable", earlierTitle: "Lease v1 (linked)" }),
+    );
+
+    serve({ compareError: Object.assign(new Error("Boom"), { response: { status: 500 } }) });
+    const failed = renderBriefHook({ earlierTitle: null });
+    await waitFor(() => expect(failed.result.current).toEqual({ status: "error", earlierTitle: null }));
+  });
+
+  it("doesn't pass on a comparison of an analysis other than the one the brief describes", async () => {
+    serve();
+    const { result } = renderBriefHook({ analysisId: "a-newer-analysis" });
+    await waitFor(() => expect(result.current?.status).toBe("error"));
   });
 });

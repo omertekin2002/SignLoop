@@ -133,7 +133,9 @@ export function createContractTools(deps: {
             status: contract.status,
             projectId: contract.projectId,
             revision: contract.revision,
-            updatedAt: contract.updatedAt,
+            // Tool results go back to the model as JSON: the AI SDK rejects the whole prompt, and
+            // so the turn, when one holds a Date.
+            updatedAt: new Date(contract.updatedAt).toISOString(),
             characterCount: contract.characterCount,
             ...(contract.extractionWarning
               ? { extractionWarning: contract.extractionWarning }

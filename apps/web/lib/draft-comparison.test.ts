@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { contractSourceRevision } from "@/lib/analysis-sources";
+import { findingDecisionKey, questionDecisionKey } from "@/lib/clarify-keys";
 import {
   compareDrafts,
   type DraftComparison,
+  type DraftComparisonDecision,
   type DraftComparisonSide,
   type FactChange,
 } from "@/lib/draft-comparison";
@@ -299,6 +301,8 @@ describe("compareDrafts", () => {
           severity: 9,
           explanation: "No cap.",
           quotation: LIABILITY,
+          itemKey: expect.stringMatching(/^v1:finding:/),
+          decision: null,
         },
         later: {
           number: 1,
@@ -306,6 +310,8 @@ describe("compareDrafts", () => {
           severity: 4,
           explanation: "Capped, but high.",
           quotation: "Liability is capped at £1m except for fraud.",
+          itemKey: expect.stringMatching(/^v1:finding:/),
+          decision: null,
         },
       },
     ]);
@@ -697,7 +703,16 @@ describe("compareDrafts", () => {
     const { findings } = compareDrafts(broken, laterDraft({}));
 
     expect(findings.notReflagged).toEqual([
-      { number: 2, type: null, severity: 10, explanation: "Odd.", quotation: null },
+      // The checklist keys the null entry as a typeless "Risk" too, so both share one key: ambiguous.
+      {
+        number: 2,
+        type: null,
+        severity: 10,
+        explanation: "Odd.",
+        quotation: null,
+        itemKey: null,
+        decision: null,
+      },
     ]);
   });
 
@@ -711,5 +726,227 @@ describe("compareDrafts", () => {
 
     expect(comparison.partial).toBe(true);
     expect(comparison.findings.textRemoved).toHaveLength(1);
+  });
+});
+
+describe("compareDrafts decisions", () => {
+  const LATER_TEXT = EARLIER_TEXT.replace(
+    "renews automatically for 12 months",
+    "renews automatically for 24 months",
+  );
+  const earlierSpec: DraftSpec = {
+    findings: [
+      { type: "Unlimited liability", quote: LIABILITY },
+      { type: "Exclusivity", quote: EXCLUSIVITY },
+      { type: "Auto-renewal", quote: "renews automatically for 12 months" },
+    ],
+    questions: ["Can liability be capped?", "Who owns the work product?"],
+  };
+  const laterSpec: DraftSpec = {
+    findings: [
+      { type: "Auto-renewal", quote: "renews automatically for 24 months" },
+      { type: "Unlimited liability", quote: LIABILITY },
+      { type: "Late fees", quote: LATE_FEE },
+    ],
+    questions: ["Can liability be capped?", "Is there a cap on late fees?"],
+  };
+  const LATER_KEYS = {
+    renewal: findingDecisionKey(
+      "Auto-renewal",
+      cite(LATER_ID, LATER_TEXT, "renews automatically for 24 months"),
+    ),
+    liability: findingDecisionKey("Unlimited liability", cite(LATER_ID, LATER_TEXT, LIABILITY)),
+    lateFees: findingDecisionKey("Late fees", cite(LATER_ID, LATER_TEXT, LATE_FEE)),
+  };
+  const EARLIER_KEYS = {
+    liability: findingDecisionKey("Unlimited liability", cite(EARLIER_ID, EARLIER_TEXT, LIABILITY)),
+    exclusivity: findingDecisionKey("Exclusivity", cite(EARLIER_ID, EARLIER_TEXT, EXCLUSIVITY)),
+    renewal: findingDecisionKey(
+      "Auto-renewal",
+      cite(EARLIER_ID, EARLIER_TEXT, "renews automatically for 12 months"),
+    ),
+  };
+
+  let next = 0;
+  const stored = (
+    itemKey: string,
+    text: string,
+    state: DraftComparisonDecision["state"] = "resolved",
+    extra: Partial<DraftComparisonDecision> = {},
+  ): DraftComparisonDecision & { itemLabel: string } => ({
+    id: `decision-${++next}`,
+    itemKey,
+    sourceRevision: contractSourceRevision(text),
+    state,
+    reason: `Reason ${next}`,
+    updatedAt: "2026-11-21T10:00:00.000Z",
+    // A stored row carries more than the comparison shows.
+    itemLabel: "Label that must not be returned",
+    ...extra,
+  });
+  const shown = (decision: DraftComparisonDecision) => ({
+    id: decision.id,
+    state: decision.state,
+    reason: decision.reason,
+    updatedAt: decision.updatedAt,
+  });
+
+  const compare = (decisions?: Parameters<typeof compareDrafts>[2]) =>
+    compareDrafts(earlierDraft(earlierSpec), laterDraft(laterSpec, LATER_TEXT), decisions);
+
+  it("keys every finding and question as each side's checklist keys them", () => {
+    const comparison = compare();
+    const { findings } = comparison;
+
+    expect(findings.paired.map((pair) => [pair.earlier.itemKey, pair.later.itemKey])).toEqual([
+      [EARLIER_KEYS.liability, LATER_KEYS.liability],
+      [EARLIER_KEYS.renewal, LATER_KEYS.renewal],
+    ]);
+    expect(findings.paired.map((pair) => pair.status)).toEqual(["unchanged", "changed"]);
+    expect(findings.notReflagged.map((finding) => finding.itemKey)).toEqual([
+      EARLIER_KEYS.exclusivity,
+    ]);
+    expect(findings.new.map((finding) => finding.itemKey)).toEqual([LATER_KEYS.lateFees]);
+    expect(comparison.questionItems).toEqual({
+      unchanged: [
+        {
+          earlier: {
+            text: "Can liability be capped?",
+            itemKey: questionDecisionKey("Can liability be capped?"),
+            decision: null,
+          },
+          later: {
+            text: "Can liability be capped?",
+            itemKey: questionDecisionKey("Can liability be capped?"),
+            decision: null,
+          },
+        },
+      ],
+      new: [
+        {
+          text: "Is there a cap on late fees?",
+          itemKey: questionDecisionKey("Is there a cap on late fees?"),
+          decision: null,
+        },
+      ],
+      noLongerAsked: [
+        {
+          text: "Who owns the work product?",
+          itemKey: questionDecisionKey("Who owns the work product?"),
+          decision: null,
+        },
+      ],
+    });
+    // The existing string lists are unchanged and parallel to the items.
+    expect(comparison.questions).toEqual({
+      unchanged: ["Can liability be capped?"],
+      new: ["Is there a cap on late fees?"],
+      noLongerAsked: ["Who owns the work product?"],
+    });
+  });
+
+  it("attaches each side's decisions to its own items with the page's matcher, showing only state, reason and time", () => {
+    const earlierRenewal = stored(EARLIER_KEYS.renewal, EARLIER_TEXT, "open");
+    const earlierExclusivity = stored(EARLIER_KEYS.exclusivity, EARLIER_TEXT, "accepted");
+    const earlierQuestion = stored(questionDecisionKey("Can liability be capped?"), EARLIER_TEXT);
+    const earlierGone = stored(questionDecisionKey("Who owns the work product?"), EARLIER_TEXT);
+    const laterLiability = stored(LATER_KEYS.liability, LATER_TEXT, "accepted");
+
+    const comparison = compare({
+      earlier: [earlierRenewal, earlierExclusivity, earlierQuestion, earlierGone],
+      later: [laterLiability],
+    });
+
+    const [liability, renewal] = comparison.findings.paired;
+    expect(renewal!.earlier.decision).toEqual(shown(earlierRenewal));
+    expect(renewal!.later.decision).toBeNull();
+    expect(liability!.earlier.decision).toBeNull();
+    expect(liability!.later.decision).toEqual(shown(laterLiability));
+    expect(comparison.findings.notReflagged[0]!.decision).toEqual(shown(earlierExclusivity));
+    expect(comparison.questionItems.unchanged[0]!.earlier.decision).toEqual(shown(earlierQuestion));
+    expect(comparison.questionItems.unchanged[0]!.later.decision).toBeNull();
+    expect(comparison.questionItems.noLongerAsked[0]!.decision).toEqual(shown(earlierGone));
+    expect(JSON.stringify(comparison)).not.toContain("Label that must not be returned");
+  });
+
+  it("never attaches a decision to the other contract's item, even under the same key", () => {
+    const question = questionDecisionKey("Can liability be capped?");
+    const comparison = compare({
+      earlier: [stored(question, EARLIER_TEXT)],
+      later: [],
+    });
+    expect(comparison.questionItems.unchanged[0]!.later.decision).toBeNull();
+  });
+
+  it("does not attach a decision made on another revision of the text", () => {
+    const comparison = compare({
+      earlier: [
+        stored(EARLIER_KEYS.renewal, EARLIER_TEXT, "open", {
+          sourceRevision: contractSourceRevision("An older version of the text."),
+        }),
+      ],
+      later: [stored(LATER_KEYS.renewal, EARLIER_TEXT)],
+    });
+    const renewal = comparison.findings.paired.find((pair) => pair.status === "changed")!;
+    expect(renewal.earlier.decision).toBeNull();
+    expect(renewal.later.decision).toBeNull();
+  });
+
+  it("gives no key, and attaches no decision, to an item whose key names more than one item", () => {
+    const repeated = "Can liability be capped?";
+    const earlier = earlierDraft({ questions: [repeated, repeated] });
+    const later = laterDraft({ questions: [repeated] }, LATER_TEXT);
+
+    const comparison = compareDrafts(earlier, later, {
+      earlier: [stored(questionDecisionKey(repeated), EARLIER_TEXT)],
+      later: [],
+    });
+
+    expect(comparison.questionItems.unchanged).toHaveLength(1);
+    expect(comparison.questionItems.unchanged[0]!.earlier).toEqual({
+      text: repeated,
+      itemKey: null,
+      decision: null,
+    });
+    expect(comparison.questionItems.unchanged[0]!.later.itemKey).toBe(questionDecisionKey(repeated));
+    expect(comparison.questionItems.noLongerAsked[0]!.itemKey).toBeNull();
+  });
+
+  it("lets decisions be carried only to a later side that is current and has a verified source", () => {
+    expect(compare().later.canCarryDecisions).toBe(true);
+    const staleText = compareDrafts(earlierDraft(earlierSpec), {
+      ...laterDraft(laterSpec, LATER_TEXT),
+      text: `${LATER_TEXT}8. Added later.\n`,
+    });
+    expect(staleText.later.stale).toBe(true);
+    expect(staleText.later.canCarryDecisions).toBe(false);
+    const staleStatus = compareDrafts(earlierDraft(earlierSpec), {
+      ...laterDraft(laterSpec, LATER_TEXT),
+      status: "DRAFT",
+    });
+    expect(staleStatus.later.canCarryDecisions).toBe(false);
+    const unsourced = compareDrafts(
+      earlierDraft(earlierSpec),
+      laterDraft({ ...laterSpec, noSource: true }, LATER_TEXT),
+      { earlier: [], later: [stored(LATER_KEYS.liability, LATER_TEXT)] },
+    );
+    expect(unsourced.later.canCarryDecisions).toBe(false);
+    // Without a source revision no decision matches, as on the contract page.
+    expect(unsourced.findings.paired.every((pair) => pair.later.decision === null)).toBe(true);
+  });
+
+  it("compares exactly as before whatever decisions are passed", () => {
+    const strip = (comparison: DraftComparison) =>
+      JSON.parse(
+        JSON.stringify(comparison, (key, value) => (key === "decision" ? undefined : value)),
+      );
+    expect(
+      strip(
+        compare({
+          earlier: [stored(EARLIER_KEYS.renewal, EARLIER_TEXT)],
+          later: [stored(LATER_KEYS.liability, LATER_TEXT)],
+        }),
+      ),
+    ).toEqual(strip(compare()));
   });
 });

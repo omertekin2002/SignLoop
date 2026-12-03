@@ -6,6 +6,8 @@ import { PrintBrief } from "@/components/print-brief";
 import { renderAnalysisBriefMarkdown } from "@/lib/analysis-brief";
 import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
 import { clarifyChecklistKeys } from "@/lib/clarify-keys";
+import type { DraftComparison } from "@/lib/draft-comparison";
+import { NOT_A_REDLINE, PARTIAL_COMPARISON_DETAIL } from "@/lib/draft-comparison-labels";
 import type { AnalysisResult } from "@/lib/schemas";
 
 const mocks = vi.hoisted(() => ({
@@ -337,6 +339,75 @@ describe("PrintBrief", () => {
     render(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} />);
     expect(termItem()).toHaveTextContent("Minimum term: 12 months (No verified quotation)");
     expect(termItem()!.querySelector("blockquote")).toBeNull();
+  });
+
+  it("prints Changes from the earlier draft with a comparison, and leaves it out without one", () => {
+    const side = (contractId: string) => ({
+      contractId,
+      analysisId: `analysis-${contractId.slice(0, 4)}`,
+      analysisCreatedAt: "2026-11-20T10:00:00.000Z",
+      sourceRevision: REVISION,
+      coverageGaps: [],
+      stale: false,
+      canCarryDecisions: true,
+    });
+    const comparison: DraftComparison = {
+      earlier: side("22222222-3333-4444-8555-666666666666"),
+      later: side(CONTRACT_ID),
+      revisionsDiffer: true,
+      partial: true,
+      facts: [],
+      findings: {
+        paired: [],
+        textRemoved: [],
+        notReflagged: [],
+        new: [
+          {
+            number: 1,
+            type: "Late fees",
+            severity: 5,
+            explanation: "Late payment costs £20.",
+            quotation: null,
+            itemKey: null,
+            decision: null,
+          },
+        ],
+        ambiguous: [],
+      },
+      questions: { unchanged: [], new: [], noLongerAsked: [] },
+      questionItems: { unchanged: [], new: [], noLongerAsked: [] },
+    };
+    const { rerender } = render(
+      <PrintBrief
+        contract={CONTRACT}
+        analysis={ANALYSIS}
+        comparison={{ status: "loaded", earlierTitle: "Gym membership v1", comparison }}
+      />,
+    );
+    const headings = headingsOf(printedBrief());
+    const sections = headings.filter((heading) => heading.startsWith("h2 "));
+    expect(sections.indexOf("h2 Changes from the earlier draft")).toBe(
+      sections.indexOf("h2 Before you sign: what to clarify") + 1,
+    );
+    expect(sections.indexOf("h2 Payments and fees")).toBe(
+      sections.indexOf("h2 Changes from the earlier draft") + 1,
+    );
+    expect(headings).toContain("h4 New in this draft (1)");
+    expect(printedBrief()).toHaveTextContent("Changes since Gym membership v1, the earlier draft");
+    expect(printedBrief()).toHaveTextContent(`Partial comparison. ${PARTIAL_COMPARISON_DETAIL}`);
+    expect(printedBrief()).toHaveTextContent(NOT_A_REDLINE);
+
+    rerender(
+      <PrintBrief contract={CONTRACT} analysis={ANALYSIS} comparison={{ status: "loading" }} />,
+    );
+    expect(printedBrief()).toHaveTextContent(
+      "The comparison with the earlier draft is not included: it had not finished loading",
+    );
+    expect(headingsOf(printedBrief())).not.toContain("h4 New in this draft (1)");
+
+    rerender(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} />);
+    expect(headingsOf(printedBrief())).not.toContain("h2 Changes from the earlier draft");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("marks an earlier analysis as historical", () => {

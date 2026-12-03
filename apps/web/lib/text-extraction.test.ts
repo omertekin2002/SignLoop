@@ -45,6 +45,27 @@ describe("validateMimeType", () => {
     );
   });
 
+  it("reads Markdown as plain text whatever type the browser declares", () => {
+    for (const [declared, fileName] of [
+      ["text/markdown", "terms.md"],
+      ["text/x-markdown; charset=UTF-8", "terms.markdown"],
+      ["text/plain", "terms.md"],
+      ["", "terms.MD"],
+      ["application/octet-stream", "terms.markdown"],
+    ]) {
+      expect(validateMimeType(declared!, fileName)).toBe("text/plain");
+    }
+    expect(() => validateMimeType("text/markdown", "renamed.pdf")).toThrow(
+      /does not match/i,
+    );
+    expect(() =>
+      validateFileSignature(Buffer.from("# Terms\n\n- Pay in 30 days"), "text/markdown"),
+    ).not.toThrow();
+    expect(() =>
+      validateFileSignature(Buffer.from("%PDF-1.7\nbody"), "text/markdown"),
+    ).toThrow();
+  });
+
   it("normalizes common browser aliases and Word-family extension hints", () => {
     expect(validateMimeType("application/x-pdf", "contract.pdf")).toBe(
       "application/pdf",

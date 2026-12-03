@@ -24,7 +24,10 @@ import {
   KEY_DATE_EVIDENCE,
   KEY_DATES,
 } from "@/lib/key-date-citations";
+import { attributeObligations } from "@/lib/obligation-attribution";
 import { isRecord } from "@/lib/utils";
+
+const OBLIGATION_ATTRIBUTIONS = "obligation_attributions";
 
 export function contractSourceRevision(text: string): string {
   return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
@@ -34,7 +37,7 @@ export function contractSourceRevision(text: string): string {
  * Always discard model-supplied receipts, even if they claim to be verified. Red flags, the
  * jurisdiction proposal, the cancellation notice period, each cancellation penalty, renewal,
  * payment, each extra fee, the term, each obligation and each key date get server-verified
- * citations instead.
+ * citations instead, and each obligation a server-checked party (`obligation_attributions`).
  */
 export function attachAnalysisSources<T extends Record<string, unknown>>(
   result: T,
@@ -176,9 +179,25 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
     LISTED_OBLIGATIONS.evidence,
     LISTED_OBLIGATIONS.citations,
   ].some((key) => key in result);
-  const obligations = mentionsObligations
-    ? (citeItems(LISTED_OBLIGATIONS, result) as T)
-    : result;
+  // Who owes each obligation is decided here too, from the model's claims on its proposals and the
+  // verified quotations (attributeObligations); a model-sent `obligation_attributions` is never
+  // kept. It can only say a party the quotation supports, or Unclear.
+  const obligations = (() => {
+    if (!mentionsObligations) return result;
+    const { [OBLIGATION_ATTRIBUTIONS]: _untrusted, ...cited } = citeItems(
+      LISTED_OBLIGATIONS,
+      result,
+    );
+    return {
+      ...cited,
+      [OBLIGATION_ATTRIBUTIONS]: attributeObligations({
+        obligations: result[LISTED_OBLIGATIONS.list],
+        parties: result.parties,
+        obligation_evidence: result[LISTED_OBLIGATIONS.evidence],
+        obligation_citations: cited[LISTED_OBLIGATIONS.citations],
+      }),
+    } as unknown as T;
+  })();
   // Key dates sit at the report's root too. Each listed date (by its exact type and date) gets the
   // first proposal naming exactly that date whose quotation verifies; the dates are always kept.
   const mentionsKeyDates = [KEY_DATES, KEY_DATE_EVIDENCE, KEY_DATE_CITATIONS].some(

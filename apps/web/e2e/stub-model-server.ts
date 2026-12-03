@@ -20,6 +20,12 @@ export type StubModelRequest = {
 
 export const STUB_MODEL = "e2e-stub";
 
+/** The reasoning summary a streamed analysis sends before its JSON, in two parts. */
+export const STUB_ANALYSIS_REASONING = [
+  "**Reading the stub contract**\n\nThe e2e stub returns its fixed analysis.",
+  "**Checking the quotations**\n\nEvery quotation appears in the fixture contract.",
+] as const;
+
 // The app names a new saved chat through the same pipeline as the answer (lib/chat-title.ts); its
 // system prompt starts with this sentence.
 const TITLE_PROMPT = "Create a short, specific title for a conversation";
@@ -148,6 +154,14 @@ export const STUB_OBLIGATION_QUOTE =
   "The Provider will design, host and maintain the Client's website as described in the order form.";
 
 /**
+ * The party the stub says owes that obligation, exactly as its `parties` lists it, and the words in
+ * the quotation naming it. The quotation also names "the Client" after the Provider, so the
+ * first-named-party rule (`lib/obligation-attribution.ts`) keeps the attribution.
+ */
+export const STUB_OBLIGATION_OWNER = "Example Studio Ltd";
+export const STUB_OBLIGATION_OWNER_TERM = "The Provider";
+
+/**
  * A second obligation the stub states without proposing a quotation, so the page and the brief mark
  * it "No verified quotation" and list it under Before you sign.
  */
@@ -164,6 +178,9 @@ export const STUB_KEY_DATE_QUOTE = "The Provider may review the monthly fee once
 
 /** The stub's one question to ask, which the page lists only under Before you sign. */
 export const STUB_QUESTION = "Stub question: can the late-payment interest be reduced?";
+
+/** The fixture analysis's risk badge, as the Analysis History card shows it. */
+export const STUB_RISK_BADGE = "MEDIUM";
 
 export const STUB_ANALYSIS_SUMMARY = "Stub analysis: a twelve-month website services agreement.";
 
@@ -199,7 +216,7 @@ export function stubAnalysis(prompt = "") {
 /** The analysis of the fixture contract itself. */
 function fixtureAnalysis() {
   return {
-    risk_badge: "MEDIUM",
+    risk_badge: STUB_RISK_BADGE,
     key_points: [
       "Stub key point: the agreement renews automatically each year.",
       "Stub key point: late payments accrue interest every month.",
@@ -251,9 +268,15 @@ function fixtureAnalysis() {
     key_date_evidence: [{ ...STUB_KEY_DATE, quote: STUB_KEY_DATE_QUOTE, segment: "full" }],
     obligations: [STUB_OBLIGATION, STUB_UNQUOTED_OBLIGATION],
     obligation_evidence: [
-      { obligation: STUB_OBLIGATION, quote: STUB_OBLIGATION_QUOTE, segment: "full" },
+      {
+        obligation: STUB_OBLIGATION,
+        quote: STUB_OBLIGATION_QUOTE,
+        segment: "full",
+        owed_by: STUB_OBLIGATION_OWNER,
+        owed_by_term: STUB_OBLIGATION_OWNER_TERM,
+      },
     ],
-    parties: ["Example Studio Ltd", "The Client"],
+    parties: [STUB_OBLIGATION_OWNER, "The Client"],
     disclaimer: "This is an AI analysis, not legal advice.",
   };
 }
@@ -293,9 +316,11 @@ export function stubTitle(question: string): string {
 // PRIMARY_LLM_BASE_URL. GET /models lists one text model, the shape lib/model-settings.ts reads.
 // POST /responses streams a fixed reply as the Responses API's server-sent events, limited to the
 // ones @ai-sdk/openai parses into text (packages/chat-engine/src/routing.ts uses
-// createOpenAI(...).responses(model)). A request that is not streamed and asks for a JSON object,
-// as contract analysis does (createResponsesPreferringJson in lib/analysis.ts), gets a completed
-// Responses object whose text is stubAnalysis() (stubRevisedAnalysis() for the revised draft); any other unstreamed request is refused. GET /__e2e/requests returns what it received, since the
+// createOpenAI(...).responses(model)). A request that asks for a JSON object, as contract analysis
+// does (createResponsesPreferringJson in lib/analysis.ts), gets stubAnalysis() (stubRevisedAnalysis()
+// for the revised draft): streamed after STUB_ANALYSIS_REASONING when the page follows the
+// analysis's activity, otherwise as one completed Responses object; any other unstreamed request is
+// refused. GET /__e2e/requests returns what it received, since the
 // specs run in worker processes and the stub in the runner's global setup. It listens on
 // 127.0.0.1 only and makes no outbound calls.
 export async function startStubModelServer(port: number): Promise<StubModelServer> {
@@ -323,6 +348,18 @@ export async function startStubModelServer(port: number): Promise<StubModelServe
           }
           const model = typeof body.model === "string" ? body.model : "";
           const question = lastUserText(body.input);
+          if (body.stream === true && asksForJsonObject(body.text)) {
+            record({ model, kind: "analysis", question, tools: toolNames(body.tools), system: systemText(body) });
+            responseCount += 1;
+            streamResponse(
+              response,
+              `resp_e2e_${responseCount}`,
+              model || STUB_MODEL,
+              JSON.stringify(stubAnalysis(question)),
+              STUB_ANALYSIS_REASONING,
+            );
+            return;
+          }
           if (body.stream !== true) {
             if (!asksForJsonObject(body.text)) {
               sendJson(response, 400, {
@@ -386,27 +423,51 @@ export async function startStubModelServer(port: number): Promise<StubModelServe
 
 // The events, in order, of one streamed message: created, the message item, its text in a few
 // deltas (so the client sees a stream, not one chunk), the finished item, then completed with usage.
-function streamResponse(response: ServerResponse, id: string, model: string, text: string) {
+// With reasoning summary parts, a reasoning item streaming them comes first, as gpt models send it,
+// and the completed response lists both items, as the primary endpoint does.
+function streamResponse(
+  response: ServerResponse,
+  id: string,
+  model: string,
+  text: string,
+  reasoning: readonly string[] = [],
+) {
   const itemId = `msg_${id}`;
+  const reasoningId = `rs_${id}`;
+  const messageIndex = reasoning.length ? 1 : 0;
   const createdAt = Math.floor(Date.now() / 1000);
   const deltas = text.match(/[^\n]*\n?/g)!.filter(Boolean);
+  const reasoningItem = {
+    type: "reasoning", id: reasoningId,
+    summary: reasoning.map((part) => ({ type: "summary_text", text: part })),
+  };
+  const messageItem = {
+    type: "message", id: itemId, role: "assistant", status: "completed",
+    content: [{ type: "output_text", text, annotations: [] }],
+  };
   const events: Record<string, unknown>[] = [
     { type: "response.created", response: { id, object: "response", created_at: createdAt, model, status: "in_progress" } },
-    { type: "response.output_item.added", output_index: 0, item: { type: "message", id: itemId, role: "assistant", status: "in_progress", content: [] } },
-    ...deltas.map((delta) => ({ type: "response.output_text.delta", item_id: itemId, output_index: 0, content_index: 0, delta })),
-    {
-      type: "response.output_item.done",
-      output_index: 0,
-      item: {
-        type: "message", id: itemId, role: "assistant", status: "completed",
-        content: [{ type: "output_text", text, annotations: [] }],
-      },
-    },
+    ...(reasoning.length
+      ? [
+          { type: "response.output_item.added", output_index: 0, item: { type: "reasoning", id: reasoningId, summary: [] } },
+          ...reasoning.flatMap((part, summaryIndex) => [
+            { type: "response.reasoning_summary_part.added", item_id: reasoningId, output_index: 0, summary_index: summaryIndex, part: { type: "summary_text", text: "" } },
+            { type: "response.reasoning_summary_text.delta", item_id: reasoningId, output_index: 0, summary_index: summaryIndex, delta: part },
+            { type: "response.reasoning_summary_text.done", item_id: reasoningId, output_index: 0, summary_index: summaryIndex, text: part },
+            { type: "response.reasoning_summary_part.done", item_id: reasoningId, output_index: 0, summary_index: summaryIndex, part: { type: "summary_text", text: part } },
+          ]),
+          { type: "response.output_item.done", output_index: 0, item: reasoningItem },
+        ]
+      : []),
+    { type: "response.output_item.added", output_index: messageIndex, item: { type: "message", id: itemId, role: "assistant", status: "in_progress", content: [] } },
+    ...deltas.map((delta) => ({ type: "response.output_text.delta", item_id: itemId, output_index: messageIndex, content_index: 0, delta })),
+    { type: "response.output_item.done", output_index: messageIndex, item: messageItem },
     {
       type: "response.completed",
       response: {
         id, object: "response", created_at: createdAt, model, status: "completed",
         incomplete_details: null,
+        ...(reasoning.length ? { output: [reasoningItem, messageItem] } : {}),
         usage: { input_tokens: 10, output_tokens: deltas.length, total_tokens: 10 + deltas.length },
       },
     },
