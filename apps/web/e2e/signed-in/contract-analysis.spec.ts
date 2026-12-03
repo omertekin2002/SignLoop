@@ -170,6 +170,53 @@ async function expectExitRightHolders(page: Page, either: string, client: string
   await expect(card.getByText(EXIT_RIGHTS_NOTE, { exact: true })).toHaveCount(1);
 }
 
+/**
+ * The "Your side" card for the stub's first party (the payee, who owes the quoted obligation): what
+ * you deliver, what you're paid (the payment and the fee), how you can exit (the either-party right)
+ * and how the other side can exit (the Client's early exit), with the unquoted obligation counted as
+ * Unclear and each quoted item's quotation one click away.
+ */
+async function expectPayeeYourSide(page: Page) {
+  const side = page.getByRole("region", { name: "Your side" });
+  await expect(side.getByText(`As ${STUB_OBLIGATION_OWNER}, the party you confirmed.`, { exact: true })).toBeVisible();
+  await expect(side.getByRole("heading", { level: 4 })).toHaveText([
+    "What you deliver",
+    "What you're paid",
+    "How you can exit",
+    "How the other side can exit",
+  ]);
+  const group = (heading: string) =>
+    side.locator("section").filter({ has: page.getByRole("heading", { level: 4, name: heading, exact: true }) });
+  await expect(group("What you deliver").getByRole("listitem")).toHaveText([
+    `${STUB_OBLIGATION}View quotation`,
+  ]);
+  const paid = group("What you're paid").getByRole("listitem");
+  await expect(paid).toHaveCount(2);
+  await expect(paid.first().getByText(`${STUB_PAYER} pays you`, { exact: true })).toBeVisible();
+  await expect(paid.nth(1).getByText(STUB_FEE, { exact: true })).toBeVisible();
+  await expect(group("How you can exit").getByText(STUB_EITHER_EXIT_RIGHT, { exact: true })).toBeVisible();
+  await expect(group("How the other side can exit").getByText(STUB_CLIENT_EXIT_RIGHT, { exact: true })).toBeVisible();
+  await expect(
+    side.getByText("1 item doesn't say clearly who owes, pays or holds it; see the sections below.", { exact: true }),
+  ).toBeVisible();
+  // It never says you have no obligations, and never repeats a quotation.
+  await expect(side.getByText(/no obligations/i)).toHaveCount(0);
+  await expect(side.locator("blockquote")).toHaveCount(0);
+
+  // An item's citation opens its quotation in the source text.
+  const source = page.getByRole("dialog", { name: "Extracted contract text" });
+  for (const [name, quote] of [
+    ["View quotation of obligation 1 (Your side)", STUB_OBLIGATION_QUOTE],
+    ["View quotation of the payment (Your side)", STUB_PAYMENT_QUOTE],
+  ] as const) {
+    await side.getByRole("button", { name }).click();
+    await expect(source.getByText("Quotation matched in the analyzed text. Highlighted below.")).toBeVisible();
+    await expect(source.getByRole("region", { name: "Source passage" }).locator("mark")).toHaveText(quote);
+    await page.keyboard.press("Escape");
+    await expect(source).toBeHidden();
+  }
+}
+
 // The stub's report as the contract page renders it: its summary and key points, the payment, the
 // extra fee, the term, renewal, the notice period, the cancellation penalty, the obligation, the key date and every finding with
 // the quotation the server verified, and the stub named as the model.
@@ -699,6 +746,13 @@ for (const theme of THEMES) {
       await expect(obligations.getByRole("listitem")).toHaveCount(2);
     };
     await expectGrouped();
+    // "Your side" puts the party's side together at the top, between the party card and Before you sign.
+    await expect(onScreen(page.getByRole("heading", { level: 3 }))).toContainText([
+      "Which party are you?",
+      "Your side",
+      "Before you sign: what to clarify",
+    ]);
+    await expectPayeeYourSide(page);
 
     // It is stored: a fresh load and the API both show it, and the obligations stay grouped.
     await page.reload();
@@ -706,6 +760,7 @@ for (const theme of THEMES) {
     const stored = await page.request.get(`/api/contracts/${id}`);
     expect(await stored.json()).toMatchObject({ confirmedParty: STUB_OBLIGATION_OWNER });
     await expectGrouped();
+    await expectPayeeYourSide(page);
     await page.waitForLoadState("networkidle");
     await expectNoA11yViolations(page, { theme });
 
@@ -731,6 +786,19 @@ for (const theme of THEMES) {
     expect(brief).toContain(`    - ${STUB_PENALTY}\n      - **Paid by ${STUB_PAYER}**\n`);
     expect(brief).toContain(`    - ${STUB_EITHER_EXIT_RIGHT}\n      - **Either party, including you**\n`);
     expect(brief).toContain(`    - ${STUB_CLIENT_EXIT_RIGHT}\n      - **${STUB_PAYER} holds this right**\n`);
+    // "Your side" follows Jurisdiction and comes before "Before you sign", citing the sections.
+    const yourSideBrief = brief.slice(
+      brief.indexOf("## Your side"),
+      brief.indexOf("## Before you sign: what to clarify"),
+    );
+    expect(brief.indexOf("## Jurisdiction")).toBeLessThan(brief.indexOf("## Your side"));
+    expect(yourSideBrief).toContain(
+      `### What you deliver\n\n- ${STUB_OBLIGATION} (quoted under Obligations in the contract)\n`,
+    );
+    expect(yourSideBrief).toContain(`  - **${STUB_PAYER} pays you**\n`);
+    expect(yourSideBrief).toContain(
+      `### How you can exit\n\n- ${STUB_EITHER_EXIT_RIGHT} (quoted under Term, renewal and how it ends)\n`,
+    );
 
     // Clear removes it, the choice is offered again, and the flat list is back without a reload.
     await card.getByRole("button", { name: "Clear party" }).click();
@@ -740,6 +808,7 @@ for (const theme of THEMES) {
     await expect(obligations.getByText(/Grouped by/)).toHaveCount(0);
     await expect(obligations.getByText(`Owed by ${STUB_OBLIGATION_OWNER}`, { exact: true })).toBeVisible();
     await expect(obligations.getByText("Unclear who owes this", { exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Your side" })).toHaveCount(0);
     const cleared = await page.request.get(`/api/contracts/${id}`);
     expect(await cleared.json()).toMatchObject({ confirmedParty: null, partyConfirmedAt: null });
     await expectWhoPays(page, `Paid by ${STUB_PAYER} to ${STUB_PAYEE}`);
@@ -763,6 +832,15 @@ for (const theme of THEMES) {
     await expectFeeWhoPays(page, `You pay ${STUB_PAYEE}`);
     await expectPenaltyWhoPays(page, "You pay this");
     await expectExitRightHolders(page, "Either party, including you", "You hold this right");
+    // The payer's side: what you pay, and both exit rights are yours.
+    const payerSide = page.getByRole("region", { name: "Your side" });
+    await expect(payerSide.getByRole("heading", { level: 4 })).toHaveText([
+      "What you receive",
+      "What you pay",
+      "How you can exit",
+    ]);
+    await expect(payerSide.getByText(`You pay ${STUB_PAYEE}`, { exact: true })).toHaveCount(2);
+    await expect(payerSide.getByText("You pay this", { exact: true })).toBeVisible();
     const payerDownloading = page.waitForEvent("download");
     await page.getByRole("button", { name: "Download brief" }).click();
     const payerDownload = await payerDownloading;
