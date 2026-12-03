@@ -46,6 +46,12 @@ import {
 } from "@/lib/analysis-clarify";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
 import {
+  YOUR_SIDE_HEADING,
+  YOUR_SIDE_NOTE,
+  buildYourSide,
+  type YourSideItem,
+} from "@/lib/your-side";
+import {
   citationForReport,
   JURISDICTION_CITATION,
   NOTICE_CITATION,
@@ -150,6 +156,12 @@ export type AnalysisBriefInput = {
    * or null, the brief is unchanged.
    */
   party?: string | null;
+  /**
+   * True only when the brief is made from the contract's latest analysis. With `party`, the brief
+   * then adds "Your side" after Jurisdiction (`buildYourSide`). `party` is passed for an earlier
+   * analysis too, so this flag, not `historical`, decides; left out, the brief is unchanged.
+   */
+  latest?: boolean;
 };
 
 function text(value: unknown): string | null {
@@ -366,6 +378,56 @@ function jurisdictionSection(
       );
     }
   }
+  return lines;
+}
+
+/**
+ * One "Your side" item: its text with a reference to the section that already shows its verified
+ * quotation (never the quotation again), or the "No verified quotation" marker, then the line saying
+ * who owes, pays or holds it.
+ */
+function yourSideItemLines(
+  result: Partial<AnalysisResult>,
+  contractId: string,
+  item: YourSideItem,
+): string[] {
+  const cited = citationForReport(result, contractId, item.ref);
+  return [
+    `- ${inline(item.text)} (${
+      cited ? `quoted under ${inline(item.source)}` : `**${NO_VERIFIED_QUOTATION}**`
+    })`,
+    ...(item.detail ? [`  - **${inline(item.detail)}**`] : []),
+  ];
+}
+
+/**
+ * The confirmed party's side, from the same builder as the page's card (`buildYourSide`): caution
+ * lines, the reading note, each non-empty group and the Unclear count. Empty when the brief is not
+ * made from the latest analysis, has no confirmed party, or has nothing to say.
+ */
+function yourSideSection(input: AnalysisBriefInput): string[] {
+  if (!input.latest) return [];
+  const result = input.analysis.resultJson ?? {};
+  const side = buildYourSide({
+    report: result,
+    party: input.party,
+    stale: input.contract.status !== "ANALYZED",
+    extractionWarning: input.contract.extractionWarning,
+  });
+  if (!side) return [];
+  const lines = [`## ${YOUR_SIDE_HEADING}`, ""];
+  for (const caution of side.cautions) lines.push(`**${inline(caution)}**`, "");
+  lines.push(inline(YOUR_SIDE_NOTE));
+  for (const group of side.groups) {
+    lines.push("", `### ${inline(group.heading)}`);
+    if (group.ownerLine) lines.push("", `**${inline(group.ownerLine)}**`);
+    for (const list of group.lists) {
+      lines.push("");
+      if (list.heading) lines.push(`#### ${inline(list.heading)}`, "");
+      lines.push(...list.items.flatMap((item) => yourSideItemLines(result, input.contract.id, item)));
+    }
+  }
+  if (side.unclearLine) lines.push("", inline(side.unclearLine));
   return lines;
 }
 
@@ -1361,6 +1423,7 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     overviewSection(result, keyPoints),
     coverageSection(extractionWarning, reportNotices),
     jurisdictionSection(result, contractId),
+    ...[yourSideSection(input)].filter((section) => section.length),
     clarifySection(checklist),
     ...(input.decisions ? [decisionsSection(checklist, input, input.decisions)] : []),
     ...(input.comparison ? [comparisonSection(title, input.comparison)] : []),

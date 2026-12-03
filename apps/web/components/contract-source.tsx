@@ -322,6 +322,40 @@ function QuotedSource({
   ) : null;
 }
 
+/**
+ * A link to a quotation another section already shows, for a summary that repeats a cited item
+ * ("Your side"): a "View quotation" button that opens the source text at that quotation, named by
+ * `noun` and `context` so it is told apart from the item's own button, or the "No verified
+ * quotation" marker when the item has none.
+ */
+export function SourceQuotationLink({
+  citationRef,
+  noun,
+  context,
+}: {
+  citationRef: CitationRef;
+  /** What the item is, e.g. "fee 1" or "the payment". */
+  noun: string;
+  context: string;
+}) {
+  const source = useContext(SourceContext);
+  return source?.citation(citationRef) ? (
+    <Button
+      variant="outline"
+      size="sm"
+      className="mt-2"
+      onClick={() => source.open(citationRef)}
+      aria-label={`View quotation of ${noun} (${context})`}
+    >
+      View quotation
+    </Button>
+  ) : (
+    <p className="mt-2 inline-block rounded border border-border px-2 py-0.5 text-xs text-muted-foreground">
+      No verified quotation
+    </p>
+  );
+}
+
 /** The verified governing-law quotation behind a report's jurisdiction proposal, if it has one. */
 export function JurisdictionSource() {
   return (

@@ -1311,3 +1311,202 @@ describe("ContractDecisionSections layout", () => {
     expect(overview.queryByText("Scanned pages were read with OCR.")).toBeNull();
   });
 });
+
+describe("ContractDecisionSections Your side", () => {
+  const CONTRACT_ID = "11111111-2222-4333-8444-555555555555";
+  const ANALYSIS_ID = "22222222-3333-4444-8555-666666666666";
+  const REVISION = `sha256:${"a".repeat(64)}`;
+  const SOURCE = {
+    contract_id: CONTRACT_ID,
+    revision: REVISION,
+    index_unit: "unicode-code-points" as const,
+  };
+  const PROVIDER = "Example Studio Ltd";
+  const CLIENT = "The Client";
+  const TEXT =
+    "1. Services. The Provider will build the website. 2. Fees. The Client pays the Provider 1,200 GBP monthly. 3. Exit. Either party may end this agreement on 30 days' notice.";
+  const BUILD = "Build the website";
+  const BUILD_QUOTE = "The Provider will build the website.";
+  const PAYMENT_QUOTE = "The Client pays the Provider 1,200 GBP monthly.";
+  const EXIT = "End on 30 days' notice";
+  const EXIT_QUOTE = "Either party may end this agreement on 30 days' notice.";
+  const KEEP = "Keep records";
+  const YOUR_SIDE = "Your side";
+
+  function citation(quote: string) {
+    const start = TEXT.indexOf(quote);
+    return { ...SOURCE, status: "verified" as const, quote, start, end: start + quote.length };
+  }
+
+  const attributed = (fields: Record<string, unknown> = {}) => ({
+    source: SOURCE,
+    parties: [PROVIDER, CLIENT],
+    obligations: [BUILD, KEEP],
+    obligation_citations: [{ obligation: BUILD, citation: citation(BUILD_QUOTE) }],
+    obligation_attributions: [
+      { obligation: BUILD, owed_by: PROVIDER },
+      { obligation: KEEP, owed_by: null },
+    ],
+    payment_parties: { paid_by: CLIENT, paid_to: PROVIDER },
+    summary: {
+      payments: {
+        amount: "1,200 GBP",
+        frequency: "monthly",
+        payment_citation: citation(PAYMENT_QUOTE),
+      },
+      cancellation: {
+        exit_rights: [EXIT],
+        exit_right_citations: [{ exit_right: EXIT, citation: citation(EXIT_QUOTE) }],
+        exit_right_holders: [{ exit_right: EXIT, held_by: "either" }],
+      },
+    },
+    ...fields,
+  });
+
+  function renderSide(
+    result: unknown,
+    props: Partial<Parameters<typeof ContractDecisionSections>[0]> = {},
+  ) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <ContractSourceProvider contractId={CONTRACT_ID} analysisId={ANALYSIS_ID} result={result}>
+          <ContractDecisionSections
+            contractId={CONTRACT_ID}
+            result={result as Partial<AnalysisResult>}
+            extractionWarning={null}
+            riskBadge="MEDIUM"
+            analyzedOn="Jan 2, 10:00"
+            model={null}
+            stale={false}
+            jurisdiction={<h3>Jurisdiction</h3>}
+            party={CLIENT}
+            latest
+            {...props}
+          />
+        </ContractSourceProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  const titles = () =>
+    screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+
+  beforeEach(() => {
+    mocks.get.mockReset();
+  });
+
+  it("sits after Jurisdiction and before Before you sign, with each group and the Unclear count", () => {
+    renderSide(attributed());
+    const order = titles();
+    expect(order.indexOf(YOUR_SIDE)).toBe(order.indexOf("Jurisdiction") + 1);
+    expect(order.indexOf("Before you sign: what to clarify")).toBe(order.indexOf(YOUR_SIDE) + 1);
+
+    const side = card(YOUR_SIDE);
+    expect(side.getByText(`As ${CLIENT}, the party you confirmed.`)).toBeInTheDocument();
+    expect(
+      side.getByText(
+        "Who owes, pays or holds each item is this analysis's reading of the quoted clause; check it against the quotation.",
+      ),
+    ).toBeInTheDocument();
+    expect(side.getAllByRole("heading", { level: 4 }).map((h) => h.textContent)).toEqual([
+      "What you receive",
+      "What you pay",
+      "How you can exit",
+    ]);
+    // An empty group is left out, never "you have no obligations".
+    expect(side.queryByText("What you deliver")).toBeNull();
+    expect(side.queryByText(/no obligations/i)).toBeNull();
+    expect(side.getByText(`Owed by ${PROVIDER}`)).toBeInTheDocument();
+    expect(side.getByText("Payment: 1,200 GBP, monthly")).toBeInTheDocument();
+    expect(side.getByText(`You pay ${PROVIDER}`)).toBeInTheDocument();
+    expect(side.getByText("Either party, including you")).toBeInTheDocument();
+    expect(
+      side.getByText("1 item doesn't say clearly who owes, pays or holds it; see the sections below."),
+    ).toBeInTheDocument();
+    // It links to the quotations the sections below show, without repeating them.
+    expect(side.queryByText(`“${BUILD_QUOTE}”`)).toBeNull();
+    expect(screen.getAllByText(`“${BUILD_QUOTE}”`)).toHaveLength(1);
+    expect(side.queryByRole("status")).toBeNull();
+  });
+
+  it("opens each item's quotation in the source text", async () => {
+    mocks.get.mockResolvedValue({
+      data: {
+        contractId: CONTRACT_ID,
+        revision: REVISION,
+        text: TEXT,
+        offset: 0,
+        totalCharacters: TEXT.length,
+        nextOffset: null,
+        previousOffset: null,
+        extractionWarning: null,
+        highlight: citation(PAYMENT_QUOTE),
+      },
+    });
+    renderSide(attributed());
+    const side = card(YOUR_SIDE);
+    for (const name of [
+      "View quotation of obligation 1 (Your side)",
+      "View quotation of the payment (Your side)",
+      "View quotation of exit right 1 (Your side)",
+    ]) {
+      expect(side.getByRole("button", { name })).toBeInTheDocument();
+    }
+    await userEvent.click(side.getByRole("button", { name: "View quotation of the payment (Your side)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
+    expect(
+      within(dialog).getByRole("region", { name: "Source passage" }).querySelector("mark"),
+    ).toHaveTextContent(PAYMENT_QUOTE);
+    expect(mocks.get).toHaveBeenCalledWith(
+      `/contracts/${CONTRACT_ID}/source`,
+      expect.objectContaining({
+        params: expect.objectContaining({ analysisId: ANALYSIS_ID, flag: "payment" }),
+      }),
+    );
+  });
+
+  it("marks an item without a verified quotation", () => {
+    renderSide(attributed({ obligation_citations: [] }));
+    const receive = section("What you receive", screen.getByRole("region", { name: YOUR_SIDE }));
+    expect(receive.getByText("No verified quotation")).toBeInTheDocument();
+    expect(receive.queryByRole("button")).toBeNull();
+  });
+
+  it("opens with caution lines for a stale analysis and one that did not read the whole contract", () => {
+    renderSide(attributed(), { stale: true, extractionWarning: "Page 3 could not be read." });
+    expect(card(YOUR_SIDE).getAllByRole("status").map((line) => line.textContent)).toEqual([
+      "The contract or its context changed after this analysis.",
+      "This analysis didn't read the whole contract; your side may include more.",
+    ]);
+  });
+
+  it("renders nothing for an earlier analysis, without a confirmed party, or for a legacy report", () => {
+    const legacy = {
+      source: SOURCE,
+      parties: [PROVIDER, CLIENT],
+      obligations: [BUILD],
+      summary: { payments: { amount: "1,200 GBP" } },
+    };
+    for (const [result, props] of [
+      [attributed(), { latest: false }],
+      [attributed(), { party: null }],
+      [attributed(), { party: "Northwind Hosting Ltd" }],
+      [legacy, {}],
+    ] as const) {
+      const view = renderSide(result, props);
+      expect(screen.queryByRole("region", { name: YOUR_SIDE })).toBeNull();
+      view.unmount();
+    }
+    // Left out, `latest` is false: the card never shows unless the page says this is the latest.
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ContractSourceProvider contractId={CONTRACT_ID} analysisId={ANALYSIS_ID} result={attributed()}>
+          <Sections result={attributed()} party={CLIENT} />
+        </ContractSourceProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole("region", { name: YOUR_SIDE })).toBeNull();
+    view.unmount();
+  });
+});

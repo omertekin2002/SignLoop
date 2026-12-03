@@ -2747,3 +2747,172 @@ describe("renderAnalysisBriefMarkdown: Changes from the earlier draft", () => {
     expect(markdown).toContain("Neither analysis suggests a question.");
   });
 });
+
+describe("renderAnalysisBriefMarkdown: Your side", () => {
+  const open = "Open the gym every day";
+  const pay = "Pay monthly dues";
+  const kit = "Return club kit when leaving";
+  const exit = "Either party may end the membership on one month's notice";
+  const payClause = "The Member pays the monthly dues by direct debit.";
+  const paymentClause = "The Member pays Riverside Club £45 each month.";
+  const exitClause = "Either party may end this membership on one month's notice.";
+  const SIDE = {
+    ...FULL_RESULT,
+    coverage_notices: [],
+    key_points: [],
+    parties: ["Riverside Club", "The Member"],
+    obligations: [open, pay, kit],
+    obligation_citations: [{ obligation: pay, citation: citation(payClause, 200) }],
+    obligation_attributions: [
+      { obligation: open, owed_by: "Riverside Club" },
+      { obligation: pay, owed_by: "The Member" },
+      { obligation: kit, owed_by: null },
+    ],
+    payment_parties: { paid_by: "The Member", paid_to: "Riverside Club" },
+    summary: {
+      ...FULL_RESULT.summary,
+      payments: {
+        amount: "£45",
+        frequency: "Monthly",
+        fees: ["Joining fee of £20"],
+        payment_citation: citation(paymentClause, 300),
+        fee_parties: [{ fee: "Joining fee of £20", paid_by: "The Member", paid_to: null }],
+      },
+      cancellation: {
+        ...FULL_RESULT.summary.cancellation,
+        exit_rights: [exit],
+        exit_right_citations: [{ exit_right: exit, citation: citation(exitClause, 400) }],
+        exit_right_holders: [{ exit_right: exit, held_by: "either" }],
+      },
+    },
+  };
+
+  it("sums up the confirmed party's side after Jurisdiction and before Before you sign", () => {
+    const { markdown } = brief(SIDE, { party: "The Member", latest: true });
+    expect(section(markdown, "Your side")).toBe(
+      [
+        "",
+        "## Your side",
+        "",
+        "Who owes, pays or holds each item is this analysis's reading of the quoted clause; check it against the quotation.",
+        "",
+        "### What you deliver",
+        "",
+        `- ${pay} (quoted under Obligations in the contract)`,
+        "",
+        "### What you receive",
+        "",
+        "**Owed by Riverside Club**",
+        "",
+        `- ${open} (**No verified quotation**)`,
+        "",
+        "### What you pay",
+        "",
+        "- Payment: £45, Monthly (quoted under Payments and fees)",
+        "  - **You pay Riverside Club**",
+        "- Joining fee of £20 (**No verified quotation**)",
+        "  - **You pay this**",
+        "",
+        "### How you can exit",
+        "",
+        `- ${exit} (quoted under Term, renewal and how it ends)`,
+        "  - **Either party, including you**",
+        "",
+        "1 item doesn't say clearly who owes, pays or holds it; see the sections below.",
+        "",
+      ].join("\n"),
+    );
+    const headings = markdown.split("\n").filter((line) => line.startsWith("## "));
+    expect(headings.slice(headings.indexOf("## Jurisdiction"), headings.indexOf("## Jurisdiction") + 3)).toEqual([
+      "## Jurisdiction",
+      "## Your side",
+      "## Before you sign: what to clarify",
+    ]);
+    // It refers to the quotations; each is still quoted once, in its own section.
+    expect(markdown.split(`> ${payClause}`)).toHaveLength(2);
+    expect(markdown.split(`> ${paymentClause}`)).toHaveLength(2);
+  });
+
+  it("opens with caution lines for a stale analysis and one with coverage gaps", () => {
+    const { markdown } = brief(SIDE, {
+      party: "The Member",
+      latest: true,
+      contract: { status: "PENDING", extractionWarning: "Page 3 could not be read." },
+    });
+    expect(section(markdown, "Your side")).toContain(
+      [
+        "## Your side",
+        "",
+        "**The contract or its context changed after this analysis.**",
+        "",
+        "**This analysis didn't read the whole contract; your side may include more.**",
+        "",
+        "Who owes",
+      ].join("\n"),
+    );
+    const notices = brief(
+      { ...SIDE, coverage_notices: ["Only part of this contract was analysed."] },
+      { party: "The Member", latest: true },
+    ).markdown;
+    expect(section(notices, "Your side")).toContain(
+      "**This analysis didn't read the whole contract; your side may include more.**",
+    );
+  });
+
+  it("lists other parties per party and escapes stored text", () => {
+    const { markdown } = brief(
+      {
+        ...SIDE,
+        parties: ["*Club*", "The_Member", "Towel Co"],
+        obligations: [open, pay, "Provide [towels](https://example.com)"],
+        obligation_attributions: [
+          { obligation: open, owed_by: "*Club*" },
+          { obligation: pay, owed_by: "The_Member" },
+          { obligation: "Provide [towels](https://example.com)", owed_by: "Towel Co" },
+        ],
+        payment_parties: { paid_by: "*Club*", paid_to: "The_Member" },
+      },
+      { party: "The_Member", latest: true },
+    );
+    const side = section(markdown, "Your side");
+    expect(side).toContain(
+      [
+        "### What other parties owe",
+        "",
+        "#### Owed by \\*Club\\*",
+        "",
+        `- ${open} (**No verified quotation**)`,
+        "",
+        "#### Owed by Towel Co",
+        "",
+        "- Provide \\[towels\\](https://example.com) (**No verified quotation**)",
+      ].join("\n"),
+    );
+    expect(side).toContain("### What you're paid\n\n- Payment: £45, Monthly (quoted under Payments and fees)\n  - **\\*Club\\* pays you**");
+    expect(side).not.toContain("What you receive");
+    // The stored link syntax stays inert: no link is named "towels".
+    expect(
+      allTokens(marked.lexer(side)).some(
+        (token) => token.type === "link" && (token as Tokens.Link).text === "towels",
+      ),
+    ).toBe(false);
+  });
+
+  it("leaves a brief for an earlier analysis or without a confirmed party byte-for-byte unchanged", async () => {
+    const historical = brief(SIDE, { party: "The Member", historical: true, latest: false });
+    expect(historical.markdown).not.toContain("## Your side");
+    await expect(historical.markdown).toMatchFileSnapshot("__snapshots__/your-side-historical.md");
+    // `latest` left out is the same as false: `party` alone never adds the section.
+    expect(brief(SIDE, { party: "The Member", historical: true })).toEqual(historical);
+
+    const unconfirmed = brief(SIDE, { party: null, latest: true });
+    expect(unconfirmed.markdown).not.toContain("## Your side");
+    await expect(unconfirmed.markdown).toMatchFileSnapshot("__snapshots__/your-side-unconfirmed.md");
+    expect(brief(SIDE)).toEqual(unconfirmed);
+
+    // A legacy report with a confirmed party on its latest analysis is unchanged too.
+    expect(brief(FULL_RESULT, { party: "Member", latest: true })).toEqual(
+      brief(FULL_RESULT, { party: "Member" }),
+    );
+  });
+});

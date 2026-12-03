@@ -583,6 +583,7 @@ const ContractDetails = () => {
                 decisions={briefDecisions}
                 comparison={briefComparison}
                 party={youParty}
+                latest={!isViewingHistoricalAnalysis}
               />
               <PrintBrief
                 contract={{ ...contract, id }}
@@ -591,6 +592,7 @@ const ContractDetails = () => {
                 decisions={briefDecisions}
                 comparison={briefComparison}
                 party={youParty}
+                latest={!isViewingHistoricalAnalysis}
               />
               {analysis && !isViewingHistoricalAnalysis ? (
                 <Button
@@ -751,6 +753,7 @@ const ContractDetails = () => {
               }
               stale={contract.status !== "ANALYZED"}
               party={youParty}
+              latest={!isViewingHistoricalAnalysis}
               jurisdiction={
                 <>
                   {jurisdiction}
