@@ -40,7 +40,11 @@ import {
   storedObligationOwner,
   type ListedObligation,
 } from "@/lib/obligation-attribution";
-import { PAYMENT_PARTIES_NOTE, paymentPartiesLine } from "@/lib/payment-parties";
+import {
+  feePartiesLine,
+  PAYMENT_PARTIES_NOTE,
+  paymentPartiesLine,
+} from "@/lib/payment-parties";
 import { cn, isRecord } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -579,20 +583,52 @@ export function PenaltiesSource({ penalties }: { penalties: unknown }) {
   );
 }
 
-/** A report's extra fees, each with its own quotation (`ListedSources`). */
-export function FeesSource({ fees }: { fees: unknown }) {
+/**
+ * A report's extra fees, each with its own quotation (`ListedSources`). When `report` records who
+ * pays a fee (`feePartiesLine`), one line under it says so ("Paid by ‹payer› to ‹payee›", or "You
+ * pay ‹payee›" with the confirmed `party`), before its quotation. A fee without a verified
+ * quotation, or a report stored before fee parties, shows no such line. `note` shows the reading
+ * note above the list, for when the payment does not already show it.
+ */
+export function FeesSource({
+  fees,
+  report,
+  party = null,
+  note = false,
+}: {
+  fees: unknown;
+  /** The stored report, whose `summary.payments.fee_parties` says who pays each fee. */
+  report?: unknown;
+  /** The party the person confirmed, when the latest analysis still lists it. */
+  party?: string | null;
+  /** Whether to show `PAYMENT_PARTIES_NOTE` here (`paymentPartiesNotePlacement`). */
+  note?: boolean;
+}) {
   return (
-    <ListedSources
-      fact={LISTED_FEES}
-      items={fees}
-      noun="fee"
-      empty={
-        <p className="text-muted-foreground">
-          None identified in this analysis.
-        </p>
-      }
-      className="list-disc space-y-3 pl-5"
-    />
+    <>
+      {note && <p className="mb-2 text-xs text-muted-foreground">{PAYMENT_PARTIES_NOTE}</p>}
+      <ListedSources
+        fact={LISTED_FEES}
+        items={fees}
+        noun="fee"
+        empty={
+          <p className="text-muted-foreground">
+            None identified in this analysis.
+          </p>
+        }
+        className="list-disc space-y-3 pl-5"
+        detail={
+          report === undefined
+            ? undefined
+            : (item) => {
+                const whoPays = feePartiesLine(report, item, party);
+                return whoPays ? (
+                  <p className="mt-1 text-xs font-medium text-foreground">{whoPays}</p>
+                ) : null;
+              }
+        }
+      />
+    </>
   );
 }
 

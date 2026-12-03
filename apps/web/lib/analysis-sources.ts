@@ -24,8 +24,18 @@ import {
   KEY_DATE_EVIDENCE,
   KEY_DATES,
 } from "@/lib/key-date-citations";
-import { attributeObligations } from "@/lib/obligation-attribution";
-import { PAYMENT_PARTIES, paymentParties } from "@/lib/payment-parties";
+import {
+  attributeObligations,
+  obligationTermClaims,
+} from "@/lib/obligation-attribution";
+import {
+  FEE_PARTIES,
+  feePartiesFrom,
+  feeTermClaims,
+  PAYMENT_PARTIES,
+  paymentParties,
+  paymentTermClaims,
+} from "@/lib/payment-parties";
 import { isRecord } from "@/lib/utils";
 
 const OBLIGATION_ATTRIBUTIONS = "obligation_attributions";
@@ -38,8 +48,9 @@ export function contractSourceRevision(text: string): string {
  * Always discard model-supplied receipts, even if they claim to be verified. Red flags, the
  * jurisdiction proposal, the cancellation notice period, each cancellation penalty, renewal,
  * payment, each extra fee, the term, each obligation and each key date get server-verified
- * citations instead, each obligation a server-checked party (`obligation_attributions`), and the
- * stated payment a server-checked payer and payee (`payment_parties`).
+ * citations instead, each obligation a server-checked party (`obligation_attributions`), the
+ * stated payment a server-checked payer and payee (`payment_parties`), and each extra fee with a
+ * verified quotation a server-checked payer and payee (`summary.payments.fee_parties`).
  */
 export function attachAnalysisSources<T extends Record<string, unknown>>(
   result: T,
@@ -110,31 +121,40 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
     };
   };
   // Each item of a cited list (penalties, fees, obligations) gets the first proposal naming exactly
-  // its text whose quotation verifies. Proposals for any other text are discarded, a model-sent
-  // citation is never kept, and the items themselves are always kept. `container` is the object
-  // holding the list (`listedContainer`): a summary group, or the report for a root list.
+  // its text whose quotation verifies, returned with that proposal (whose claims, such as who pays a
+  // fee, are read from it alone). `container` is the object holding the list (`listedContainer`):
+  // a summary group, or the report for a root list.
+  const verifiedItems = (fact: ListedFact, container: Record<string, unknown>) => {
+    const listed = container[fact.list];
+    const items = Array.isArray(listed)
+      ? listed.filter((item): item is string => typeof item === "string")
+      : [];
+    const proposals = container[fact.evidence];
+    const offered = Array.isArray(proposals) ? proposals.filter(isRecord) : [];
+    return [...new Set(items)].flatMap((item) => {
+      for (const proposal of offered) {
+        if (proposal[fact.item] !== item) continue;
+        const citation = verifiedCitation(proposal);
+        if (citation) return [{ item, proposal, citation }];
+      }
+      return [];
+    });
+  };
+  // Proposals for any other text are discarded, a model-sent citation is never kept, and the items
+  // themselves are always kept.
   const citeItems = (
     fact: ListedFact,
     container: Record<string, unknown>,
   ): Record<string, unknown> => {
     const {
-      [fact.evidence]: proposals,
+      [fact.evidence]: _proposals,
       [fact.citations]: _untrusted,
       ...rest
     } = container;
-    const listed = rest[fact.list];
-    const items = Array.isArray(listed)
-      ? listed.filter((item): item is string => typeof item === "string")
-      : [];
-    const offered = Array.isArray(proposals) ? proposals.filter(isRecord) : [];
-    const citations = [...new Set(items)].flatMap((item) => {
-      const citation =
-        offered
-          .filter((proposal) => proposal[fact.item] === item)
-          .map(verifiedCitation)
-          .find(Boolean) ?? null;
-      return citation ? [{ [fact.item]: item, citation }] : [];
-    });
+    const citations = verifiedItems(fact, container).map(({ item, citation }) => ({
+      [fact.item]: item,
+      citation,
+    }));
     return { ...rest, [fact.citations]: citations };
   };
   const citeListed = (
@@ -223,7 +243,8 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
   })();
   // Who pays whom on the stated payment is decided here too, from the model's claim on its
   // quotation and the verified quotation (paymentParties); a model-sent `payment_parties` is never
-  // kept. Only a result with a payment group gets one.
+  // kept. Only a result with a payment group gets one. Words claimed for a party by an obligation,
+  // the payment or any fee all count when deciding whether they name one party.
   const { [PAYMENT_PARTIES]: _untrustedPayer, ...withoutPayer } = keyDates as Record<
     string,
     unknown
@@ -239,15 +260,44 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
           },
           parties: result.parties,
           obligation_evidence: result[LISTED_OBLIGATIONS.evidence],
+          fee_evidence: payments[LISTED_FEES.evidence],
         }),
       }
     : {};
+  // Who pays each extra fee: one entry per fee with a verified quotation, from the claim on the
+  // proposal that verified it (feePartiesFrom); a model-sent `fee_parties` is never kept.
+  const feeSummary =
+    payments && citedSummary && citedPayments
+      ? {
+          ...citedSummary,
+          payments: {
+            ...citedPayments,
+            [FEE_PARTIES]: feePartiesFrom({
+              fees: verifiedItems(LISTED_FEES, payments).map(
+                ({ item, proposal, citation }) => ({
+                  fee: item,
+                  quote: citation.quote,
+                  claim: proposal,
+                }),
+              ),
+              parties: Array.isArray(result.parties)
+                ? result.parties.filter((party): party is string => typeof party === "string")
+                : [],
+              otherClaims: [
+                ...obligationTermClaims(result[LISTED_OBLIGATIONS.evidence]),
+                ...paymentTermClaims(payments.payment_evidence),
+                ...feeTermClaims(payments[LISTED_FEES.evidence]),
+              ],
+            }),
+          },
+        }
+      : citedSummary;
   return {
     ...(withoutPayer as typeof keyDates),
     ...payer,
     source,
     ...(flags ? { red_flags: flags } : {}),
-    ...(citedSummary ? { summary: citedSummary as T["summary"] } : {}),
+    ...(feeSummary ? { summary: feeSummary as T["summary"] } : {}),
     proposed_jurisdiction:
       jurisdiction && proposalCitation
         ? { jurisdiction, citation: proposalCitation }

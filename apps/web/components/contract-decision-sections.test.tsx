@@ -715,6 +715,103 @@ describe("ContractDecisionSections who pays whom", () => {
   });
 });
 
+describe("ContractDecisionSections who pays each extra fee", () => {
+  const PAYMENTS = "Payments and fees";
+  const PROVIDER = "Example Studio Ltd";
+  const CLIENT = "The Client";
+  const LATE = "Late payment fee of 50 GBP";
+  const SETUP = "Setup fee of 300 GBP";
+  const OVERAGE = "Overage charge of 2 GBP per GB";
+  const NOTE =
+    "Who pays is this analysis's reading of the quoted clause; check it against the quotation.";
+  const charging = (payments: Record<string, unknown> = {}, fields: Record<string, unknown> = {}) => ({
+    parties: [PROVIDER, CLIENT],
+    summary: {
+      payments: {
+        amount: "Not specified",
+        frequency: null,
+        fees: [LATE, SETUP, OVERAGE],
+        fee_parties: [
+          { fee: LATE, paid_by: CLIENT, paid_to: PROVIDER },
+          { fee: SETUP, paid_by: null, paid_to: null },
+        ],
+        ...payments,
+      },
+    },
+    ...fields,
+  });
+  const feesBox = () => section("Fees", screen.getByRole("region", { name: PAYMENTS }));
+  const feeItem = (fee: string) =>
+    within(feesBox().getByText(fee, { exact: true }).closest("li")!);
+
+  it("shows who pays under each fee with an entry, before its quotation, with the note once", () => {
+    render(<Sections result={charging()} />);
+    const late = feeItem(LATE);
+    expect(late.getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+    expect(feeItem(SETUP).getByText("Unclear who pays this")).toBeInTheDocument();
+    // A fee without a verified quotation has no entry, so no line: never "Unclear".
+    expect(feeItem(OVERAGE).queryByText(/Paid by|Unclear who pays|You pay|pays you/)).toBeNull();
+    // The line sits right under the fee's text, before its quotation or marker.
+    const line = late.getByText(`Paid by ${CLIENT} to ${PROVIDER}`);
+    expect(line.previousElementSibling?.textContent).toBe(LATE);
+    expect(card(PAYMENTS).getAllByText(NOTE)).toHaveLength(1);
+    expect(feesBox().getByText(NOTE)).toBeInTheDocument();
+    expect(card(PAYMENTS).queryByText(/\byou\b/i)).not.toBeInTheDocument();
+  });
+
+  it("says You for the confirmed party, and changes with it", () => {
+    const { rerender } = render(<Sections result={charging()} party={CLIENT} />);
+    expect(feeItem(LATE).getByText(`You pay ${PROVIDER}`)).toBeInTheDocument();
+    rerender(<Sections result={charging()} party={PROVIDER} />);
+    expect(feeItem(LATE).getByText(`${CLIENT} pays you`)).toBeInTheDocument();
+    rerender(<Sections result={charging()} party={null} />);
+    expect(feeItem(LATE).getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+  });
+
+  it("keeps the note with the payment's line when both show, never twice", () => {
+    render(
+      <Sections
+        result={charging(
+          { amount: "1,200 GBP", frequency: "Monthly" },
+          { payment_parties: { paid_by: CLIENT, paid_to: PROVIDER } },
+        )}
+      />,
+    );
+    expect(card(PAYMENTS).getAllByText(NOTE)).toHaveLength(1);
+    expect(section("Payment", screen.getByRole("region", { name: PAYMENTS })).getByText(NOTE))
+      .toBeInTheDocument();
+    expect(feesBox().queryByText(NOTE)).not.toBeInTheDocument();
+    expect(feeItem(LATE).getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+  });
+
+  it("renders a report stored before fee_parties exactly as before", () => {
+    // The Payments card's markup, without React's generated ids.
+    const paymentsHtml = (result: unknown, party: string | null) => {
+      const view = render(<Sections result={result} party={party} />);
+      const html = screen
+        .getByRole("region", { name: PAYMENTS })
+        .innerHTML.replace(/_r_[0-9a-z]+_/g, "id");
+      expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/Paid by|pays you|You pay|Unclear who pays/),
+      ).not.toBeInTheDocument();
+      view.unmount();
+      return html;
+    };
+    const legacy = charging({ fee_parties: undefined });
+    const before = paymentsHtml(legacy, null);
+    expect(paymentsHtml(legacy, CLIENT)).toBe(before);
+    // The same markup as a report whose fees have no who-pays entries: nothing is added.
+    expect(paymentsHtml(charging({ fee_parties: [] }), CLIENT)).toBe(before);
+    expect(
+      paymentsHtml(
+        charging({ fee_parties: [{ fee: "Another fee", paid_by: CLIENT, paid_to: PROVIDER }] }),
+        CLIENT,
+      ),
+    ).toBe(before);
+  });
+});
+
 describe("ContractDecisionSections layout", () => {
   const CONTRACT_ID = "11111111-2222-4333-8444-555555555555";
   const ANALYSIS_ID = "22222222-3333-4444-8555-666666666666";

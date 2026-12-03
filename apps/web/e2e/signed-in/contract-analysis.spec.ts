@@ -76,6 +76,7 @@ type StoredContract = {
         payments?: {
           payment_citation?: { status?: string; quote?: string } | null;
           fee_citations?: { fee?: string; citation?: { status?: string; quote?: string } }[];
+          fee_parties?: { fee?: string; paid_by?: string | null; paid_to?: string | null }[];
         };
         term?: { term_citation?: { status?: string; quote?: string } | null };
         renewal?: { renewal_citation?: { status?: string; quote?: string } | null };
@@ -114,6 +115,17 @@ async function expectWhoPays(page: Page, line: string) {
   const box = paymentBox(page);
   await expect(box.getByText(line, { exact: true })).toBeVisible();
   await expect(box.getByText(PAYMENT_PARTIES_NOTE, { exact: true })).toHaveCount(1);
+}
+
+/**
+ * The stub's fee says who pays it in exactly these words, under the fee's text in its own list item,
+ * and the reading note appears once in the whole Payments and fees card (with the payment's line).
+ */
+async function expectFeeWhoPays(page: Page, line: string) {
+  const card = page.getByRole("region", { name: "Payments and fees" });
+  const fee = card.getByRole("listitem").filter({ has: page.getByText(STUB_FEE, { exact: true }) });
+  await expect(fee.getByText(line, { exact: true })).toBeVisible();
+  await expect(card.getByText(PAYMENT_PARTIES_NOTE, { exact: true })).toHaveCount(1);
 }
 
 // The stub's report as the contract page renders it: its summary and key points, the payment, the
@@ -191,6 +203,9 @@ async function expectStubAnalysis(page: Page) {
     fee.locator("blockquote").filter({ hasText: new RegExp(`^“${escapeRegExp(STUB_FEE_QUOTE)}”$`) }),
   ).toHaveCount(1);
   await expect(fee.getByRole("button", { name: "View matched quotation of fee 1" })).toBeVisible();
+  // Under the fee, who pays it, as its quotation names them; never "you" before a party is confirmed.
+  await expectFeeWhoPays(page, `Paid by ${STUB_PAYER} to ${STUB_PAYEE}`);
+  await expect(fee).not.toContainText(/\byou\b/i);
   // So is the obligation, in the Obligations in the contract card: the list item holding exactly its text and the
   // quotation's own element.
   const obligations = page.getByRole("region", { name: "Obligations in the contract" });
@@ -395,6 +410,10 @@ for (const theme of THEMES) {
     expect(paymentsBrief).toContain(
       `- **Who pays:** Paid by ${STUB_PAYER} to ${STUB_PAYEE}\n  - ${PAYMENT_PARTIES_NOTE}\n`,
     );
+    expect(paymentsBrief).toContain(
+      `- **Fees:**\n  - ${STUB_FEE}\n    - **Paid by ${STUB_PAYER} to ${STUB_PAYEE}**\n`,
+    );
+    expect(paymentsBrief.split(PAYMENT_PARTIES_NOTE)).toHaveLength(2);
 
     // A finding's link in Before you sign goes to that finding in the Findings and draft emails card.
     const second = STUB_ANALYSIS_FLAGS[1];
@@ -466,6 +485,9 @@ for (const theme of THEMES) {
       paid_by: STUB_PAYER,
       paid_to: STUB_PAYEE,
     });
+    expect(stored.analyses[0]!.resultJson.summary?.payments?.fee_parties).toEqual([
+      { fee: STUB_FEE, paid_by: STUB_PAYER, paid_to: STUB_PAYEE },
+    ]);
 
     // The stub received exactly one analysis request for this contract, carrying its text.
     const received = (await stubRequests(page)).filter((request) => request.question.includes(reference));
@@ -531,8 +553,9 @@ for (const theme of THEMES) {
     expect((await saving).postDataJSON()).toEqual({ party: STUB_OBLIGATION_OWNER });
     await expect(card.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
     await expect(choices).toHaveCount(0);
-    // The stub's first party is the payee, so the payment says the payer pays you.
+    // The stub's first party is the payee, so the payment and the fee say the payer pays you.
     await expectWhoPays(page, `${STUB_PAYER} pays you`);
+    await expectFeeWhoPays(page, `${STUB_PAYER} pays you`);
 
     // The obligations regroup at once: the quoted one the stub's first party owes is what you deliver,
     // the unquoted one is unclear, and each keeps its quotation or marker. The stub names no other
@@ -584,6 +607,7 @@ for (const theme of THEMES) {
     );
     expect(obligationsBrief).not.toContain("What you receive");
     expect(brief).toContain(`- **Who pays:** ${STUB_PAYER} pays you\n`);
+    expect(brief).toContain(`  - ${STUB_FEE}\n    - **${STUB_PAYER} pays you**\n`);
 
     // Clear removes it, the choice is offered again, and the flat list is back without a reload.
     await card.getByRole("button", { name: "Clear party" }).click();
@@ -596,6 +620,7 @@ for (const theme of THEMES) {
     const cleared = await page.request.get(`/api/contracts/${id}`);
     expect(await cleared.json()).toMatchObject({ confirmedParty: null, partyConfirmedAt: null });
     await expectWhoPays(page, `Paid by ${STUB_PAYER} to ${STUB_PAYEE}`);
+    await expectFeeWhoPays(page, `Paid by ${STUB_PAYER} to ${STUB_PAYEE}`);
     await page.waitForLoadState("networkidle");
     await expectNoA11yViolations(page, { theme });
 
@@ -604,9 +629,11 @@ for (const theme of THEMES) {
     await choices.filter({ hasText: STUB_PAYER }).click();
     await expect(card.getByRole("status")).toHaveText(`You are ${STUB_PAYER}.`);
     await expectWhoPays(page, `You pay ${STUB_PAYEE}`);
+    await expectFeeWhoPays(page, `You pay ${STUB_PAYEE}`);
     await page.reload();
     await expect(card.getByRole("status")).toHaveText(`You are ${STUB_PAYER}.`);
     await expectWhoPays(page, `You pay ${STUB_PAYEE}`);
+    await expectFeeWhoPays(page, `You pay ${STUB_PAYEE}`);
     const payerDownloading = page.waitForEvent("download");
     await page.getByRole("button", { name: "Download brief" }).click();
     const payerDownload = await payerDownloading;
@@ -615,6 +642,7 @@ for (const theme of THEMES) {
     expect(payerBrief).toContain(
       `- **Who pays:** You pay ${STUB_PAYEE}\n  - ${PAYMENT_PARTIES_NOTE}\n`,
     );
+    expect(payerBrief).toContain(`  - ${STUB_FEE}\n    - **You pay ${STUB_PAYEE}**\n`);
     await page.waitForLoadState("networkidle");
     await expectNoA11yViolations(page, { theme });
 

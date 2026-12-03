@@ -550,3 +550,116 @@ describe("who pays whom in long contracts", () => {
     expect(stored.payment_parties).toEqual({ paid_by: null, paid_to: null });
   });
 });
+
+describe("who pays each extra fee in long contracts", () => {
+  const CONTRACT_ID = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+  const fee = "Late fee of 40 EUR";
+  const quote = "The Customer must pay the Provider a late fee of 40 EUR for each overdue invoice.";
+  const claim = {
+    paid_by: "Customer",
+    paid_by_term: "The Customer",
+    paid_to: "Provider",
+    paid_to_term: "the Provider",
+  };
+  // The same fee clause in two sections, so either could supply the merged quotation.
+  const text = contractOf(400, {
+    100: `100.1 Late fees. ${quote}\n`,
+    300: `300.1 Late fees. ${quote}\n`,
+  });
+  const segments = contractAnalysisSegments(text);
+  const sectionOf = (clause: string) =>
+    Number(segments.find((part) => part.text.includes(clause))!.label.slice("section-".length));
+  const first = sectionOf("100.1 Late fees.");
+  const second = sectionOf("300.1 Late fees.");
+  const stating = { fees: [fee], feeQuotes: { [fee]: quote } };
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("PRIMARY_LLM_BASE_URL", "https://analysis.test/v1");
+    vi.stubEnv("PRIMARY_LLM_API_KEY", "test-primary-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  async function analyse(
+    merge: "fails" | Record<string, unknown>,
+    bySection: Record<number, Parameters<typeof sectionOutput>[1]>,
+  ) {
+    const double = provider(segments, (call) => {
+      if (call.section === "merge")
+        return merge === "fails" ? failure() : completed(mergeOutput(merge));
+      return completed(sectionOutput(double.segment(call), bySection[call.section] ?? {}));
+    });
+    const { analyzeText } = await import("./analysis");
+    const answer = await analyzeText(text);
+    expect(double.mergeCalls()).toHaveLength(1);
+    const stored = finalizeAnalysisResult(answer.result, { id: CONTRACT_ID, text });
+    return {
+      answer,
+      stored: stored as typeof stored & {
+        summary: { payments: { fee_parties?: unknown } };
+      },
+    };
+  }
+
+  const mergedFee = (payments: Record<string, unknown> = {}) => ({
+    summary: {
+      ...mergeOutput().summary,
+      payments: { amount: null, frequency: null, fees: [fee], ...payments },
+    },
+  });
+
+  it("stores who pays the fee from the chosen section's evidence when the merge call fails", async () => {
+    expect(first).toBeLessThan(second);
+    const { answer, stored } = await analyse("fails", {
+      [first]: { ...stating, feeClaims: { [fee]: claim } },
+    });
+    expect(answer.result.summary.payments.fee_evidence).toEqual([
+      { fee, quote, segment: `section-${first}`, ...claim },
+    ]);
+    expect(stored.summary.payments.fee_parties).toEqual([
+      { fee, paid_by: "Customer", paid_to: "Provider" },
+    ]);
+  });
+
+  it("stores it from the chosen section's evidence when the merge model lists the same fee", async () => {
+    const { stored } = await analyse(
+      mergedFee({ fee_parties: [{ fee, paid_by: "Provider", paid_to: "Customer" }] }),
+      { [first]: { ...stating, feeClaims: { [fee]: claim } } },
+    );
+    expect(stored.summary.payments.fee_parties).toEqual([
+      { fee, paid_by: "Customer", paid_to: "Provider" },
+    ]);
+  });
+
+  it("never uses a claim from a section whose evidence was not chosen", async () => {
+    for (const merge of ["fails", mergedFee()] as const) {
+      const { answer, stored } = await analyse(merge, {
+        [first]: stating,
+        [second]: { ...stating, feeClaims: { [fee]: claim } },
+      });
+      expect(answer.result.summary.payments.fee_evidence).toEqual([
+        { fee, quote, segment: `section-${first}` },
+      ]);
+      expect(stored.summary.payments.fee_parties).toEqual([
+        { fee, paid_by: null, paid_to: null },
+      ]);
+    }
+  });
+
+  it("records no entry for a fee the merge reworded, which has no quotation", async () => {
+    const { stored } = await analyse(
+      mergedFee({ fees: ["A 40 EUR fee for late payment"] }),
+      { [first]: { ...stating, feeClaims: { [fee]: claim } } },
+    );
+    expect(stored.summary.payments.fee_citations).toEqual([]);
+    expect(stored.summary.payments.fee_parties).toEqual([]);
+  });
+});

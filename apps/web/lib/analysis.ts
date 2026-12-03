@@ -306,6 +306,7 @@ Required JSON rules:
 - When the contract states when it starts, when it ends or a minimum term, "summary.term.term_evidence" quotes the exact sentence or clause that states the term, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. Use null when none of the start, end or minimum term is stated.
 - For each entry in "summary.cancellation.penalties", add one entry to "summary.cancellation.penalty_evidence": its "penalty" repeats that penalty's text exactly, character for character, and its "quote" is the exact sentence or clause stating that penalty, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no penalties are listed, "penalty_evidence" is an empty array.
 - For each entry in "summary.payments.fees", add one entry to "summary.payments.fee_evidence": its "fee" repeats that fee's text exactly, character for character, and its "quote" is the exact sentence or clause stating that fee, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no fees are listed, "fee_evidence" is an empty array.
+- In each "summary.payments.fee_evidence" entry, "paid_by", "paid_by_term", "paid_to" and "paid_to_term" say who pays that fee to whom, under the same rules as "payment_evidence": each party copied exactly from one entry of "parties", each term the exact words in that entry's "quote" naming that party, and null for passive wording with no named payer (for example "A late payment fee applies"), a shared fee, a payee the quote does not name, or an unclear clause. Never guess.
 - For each entry in "obligations", add one entry to "obligation_evidence": its "obligation" repeats that obligation's text exactly, character for character, and its "quote" is the exact sentence or clause stating that obligation, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no obligations are listed, "obligation_evidence" is an empty array.
 - In each "obligation_evidence" entry, "owed_by" names the party that must perform that duty, copied exactly from one entry of "parties", and "owed_by_term" is the exact words in that entry's "quote" that name that party (for example "The Provider"). Use null for both when the duty is joint, when the clause is passive with no named actor, or when it is unclear who must perform it. Never guess.
 - For each entry in "key_dates", add one entry to "key_date_evidence": its "type" and "date" repeat that key date's "type" and "date" exactly, character for character, and its "quote" is the exact sentence or clause that states the date or that it is derived from, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no key dates are listed, "key_date_evidence" is an empty array.
@@ -319,7 +320,7 @@ Expected shape:
   "key_points": ["..."],
   "summary": {
     "what_it_is": "...",
-    "payments": { "amount": null, "frequency": null, "fees": ["..."], "fee_evidence": [{ "fee": "the fee's text exactly as listed in fees", "quote": "exact wording of the clause stating that fee", "segment": "${segment.label}" }], "payment_evidence": { "quote": "exact wording of the clause stating the payment amount or frequency", "segment": "${segment.label}", "paid_by": "the party that pays, exactly as listed in parties, or null", "paid_by_term": "the exact words in quote naming the payer, or null", "paid_to": "the party that is paid, exactly as listed in parties, or null", "paid_to_term": "the exact words in quote naming the payee, or null" } },
+    "payments": { "amount": null, "frequency": null, "fees": ["..."], "fee_evidence": [{ "fee": "the fee's text exactly as listed in fees", "quote": "exact wording of the clause stating that fee", "segment": "${segment.label}", "paid_by": "the party that pays this fee, exactly as listed in parties, or null", "paid_by_term": "the exact words in quote naming the payer, or null", "paid_to": "the party this fee is paid to, exactly as listed in parties, or null", "paid_to_term": "the exact words in quote naming the payee, or null" }], "payment_evidence": { "quote": "exact wording of the clause stating the payment amount or frequency", "segment": "${segment.label}", "paid_by": "the party that pays, exactly as listed in parties, or null", "paid_by_term": "the exact words in quote naming the payer, or null", "paid_to": "the party that is paid, exactly as listed in parties, or null", "paid_to_term": "the exact words in quote naming the payee, or null" } },
     "term": { "start": null, "end": null, "minimum_term": null, "term_evidence": { "quote": "exact wording of the clause stating the term", "segment": "${segment.label}" } },
     "renewal": { "auto_renew": null, "renewal_period": null, "renewal_evidence": { "quote": "exact wording of the clause stating whether and how the contract renews", "segment": "${segment.label}" } },
     "cancellation": { "how": "...", "notice_period_days": null, "notice_period_text": null, "notice_evidence": { "quote": "exact wording of the clause stating the notice period", "segment": "${segment.label}" }, "penalties": ["..."], "penalty_evidence": [{ "penalty": "the penalty's text exactly as listed in penalties", "quote": "exact wording of the clause stating that penalty", "segment": "${segment.label}" }] }
@@ -1828,6 +1829,7 @@ export function buildMergePrompt(
       payment_citation: _paymentCitation,
       fee_evidence: _feeEvidence,
       fee_citations: _feeCitations,
+      fee_parties: _feeParties,
       ...payments
     } = summary.payments;
     const {
@@ -1871,7 +1873,7 @@ ${rules}
 Merge rules:
 - "red_flag_ids" lists the IDs of the section red flags to keep, most important first. Keep every distinct risk. When several flags describe the same clause or the same risk, keep only the best-supported one. Never invent an ID: the flags, with their quotations, are copied from the sections by ID.
 - Keep each distinct key point, question, email template, key date, obligation, and party once; merge items that say the same thing.
-- Copy each party's name in "parties" exactly as a section writes it, character for character; do not reword or abbreviate it. Which party owes each obligation, and who pays whom, is matched to that exact name afterwards.
+- Copy each party's name in "parties" exactly as a section writes it, character for character; do not reword or abbreviate it. Which party owes each obligation, and who pays whom on the payment and each fee, is matched to that exact name afterwards.
 - Write one "summary" for the whole contract. A fact stated in any section applies to the whole contract, so prefer a stated value over null or "Not specified" from another section. If sections state conflicting values, use null and explain the conflict in "key_points".
 - "risk_badge" is the overall risk of the whole contract and must be exactly one of: "LOW", "MEDIUM", "HIGH".
 - Do not mention that the contract was analysed in sections.
@@ -1988,6 +1990,7 @@ function parseMergedAnalysis(
     payment_citation: _modelPaymentCitation,
     fee_evidence: _modelFeeEvidence,
     fee_citations: _modelFeeCitations,
+    fee_parties: _modelFeeParties,
     ...payments
   } = merged.summary.payments;
   const {

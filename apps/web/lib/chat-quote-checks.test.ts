@@ -66,7 +66,7 @@ describe("extractQuotations", () => {
       "> The Client will pay a monthly fee of 1,200 GBP,",
       "with no interest ever charged on late payments.",
       "",
-      "> A late payment fee of 50 GBP applies",
+      "> The Client must pay the Provider a late payment fee of 50 GBP",
       "- but this list item is not part of it",
       "> Late payments accrue interest",
       "# Neither is this heading",
@@ -74,7 +74,7 @@ describe("extractQuotations", () => {
     const quotations = extractQuotations(reply);
     expect(quotations).toEqual([
       "The Client will pay a monthly fee of 1,200 GBP, with no interest ever charged on late payments",
-      "A late payment fee of 50 GBP applies",
+      "The Client must pay the Provider a late payment fee of 50 GBP",
       "Late payments accrue interest",
     ]);
     expect(checkQuotations(quotations, CONTRACT).map((check) => check.status)).toEqual([

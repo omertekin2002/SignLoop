@@ -2,8 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import { buildAnalysisPrompt, parseStrictJson } from "./analysis";
 import { finalizeAnalysisResult } from "./analysis-sources";
 import {
+  anyFeePartiesLine,
+  feePartiesFrom,
+  feePartiesLine,
+  feeTermClaims,
   PAYMENT_PARTIES_NOTE,
   paymentParties,
+  paymentPartiesNotePlacement,
+  storedFeeParties,
   paymentPartiesFrom,
   paymentPartiesLabel,
   paymentPartiesLine,
@@ -235,6 +241,16 @@ describe("paymentParties", () => {
       paid_by: CLIENT,
       paid_to: PROVIDER,
     });
+  });
+
+  it("counts the words fees claim", () => {
+    expect(
+      paymentParties({
+        payments: payments(),
+        parties: PARTIES,
+        fee_evidence: [{ fee: "Setup fee", ...claimOf(PROVIDER, "The Client", null, null) }],
+      }),
+    ).toEqual(UNCLEAR);
   });
 
   it("counts the words obligations claim", () => {
@@ -488,5 +504,300 @@ describe("paymentPartiesLine", () => {
     expect(PAYMENT_PARTIES_NOTE).toBe(
       "Who pays is this analysis's reading of the quoted clause; check it against the quotation.",
     );
+  });
+});
+
+describe("who pays each extra fee", () => {
+  const id = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+  const LATE = "Late payment fee of 50 GBP";
+  const LATE_QUOTE = "The Client must pay the Provider a late payment fee of 50 GBP.";
+  const SETUP = "Setup fee of 300 GBP";
+  const SETUP_QUOTE = "A setup fee of 300 GBP applies.";
+  const OVERAGE = "Overage charge of 2 GBP per GB";
+  const contract = {
+    id,
+    text: `1. Services. The Provider builds the website.\n2. Fees. ${QUOTE} ${LATE_QUOTE} ${SETUP_QUOTE}\n`,
+  };
+  const strict = (payments: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    risk_badge: "LOW",
+    key_points: ["The Client pays monthly."],
+    summary: {
+      what_it_is: "A services agreement",
+      payments: {
+        amount: "1,200 GBP",
+        frequency: "Monthly",
+        fees: [LATE, SETUP, OVERAGE],
+        payment_evidence: { quote: QUOTE, segment: "full", ...claimOf() },
+        ...payments,
+      },
+      term: { start: null, end: null, minimum_term: null },
+      renewal: { auto_renew: null, renewal_period: null },
+      cancellation: {
+        how: "In writing",
+        notice_period_days: null,
+        notice_period_text: null,
+        penalties: [],
+      },
+    },
+    red_flags: [],
+    normal_in_region: [],
+    next_actions: { questions_to_ask: [], email_templates: [] },
+    key_dates: [],
+    obligations: [],
+    parties: PARTIES,
+    disclaimer: "This is an AI analysis, not legal advice.",
+    ...extra,
+  });
+  const finalize = (payments: Record<string, unknown>, extra?: Record<string, unknown>) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const parsed = parseStrictJson<AnalysisResult>(JSON.stringify(strict(payments, extra)));
+      return finalizeAnalysisResult(parsed, contract) as ReturnType<
+        typeof finalizeAnalysisResult<AnalysisResult>
+      > & { summary: { payments: { fee_parties?: unknown } } };
+    } finally {
+      warn.mockRestore();
+    }
+  };
+  const proposal = (fee: string, quote: string, claim: Record<string, unknown> = {}) => ({
+    fee,
+    quote,
+    segment: "full",
+    ...claim,
+  });
+  // The late fee names its payer and payee; the setup fee is passive; the overage charge's
+  // quotation is not in the contract.
+  const evidence = (late: Record<string, unknown> = claimOf()) => ({
+    fee_evidence: [
+      proposal(LATE, LATE_QUOTE, late),
+      proposal(SETUP, SETUP_QUOTE, claimOf(null, null, null, null)),
+      proposal(OVERAGE, "The Client pays 2 GBP per GB of overage.", claimOf()),
+    ],
+  });
+
+  it("keeps a payer and payee the fee's verified quotation names, and an unclear passive fee", () => {
+    const stored = finalize(evidence());
+    expect(stored.summary.payments.fee_parties).toEqual([
+      { fee: LATE, paid_by: CLIENT, paid_to: PROVIDER },
+      { fee: SETUP, paid_by: null, paid_to: null },
+    ]);
+    // The citations are unchanged, and the proposals' claims are not stored.
+    expect(stored.summary.payments.fee_citations).toEqual([
+      { fee: LATE, citation: expect.objectContaining({ status: "verified", quote: LATE_QUOTE }) },
+      { fee: SETUP, citation: expect.objectContaining({ status: "verified", quote: SETUP_QUOTE }) },
+    ]);
+    expect(stored.summary.payments).not.toHaveProperty("fee_evidence");
+    // The payment's own check is unchanged.
+    expect(stored.payment_parties).toEqual({ paid_by: CLIENT, paid_to: PROVIDER });
+  });
+
+  it("gives a fee without a verified quotation no entry", () => {
+    const stored = finalize(evidence());
+    const entries = stored.summary.payments.fee_parties as { fee: string }[];
+    expect(entries.map((entry) => entry.fee)).not.toContain(OVERAGE);
+    expect(finalize({ fee_evidence: [] }).summary.payments.fee_parties).toEqual([]);
+  });
+
+  it("never keeps a model-sent fee_parties", () => {
+    const sent = {
+      fee_parties: [
+        { fee: LATE, paid_by: PROVIDER, paid_to: CLIENT },
+        { fee: OVERAGE, paid_by: CLIENT, paid_to: PROVIDER },
+      ],
+    };
+    expect(finalize({ ...evidence(), ...sent }).summary.payments.fee_parties).toEqual([
+      { fee: LATE, paid_by: CLIENT, paid_to: PROVIDER },
+      { fee: SETUP, paid_by: null, paid_to: null },
+    ]);
+    expect(
+      finalize({ ...sent, fee_evidence: [proposal(LATE, LATE_QUOTE)] }).summary.payments
+        .fee_parties,
+    ).toEqual([{ fee: LATE, paid_by: null, paid_to: null }]);
+  });
+
+  it("does not trust words a fee and an obligation claim for different parties", () => {
+    const stored = finalize(evidence(), {
+      obligations: ["Build the website"],
+      obligation_evidence: [
+        {
+          obligation: "Build the website",
+          quote: "The Provider builds the website.",
+          segment: "full",
+          owed_by: PROVIDER,
+          owed_by_term: "The Client",
+        },
+      ],
+    });
+    expect(stored.summary.payments.fee_parties).toEqual([
+      { fee: LATE, paid_by: null, paid_to: null },
+      { fee: SETUP, paid_by: null, paid_to: null },
+    ]);
+  });
+
+  it("does not trust words a fee and the payment claim for different parties, on either", () => {
+    const stored = finalize({
+      ...evidence(claimOf(CLIENT, "The Client", PROVIDER, "the Provider")),
+      payment_evidence: {
+        quote: QUOTE,
+        segment: "full",
+        ...claimOf(PROVIDER, "The Client", CLIENT, "the Provider"),
+      },
+    });
+    expect(stored.payment_parties).toEqual(UNCLEAR);
+    expect(stored.summary.payments.fee_parties).toEqual([
+      { fee: LATE, paid_by: null, paid_to: null },
+      { fee: SETUP, paid_by: null, paid_to: null },
+    ]);
+  });
+
+  it("does not trust words two fees claim for different parties", () => {
+    const stored = finalize({
+      fee_evidence: [
+        proposal(LATE, LATE_QUOTE, claimOf()),
+        // Unverified, but its claim still counts as words the analysis claims.
+        proposal(OVERAGE, "The Client is the Provider.", claimOf(PROVIDER, "The Client")),
+      ],
+    });
+    expect(stored.summary.payments.fee_parties).toEqual([
+      { fee: LATE, paid_by: null, paid_to: null },
+    ]);
+  });
+
+  it("uses only the claim on the proposal that verified, even when another proposal for the fee did", () => {
+    const unverified = proposal(LATE, "The Client must pay 50 GBP.", claimOf());
+    const verifiedBare = proposal(LATE, LATE_QUOTE);
+    for (const fee_evidence of [
+      [unverified, verifiedBare],
+      [verifiedBare, unverified],
+    ]) {
+      expect(finalize({ fee_evidence }).summary.payments.fee_parties).toEqual([
+        { fee: LATE, paid_by: null, paid_to: null },
+      ]);
+    }
+    // The first proposal that verifies is the one used.
+    expect(
+      finalize({
+        fee_evidence: [proposal(LATE, LATE_QUOTE, claimOf()), verifiedBare],
+      }).summary.payments.fee_parties,
+    ).toEqual([{ fee: LATE, paid_by: CLIENT, paid_to: PROVIDER }]);
+  });
+
+  it("never turns a failed check on a fee into the other party", () => {
+    // The Provider is not named first, so no payer, and never the Client instead.
+    expect(
+      finalize(evidence(claimOf(PROVIDER, "the Provider", CLIENT, "The Client"))).summary.payments
+        .fee_parties,
+    ).toEqual([
+      { fee: LATE, paid_by: null, paid_to: null },
+      { fee: SETUP, paid_by: null, paid_to: null },
+    ]);
+    // A payee that fails its check leaves only the payer.
+    expect(
+      finalize(evidence(claimOf(CLIENT, "The Client", PROVIDER, "the Supplier"))).summary.payments
+        .fee_parties,
+    ).toEqual([
+      { fee: LATE, paid_by: CLIENT, paid_to: null },
+      { fee: SETUP, paid_by: null, paid_to: null },
+    ]);
+  });
+
+  it("drops a malformed fee claim without rejecting its quotation", () => {
+    const stored = finalize({
+      fee_evidence: [
+        proposal(LATE, LATE_QUOTE, { paid_by: 7, paid_by_term: ["The Client"], paid_to: "" }),
+      ],
+    });
+    expect(stored.summary.payments.fee_citations).toEqual([
+      { fee: LATE, citation: expect.objectContaining({ status: "verified", quote: LATE_QUOTE }) },
+    ]);
+    expect(stored.summary.payments.fee_parties).toEqual([
+      { fee: LATE, paid_by: null, paid_to: null },
+    ]);
+  });
+
+  it("asks the model for each fee's payer, payee and naming words, with null for passive wording", () => {
+    const { prompt } = buildAnalysisPrompt("Contract body");
+    expect(prompt).toContain(
+      'In each "summary.payments.fee_evidence" entry, "paid_by", "paid_by_term", "paid_to" and "paid_to_term" say who pays that fee to whom',
+    );
+    expect(prompt).toContain('null for passive wording with no named payer (for example "A late payment fee applies")');
+    expect(prompt).toContain('"paid_by": "the party that pays this fee, exactly as listed in parties, or null"');
+  });
+
+  it("decides one entry per distinct fee, from feePartiesFrom", () => {
+    expect(
+      feePartiesFrom({
+        fees: [
+          { fee: LATE, quote: LATE_QUOTE, claim: claimOf() },
+          { fee: LATE, quote: LATE_QUOTE, claim: claimOf(PROVIDER, "the Provider") },
+        ],
+        parties: PARTIES,
+      }),
+    ).toEqual([{ fee: LATE, paid_by: CLIENT, paid_to: PROVIDER }]);
+    expect(feeTermClaims([claimOf(), null, "x"])).toEqual([
+      { party: CLIENT, term: "The Client" },
+      { party: PROVIDER, term: "the Provider" },
+    ]);
+  });
+});
+
+describe("feePartiesLine", () => {
+  const LATE = "Late payment fee of 50 GBP";
+  const SETUP = "Setup fee of 300 GBP";
+  const report = (payments: Record<string, unknown> = {}, fields: Record<string, unknown> = {}) => ({
+    parties: PARTIES,
+    summary: {
+      payments: {
+        amount: null,
+        frequency: null,
+        fees: [LATE, SETUP],
+        fee_parties: [{ fee: LATE, paid_by: CLIENT, paid_to: PROVIDER }],
+        ...payments,
+      },
+    },
+    ...fields,
+  });
+
+  it("labels a fee the report records, by its exact text", () => {
+    expect(feePartiesLine(report(), LATE)).toBe(`Paid by ${CLIENT} to ${PROVIDER}`);
+    expect(feePartiesLine(report(), LATE, CLIENT)).toBe(`You pay ${PROVIDER}`);
+    expect(feePartiesLine(report(), LATE, PROVIDER)).toBe(`${CLIENT} pays you`);
+    expect(
+      feePartiesLine(report({ fee_parties: [{ fee: LATE, paid_by: null, paid_to: null }] }), LATE),
+    ).toBe("Unclear who pays this");
+    expect(
+      feePartiesLine(report({ fee_parties: [{ fee: LATE, paid_by: CLIENT, paid_to: null }] }), LATE, CLIENT),
+    ).toBe("You pay this");
+  });
+
+  it("shows nothing for a fee without an entry or a report stored before fee_parties", () => {
+    expect(feePartiesLine(report(), SETUP)).toBeNull();
+    expect(feePartiesLine(report(), `${LATE} `)).toBeNull();
+    expect(feePartiesLine(report({ fee_parties: undefined }), LATE, CLIENT)).toBeNull();
+    expect(storedFeeParties(report({ fee_parties: undefined }), LATE)).toBeUndefined();
+    expect(storedFeeParties({ parties: PARTIES }, LATE)).toBeUndefined();
+    expect(storedFeeParties(report(), SETUP)).toBeNull();
+  });
+
+  it("keeps only listed parties, and a payee only with a different payer", () => {
+    const stored = (paid_by: unknown, paid_to: unknown) =>
+      storedFeeParties(report({ fee_parties: [{ fee: LATE, paid_by, paid_to }] }), LATE);
+    expect(stored("Someone", PROVIDER)).toEqual(UNCLEAR);
+    expect(stored(null, PROVIDER)).toEqual(UNCLEAR);
+    expect(stored(CLIENT, CLIENT)).toEqual({ paid_by: CLIENT, paid_to: null });
+    expect(stored(CLIENT, BANK)).toEqual({ paid_by: CLIENT, paid_to: null });
+  });
+
+  it("places the reading note once: with the payment's line, else with the fees, else nowhere", () => {
+    const payment = { amount: "1,200 GBP", frequency: "Monthly" };
+    const paid = { payment_parties: { paid_by: CLIENT, paid_to: PROVIDER } };
+    expect(paymentPartiesNotePlacement(report(payment, paid))).toBe("payment");
+    expect(paymentPartiesNotePlacement(report(payment))).toBe("fees");
+    expect(paymentPartiesNotePlacement(report())).toBe("fees");
+    expect(anyFeePartiesLine(report())).toBe(true);
+    expect(paymentPartiesNotePlacement(report({ fee_parties: [] }))).toBeNull();
+    expect(paymentPartiesNotePlacement(report({ fee_parties: undefined }))).toBeNull();
+    // A fee entry for a fee no longer listed shows no line.
+    expect(paymentPartiesNotePlacement(report({ fees: [SETUP] }))).toBeNull();
   });
 });

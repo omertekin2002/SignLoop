@@ -1041,6 +1041,116 @@ describe("renderAnalysisBriefMarkdown", () => {
     expect(before).not.toContain("Who pays");
   });
 
+  it("says who pays each extra fee under it, before its quotation, with the note once", () => {
+    const late = "Late payment fee of £10";
+    const joining = "Joining fee of £20";
+    const lateClause = "The Member must pay Riverside Club a £10 late fee.";
+    const joiningClause = "New members pay a one-off joining fee of £20.";
+    const QUOTED =
+      "**Verified quotation** (matched in the extracted contract text; it shows where this value comes from, not that this reading is correct):";
+    const NOTE =
+      "Who pays is this analysis's reading of the quoted clause; check it against the quotation.";
+    const charging = (payments: Record<string, unknown> = {}, fields: Record<string, unknown> = {}) => ({
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "The Member"],
+      summary: {
+        ...FULL_RESULT.summary,
+        payments: {
+          amount: null,
+          frequency: null,
+          fees: [late, joining],
+          fee_citations: [
+            { fee: late, citation: citation(lateClause, 300) },
+            { fee: joining, citation: citation(joiningClause, 200) },
+          ],
+          fee_parties: [
+            { fee: late, paid_by: "The Member", paid_to: "Riverside Club" },
+            { fee: joining, paid_by: null, paid_to: null },
+          ],
+          ...payments,
+        },
+      },
+      ...fields,
+    });
+    const paymentsOf = (result: Record<string, unknown>, party: string | null = null) =>
+      section(brief(result, { party }).markdown, "Payments and fees");
+
+    expect(paymentsOf(charging()).trim()).toBe(
+      [
+        "## Payments and fees",
+        "",
+        "- **Amount:** Not specified",
+        "- **Frequency:** Not specified",
+        `- **Fees:** ${NOTE}`,
+        `  - ${late}`,
+        "    - **Paid by The Member to Riverside Club**",
+        `    - ${QUOTED}`,
+        `      > ${lateClause}`,
+        `  - ${joining}`,
+        "    - **Unclear who pays this**",
+        `    - ${QUOTED}`,
+        `      > ${joiningClause}`,
+      ].join("\n"),
+    );
+    expect(paymentsOf(charging(), "The Member")).toContain(`  - ${late}\n    - **You pay Riverside Club**\n`);
+    expect(paymentsOf(charging(), "Riverside Club")).toContain(`  - ${late}\n    - **The Member pays you**\n`);
+    expect(paymentsOf(charging())).not.toMatch(/\bYou\b|\byou\b/);
+
+    // With the payment's own line, the note stays under it, once.
+    const paying = charging(
+      {
+        amount: "£45",
+        frequency: "Monthly",
+        payment_citation: citation("The Member pays Riverside Club £45 each month.", 50),
+      },
+      { payment_parties: { paid_by: "The Member", paid_to: "Riverside Club" } },
+    );
+    const both = paymentsOf(paying);
+    expect(both).toContain(`- **Who pays:** Paid by The Member to Riverside Club\n  - ${NOTE}\n- **Fees:**\n`);
+    expect(both.split(NOTE).length).toBe(2);
+
+    // A fee with no verified quotation has no entry, so no line and never "Unclear".
+    const unquoted = paymentsOf(
+      charging({
+        fee_citations: [{ fee: late, citation: citation(lateClause, 300) }],
+        fee_parties: [{ fee: late, paid_by: "The Member", paid_to: "Riverside Club" }],
+      }),
+    );
+    expect(unquoted).toContain(`  - ${joining} (**No verified quotation**)`);
+    expect(unquoted).not.toContain("Unclear who pays");
+
+    // Markup in a party's name stays inert.
+    expect(
+      paymentsOf(
+        charging(
+          { fee_parties: [{ fee: late, paid_by: "The_Member", paid_to: "*Club*" }] },
+          { parties: ["*Club*", "The_Member"] },
+        ),
+      ),
+    ).toContain("    - **Paid by The\\_Member to \\*Club\\***\n");
+  });
+
+  it("adds no fee who-pays line to a report stored before fee_parties", () => {
+    const late = "Late payment fee of £10";
+    const lateClause = "The Member must pay Riverside Club a £10 late fee.";
+    const legacy = {
+      ...FULL_RESULT,
+      summary: {
+        ...FULL_RESULT.summary,
+        payments: {
+          amount: null,
+          frequency: null,
+          fees: [late],
+          fee_citations: [{ fee: late, citation: citation(lateClause, 300) }],
+        },
+      },
+    };
+    const before = section(brief(legacy).markdown, "Payments and fees");
+    expect(section(brief(legacy, { party: "Member" }).markdown, "Payments and fees")).toBe(before);
+    expect(before).not.toMatch(/Who pays|Paid by|Unclear who pays/);
+    expect(before.trim().split("\n").slice(4, 6)).toEqual(["- **Fees:**", `  - ${late}`]);
+  });
+
   it("shows each key date's own verified quotation, marks a date without one, and leaves none identified", () => {
     const datesOf = (fields: Record<string, unknown>) =>
       section(brief({ ...FULL_RESULT, ...fields }).markdown, "Key dates");
