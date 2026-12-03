@@ -92,6 +92,8 @@ export default {
         primary: {
           DEFAULT: token("primary"),
           foreground: token("primary-foreground"),
+          // Iris for text: --primary deepened (light) or lifted (dark) to keep 4.5:1 on tints.
+          text: token("primary-text"),
         },
         secondary: {
           DEFAULT: token("secondary"),

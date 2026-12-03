@@ -232,7 +232,7 @@ export function DraftComparePicker({
           }}
           className={cn(PICKER_ITEM_CLASS, "border-primary/50")}
         >
-          <span className="text-caption font-semibold text-primary">{LINKED_DRAFT_LABEL}</span>
+          <span className="text-caption font-semibold text-primary-text">{LINKED_DRAFT_LABEL}</span>
           <span className="break-words text-sm text-foreground">
             {linkedTitle}
           </span>

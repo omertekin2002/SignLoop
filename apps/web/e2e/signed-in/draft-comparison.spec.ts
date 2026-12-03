@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { expect, test, type Page } from "@playwright/test";
-import { expectNoA11yViolations, startInTheme } from "../axe";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expectNoA11yViolations, startInTheme, waitForAnimations, type Theme } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
 import {
   STUB_ANALYSIS_FLAGS,
@@ -52,6 +52,16 @@ async function downloadedChanges(page: Page): Promise<string> {
     markdown.indexOf("\n## Changes from the earlier draft\n"),
     markdown.indexOf("\n## Payments and fees\n"),
   );
+}
+
+/**
+ * Scans the open picker with the pointer on its linked draft, so the hovered row's tint is always
+ * measured instead of depending on where the pointer happens to rest when the dialog opens.
+ */
+async function expectNoA11yViolationsWithLinkedHovered(page: Page, linked: Locator, theme: Theme) {
+  await linked.hover();
+  await waitForAnimations(page);
+  await expectNoA11yViolations(page, { theme });
 }
 
 function collectPageErrors(page: Page): string[] {
@@ -279,6 +289,8 @@ test("a revised draft uploaded from the earlier contract links both pages and is
   // Nothing is compared until the person picks.
   await expect(page).toHaveURL(`/contracts/${laterId}`);
   await expectNoA11yViolations(page, { theme: "light" });
+  // The "Earlier draft (linked)" label keeps 4.5:1 on the hovered row's tint too.
+  await expectNoA11yViolationsWithLinkedHovered(page, linked, "light");
 
   await linked.click();
   await expect(picker).toBeHidden();
@@ -300,6 +312,13 @@ test("a revised draft uploaded from the earlier contract links both pages and is
   await page.reload();
   await expect(section).toBeVisible();
   await expectNoA11yViolations(page, { theme: "dark" });
+
+  // And in the dark theme, with the linked draft hovered.
+  await page.getByRole("button", { name: "Compare with an earlier draft" }).click();
+  await expect(linked).toContainText("Earlier draft (linked)");
+  await expectNoA11yViolationsWithLinkedHovered(page, linked, "dark");
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
 
   expectNoCspViolations(violations, "contract pages linking a revised draft");
   expect(pageErrors).toEqual([]);

@@ -115,6 +115,14 @@
     --popover-foreground: var(--color-bone-white);
     --primary: var(--color-electric-iris);
     --primary-foreground: var(--color-bone-white);
+    /*
+     * Iris as text (small labels, badge text, link hovers). Electric Iris itself is only 4.6:1 on the
+     * void and falls under 4.5:1 on the hover tint (4.4:1), Graphite (3.9:1) and its own 15% tint (4.1:1),
+     * so text uses a lifted iris: 6.0:1 on the void, 5.7:1 on the 3% hover tint, 5.6:1 on Void Raised,
+     * 5.1:1 on Graphite, 5.4:1 on the 15% iris tint (the default badge). --primary stays Electric Iris.
+     * lib/theme-contrast.test.ts checks these ratios.
+     */
+    --primary-text: #9370ff;
     --secondary: var(--color-graphite);
     --secondary-foreground: var(--color-bone-white);
     --muted: var(--color-graphite);
@@ -138,7 +146,8 @@
   /*
    * Light mode — a SignLoop extension, not in the Dala source. Only semantic tokens move; the Dala
    * palette keeps its literal names. Greys and Saffron are darkened because the dark-theme values
-   * fall below 4.5:1 on white (Ash Gray 2.8:1, Saffron 1.6:1).
+   * fall below 4.5:1 on white (Ash Gray 2.8:1, Saffron 1.6:1). Iris text is deepened too: Electric
+   * Iris is 4.6:1 on white but 4.3:1 on the hover tint and 3.8:1 on its 15% badge tint.
    */
   .light {
     --background: #ffffff;
@@ -149,6 +158,8 @@
     --popover-foreground: #0a0a0a;
     --primary: var(--color-electric-iris); /* white on iris 4.9:1 */
     --primary-foreground: #ffffff;
+    /* Iris as text, deepened: 6.3:1 on white, 5.9:1 on the 3% hover tint, 5.6:1 on muted, 5.2:1 on the 15% iris tint (the default badge) */
+    --primary-text: #6538eb;
     --secondary: #f2f2f2;
     --secondary-foreground: #0a0a0a;
     --muted: #f2f2f2;
