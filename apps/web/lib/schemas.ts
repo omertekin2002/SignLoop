@@ -53,10 +53,27 @@ export const PenaltyCitationSchema = listedCitationSchema("penalty");
 export const FeeEvidenceSchema = listedEvidenceSchema("fee");
 export type FeeEvidence = z.infer<typeof FeeEvidenceSchema>;
 export const FeeCitationSchema = listedCitationSchema("fee");
-/** One obligation's quotation (`obligation_evidence`, at the report's root). */
-export const ObligationEvidenceSchema = listedEvidenceSchema("obligation");
+/**
+ * One obligation's quotation (`obligation_evidence`, at the report's root), with the model's claim
+ * of who owes it: `owed_by` is exactly one `parties` entry, or null for a joint duty, passive
+ * wording or an unclear clause, and `owed_by_term` the words in the quotation naming that party.
+ * attributeObligations (`lib/obligation-attribution.ts`) checks the claim against the verified
+ * quotation. A malformed claim is dropped, never fatal.
+ */
+export const ObligationEvidenceSchema = listedEvidenceSchema("obligation").extend({
+  owed_by: z.string().trim().min(1).max(500).nullable().optional().catch(undefined),
+  owed_by_term: z.string().trim().min(1).max(500).nullable().optional().catch(undefined),
+});
 export type ObligationEvidence = z.infer<typeof ObligationEvidenceSchema>;
 export const ObligationCitationSchema = listedCitationSchema("obligation");
+/**
+ * Server-derived: who owes one obligation (`obligation_attributions`), an exact `parties` entry,
+ * or null for Unclear. Reports stored before attributions have no list at all.
+ */
+export const ObligationAttributionSchema = z.object({
+  obligation: z.string().min(1),
+  owed_by: z.string().min(1).nullable(),
+});
 /** A list whose malformed entries are dropped one by one; a malformed list is dropped whole. */
 const entriesOf = <T extends z.ZodType>(entry: T) =>
   z
@@ -78,6 +95,7 @@ const FeeEvidenceListSchema = entriesOf(FeeEvidenceSchema);
 const FeeCitationListSchema = entriesOf(FeeCitationSchema);
 const ObligationEvidenceListSchema = entriesOf(ObligationEvidenceSchema);
 const ObligationCitationListSchema = entriesOf(ObligationCitationSchema);
+const ObligationAttributionListSchema = entriesOf(ObligationAttributionSchema);
 
 export const KeyDateTypeSchema = z.enum([
   "RENEWAL",
@@ -197,6 +215,7 @@ const BaseAnalysisResultSchema = z.object({
   obligations: z.array(z.string()),
   obligation_evidence: ObligationEvidenceListSchema,
   obligation_citations: ObligationCitationListSchema,
+  obligation_attributions: ObligationAttributionListSchema,
 
   parties: z.array(z.string()),
 
@@ -394,6 +413,7 @@ export const PartialAnalysisResultSchema = z
     obligations: z.array(z.string()).optional().default([]),
     obligation_evidence: ObligationEvidenceListSchema,
     obligation_citations: ObligationCitationListSchema,
+    obligation_attributions: ObligationAttributionListSchema,
     parties: z.array(z.string()).optional().default([]),
     disclaimer: z
       .string()

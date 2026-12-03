@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { THEMES, expectNoA11yViolations, startInTheme } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
@@ -14,6 +15,7 @@ import {
   STUB_MODEL,
   STUB_NOTICE_QUOTE,
   STUB_OBLIGATION,
+  STUB_OBLIGATION_OWNER,
   STUB_OBLIGATION_QUOTE,
   STUB_PAYMENT_QUOTE,
   STUB_PENALTY,
@@ -65,6 +67,7 @@ type StoredContract = {
     resultJson: {
       red_flags?: { citation?: { status?: string; quote?: string } | null }[];
       obligation_citations?: { obligation?: string; citation?: { status?: string; quote?: string } }[];
+      obligation_attributions?: { obligation?: string; owed_by?: string | null }[];
       key_date_citations?: { type?: string; date?: string; citation?: { status?: string; quote?: string } }[];
       summary?: {
         payments?: {
@@ -173,6 +176,17 @@ async function expectStubAnalysis(page: Page) {
     obligation.locator("blockquote").filter({ hasText: new RegExp(`^“${escapeRegExp(STUB_OBLIGATION_QUOTE)}”$`) }),
   ).toHaveCount(1);
   await expect(obligation.getByRole("button", { name: "View matched quotation of obligation 1" })).toBeVisible();
+  // Beside its quotation, the party the quotation names first owes it; the card says this is the
+  // analysis's reading, and never says "you".
+  await expect(obligation.getByText(`Owed by ${STUB_OBLIGATION_OWNER}`, { exact: true })).toBeVisible();
+  await expect(
+    obligations.getByText(
+      "Who owes each obligation is this analysis's reading of the quoted clause; check it against the quotation.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(obligations.getByText("This analysis does not record which party owes each obligation.")).toHaveCount(0);
+  await expect(obligations).not.toContainText(/\byou(r)?\b/i);
   // So is the key date, in the Key dates card, beside the analysis's own explanation, which is
   // labelled as such rather than shown as contract text.
   const keyDate = onScreen(
@@ -196,6 +210,8 @@ async function expectStubAnalysis(page: Page) {
   );
   await expect(unquoted.getByText("No verified quotation", { exact: true })).toBeVisible();
   await expect(unquoted.locator("blockquote")).toHaveCount(0);
+  await expect(unquoted.getByText("Unclear who owes this", { exact: true })).toBeVisible();
+  await expect(unquoted.getByText(/Owed by/)).toHaveCount(0);
   await expect(onScreen(page.getByRole("button", { name: "View matched quotation of obligation 2" }))).toHaveCount(0);
   // Before you sign lists that obligation, every finding (highest severity first, each linking to its
   // entry in the Findings and draft emails card) and the stub's question, which appears nowhere else.
@@ -332,6 +348,21 @@ for (const theme of THEMES) {
     await page.waitForLoadState("networkidle");
     await expectNoA11yViolations(page, { theme });
 
+    // The downloaded brief carries the same labels and line, built from the page's data.
+    const downloading = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download brief" }).click();
+    const download = await downloading;
+    expect(await download.failure()).toBeNull();
+    const brief = await readFile((await download.path())!, "utf8");
+    const obligationsBrief = brief.slice(brief.indexOf("## Obligations in the contract"));
+    expect(obligationsBrief).toContain(
+      "Who owes each obligation is this analysis's reading of the quoted clause; check it against the quotation.",
+    );
+    expect(obligationsBrief).toContain(`- ${STUB_OBLIGATION}\n  - **Owed by ${STUB_OBLIGATION_OWNER}**\n`);
+    expect(obligationsBrief).toContain(
+      `- ${STUB_UNQUOTED_OBLIGATION} (**No verified quotation**)\n  - **Unclear who owes this**\n`,
+    );
+
     // A finding's link in Before you sign goes to that finding in the Findings and draft emails card.
     const second = STUB_ANALYSIS_FLAGS[1];
     await page
@@ -387,6 +418,10 @@ for (const theme of THEMES) {
         obligation: STUB_OBLIGATION,
         citation: expect.objectContaining({ status: "verified", quote: STUB_OBLIGATION_QUOTE }),
       },
+    ]);
+    expect(stored.analyses[0]!.resultJson.obligation_attributions).toEqual([
+      { obligation: STUB_OBLIGATION, owed_by: STUB_OBLIGATION_OWNER },
+      { obligation: STUB_UNQUOTED_OBLIGATION, owed_by: null },
     ]);
     expect(stored.analyses[0]!.resultJson.key_date_citations).toEqual([
       {

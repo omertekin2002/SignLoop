@@ -782,6 +782,59 @@ describe("renderAnalysisBriefMarkdown", () => {
     }
   });
 
+  it("labels who owes each obligation when the analysis records it, and keeps the earlier line when it does not", () => {
+    const obligationsOf = (fields: Record<string, unknown>) =>
+      section(brief({ ...FULL_RESULT, ...fields }).markdown, "Obligations in the contract");
+    const pay = "Pay monthly dues";
+    const kit = "Return club kit when leaving";
+    const payClause = "The Member pays the monthly dues by direct debit.";
+    const attributed = obligationsOf({
+      parties: ["Riverside Club", "The Member"],
+      obligations: [pay, kit],
+      obligation_citations: [{ obligation: pay, citation: citation(payClause, 200) }],
+      obligation_attributions: [
+        { obligation: pay, owed_by: "The Member" },
+        { obligation: kit, owed_by: null },
+      ],
+    });
+    expect(attributed).toBe(
+      [
+        "",
+        "## Obligations in the contract",
+        "",
+        "Who owes each obligation is this analysis's reading of the quoted clause; check it against the quotation.",
+        "",
+        `- ${pay}`,
+        "  - **Owed by The Member**",
+        "  - **Verified quotation** (matched in the extracted contract text; it shows where this value comes from, not that this reading is correct):",
+        `    > ${payClause}`,
+        `- ${kit} (**No verified quotation**)`,
+        "  - **Unclear who owes this**",
+        "",
+      ].join("\n"),
+    );
+    expect(attributed).not.toMatch(/\byou(r)?\b/i);
+    expect(attributed).not.toMatch(/verified (party|attribution)/i);
+    expect(attributed).not.toContain("does not record which party");
+
+    // A party the report does not list is Unclear, and markup in a party's name is escaped.
+    expect(
+      obligationsOf({
+        parties: ["*Club*"],
+        obligations: [pay, kit],
+        obligation_attributions: [
+          { obligation: pay, owed_by: "*Club*" },
+          { obligation: kit, owed_by: "Somebody else" },
+        ],
+      }),
+    ).toContain(`- ${pay} (**No verified quotation**)\n  - **Owed by \\*Club\\***\n- ${kit} (**No verified quotation**)\n  - **Unclear who owes this**\n`);
+
+    // An analysis stored before attributions keeps exactly the earlier line, with no labels.
+    const legacy = obligationsOf({ obligations: [pay] });
+    expect(legacy).toContain("This analysis does not record which party owes each obligation.");
+    expect(legacy).not.toMatch(/Owed by|Unclear who owes/);
+  });
+
   it("shows each key date's own verified quotation, marks a date without one, and leaves none identified", () => {
     const datesOf = (fields: Record<string, unknown>) =>
       section(brief({ ...FULL_RESULT, ...fields }).markdown, "Key dates");

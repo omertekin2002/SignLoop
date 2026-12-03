@@ -455,6 +455,59 @@ describe("ContractDecisionSections obligations", () => {
     expect(document.querySelector("blockquote")).toBeNull();
   });
 
+  it("labels who owes each obligation beside its quotation, with Unclear for the rest", () => {
+    renderObligations({
+      parties: ["Provider", "Client"],
+      obligations: [BUILD, ACCESS],
+      obligation_citations: [{ obligation: BUILD, citation: citation(BUILD_QUOTE) }],
+      obligation_attributions: [
+        { obligation: BUILD, owed_by: "Provider" },
+        { obligation: ACCESS, owed_by: null },
+      ],
+    });
+    const obligations = card(OBLIGATIONS);
+    expect(
+      obligations.getByText(
+        "Who owes each obligation is this analysis's reading of the quoted clause; check it against the quotation.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      obligations.queryByText("This analysis does not record which party owes each obligation."),
+    ).toBeNull();
+    const [first, second] = obligations.getAllByRole("listitem");
+    expect(within(first!).getByText("Owed by Provider")).toBeInTheDocument();
+    expect(within(first!).getByText(`“${BUILD_QUOTE}”`).tagName).toBe("BLOCKQUOTE");
+    expect(within(second!).getByText("Unclear who owes this")).toBeInTheDocument();
+    expect(within(second!).getByText("No verified quotation")).toBeInTheDocument();
+    expect(within(second!).queryByText(/Owed by/)).toBeNull();
+    // Never "you", and the attribution is never called verified.
+    const text = screen.getByRole("region", { name: OBLIGATIONS }).textContent;
+    expect(text).not.toMatch(/\byou(r)?\b/i);
+    expect(text).not.toMatch(/verified (party|attribution|owner)/i);
+  });
+
+  it("shows Unclear for a party the report does not list or an obligation it does not attribute", () => {
+    renderObligations({
+      parties: ["Provider", "Client"],
+      obligations: [BUILD, ACCESS],
+      obligation_attributions: [{ obligation: BUILD, owed_by: "Someone else" }],
+    });
+    expect(card(OBLIGATIONS).getAllByText("Unclear who owes this")).toHaveLength(2);
+    expect(card(OBLIGATIONS).queryByText(/Owed by/)).toBeNull();
+  });
+
+  it("keeps the earlier line and no labels for an analysis stored before attributions", () => {
+    renderObligations({
+      parties: ["Provider", "Client"],
+      obligations: [BUILD],
+      obligation_citations: [{ obligation: BUILD, citation: citation(BUILD_QUOTE) }],
+    });
+    expect(
+      card(OBLIGATIONS).getByText("This analysis does not record which party owes each obligation."),
+    ).toBeInTheDocument();
+    expect(card(OBLIGATIONS).queryByText(/Owed by|Unclear who owes/)).toBeNull();
+  });
+
   it.each([[[]], [undefined], [["  "]], ["not a list"]])(
     "keeps None identified with no obligations: %j",
     (obligations) => {

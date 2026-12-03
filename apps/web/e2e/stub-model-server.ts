@@ -154,6 +154,14 @@ export const STUB_OBLIGATION_QUOTE =
   "The Provider will design, host and maintain the Client's website as described in the order form.";
 
 /**
+ * The party the stub says owes that obligation, exactly as its `parties` lists it, and the words in
+ * the quotation naming it. The quotation also names "the Client" after the Provider, so the
+ * first-named-party rule (`lib/obligation-attribution.ts`) keeps the attribution.
+ */
+export const STUB_OBLIGATION_OWNER = "Example Studio Ltd";
+export const STUB_OBLIGATION_OWNER_TERM = "The Provider";
+
+/**
  * A second obligation the stub states without proposing a quotation, so the page and the brief mark
  * it "No verified quotation" and list it under Before you sign.
  */
@@ -260,9 +268,15 @@ function fixtureAnalysis() {
     key_date_evidence: [{ ...STUB_KEY_DATE, quote: STUB_KEY_DATE_QUOTE, segment: "full" }],
     obligations: [STUB_OBLIGATION, STUB_UNQUOTED_OBLIGATION],
     obligation_evidence: [
-      { obligation: STUB_OBLIGATION, quote: STUB_OBLIGATION_QUOTE, segment: "full" },
+      {
+        obligation: STUB_OBLIGATION,
+        quote: STUB_OBLIGATION_QUOTE,
+        segment: "full",
+        owed_by: STUB_OBLIGATION_OWNER,
+        owed_by_term: STUB_OBLIGATION_OWNER_TERM,
+      },
     ],
-    parties: ["Example Studio Ltd", "The Client"],
+    parties: [STUB_OBLIGATION_OWNER, "The Client"],
     disclaimer: "This is an AI analysis, not legal advice.",
   };
 }

@@ -12,6 +12,13 @@ import {
 } from "@/lib/listed-citations";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
 import {
+  OBLIGATION_OWNER_LEGACY_NOTE,
+  OBLIGATION_OWNER_NOTE,
+  obligationOwnerLabel,
+  recordsObligationOwners,
+  storedObligationOwner,
+} from "@/lib/obligation-attribution";
+import {
   clarifyBeforeSigning,
   type ClarifyChecklist,
   KEY_DATE_LABELS,
@@ -368,21 +375,25 @@ function listedItemLines(
   fact: KnownListedFact,
   contractId: string,
   indent: string,
+  detail?: (item: unknown) => string,
 ): string[] {
   const listed = container[fact.list];
   return (Array.isArray(listed) ? listed : []).flatMap(
     (item: unknown, index) => {
       const value = text(item);
-      return value
-        ? quotedFactLines(
-            `${indent}- ${inline(value)}`,
-            true,
-            result,
-            contractId,
-            listedCitationRef(fact, index),
-            `${indent}  `,
-          )
-        : [];
+      if (!value) return [];
+      const [line = "", ...quotation] = quotedFactLines(
+        `${indent}- ${inline(value)}`,
+        true,
+        result,
+        contractId,
+        listedCitationRef(fact, index),
+        `${indent}  `,
+      );
+      // A detail line (who owes an obligation) sits under the item, before its quotation.
+      return detail
+        ? [line, `${indent}  - ${detail(item)}`, ...quotation]
+        : [line, ...quotation];
     },
   );
 }
@@ -561,22 +572,31 @@ function termSection(
   ];
 }
 
-/** Each obligation with its evidence. The analysis does not say which party owes it. */
+/**
+ * Each obligation with its evidence and, when the analysis records it, who owes it ("Owed by
+ * ‹party›" or "Unclear who owes this"), as the page shows. A report stored before attributions
+ * keeps its earlier line and no labels.
+ */
 function obligationsSection(
   result: Partial<AnalysisResult>,
   contractId: string,
 ): string[] {
+  const attributed = recordsObligationOwners(result);
   const obligations = listedItemLines(
     result,
     record(result),
     LISTED_OBLIGATIONS,
     contractId,
     "",
+    attributed
+      ? (item) =>
+          `**${inline(obligationOwnerLabel(storedObligationOwner(result, item) ?? null))}**`
+      : undefined,
   );
   return [
     "## Obligations in the contract",
     "",
-    "This analysis does not record which party owes each obligation.",
+    attributed ? OBLIGATION_OWNER_NOTE : OBLIGATION_OWNER_LEGACY_NOTE,
     "",
     ...(obligations.length ? obligations : ["None identified in this analysis."]),
   ];

@@ -55,6 +55,12 @@ export function sectionOutput(
     obligations?: string[];
     /** The section's quotations of the clauses stating its obligations, keyed by obligation text. */
     obligationQuotes?: Record<string, string>;
+    /** Who the section says owes each quoted obligation, keyed by obligation text. */
+    obligationOwners?: Record<
+      string,
+      { owed_by: string | null; owed_by_term: string | null }
+    >;
+    parties?: string[];
     keyDates?: { type: string; date: string }[];
     /** The section's quotations of the clauses stating its key dates, each naming its type and date. */
     keyDateQuotes?: { type: string; date: string; quote: string }[];
@@ -136,9 +142,14 @@ export function sectionOutput(
     })),
     obligations: options.obligations ?? [],
     obligation_evidence: Object.entries(options.obligationQuotes ?? {}).map(
-      ([obligation, quote]) => ({ obligation, quote, segment: segment.label }),
+      ([obligation, quote]) => ({
+        obligation,
+        quote,
+        segment: segment.label,
+        ...options.obligationOwners?.[obligation],
+      }),
     ),
-    parties: ["Provider", "Customer"],
+    parties: options.parties ?? ["Provider", "Customer"],
     disclaimer: "This is an AI analysis, not legal advice.",
   };
 }
