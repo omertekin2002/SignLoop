@@ -4,7 +4,11 @@ import {
   STUB_ANALYSIS_FLAGS,
   STUB_ANALYSIS_REASONING,
   STUB_ANALYSIS_SUMMARY,
+  STUB_CLIENT_EXIT_RIGHT,
+  STUB_CLIENT_EXIT_RIGHT_QUOTE,
   STUB_CONTRACT_FIXTURE,
+  STUB_EITHER_EXIT_RIGHT,
+  STUB_EITHER_EXIT_RIGHT_QUOTE,
   STUB_FEE,
   STUB_FEE_QUOTE,
   STUB_MODEL,
@@ -241,6 +245,28 @@ describe("the end-to-end stub model", () => {
     // Who pays that penalty: its quotation names the Client first and no payee.
     expect(stored.summary.cancellation).toHaveProperty("penalty_parties", [
       { penalty: STUB_PENALTY, paid_by: STUB_PAYER, paid_to: null },
+    ]);
+
+    // And its two ways to end the agreement, each with its quotation and the holder its quotation
+    // supports: "either party" for the renewal, and the Client, named first, for ending early.
+    expect(stored.summary.cancellation.exit_rights).toEqual([
+      STUB_EITHER_EXIT_RIGHT,
+      STUB_CLIENT_EXIT_RIGHT,
+    ]);
+    expect(stored.summary.cancellation.exit_right_citations).toEqual([
+      {
+        exit_right: STUB_EITHER_EXIT_RIGHT,
+        citation: expect.objectContaining({ status: "verified", contract_id: contractId, quote: STUB_EITHER_EXIT_RIGHT_QUOTE }),
+      },
+      {
+        exit_right: STUB_CLIENT_EXIT_RIGHT,
+        citation: expect.objectContaining({ status: "verified", contract_id: contractId, quote: STUB_CLIENT_EXIT_RIGHT_QUOTE }),
+      },
+    ]);
+    expect(stored.summary.cancellation).not.toHaveProperty("exit_right_evidence");
+    expect(stored.summary.cancellation).toHaveProperty("exit_right_holders", [
+      { exit_right: STUB_EITHER_EXIT_RIGHT, held_by: "either" },
+      { exit_right: STUB_CLIENT_EXIT_RIGHT, held_by: STUB_PAYER },
     ]);
 
     // And its one extra fee, keyed by the fee's exact text, beside the payment's own quotation.

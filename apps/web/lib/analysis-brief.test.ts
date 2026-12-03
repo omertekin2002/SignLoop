@@ -1267,6 +1267,128 @@ describe("renderAnalysisBriefMarkdown", () => {
     expect(brief(legacy, { party: "The Member" }).markdown).not.toMatch(/Paid by|You pay|pays you/);
   });
 
+  it("lists the ways to end it under How to cancel, each with its holder line and quotation", () => {
+    const leave = "The Member may leave on 30 days' notice";
+    const breach = "Either party may end the membership for a serious breach";
+    const club = "The club may close the membership if fees go unpaid";
+    const unquoted = "The Member may leave if the club moves";
+    const leaveClause = "The Member may end this membership by giving 30 days' notice.";
+    const breachClause = "Either party may end this membership after a serious breach.";
+    const clubClause = "Membership may be closed if fees remain unpaid.";
+    const QUOTED =
+      "**Verified quotation** (matched in the extracted contract text; it shows where this value comes from, not that this reading is correct):";
+    const NOTE =
+      "Who holds each right is this analysis's reading of the quoted clause, not legal advice; check it against the quotation.";
+    const ending = (cancellation: Record<string, unknown> = {}, fields: Record<string, unknown> = {}) => ({
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "The Member"],
+      summary: {
+        ...FULL_RESULT.summary,
+        cancellation: {
+          how: "Write to the club.",
+          notice_period_days: null,
+          penalties: [],
+          exit_rights: [leave, breach, club, unquoted],
+          exit_right_citations: [
+            { exit_right: leave, citation: citation(leaveClause, 300) },
+            { exit_right: breach, citation: citation(breachClause, 400) },
+            { exit_right: club, citation: citation(clubClause, 500) },
+          ],
+          exit_right_holders: [
+            { exit_right: leave, held_by: "The Member" },
+            { exit_right: breach, held_by: "either" },
+            { exit_right: club, held_by: null },
+          ],
+          ...cancellation,
+        },
+      },
+      ...fields,
+    });
+    const termOf = (result: Record<string, unknown>, party: string | null = null) =>
+      section(brief(result, { party }).markdown, "Term, renewal and how it ends");
+
+    const plain = termOf(ending());
+    expect(plain).toContain(
+      [
+        "  - How to cancel: Write to the club.",
+        `  - Ways to end it: ${NOTE}`,
+        `    - ${leave}`,
+        "      - **Held by The Member**",
+        `      - ${QUOTED}`,
+        `        > ${leaveClause}`,
+        `    - ${breach}`,
+        "      - **Either party**",
+        `      - ${QUOTED}`,
+        `        > ${breachClause}`,
+        `    - ${club}`,
+        "      - **Unclear who holds this right**",
+        `      - ${QUOTED}`,
+        `        > ${clubClause}`,
+        `    - ${unquoted} (**No verified quotation**)`,
+        "  - Notice period: Not specified",
+      ].join("\n"),
+    );
+    // A right without a verified quotation has no holder entry, so no line and never "Unclear".
+    expect(plain.split(unquoted)[1]).not.toMatch(/Held by|Either party|Unclear who holds/);
+    expect(plain.split(NOTE)).toHaveLength(2);
+    expect(plain).not.toMatch(/\bYou\b|\byou\b/);
+
+    const member = termOf(ending(), "The Member");
+    expect(member).toContain(`    - ${leave}\n      - **You hold this right**\n`);
+    expect(member).toContain(`    - ${breach}\n      - **Either party, including you**\n`);
+    expect(member).toContain(`    - ${club}\n      - **Unclear who holds this right**\n`);
+    expect(termOf(ending(), "Riverside Club")).toContain(
+      `    - ${leave}\n      - **The Member holds this right**\n`,
+    );
+
+    // Markup in a party's name stays inert.
+    expect(
+      termOf(
+        ending(
+          { exit_right_holders: [{ exit_right: leave, held_by: "The_Member" }] },
+          { parties: ["*Club*", "The_Member"] },
+        ),
+      ),
+    ).toContain("      - **Held by The\\_Member**\n");
+  });
+
+  it("renders a report stored before exit rights exactly as before", () => {
+    const legacy = {
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "The Member"],
+      summary: {
+        ...FULL_RESULT.summary,
+        cancellation: { how: "Write to the club.", notice_period_days: null, penalties: [] },
+      },
+    };
+    const termOf = (result: Record<string, unknown>, party: string | null = null) =>
+      section(brief(result, { party }).markdown, "Term, renewal and how it ends");
+    const before = termOf(legacy);
+    // Exactly the lines a report rendered before exit rights existed.
+    expect(before).toContain(
+      [
+        "- **Cancellation:**",
+        "  - How to cancel: Write to the club.",
+        "  - Notice period: Not specified",
+        "  - Penalties: None listed",
+      ].join("\n"),
+    );
+    expect(before).not.toMatch(/Ways to end it|Held by|Either party|holds this right|hold this right/);
+    expect(termOf(legacy, "The Member")).toBe(before);
+    // An empty list shows nothing either.
+    expect(
+      termOf({
+        ...legacy,
+        summary: {
+          ...legacy.summary,
+          cancellation: { ...legacy.summary.cancellation, exit_rights: [], exit_right_holders: [] },
+        },
+      }),
+    ).toBe(before);
+    // So does a printed brief: it renders the same Markdown (renderAnalysisBriefMarkdown).
+    expect(brief(legacy, { party: "The Member" }).markdown).not.toMatch(/Ways to end it/);
+  });
+
   it("shows each key date's own verified quotation, marks a date without one, and leaves none identified", () => {
     const datesOf = (fields: Record<string, unknown>) =>
       section(brief({ ...FULL_RESULT, ...fields }).markdown, "Key dates");

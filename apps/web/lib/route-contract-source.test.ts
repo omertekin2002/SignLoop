@@ -131,6 +131,12 @@ describe("owner-scoped bounded source endpoint", () => {
     `?analysisId=${analysisId}&flag=Key-date-0`,
     `?analysisId=${analysisId}&flag=key-dates-0`,
     `?analysisId=${analysisId}&flag=keydate-0`,
+    `?analysisId=${analysisId}&flag=exit-right`,
+    `?analysisId=${analysisId}&flag=exit-right-`,
+    `?analysisId=${analysisId}&flag=exit-right-1000`,
+    `?analysisId=${analysisId}&flag=exit-right--1`,
+    `?analysisId=${analysisId}&flag=Exit-right-0`,
+    `?analysisId=${analysisId}&flag=exit-rights-0`,
   ])("rejects malformed/unbounded requests: %s", async (query) => {
     expect((await get(query)).status).toBe(400);
     expect(getContractSourceForUser).not.toHaveBeenCalled();
@@ -420,6 +426,52 @@ describe("owner-scoped bounded source endpoint", () => {
     });
     expect((await get(penalty(0))).status).toBe(422);
     expect((await get(penalty(1))).status).toBe(422);
+  });
+  it("highlights the clause stating an exit right, by the right's index", async () => {
+    const text = "Either party may stop the renewal. The Client may end this agreement early.";
+    const sourceRevision = contractSourceRevision(text);
+    getContractSourceForUser.mockResolvedValue({
+      revision: sourceRevision,
+      text,
+      totalCharacters: Array.from(text).length,
+      extractionWarning: null,
+      highlightMatches: true,
+    });
+    getAnalysisForUser.mockResolvedValue({
+      resultJson: attachAnalysisSources(
+        {
+          summary: {
+            cancellation: {
+              how: "In writing",
+              notice_period_days: null,
+              penalties: [],
+              exit_rights: ["Either party may stop the renewal", "The Client may end it early"],
+              exit_right_evidence: [
+                { exit_right: "The Client may end it early", quote: "The Client may end this agreement early.", segment: "full" },
+                { exit_right: "Either party may stop the renewal", quote: "Either party may stop the renewal.", segment: "full" },
+              ],
+            },
+          },
+        },
+        id,
+        text,
+      ),
+    });
+    const right = (index: number) =>
+      `?revision=${sourceRevision}&analysisId=${analysisId}&flag=exit-right-${index}`;
+    const first = await get(right(0));
+    expect(first.status).toBe(200);
+    expect((await first.json()).highlight).toMatchObject({
+      quote: "Either party may stop the renewal.",
+      start: 0,
+    });
+    const second = await get(right(1));
+    expect(second.status).toBe(200);
+    expect((await second.json()).highlight).toMatchObject({
+      quote: "The Client may end this agreement early.",
+      start: 35,
+    });
+    expect((await get(right(2))).status).toBe(422);
   });
   it("highlights the clause stating an obligation, by the obligation's index", async () => {
     const text = "The Provider hosts the website. The Client gives the Provider access. Late invoices cost 50 GBP.";

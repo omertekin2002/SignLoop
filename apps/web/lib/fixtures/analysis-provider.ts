@@ -79,6 +79,15 @@ export function sectionOutput(
         paid_to_term?: string | null;
       }
     >;
+    /** The section's ways to end the agreement. Without it the section lists none, as older ones. */
+    exitRights?: string[];
+    /** The section's quotations of the clauses stating its exit rights, keyed by right text. */
+    exitRightQuotes?: Record<string, string>;
+    /** Who the section says holds each quoted exit right, keyed by right text. */
+    exitRightClaims?: Record<
+      string,
+      { held_by?: string | null; held_by_term?: string | null }
+    >;
     obligations?: string[];
     /** The section's quotations of the clauses stating its obligations, keyed by obligation text. */
     obligationQuotes?: Record<string, string>;
@@ -150,6 +159,19 @@ export function sectionOutput(
             ...options.penaltyClaims?.[penalty],
           }),
         ),
+        ...(options.exitRights
+          ? {
+              exit_rights: options.exitRights,
+              exit_right_evidence: Object.entries(
+                options.exitRightQuotes ?? {},
+              ).map(([exit_right, quote]) => ({
+                exit_right,
+                quote,
+                segment: segment.label,
+                ...options.exitRightClaims?.[exit_right],
+              })),
+            }
+          : {}),
       },
     },
     red_flags: (options.flags ?? []).map((flag) => ({

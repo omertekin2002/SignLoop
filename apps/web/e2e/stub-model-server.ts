@@ -172,6 +172,27 @@ const STUB_PENALTY_CLAIM = {
   paid_to_term: null,
 };
 
+/**
+ * The stub's first way to end the agreement, as "Ways to end it" lists it: either party may stop the
+ * renewal. Its quotation is the renewal sentence up to the notice, which gives the right to "either
+ * party" with no party named before it, so the server's check (`lib/exit-rights.ts`) keeps "either".
+ * It stops short of the whole sentence, which the first finding quotes, so each has its own text.
+ */
+export const STUB_EITHER_EXIT_RIGHT =
+  "Either party may stop automatic renewal with 60 days' written notice before the end of the current term";
+export const STUB_EITHER_EXIT_RIGHT_QUOTE =
+  "This agreement renews automatically for successive twelve-month terms unless either party gives 60 days' written notice";
+
+/**
+ * The stub's second way to end the agreement: the Client may end it early. Its quotation is the
+ * early-termination sentence's condition, which names the Client first by "Client"; the penalty
+ * quotes the whole sentence.
+ */
+export const STUB_CLIENT_EXIT_RIGHT = "The Client may end the agreement before the end of the current term";
+export const STUB_CLIENT_EXIT_RIGHT_QUOTE =
+  "If the Client ends this agreement before the end of the current term";
+export const STUB_CLIENT_EXIT_RIGHT_HOLDER_TERM = "Client";
+
 /** The stub's one extra fee, as the Fees group lists it. */
 export const STUB_FEE = "Late payment fee of 50 GBP";
 
@@ -287,6 +308,23 @@ function fixtureAnalysis() {
         penalties: [STUB_PENALTY],
         penalty_evidence: [
           { penalty: STUB_PENALTY, quote: STUB_PENALTY_QUOTE, segment: "full", ...STUB_PENALTY_CLAIM },
+        ],
+        exit_rights: [STUB_EITHER_EXIT_RIGHT, STUB_CLIENT_EXIT_RIGHT],
+        exit_right_evidence: [
+          {
+            exit_right: STUB_EITHER_EXIT_RIGHT,
+            quote: STUB_EITHER_EXIT_RIGHT_QUOTE,
+            segment: "full",
+            held_by: "either",
+            held_by_term: null,
+          },
+          {
+            exit_right: STUB_CLIENT_EXIT_RIGHT,
+            quote: STUB_CLIENT_EXIT_RIGHT_QUOTE,
+            segment: "full",
+            held_by: STUB_PAYER,
+            held_by_term: STUB_CLIENT_EXIT_RIGHT_HOLDER_TERM,
+          },
         ],
       },
     },

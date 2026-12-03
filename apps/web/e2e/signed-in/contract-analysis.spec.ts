@@ -6,7 +6,11 @@ import { expectNoCspViolations, recordCspViolations } from "../csp";
 import {
   STUB_ANALYSIS_FLAGS,
   STUB_ANALYSIS_SUMMARY,
+  STUB_CLIENT_EXIT_RIGHT,
+  STUB_CLIENT_EXIT_RIGHT_QUOTE,
   STUB_CONTRACT_FIXTURE,
+  STUB_EITHER_EXIT_RIGHT,
+  STUB_EITHER_EXIT_RIGHT_QUOTE,
   STUB_FEE,
   STUB_FEE_QUOTE,
   STUB_KEY_DATE,
@@ -84,6 +88,9 @@ type StoredContract = {
           notice_citation?: { status?: string; quote?: string } | null;
           penalty_citations?: { penalty?: string; citation?: { status?: string; quote?: string } }[];
           penalty_parties?: { penalty?: string; paid_by?: string | null; paid_to?: string | null }[];
+          exit_rights?: string[];
+          exit_right_citations?: { exit_right?: string; citation?: { status?: string; quote?: string } }[];
+          exit_right_holders?: { exit_right?: string; held_by?: string | null }[];
         };
       };
     };
@@ -141,6 +148,26 @@ async function expectPenaltyWhoPays(page: Page, line: string) {
     .filter({ has: page.getByText(STUB_PENALTY, { exact: true }) });
   await expect(penalty.getByText(line, { exact: true })).toBeVisible();
   await expect(card.getByText(PAYMENT_PARTIES_NOTE, { exact: true })).toHaveCount(1);
+}
+
+const EXIT_RIGHTS_NOTE =
+  "Who holds each right is this analysis's reading of the quoted clause, not legal advice; check it against the quotation.";
+
+/**
+ * Each of the stub's ways to end it says who holds it in exactly these words, under the right's text
+ * in its own list item of the Term, renewal and how it ends card's "Ways to end it" box, with the
+ * reading note once in that card.
+ */
+async function expectExitRightHolders(page: Page, either: string, client: string) {
+  const card = page.getByRole("region", { name: "Term, renewal and how it ends" });
+  for (const [right, line] of [
+    [STUB_EITHER_EXIT_RIGHT, either],
+    [STUB_CLIENT_EXIT_RIGHT, client],
+  ] as const) {
+    const item = card.getByRole("listitem").filter({ has: page.getByText(right, { exact: true }) });
+    await expect(item.getByText(line, { exact: true })).toBeVisible();
+  }
+  await expect(card.getByText(EXIT_RIGHTS_NOTE, { exact: true })).toHaveCount(1);
 }
 
 // The stub's report as the contract page renders it: its summary and key points, the payment, the
@@ -212,6 +239,33 @@ async function expectStubAnalysis(page: Page) {
   // before a party is confirmed.
   await expectPenaltyWhoPays(page, `Paid by ${STUB_PAYER}`);
   await expect(penalty).not.toContainText(/\byou\b/i);
+  // "Ways to end it", under How to cancel, lists both of the stub's exit rights, each with its holder
+  // line and then its own quotation; never "you" before a party is confirmed.
+  const cancellationBox = page
+    .getByRole("region", { name: "Term, renewal and how it ends" })
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { level: 4, name: "Cancellation", exact: true }) });
+  await expect(cancellationBox.getByRole("heading", { level: 5 })).toHaveText([
+    "How to cancel",
+    "Ways to end it",
+    "Notice period",
+    "Penalties",
+  ]);
+  for (const [index, right, quote] of [
+    [0, STUB_EITHER_EXIT_RIGHT, STUB_EITHER_EXIT_RIGHT_QUOTE],
+    [1, STUB_CLIENT_EXIT_RIGHT, STUB_CLIENT_EXIT_RIGHT_QUOTE],
+  ] as const) {
+    const item = onScreen(
+      cancellationBox.getByRole("listitem").filter({ has: page.getByText(right, { exact: true }) }),
+    );
+    await expect(item).toHaveCount(1);
+    await expect(
+      item.locator("blockquote").filter({ hasText: new RegExp(`^“${escapeRegExp(quote)}”$`) }),
+    ).toHaveCount(1);
+    await expect(item.getByRole("button", { name: `View matched quotation of exit right ${index + 1}` })).toBeVisible();
+    await expect(item).not.toContainText(/\byou\b/i);
+  }
+  await expectExitRightHolders(page, "Either party", `Held by ${STUB_PAYER}`);
   // So is the fee, in the Fees group. Its clause sits right after the payment clause and
   // the late-interest finding's line, so match the list item holding exactly the fee's text and the
   // quotation's own element.
@@ -376,6 +430,15 @@ for (const theme of THEMES) {
     await page.keyboard.press("Escape");
     await expect(source).toBeHidden();
 
+    // So does each exit right's quotation of the clause stating it.
+    for (const [index, quote] of [STUB_EITHER_EXIT_RIGHT_QUOTE, STUB_CLIENT_EXIT_RIGHT_QUOTE].entries()) {
+      await page.getByRole("button", { name: `View matched quotation of exit right ${index + 1}` }).click();
+      await expect(source.getByText("Quotation matched in the analyzed text. Highlighted below.")).toBeVisible();
+      await expect(source.getByRole("region", { name: "Source passage" }).locator("mark")).toHaveText(quote);
+      await page.keyboard.press("Escape");
+      await expect(source).toBeHidden();
+    }
+
     // So does the fee's quotation of the clause stating it.
     await page.getByRole("button", { name: "View matched quotation of fee 1" }).click();
     await expect(source.getByText("Quotation matched in the analyzed text. Highlighted below.")).toBeVisible();
@@ -441,6 +504,11 @@ for (const theme of THEMES) {
       `  - Penalties: ${PAYMENT_PARTIES_NOTE}\n    - ${STUB_PENALTY}\n      - **Paid by ${STUB_PAYER}**\n`,
     );
     expect(termBrief.split(PAYMENT_PARTIES_NOTE)).toHaveLength(2);
+    expect(termBrief).toContain(
+      `  - How to cancel: Written notice before the end of the current term.\n  - Ways to end it: ${EXIT_RIGHTS_NOTE}\n    - ${STUB_EITHER_EXIT_RIGHT}\n      - **Either party**\n`,
+    );
+    expect(termBrief).toContain(`    - ${STUB_CLIENT_EXIT_RIGHT}\n      - **Held by ${STUB_PAYER}**\n`);
+    expect(termBrief.split(EXIT_RIGHTS_NOTE)).toHaveLength(2);
 
     // A finding's link in Before you sign goes to that finding in the Findings and draft emails card.
     const second = STUB_ANALYSIS_FLAGS[1];
@@ -518,6 +586,24 @@ for (const theme of THEMES) {
     expect(stored.analyses[0]!.resultJson.summary?.cancellation?.penalty_parties).toEqual([
       { penalty: STUB_PENALTY, paid_by: STUB_PAYER, paid_to: null },
     ]);
+    expect(stored.analyses[0]!.resultJson.summary?.cancellation?.exit_rights).toEqual([
+      STUB_EITHER_EXIT_RIGHT,
+      STUB_CLIENT_EXIT_RIGHT,
+    ]);
+    expect(stored.analyses[0]!.resultJson.summary?.cancellation?.exit_right_citations).toEqual([
+      {
+        exit_right: STUB_EITHER_EXIT_RIGHT,
+        citation: expect.objectContaining({ status: "verified", quote: STUB_EITHER_EXIT_RIGHT_QUOTE }),
+      },
+      {
+        exit_right: STUB_CLIENT_EXIT_RIGHT,
+        citation: expect.objectContaining({ status: "verified", quote: STUB_CLIENT_EXIT_RIGHT_QUOTE }),
+      },
+    ]);
+    expect(stored.analyses[0]!.resultJson.summary?.cancellation?.exit_right_holders).toEqual([
+      { exit_right: STUB_EITHER_EXIT_RIGHT, held_by: "either" },
+      { exit_right: STUB_CLIENT_EXIT_RIGHT, held_by: STUB_PAYER },
+    ]);
 
     // The stub received exactly one analysis request for this contract, carrying its text.
     const received = (await stubRequests(page)).filter((request) => request.question.includes(reference));
@@ -588,6 +674,8 @@ for (const theme of THEMES) {
     await expectWhoPays(page, `${STUB_PAYER} pays you`);
     await expectFeeWhoPays(page, `${STUB_PAYER} pays you`);
     await expectPenaltyWhoPays(page, `Paid by ${STUB_PAYER}`);
+    // The early exit is the Client's right, not yours; the renewal right is either party's, yours too.
+    await expectExitRightHolders(page, "Either party, including you", `${STUB_PAYER} holds this right`);
 
     // The obligations regroup at once: the quoted one the stub's first party owes is what you deliver,
     // the unquoted one is unclear, and each keeps its quotation or marker. The stub names no other
@@ -641,6 +729,8 @@ for (const theme of THEMES) {
     expect(brief).toContain(`- **Who pays:** ${STUB_PAYER} pays you\n`);
     expect(brief).toContain(`  - ${STUB_FEE}\n    - **${STUB_PAYER} pays you**\n`);
     expect(brief).toContain(`    - ${STUB_PENALTY}\n      - **Paid by ${STUB_PAYER}**\n`);
+    expect(brief).toContain(`    - ${STUB_EITHER_EXIT_RIGHT}\n      - **Either party, including you**\n`);
+    expect(brief).toContain(`    - ${STUB_CLIENT_EXIT_RIGHT}\n      - **${STUB_PAYER} holds this right**\n`);
 
     // Clear removes it, the choice is offered again, and the flat list is back without a reload.
     await card.getByRole("button", { name: "Clear party" }).click();
@@ -655,6 +745,7 @@ for (const theme of THEMES) {
     await expectWhoPays(page, `Paid by ${STUB_PAYER} to ${STUB_PAYEE}`);
     await expectFeeWhoPays(page, `Paid by ${STUB_PAYER} to ${STUB_PAYEE}`);
     await expectPenaltyWhoPays(page, `Paid by ${STUB_PAYER}`);
+    await expectExitRightHolders(page, "Either party", `Held by ${STUB_PAYER}`);
     await page.waitForLoadState("networkidle");
     await expectNoA11yViolations(page, { theme });
 
@@ -665,11 +756,13 @@ for (const theme of THEMES) {
     await expectWhoPays(page, `You pay ${STUB_PAYEE}`);
     await expectFeeWhoPays(page, `You pay ${STUB_PAYEE}`);
     await expectPenaltyWhoPays(page, "You pay this");
+    await expectExitRightHolders(page, "Either party, including you", "You hold this right");
     await page.reload();
     await expect(card.getByRole("status")).toHaveText(`You are ${STUB_PAYER}.`);
     await expectWhoPays(page, `You pay ${STUB_PAYEE}`);
     await expectFeeWhoPays(page, `You pay ${STUB_PAYEE}`);
     await expectPenaltyWhoPays(page, "You pay this");
+    await expectExitRightHolders(page, "Either party, including you", "You hold this right");
     const payerDownloading = page.waitForEvent("download");
     await page.getByRole("button", { name: "Download brief" }).click();
     const payerDownload = await payerDownloading;
@@ -682,6 +775,7 @@ for (const theme of THEMES) {
     expect(payerBrief).toContain(
       `  - Penalties: ${PAYMENT_PARTIES_NOTE}\n    - ${STUB_PENALTY}\n      - **You pay this**\n`,
     );
+    expect(payerBrief).toContain(`    - ${STUB_CLIENT_EXIT_RIGHT}\n      - **You hold this right**\n`);
     await page.waitForLoadState("networkidle");
     await expectNoA11yViolations(page, { theme });
 

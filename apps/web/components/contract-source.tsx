@@ -26,6 +26,7 @@ import { isPaymentStated } from "@/lib/payment";
 import { isTermStated } from "@/lib/term";
 import { isSubstantiveText } from "@/lib/substantive-text";
 import {
+  LISTED_EXIT_RIGHTS,
   LISTED_FEES,
   LISTED_OBLIGATIONS,
   LISTED_PENALTIES,
@@ -47,6 +48,11 @@ import {
   PAYMENT_PARTIES_NOTE,
   paymentPartiesLine,
 } from "@/lib/payment-parties";
+import {
+  EXIT_RIGHTS_NOTE,
+  exitRightHolderLine,
+  listedExitRights,
+} from "@/lib/exit-rights";
 import { cn, isRecord } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -622,6 +628,43 @@ export function PenaltiesSource({
             ? undefined
             : (item) => whoPaysLine(LISTED_PENALTIES, report, item, party)
         }
+      />
+    </>
+  );
+}
+
+/**
+ * A report's ways to end the agreement (`summary.cancellation.exit_rights`), each with its holder
+ * line ("Held by ‹party›", "Either party", "Unclear who holds this right", or "You hold this right"
+ * with the confirmed `party`) and then its own quotation, with the reading note once above the list.
+ * A right without a verified quotation shows "No verified quotation" and no holder line. Renders
+ * nothing for a report that lists none, as reports stored before exit rights do.
+ */
+export function ExitRightsSource({
+  report,
+  party = null,
+}: {
+  /** The stored report, whose `summary.cancellation.exit_right_holders` says who holds each right. */
+  report: unknown;
+  /** The party the person confirmed, when the latest analysis still lists it. */
+  party?: string | null;
+}) {
+  const listed = listedExitRights(report);
+  if (!listed.length) return null;
+  return (
+    <>
+      <p className="mb-2 text-xs text-muted-foreground">{EXIT_RIGHTS_NOTE}</p>
+      <ListedItems
+        fact={LISTED_EXIT_RIGHTS}
+        listed={listed}
+        noun="exit right"
+        className="list-disc space-y-3 pl-5 text-sm"
+        detail={(item) => {
+          const holder = exitRightHolderLine(report, item, party);
+          return holder ? (
+            <p className="mt-1 text-xs font-medium text-foreground">{holder}</p>
+          ) : null;
+        }}
       />
     </>
   );

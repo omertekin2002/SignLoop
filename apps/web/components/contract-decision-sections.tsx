@@ -14,6 +14,7 @@ import {
 import type { AnalysisResult } from "@/lib/schemas";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
 import { paymentPartiesNotePlacement } from "@/lib/payment-parties";
+import { EXIT_RIGHTS_HEADING, listedExitRights } from "@/lib/exit-rights";
 import {
   OBLIGATION_OWNER_LEGACY_NOTE,
   OBLIGATION_OWNER_NOTE,
@@ -32,6 +33,7 @@ import {
 } from "@/components/ui/card";
 import { BeforeYouSign, findingAnchor } from "@/components/before-you-sign";
 import {
+  ExitRightsSource,
   FeesSource,
   FindingSource,
   KeyDateSource,
@@ -441,8 +443,9 @@ export function ContractDecisionSections({
   jurisdiction: ReactNode;
   /**
    * The party the person confirmed, when the latest analysis still lists it (`listedConfirmedParty`):
-   * the obligations are grouped by what it delivers and receives, and the payment, each fee and each
-   * penalty say "You pay" or "pays you". Null keeps the flat list and party names.
+   * the obligations are grouped by what it delivers and receives, the payment, each fee and each
+   * penalty say "You pay" or "pays you", and each exit right says whether you hold it. Null keeps the
+   * flat list and party names.
    */
   party?: string | null;
 }) {
@@ -531,6 +534,14 @@ export function ContractDecisionSections({
                   : NOT_SPECIFIED}
               </p>
             </section>
+            {listedExitRights(result).length > 0 && (
+              <section>
+                <h5 className="text-xs font-medium text-muted-foreground">
+                  {EXIT_RIGHTS_HEADING}
+                </h5>
+                <ExitRightsSource report={result} party={party} />
+              </section>
+            )}
             <section>
               <h5 className="text-xs font-medium text-muted-foreground">
                 Notice period

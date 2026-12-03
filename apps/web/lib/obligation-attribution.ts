@@ -70,7 +70,8 @@ export function obligationTermClaims(evidence: unknown): TermClaim[] {
  *    in the quotation before those words, within them, or immediately joined to them in a compound
  *    subject (e.g. "The Provider and the Client shall…");
  * 5. those words are never claimed for two different parties in the analysis (obligations, and
- *    `otherClaims`: the payment's, every fee's and every penalty's who-pays claims).
+ *    `otherClaims`: the payment's, every fee's and every penalty's who-pays claims, and every exit
+ *    right's holder claim).
  *
  * Anything else is Unclear. The rules can only turn a party into Unclear, never into another party.
  * Returns one entry per distinct obligation, in list order.
