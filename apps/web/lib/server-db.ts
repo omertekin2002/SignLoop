@@ -33,6 +33,7 @@ import {
   type ClarifyDecisionState,
 } from "@/lib/clarify-decisions";
 import { analysisSourceRevision } from "@/lib/clarify-keys";
+import { partyChoices } from "@/lib/contract-party";
 import {
   CONTRACT_ADDED_FILTERS,
   CONTRACT_DECISION_FILTERS,
@@ -436,15 +437,29 @@ export type ContractJurisdictionRecord = {
   jurisdictionConfirmedAt: string | null;
 };
 
-export type ContractRecord = ContractSummaryRecord & ContractJurisdictionRecord & {
+/**
+ * The party the owner confirmed they are (migration 027), picked from the latest analysis's
+ * `parties`. It is shown to the owner only: no chat or analysis prompt receives it.
+ */
+export type ContractPartyRecord = {
+  confirmedParty: string | null;
+  partyConfirmedAt: string | null;
+};
+
+export type ContractRecord = ContractSummaryRecord &
+  ContractJurisdictionRecord &
+  ContractPartyRecord & {
   /** Quality warning for the current extracted text, recorded by its upload. */
   extractionWarning: string | null;
   /** How much of the current text one analysis covers; counts and offsets only, never text. */
   analysisCoverage: AnalysisCoverage;
   analysesHasMore: boolean;
   analyses: AnalysisRecord[];
-  /** The owner's earlier draft this contract revises; null when it has none or it was deleted. */
-  revisionOf: ContractRevisionLink | null;
+  /**
+   * The owner's earlier draft this contract revises, with the party confirmed on it (a hint for
+   * this draft's picker; nothing is copied); null when it has none or it was deleted.
+   */
+  revisionOf: ContractEarlierDraftRecord | null;
   /** The owner's later drafts that revise this contract, oldest first, at most MAX_REVISED_BY. */
   revisedBy: ContractRevisedByRecord[];
 };
@@ -1108,6 +1123,9 @@ export async function listContractsByUserId(
 /** The earlier draft a contract revises (migration 026), or null when it has none or it was deleted. */
 export type ContractRevisionLink = { id: string; title: string };
 
+/** The earlier draft on a contract's page: the link plus the party the owner confirmed on it. */
+export type ContractEarlierDraftRecord = ContractRevisionLink & { confirmedParty: string | null };
+
 /** A later contract created as a revised draft of this one. */
 export type ContractRevisedByRecord = { id: string; title: string; createdAt: string };
 
@@ -1232,11 +1250,12 @@ export async function getContractByIdForUser(
   // this response: it is read only when it is longer than one section, to count its sections.
   const { rows: contractRows } = await sql<
     ContractSummaryRecord &
-      ContractJurisdictionRecord & {
+      ContractJurisdictionRecord &
+      ContractPartyRecord & {
         extractionWarning: string | null;
         characterCount: number;
         sectionedText: string | null;
-        revisionOf: ContractRevisionLink | null;
+        revisionOf: ContractEarlierDraftRecord | null;
       }
   >`
     select
@@ -1252,10 +1271,12 @@ export async function getContractByIdForUser(
       end as "sectionedText",
       c.confirmed_jurisdiction as "confirmedJurisdiction",
       c.jurisdiction_confirmed_at as "jurisdictionConfirmedAt",
+      c.confirmed_party as "confirmedParty",
+      c.party_confirmed_at as "partyConfirmedAt",
       c.created_at as "createdAt",
       c.updated_at as "updatedAt",
       (
-        select json_build_object('id', e.id, 'title', e.title)
+        select json_build_object('id', e.id, 'title', e.title, 'confirmedParty', e.confirmed_party)
         from contracts e
         where e.id = c.revision_of
           and e.user_id = c.user_id
@@ -1732,6 +1753,81 @@ export async function setContractJurisdictionForUser(input: {
   `;
 
   return rows[0] ?? null;
+}
+
+export type SetContractPartyResult =
+  | ({ status: "saved" } & ContractPartyRecord)
+  /** The contract is missing or another user's. */
+  | { status: "not_found" }
+  /** The party is not one of the latest analysis's parties, or the contract has no analysis. */
+  | { status: "not_listed" };
+
+/**
+ * Confirm, change, or clear (null) the party the owner says they are in a contract. A party must
+ * be one of the latest analysis's parties (`partyChoices`); the update re-checks that the latest
+ * analysis is still the one read, so a re-analysis landing in between cannot slip a stale name
+ * in. Like the jurisdiction, it describes the contract rather than its text, so the analysis
+ * revision (updated_at) is left alone, and a revised draft never inherits it.
+ */
+export async function setContractPartyForUser(input: {
+  userId: string;
+  contractId: string;
+  party: string | null;
+}): Promise<SetContractPartyResult> {
+  await ensureSchema();
+
+  let latestAnalysisId: string | null = null;
+  if (input.party !== null) {
+    const { rows } = await sql<{ analysisId: string | null; parties: unknown }>`
+      select latest.id as "analysisId", latest.parties
+      from contracts c
+      left join lateral (
+        select a.id, a.result_json->'parties' as parties
+        from analyses a
+        where a.contract_id = c.id
+        order by a.created_at desc, a.id desc
+        limit 1
+      ) latest on true
+      where c.id = ${input.contractId}
+        and c.user_id = ${input.userId}
+      limit 1
+    `;
+    const row = rows[0];
+    if (!row) return { status: "not_found" };
+    if (!row.analysisId || !partyChoices(row.parties).includes(input.party)) {
+      return { status: "not_listed" };
+    }
+    latestAnalysisId = row.analysisId;
+  }
+
+  const { rows } = await sql<ContractPartyRecord>`
+    update contracts c
+    set confirmed_party = ${input.party}::text,
+      party_confirmed_at = case when ${input.party}::text is null then null else now() end
+    where c.id = ${input.contractId}
+      and c.user_id = ${input.userId}
+      and (
+        ${latestAnalysisId}::uuid is null
+        or (
+          select a.id
+          from analyses a
+          where a.contract_id = c.id
+          order by a.created_at desc, a.id desc
+          limit 1
+        ) = ${latestAnalysisId}::uuid
+      )
+    returning
+      c.confirmed_party as "confirmedParty",
+      c.party_confirmed_at as "partyConfirmedAt"
+  `;
+  const saved = rows[0];
+  if (saved) return { status: "saved", ...saved };
+  if (input.party === null) return { status: "not_found" };
+  // Nothing updated: either the contract went, or a newer analysis replaced the one checked.
+  const { rows: still } = await sql`
+    select 1 from contracts where id = ${input.contractId} and user_id = ${input.userId}
+  `;
+  return still.length ? { status: "not_listed" } : { status: "not_found" };
 }
 
 /** A contract's notes; empty with null timestamps until the owner first saves them. */
@@ -2808,6 +2904,8 @@ export type AccountExportData = {
     extractionWarning: string | null;
     confirmedJurisdiction: string | null;
     jurisdictionConfirmedAt: string | null;
+    confirmedParty: string | null;
+    partyConfirmedAt: string | null;
     /** The id of the earlier draft this contract revises, or null. */
     revisionOf: string | null;
     createdAt: string;
@@ -2848,7 +2946,8 @@ export type AccountExportData = {
 const ACCOUNT_EXPORT_QUERIES = {
   contracts: `SELECT id, project_id AS "projectId", title, status, text_content AS "textContent",
       extraction_warning AS "extractionWarning", confirmed_jurisdiction AS "confirmedJurisdiction",
-      jurisdiction_confirmed_at AS "jurisdictionConfirmedAt", revision_of AS "revisionOf",
+      jurisdiction_confirmed_at AS "jurisdictionConfirmedAt", confirmed_party AS "confirmedParty",
+      party_confirmed_at AS "partyConfirmedAt", revision_of AS "revisionOf",
       created_at AS "createdAt", updated_at AS "updatedAt"
     FROM contracts WHERE user_id = $1 ORDER BY created_at, id`,
   contractFiles: `SELECT id, contract_id AS "contractId", file_name AS "fileName",

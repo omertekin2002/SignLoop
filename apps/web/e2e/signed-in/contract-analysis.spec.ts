@@ -440,3 +440,67 @@ for (const theme of THEMES) {
     expect(pageErrors).toEqual([]);
   });
 }
+
+for (const theme of THEMES) {
+  test(`the owner says which party they are in one click, sees it after a reload, and clears it (${theme} theme)`, async ({
+    page,
+  }) => {
+    const pageErrors = collectPageErrors(page);
+    const violations = await recordCspViolations(page);
+    await startInTheme(page, theme);
+    const stamp = `party-${theme}-${Date.now()}`;
+    const title = `E2E party contract ${stamp}`;
+    const reference = `Agreement reference: E2E-${stamp}.`;
+    const id = await uploadThroughDashboard(page, title, `${FIXTURE_TEXT}\n\n${reference}\n`);
+    await page.goto(`/contracts/${id}`);
+    const card = page.getByRole("region", { name: "Which party are you?" });
+    const choices = card.getByRole("group", { name: "Which party are you?" }).getByRole("button");
+
+    // Before an analysis there is nothing to pick from.
+    await expect(card.getByText(/appears once an analysis names the parties/)).toBeVisible();
+    await expect(choices).toHaveCount(0);
+
+    const analysed = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/contracts/${id}/analyze`,
+    );
+    await page.getByRole("button", { name: "Start Analysis" }).click();
+    expect((await analysed).status()).toBe(200);
+    await expect(page.getByText("Analysis complete", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+    // One button per party the stub's analysis names; nobody is "you" until one is picked.
+    await expect(choices).toHaveText([STUB_OBLIGATION_OWNER, "The Client"]);
+    await expect(card.getByText(/You are/)).toHaveCount(0);
+    await page.waitForLoadState("networkidle");
+    await expectNoA11yViolations(page, { theme });
+
+    // One click confirms it.
+    const saving = page.waitForRequest(
+      (request) =>
+        request.method() === "PATCH" && new URL(request.url()).pathname === `/api/contracts/${id}`,
+    );
+    await choices.filter({ hasText: STUB_OBLIGATION_OWNER }).click();
+    expect((await saving).postDataJSON()).toEqual({ party: STUB_OBLIGATION_OWNER });
+    await expect(card.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
+    await expect(choices).toHaveCount(0);
+
+    // It is stored: a fresh load and the API both show it.
+    await page.reload();
+    await expect(card.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
+    const stored = await page.request.get(`/api/contracts/${id}`);
+    expect(await stored.json()).toMatchObject({ confirmedParty: STUB_OBLIGATION_OWNER });
+    await page.waitForLoadState("networkidle");
+    await expectNoA11yViolations(page, { theme });
+
+    // Clear removes it, and the choice is offered again.
+    await card.getByRole("button", { name: "Clear party" }).click();
+    await expect(choices).toHaveText([STUB_OBLIGATION_OWNER, "The Client"]);
+    await expect(card.getByText(/You are/)).toHaveCount(0);
+    const cleared = await page.request.get(`/api/contracts/${id}`);
+    expect(await cleared.json()).toMatchObject({ confirmedParty: null, partyConfirmedAt: null });
+
+    expectNoCspViolations(violations, `the party card (${theme} theme)`);
+    expect(pageErrors).toEqual([]);
+  });
+}

@@ -30,13 +30,16 @@ vi.mock("@vercel/postgres", () => {
 });
 
 import {
+  createAnalysisForContract,
   createContractForUser,
   createProjectForUser,
   deleteAccountForUser,
   deleteContractForUser,
   getAccountExportForUser,
   getContractByIdForUser,
+  getContractWithLatestAnalysisForUser,
   MAX_REVISED_BY,
+  setContractPartyForUser,
 } from "./server-db";
 
 // db/test-integration.sh sets this and runs vitest directly, outside turbo's env filtering.
@@ -221,6 +224,49 @@ describe.skipIf(!connectionString)("contract revision links database integration
     const plain = await createContractForUser({ userId, title: "Unlinked" });
     expect(plain.revisionOf).toBeNull();
     expect(await storedRevisionOf(plain.id)).toEqual({ revision_of: null, title: "Unlinked" });
+  });
+
+  it("starts a revised draft with no confirmed party, offering the earlier draft's party only as a hint", async () => {
+    const userId = await owner();
+    const earlier = await createContractForUser({ userId, title: "Lease" });
+    await createAnalysisForContract({
+      userId,
+      contractId: earlier.id,
+      expectedRevision: (await getContractWithLatestAnalysisForUser(userId, earlier.id))!.revision,
+      riskBadge: "LOW",
+      resultJson: { risk_badge: "LOW", parties: ["Example Studio Ltd", "Client Co"] },
+      llmProvider: "test",
+      llmModel: "test",
+    });
+    expect(
+      await setContractPartyForUser({ userId, contractId: earlier.id, party: "Client Co" }),
+    ).toMatchObject({ status: "saved", confirmedParty: "Client Co" });
+
+    const later = await createContractForUser({ userId, title: "Lease v2", revisionOf: earlier.id });
+    const { rows } = await pool.current!.query(
+      "SELECT confirmed_party, party_confirmed_at FROM contracts WHERE id = $1",
+      [later.id],
+    );
+    expect(rows).toEqual([{ confirmed_party: null, party_confirmed_at: null }]);
+    expect(await getContractByIdForUser(userId, later.id)).toMatchObject({
+      confirmedParty: null,
+      partyConfirmedAt: null,
+      revisionOf: { id: earlier.id, title: "Lease", confirmedParty: "Client Co" },
+    });
+    // The earlier draft's party still has to be confirmed on this draft's own analysis.
+    expect(
+      await setContractPartyForUser({ userId, contractId: later.id, party: "Client Co" }),
+    ).toEqual({ status: "not_listed" });
+
+    // Another user never sees the hint, and an earlier draft without a party gives null.
+    expect(await getContractByIdForUser(await owner(), later.id)).toBeNull();
+    const plain = await createContractForUser({ userId, title: "Other" });
+    const revisedPlain = await createContractForUser({ userId, title: "Other v2", revisionOf: plain.id });
+    expect((await getContractByIdForUser(userId, revisedPlain.id))?.revisionOf).toEqual({
+      id: plain.id,
+      title: "Other",
+      confirmedParty: null,
+    });
   });
 
   it("refuses another user's, a missing and a deleted earlier draft alike, creating nothing", async () => {
