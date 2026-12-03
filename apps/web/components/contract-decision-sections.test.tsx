@@ -644,6 +644,77 @@ describe("ContractDecisionSections obligations", () => {
   );
 });
 
+describe("ContractDecisionSections who pays whom", () => {
+  const PAYMENTS = "Payments and fees";
+  const PROVIDER = "Example Studio Ltd";
+  const CLIENT = "The Client";
+  const NOTE =
+    "Who pays is this analysis's reading of the quoted clause; check it against the quotation.";
+  const paying = (fields: Record<string, unknown> = {}) => ({
+    parties: [PROVIDER, CLIENT],
+    summary: { payments: { amount: "1,200 GBP", frequency: "Monthly", fees: [] } },
+    payment_parties: { paid_by: CLIENT, paid_to: PROVIDER },
+    ...fields,
+  });
+  const paymentBox = () => section("Payment", screen.getByRole("region", { name: PAYMENTS }));
+
+  it("shows who pays whom under the amount and frequency, with the reading note once", () => {
+    render(<Sections result={paying()} />);
+    expect(paymentBox().getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+    expect(card(PAYMENTS).getAllByText(NOTE)).toHaveLength(1);
+    expect(card(PAYMENTS).queryByText(/\byou\b/i)).not.toBeInTheDocument();
+  });
+
+  it("says You for the confirmed party, and changes with it", () => {
+    const { rerender } = render(<Sections result={paying()} party={CLIENT} />);
+    expect(paymentBox().getByText(`You pay ${PROVIDER}`)).toBeInTheDocument();
+    rerender(<Sections result={paying()} party={PROVIDER} />);
+    expect(paymentBox().getByText(`${CLIENT} pays you`)).toBeInTheDocument();
+    rerender(<Sections result={paying()} party={null} />);
+    expect(paymentBox().getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+  });
+
+  it("names only the payer when no payee is recorded, and says Unclear without a payer", () => {
+    const payerOnly = paying({ payment_parties: { paid_by: CLIENT, paid_to: null } });
+    const { rerender } = render(<Sections result={payerOnly} />);
+    expect(paymentBox().getByText(`Paid by ${CLIENT}`)).toBeInTheDocument();
+    rerender(<Sections result={payerOnly} party={CLIENT} />);
+    expect(paymentBox().getByText("You pay this")).toBeInTheDocument();
+    // Someone else pays and no payee is named: the confirmed party is never inferred as the payee.
+    rerender(<Sections result={payerOnly} party={PROVIDER} />);
+    expect(paymentBox().getByText(`Paid by ${CLIENT}`)).toBeInTheDocument();
+    rerender(
+      <Sections result={paying({ payment_parties: { paid_by: null, paid_to: null } })} party={CLIENT} />,
+    );
+    expect(paymentBox().getByText("Unclear who pays this")).toBeInTheDocument();
+    expect(card(PAYMENTS).getAllByText(NOTE)).toHaveLength(1);
+  });
+
+  it("renders a report stored before payment_parties, and an unstated payment, exactly as before", () => {
+    // The Payments card's markup, without React's generated ids.
+    const paymentsHtml = (result: unknown, party: string | null) => {
+      const view = render(<Sections result={result} party={party} />);
+      const html = screen
+        .getByRole("region", { name: PAYMENTS })
+        .innerHTML.replace(/_r_[0-9a-z]+_/g, "id");
+      expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/Paid by|pays you|You pay|Unclear who pays/),
+      ).not.toBeInTheDocument();
+      view.unmount();
+      return html;
+    };
+    const { payment_parties: _unused, ...legacy } = paying();
+    expect(paymentsHtml(legacy, CLIENT)).toBe(paymentsHtml(legacy, null));
+
+    const unstatedPayments = { amount: "Not specified", frequency: null, fees: [] };
+    const unstated = { ...legacy, summary: { payments: unstatedPayments } };
+    expect(
+      paymentsHtml({ ...unstated, payment_parties: { paid_by: CLIENT, paid_to: PROVIDER } }, CLIENT),
+    ).toBe(paymentsHtml(unstated, null));
+  });
+});
+
 describe("ContractDecisionSections layout", () => {
   const CONTRACT_ID = "11111111-2222-4333-8444-555555555555";
   const ANALYSIS_ID = "22222222-3333-4444-8555-666666666666";

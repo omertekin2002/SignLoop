@@ -40,6 +40,7 @@ import {
   storedObligationOwner,
   type ListedObligation,
 } from "@/lib/obligation-attribution";
+import { PAYMENT_PARTIES_NOTE, paymentPartiesLine } from "@/lib/payment-parties";
 import { cn, isRecord } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -420,13 +421,22 @@ export function RenewalSource({
 /**
  * A report's payment amount and frequency in one of three states: with the verified quotation of
  * the clause stating them, stated with a visible "No verified quotation" marker, or the unchanged
- * "Not specified" when neither is stated.
+ * "Not specified" when neither is stated. When `report` records who pays whom
+ * (`paymentPartiesLine`) and the payment is stated, one line under them says so ("Paid by ‹payer›
+ * to ‹payee›", or "You pay ‹payee›" with the confirmed `party`), with its reading note.
  */
 export function PaymentSource({
   payments,
+  report,
+  party = null,
 }: {
   payments: { amount?: string | null; frequency?: string | null };
+  /** The stored report, whose `payment_parties` says who pays whom. */
+  report?: unknown;
+  /** The party the person confirmed, when the latest analysis still lists it. */
+  party?: string | null;
 }) {
+  const whoPays = report === undefined ? null : paymentPartiesLine(report, party);
   return (
     <>
       <p className="text-sm font-medium">
@@ -434,6 +444,12 @@ export function PaymentSource({
       </p>
       {payments.frequency && (
         <p className="text-xs text-muted-foreground">{payments.frequency}</p>
+      )}
+      {whoPays && (
+        <>
+          <p className="mt-1 text-xs font-medium text-foreground">{whoPays}</p>
+          <p className="text-xs text-muted-foreground">{PAYMENT_PARTIES_NOTE}</p>
+        </>
       )}
       <StatedFactSource
         stated={isPaymentStated(payments)}

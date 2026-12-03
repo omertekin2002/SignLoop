@@ -1,5 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAnalysisPrompt, parseStrictJson } from "./analysis";
+import { finalizeAnalysisResult } from "./analysis-sources";
+import {
+  completed,
+  contractOf,
+  failure,
+  mergeOutput,
+  provider,
+  sectionOutput,
+} from "./fixtures/analysis-provider";
 import {
   CONTRACT_ANALYSIS_LIMIT,
   contractAnalysisSegments,
@@ -429,5 +438,115 @@ describe("buildAnalysisPrompt", () => {
     expect(prompt).not.toContain(
       "omitted from the middle of project context document 1",
     );
+  });
+});
+
+describe("who pays whom in long contracts", () => {
+  const CONTRACT_ID = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+  const quote = "The Customer pays the Provider 500 EUR each month for the Services.";
+  const claim = {
+    paid_by: "Customer",
+    paid_by_term: "The Customer",
+    paid_to: "Provider",
+    paid_to_term: "the Provider",
+  };
+  // The same payment clause in two sections, so either could supply the merged quotation.
+  const text = contractOf(400, {
+    100: `100.1 Fees. ${quote}\n`,
+    300: `300.1 Fees. ${quote}\n`,
+  });
+  const segments = contractAnalysisSegments(text);
+  const sectionOf = (clause: string) =>
+    Number(segments.find((part) => part.text.includes(clause))!.label.slice("section-".length));
+  const first = sectionOf("100.1 Fees.");
+  const second = sectionOf("300.1 Fees.");
+  const stating = { amount: "500 EUR", frequency: "Monthly", paymentQuote: quote };
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("PRIMARY_LLM_BASE_URL", "https://analysis.test/v1");
+    vi.stubEnv("PRIMARY_LLM_API_KEY", "test-primary-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  async function analyse(
+    merge: "fails" | Record<string, unknown>,
+    bySection: Record<number, Parameters<typeof sectionOutput>[1]>,
+  ) {
+    const double = provider(segments, (call) => {
+      if (call.section === "merge")
+        return merge === "fails" ? failure() : completed(mergeOutput(merge));
+      return completed(sectionOutput(double.segment(call), bySection[call.section] ?? {}));
+    });
+    const { analyzeText } = await import("./analysis");
+    const answer = await analyzeText(text);
+    expect(double.mergeCalls()).toHaveLength(1);
+    const stored = finalizeAnalysisResult(answer.result, { id: CONTRACT_ID, text });
+    return { answer, stored: stored as typeof stored & { payment_parties?: unknown } };
+  }
+
+  const mergedPayment = {
+    summary: {
+      ...mergeOutput().summary,
+      payments: { amount: "500 EUR", frequency: "Monthly", fees: [] },
+    },
+  };
+
+  it("stores who pays whom from the chosen section's evidence when the merge call fails", async () => {
+    expect(first).toBeLessThan(second);
+    const { answer, stored } = await analyse("fails", {
+      [first]: { ...stating, paymentClaim: claim },
+    });
+    expect(answer.result.summary.payments.payment_evidence).toEqual({
+      quote,
+      segment: `section-${first}`,
+      ...claim,
+    });
+    expect(stored.summary.payments.payment_citation?.quote).toBe(quote);
+    expect(stored.payment_parties).toEqual({ paid_by: "Customer", paid_to: "Provider" });
+  });
+
+  it("stores it from the chosen section's evidence when the merge model states the same payment", async () => {
+    const { stored } = await analyse(
+      { ...mergedPayment, payment_parties: { paid_by: "Provider", paid_to: "Customer" } },
+      { [first]: { ...stating, paymentClaim: claim } },
+    );
+    expect(stored.payment_parties).toEqual({ paid_by: "Customer", paid_to: "Provider" });
+  });
+
+  it("never uses a claim from a section whose evidence was not chosen", async () => {
+    for (const merge of ["fails", mergedPayment] as const) {
+      const { answer, stored } = await analyse(merge, {
+        [first]: stating,
+        [second]: { ...stating, paymentClaim: claim },
+      });
+      expect(answer.result.summary.payments.payment_evidence).toEqual({
+        quote,
+        segment: `section-${first}`,
+      });
+      expect(stored.payment_parties).toEqual({ paid_by: null, paid_to: null });
+    }
+  });
+
+  it("keeps nothing when the merged payment has no quotation", async () => {
+    const { stored } = await analyse(
+      {
+        summary: {
+          ...mergeOutput().summary,
+          payments: { amount: "900 EUR", frequency: "Yearly", fees: [] },
+        },
+      },
+      { [first]: { ...stating, paymentClaim: claim } },
+    );
+    expect(stored.summary.payments.payment_citation).toBeNull();
+    expect(stored.payment_parties).toEqual({ paid_by: null, paid_to: null });
   });
 });

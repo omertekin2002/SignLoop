@@ -35,6 +35,13 @@ export function sectionOutput(
     frequency?: string | null;
     /** The section's quotation of the clause stating its payment amount and frequency. */
     paymentQuote?: string;
+    /** Who the section says pays whom, carried on its payment quotation. */
+    paymentClaim?: {
+      paid_by?: string | null;
+      paid_by_term?: string | null;
+      paid_to?: string | null;
+      paid_to_term?: string | null;
+    };
     start?: string | null;
     end?: string | null;
     minimumTerm?: string | null;
@@ -80,7 +87,11 @@ export function sectionOutput(
           ([fee, quote]) => ({ fee, quote, segment: segment.label }),
         ),
         payment_evidence: options.paymentQuote
-          ? { quote: options.paymentQuote, segment: segment.label }
+          ? {
+              quote: options.paymentQuote,
+              segment: segment.label,
+              ...options.paymentClaim,
+            }
           : null,
       },
       term: {

@@ -440,7 +440,8 @@ export function ContractDecisionSections({
   jurisdiction: ReactNode;
   /**
    * The party the person confirmed, when the latest analysis still lists it (`listedConfirmedParty`):
-   * the obligations are grouped by what it delivers and receives. Null keeps the flat list.
+   * the obligations are grouped by what it delivers and receives, and the payment says "You pay" or
+   * "pays you". Null keeps the flat list and party names.
    */
   party?: string | null;
 }) {
@@ -482,7 +483,7 @@ export function ContractDecisionSections({
       >
         <div className="grid gap-4 md:grid-cols-2">
           <Group title="Payment" className={BOX}>
-            <PaymentSource payments={payments} />
+            <PaymentSource payments={payments} report={result} party={party} />
           </Group>
           <Group title="Fees" className={BOX}>
             <FeesSource fees={payments.fees} />

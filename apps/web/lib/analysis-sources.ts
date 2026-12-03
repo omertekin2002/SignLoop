@@ -25,6 +25,7 @@ import {
   KEY_DATES,
 } from "@/lib/key-date-citations";
 import { attributeObligations } from "@/lib/obligation-attribution";
+import { PAYMENT_PARTIES, paymentParties } from "@/lib/payment-parties";
 import { isRecord } from "@/lib/utils";
 
 const OBLIGATION_ATTRIBUTIONS = "obligation_attributions";
@@ -37,7 +38,8 @@ export function contractSourceRevision(text: string): string {
  * Always discard model-supplied receipts, even if they claim to be verified. Red flags, the
  * jurisdiction proposal, the cancellation notice period, each cancellation penalty, renewal,
  * payment, each extra fee, the term, each obligation and each key date get server-verified
- * citations instead, and each obligation a server-checked party (`obligation_attributions`).
+ * citations instead, each obligation a server-checked party (`obligation_attributions`), and the
+ * stated payment a server-checked payer and payee (`payment_parties`).
  */
 export function attachAnalysisSources<T extends Record<string, unknown>>(
   result: T,
@@ -219,8 +221,30 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
       ),
     } as unknown as T;
   })();
+  // Who pays whom on the stated payment is decided here too, from the model's claim on its
+  // quotation and the verified quotation (paymentParties); a model-sent `payment_parties` is never
+  // kept. Only a result with a payment group gets one.
+  const { [PAYMENT_PARTIES]: _untrustedPayer, ...withoutPayer } = keyDates as Record<
+    string,
+    unknown
+  >;
+  const payments = isRecord(summary?.payments) ? summary.payments : null;
+  const citedPayments = isRecord(citedSummary?.payments) ? citedSummary.payments : null;
+  const payer = payments
+    ? {
+        [PAYMENT_PARTIES]: paymentParties({
+          payments: {
+            ...citedPayments,
+            payment_evidence: payments.payment_evidence,
+          },
+          parties: result.parties,
+          obligation_evidence: result[LISTED_OBLIGATIONS.evidence],
+        }),
+      }
+    : {};
   return {
-    ...keyDates,
+    ...(withoutPayer as typeof keyDates),
+    ...payer,
     source,
     ...(flags ? { red_flags: flags } : {}),
     ...(citedSummary ? { summary: citedSummary as T["summary"] } : {}),

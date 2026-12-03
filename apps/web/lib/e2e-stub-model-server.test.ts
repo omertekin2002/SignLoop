@@ -16,6 +16,8 @@ import {
   STUB_KEY_DATE,
   STUB_KEY_DATE_DERIVED_FROM,
   STUB_KEY_DATE_QUOTE,
+  STUB_PAYEE,
+  STUB_PAYER,
   STUB_PAYMENT_QUOTE,
   STUB_PENALTY,
   STUB_PENALTY_QUOTE,
@@ -215,6 +217,8 @@ describe("the end-to-end stub model", () => {
       payment_citation: { status: "verified", contract_id: contractId, quote: STUB_PAYMENT_QUOTE },
     });
     expect(stored.summary.payments).not.toHaveProperty("payment_evidence");
+    // Who pays whom: the quotation names the payer first and the payee after it.
+    expect(stored).toHaveProperty("payment_parties", { paid_by: STUB_PAYER, paid_to: STUB_PAYEE });
 
     // So does the term, from the clause stating when it starts and how long it lasts.
     expect(stored.summary.term).toMatchObject({
@@ -311,6 +315,13 @@ describe("the end-to-end stub model", () => {
     const earlier = await analyse(earlierId, earlierText);
     const later = await analyse(laterId, laterText);
     expect(stub.requests().map((request) => request.kind)).toEqual(["analysis", "analysis"]);
+    // The revised payment clause names the same payer and payee.
+    for (const draft of [earlier, later]) {
+      expect(draft.analysis.resultJson).toHaveProperty("payment_parties", {
+        paid_by: STUB_PAYER,
+        paid_to: STUB_PAYEE,
+      });
+    }
 
     const comparison = compareDrafts(earlier, later);
     expect(comparison).toMatchObject({

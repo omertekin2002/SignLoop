@@ -31,6 +31,35 @@ const ProposedJurisdictionSchema = z
 const FactEvidenceSchema = EvidenceProposalSchema.nullable().optional().catch(null);
 const FactCitationSchema = CitationSchema.nullable().optional().catch(null);
 
+/** A model's claim naming a party, or the words naming it: dropped when malformed, never fatal. */
+const PartyClaimSchema = z.string().trim().min(1).max(500).nullable().optional().catch(undefined);
+/**
+ * The payment's quotation (`summary.payments.payment_evidence`), with the model's claim of who pays
+ * whom: `paid_by` and `paid_to` are each exactly one `parties` entry, or null for passive wording,
+ * a joint payment or an unclear clause, and `paid_by_term` / `paid_to_term` the words in the
+ * quotation naming that party. paymentParties (`lib/payment-parties.ts`) checks the claim against
+ * the verified quotation.
+ */
+export const PaymentEvidenceSchema = EvidenceProposalSchema.extend({
+  paid_by: PartyClaimSchema,
+  paid_by_term: PartyClaimSchema,
+  paid_to: PartyClaimSchema,
+  paid_to_term: PartyClaimSchema,
+});
+export type PaymentEvidence = z.infer<typeof PaymentEvidenceSchema>;
+const PaymentFactEvidenceSchema = PaymentEvidenceSchema.nullable().optional().catch(null);
+/**
+ * Server-derived: who pays whom on the stated payment (`payment_parties`, at the report's root),
+ * each an exact `parties` entry or null. Reports stored before it have no key at all.
+ */
+const PaymentPartiesSchema = z
+  .object({
+    paid_by: z.string().min(1).nullable(),
+    paid_to: z.string().min(1).nullable(),
+  })
+  .optional()
+  .catch(undefined);
+
 /**
  * The model's quotation of the clause stating one item of a summary list (`ListedFact`), keyed by
  * the item's exact text rather than its position, since list items are filtered, split and
@@ -141,7 +170,7 @@ const BaseAnalysisResultSchema = z.object({
       fees: z.array(z.string()),
       fee_evidence: FeeEvidenceListSchema,
       fee_citations: FeeCitationListSchema,
-      payment_evidence: FactEvidenceSchema,
+      payment_evidence: PaymentFactEvidenceSchema,
       payment_citation: FactCitationSchema,
     }),
     term: z.object({
@@ -216,6 +245,7 @@ const BaseAnalysisResultSchema = z.object({
   obligation_evidence: ObligationEvidenceListSchema,
   obligation_citations: ObligationCitationListSchema,
   obligation_attributions: ObligationAttributionListSchema,
+  payment_parties: PaymentPartiesSchema,
 
   parties: z.array(z.string()),
 
@@ -313,7 +343,7 @@ export const PartialAnalysisResultSchema = z
           fees: z.array(z.string()).optional().default([]),
           fee_evidence: FeeEvidenceListSchema,
           fee_citations: FeeCitationListSchema,
-          payment_evidence: FactEvidenceSchema,
+          payment_evidence: PaymentFactEvidenceSchema,
           payment_citation: FactCitationSchema,
         })
         .optional()
@@ -414,6 +444,7 @@ export const PartialAnalysisResultSchema = z
     obligation_evidence: ObligationEvidenceListSchema,
     obligation_citations: ObligationCitationListSchema,
     obligation_attributions: ObligationAttributionListSchema,
+    payment_parties: PaymentPartiesSchema,
     parties: z.array(z.string()).optional().default([]),
     disclaimer: z
       .string()

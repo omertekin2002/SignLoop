@@ -123,7 +123,25 @@ export const STUB_RENEWAL_QUOTE = "This agreement renews automatically for succe
  * finding quotes the next line, which also mentions payments.
  */
 export const STUB_PAYMENT_QUOTE =
-  "The Client will pay a monthly fee of 1,200 GBP, invoiced on the first day of each month.";
+  "The Client will pay the Provider a monthly fee of 1,200 GBP, invoiced on the first day of each month.";
+
+/**
+ * Who the stub says pays whom on that payment, exactly as its `parties` lists them, and the words
+ * in the quotation naming each. The payer is named first and the payee after it, with no third
+ * party, so the server's check (`lib/payment-parties.ts`) keeps both.
+ */
+export const STUB_PAYER = "The Client";
+export const STUB_PAYER_TERM = "The Client";
+export const STUB_PAYEE = "Example Studio Ltd";
+export const STUB_PAYEE_TERM = "the Provider";
+
+/** The model's claim of who pays whom, carried on each payment quotation the stub proposes. */
+const STUB_PAYMENT_CLAIM = {
+  paid_by: STUB_PAYER,
+  paid_by_term: STUB_PAYER_TERM,
+  paid_to: STUB_PAYEE,
+  paid_to_term: STUB_PAYEE_TERM,
+};
 
 /**
  * The stub's quotation of the clause stating the term: when it starts and how long it lasts. The
@@ -199,7 +217,7 @@ export const STUB_REVISED_MARKER = "This revised draft replaces the earlier draf
 
 /** The revised draft's payment clause, with the new monthly fee. */
 export const STUB_REVISED_PAYMENT_QUOTE =
-  "The Client will pay a monthly fee of 1,500 GBP, invoiced on the first day of each month.";
+  "The Client will pay the Provider a monthly fee of 1,500 GBP, invoiced on the first day of each month.";
 
 /** The revised draft's one question to ask, in place of STUB_QUESTION. */
 export const STUB_REVISED_QUESTION = "Stub question: why did the monthly fee rise to 1,500 GBP?";
@@ -228,7 +246,7 @@ function fixtureAnalysis() {
         frequency: "Monthly",
         fees: [STUB_FEE],
         fee_evidence: [{ fee: STUB_FEE, quote: STUB_FEE_QUOTE, segment: "full" }],
-        payment_evidence: { quote: STUB_PAYMENT_QUOTE, segment: "full" },
+        payment_evidence: { quote: STUB_PAYMENT_QUOTE, segment: "full", ...STUB_PAYMENT_CLAIM },
       },
       term: {
         start: "The date of the order form",
@@ -276,7 +294,7 @@ function fixtureAnalysis() {
         owed_by_term: STUB_OBLIGATION_OWNER_TERM,
       },
     ],
-    parties: [STUB_OBLIGATION_OWNER, "The Client"],
+    parties: [STUB_OBLIGATION_OWNER, STUB_PAYER],
     disclaimer: "This is an AI analysis, not legal advice.",
   };
 }
@@ -295,7 +313,11 @@ export function stubRevisedAnalysis() {
       payments: {
         ...analysis.summary.payments,
         amount: "1,500 GBP",
-        payment_evidence: { quote: STUB_REVISED_PAYMENT_QUOTE, segment: "full" },
+        payment_evidence: {
+          quote: STUB_REVISED_PAYMENT_QUOTE,
+          segment: "full",
+          ...STUB_PAYMENT_CLAIM,
+        },
       },
     },
     red_flags: analysis.red_flags.filter((flag) => flag.type !== "Late payment interest"),
