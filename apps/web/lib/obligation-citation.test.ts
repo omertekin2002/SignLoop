@@ -396,6 +396,73 @@ describe("finalizing obligation quotations", () => {
   });
 });
 
+describe("finalizing who owes each obligation", () => {
+  const parties = ["Example Studio Ltd", "Acme Retail plc"];
+  const claim = (owed_by: unknown, owed_by_term: unknown, quote = buildClause) => ({
+    ...proposal(build, quote),
+    owed_by,
+    owed_by_term,
+  });
+
+  it("stores a supported party beside the unchanged citation", () => {
+    const stored = finalize({
+      parties,
+      obligation_evidence: [claim("Example Studio Ltd", "The Provider")],
+    });
+    expect(stored.obligation_attributions).toEqual([
+      { obligation: build, owed_by: "Example Studio Ltd" },
+    ]);
+    expect(stored).not.toHaveProperty("obligation_evidence");
+    const plain = finalize({ parties, obligation_evidence: [proposal(build, buildClause)] });
+    expect(stored.obligation_citations).toEqual(plain.obligation_citations);
+    expect(stored.obligations).toEqual(plain.obligations);
+  });
+
+  it.each([
+    ["no verified quotation", [claim("Example Studio Ltd", "The Provider", "The Provider builds it.")]],
+    ["a party not in parties", [claim("The Provider", "The Provider")]],
+    ["naming words not in the quotation", [claim("Example Studio Ltd", "The Supplier")]],
+    ["a joint duty", [claim(null, null)]],
+    [
+      "two claims that disagree",
+      [claim("Example Studio Ltd", "The Provider"), claim("Acme Retail plc", "the Client")],
+    ],
+  ])("stores Unclear for %s", (_label, evidence) => {
+    const stored = finalize({ parties, obligation_evidence: evidence });
+    expect(stored.obligation_attributions).toEqual([{ obligation: build, owed_by: null }]);
+  });
+
+  it("never keeps a model-sent attribution", () => {
+    const stored = finalize({
+      parties,
+      obligation_evidence: [proposal(build, buildClause)],
+      obligation_attributions: [{ obligation: build, owed_by: "Example Studio Ltd" }],
+    });
+    expect(stored.obligation_attributions).toEqual([{ obligation: build, owed_by: null }]);
+  });
+
+  it("drops a malformed claim without rejecting its quotation", () => {
+    const parsed = parse(
+      strict({
+        parties,
+        obligation_evidence: [claim(7, { words: "The Provider" })],
+        obligation_attributions: [{ obligation: build, owed_by: 3 }, "x"],
+      }),
+    );
+    expect(parsed.obligation_evidence).toEqual([proposal(build, buildClause)]);
+    expect(parsed.obligation_attributions).toEqual([]);
+    expect(finalizeAnalysisResult(parsed, contract).obligation_citations).toHaveLength(1);
+  });
+
+  it("asks the section model for the party and its naming words, with null when unclear", () => {
+    const { prompt } = buildAnalysisPrompt("Contract body");
+    expect(prompt).toContain('"owed_by" names the party that must perform that duty, copied exactly from one entry of "parties"');
+    expect(prompt).toContain('"owed_by_term" is the exact words in that entry\'s "quote" that name that party');
+    expect(prompt).toContain("Use null for both when the duty is joint");
+    expect(prompt).toContain('"owed_by": "the party that must perform it');
+  });
+});
+
 describe("obligation quotations in long contracts", () => {
   const CONTRACT_ID = id;
   const quote = buildClause;
@@ -416,6 +483,7 @@ describe("obligation quotations in long contracts", () => {
   type Duties = {
     obligations?: string[];
     obligationQuotes?: Record<string, string>;
+    obligationOwners?: Record<string, { owed_by: string | null; owed_by_term: string | null }>;
   };
   const quoting: Record<number, Duties> = {
     [buildSection]: { obligations: [build], obligationQuotes: { [build]: quote } },
@@ -565,6 +633,90 @@ describe("obligation quotations in long contracts", () => {
     expect(citationForReport(stored, CONTRACT_ID, "obligation-0")).toBeNull();
     expect(citationForReport(stored, CONTRACT_ID, "obligation-1")).toBeNull();
     expect(citationForReport(stored, CONTRACT_ID, "obligation-2")?.quote).toBe(otherQuote);
+  });
+
+  describe("who owes each obligation", () => {
+    const provider = { owed_by: "Provider", owed_by_term: "The Provider" };
+    const joint = { owed_by: null, owed_by_term: null };
+    const owners: Record<number, Duties> = {
+      [buildSection]: { ...quoting[buildSection], obligationOwners: { [build]: provider } },
+      [secretSection]: { ...quoting[secretSection], obligationOwners: { [secret]: joint } },
+    };
+
+    it("keeps a section's supported party when the merge call fails, and a joint duty Unclear", async () => {
+      const { answer, stored } = await analyse("fails", owners);
+      expect(answer.result.obligation_evidence).toEqual([
+        { obligation: build, quote, segment: `section-${buildSection}`, ...provider },
+        { obligation: secret, quote: otherQuote, segment: `section-${secretSection}`, ...joint },
+      ]);
+      expect(stored.obligation_attributions).toEqual([
+        { obligation: build, owed_by: "Provider" },
+        { obligation: secret, owed_by: null },
+      ]);
+      // Citations are unchanged by the claims.
+      expect(citedQuotes(stored)).toEqual([
+        [build, quote],
+        [secret, otherQuote],
+      ]);
+    });
+
+    it("keeps it through the merge model, which never chooses the party", async () => {
+      const { answer, stored, double } = await analyse(
+        {
+          obligations: [secret, build],
+          obligation_attributions: [{ obligation: secret, owed_by: "Customer" }],
+        },
+        owners,
+      );
+      expect(answer.result).not.toHaveProperty("obligation_attributions");
+      expect(stored.obligation_attributions).toEqual([
+        { obligation: secret, owed_by: null },
+        { obligation: build, owed_by: "Provider" },
+      ]);
+      const mergeInput = double.mergeCalls()[0]!.input;
+      expect(mergeInput).not.toContain("owed_by");
+      expect(mergeInput).toContain("Copy each party's name");
+    });
+
+    it("is Unclear when another section says someone else owes the same obligation", async () => {
+      // Section 1 lists the obligation too, says the Customer owes it, and its quotation is not in
+      // its own segment, so the quotation still comes from the build section.
+      const { answer, stored } = await analyse("fails", {
+        ...owners,
+        1: {
+          obligations: [build],
+          obligationQuotes: { [build]: quote },
+          obligationOwners: { [build]: { owed_by: "Customer", owed_by_term: "the Client" } },
+        },
+      });
+      expect(answer.result.obligation_evidence?.[0]).toMatchObject({
+        obligation: build,
+        segment: `section-${buildSection}`,
+        owed_by: null,
+      });
+      expect(stored.obligation_attributions?.[0]).toEqual({ obligation: build, owed_by: null });
+      expect(citedQuotes(stored)[0]).toEqual([build, quote]);
+    });
+
+    it("is Unclear when the merge model rewords the party's name", async () => {
+      const { stored } = await analyse(
+        { obligations: [build], parties: ["Provider Ltd", "Customer"] },
+        owners,
+      );
+      expect(stored.obligation_attributions).toEqual([{ obligation: build, owed_by: null }]);
+    });
+
+    it("leaves obligation quotations without a claim exactly as before", async () => {
+      const { answer, stored } = await analyse("fails");
+      expect(answer.result.obligation_evidence).toEqual([
+        { obligation: build, quote, segment: `section-${buildSection}` },
+        { obligation: secret, quote: otherQuote, segment: `section-${secretSection}` },
+      ]);
+      expect(stored.obligation_attributions).toEqual([
+        { obligation: build, owed_by: null },
+        { obligation: secret, owed_by: null },
+      ]);
+    });
   });
 
   it("stores no obligation quotations when no obligations are merged", async () => {

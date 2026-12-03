@@ -10,6 +10,7 @@ import {
   STUB_MODEL,
   STUB_NOTICE_QUOTE,
   STUB_OBLIGATION,
+  STUB_OBLIGATION_OWNER,
   STUB_OBLIGATION_QUOTE,
   STUB_UNQUOTED_OBLIGATION,
   STUB_KEY_DATE,
@@ -254,6 +255,12 @@ describe("the end-to-end stub model", () => {
       },
     ]);
     expect(stored).not.toHaveProperty("obligation_evidence");
+    // The quoted obligation is attributed to the party its quotation names first; the unquoted one
+    // is Unclear.
+    expect(stored.obligation_attributions).toEqual([
+      { obligation: STUB_OBLIGATION, owed_by: STUB_OBLIGATION_OWNER },
+      { obligation: STUB_UNQUOTED_OBLIGATION, owed_by: null },
+    ]);
 
     // And its one key date, keyed by its exact type and date, from a clause no other fact quotes.
     expect(stored.key_dates).toEqual([

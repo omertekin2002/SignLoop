@@ -21,6 +21,7 @@ import {
   PenaltyEvidenceSchema,
   AnalysisResult,
   type KeyDateEvidence,
+  type ObligationEvidence,
 } from "@/lib/schemas";
 import {
   LISTED_FEES,
@@ -30,6 +31,7 @@ import {
   type KnownListedFact,
 } from "@/lib/listed-citations";
 import { namesKeyDate } from "@/lib/key-date-citations";
+import { attributeObligationsFrom } from "@/lib/obligation-attribution";
 import {
   extractResponseOutputText,
   LlmResponseValidationError,
@@ -303,6 +305,7 @@ Required JSON rules:
 - For each entry in "summary.cancellation.penalties", add one entry to "summary.cancellation.penalty_evidence": its "penalty" repeats that penalty's text exactly, character for character, and its "quote" is the exact sentence or clause stating that penalty, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no penalties are listed, "penalty_evidence" is an empty array.
 - For each entry in "summary.payments.fees", add one entry to "summary.payments.fee_evidence": its "fee" repeats that fee's text exactly, character for character, and its "quote" is the exact sentence or clause stating that fee, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no fees are listed, "fee_evidence" is an empty array.
 - For each entry in "obligations", add one entry to "obligation_evidence": its "obligation" repeats that obligation's text exactly, character for character, and its "quote" is the exact sentence or clause stating that obligation, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no obligations are listed, "obligation_evidence" is an empty array.
+- In each "obligation_evidence" entry, "owed_by" names the party that must perform that duty, copied exactly from one entry of "parties", and "owed_by_term" is the exact words in that entry's "quote" that name that party (for example "The Provider"). Use null for both when the duty is joint, when the clause is passive with no named actor, or when it is unclear who must perform it. Never guess.
 - For each entry in "key_dates", add one entry to "key_date_evidence": its "type" and "date" repeat that key date's "type" and "date" exactly, character for character, and its "quote" is the exact sentence or clause that states the date or that it is derived from, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no key dates are listed, "key_date_evidence" is an empty array.
 - "proposed_jurisdiction" is the jurisdiction named in the contract's governing-law (choice-of-law) clause, as the clause words it, with that clause quoted as evidence under the same quotation rules. The user confirms or changes it later.
 - Use null for "proposed_jurisdiction" when no supplied CONTRACT segment contains a governing-law clause. Do not infer it from addresses, courts, currency, or where the parties are, and do not take it from project context or metadata.
@@ -329,7 +332,7 @@ Expected shape:
   "key_dates": [{ "type": "OTHER", "date": "YYYY-MM-DD or description", "derived_from": null }],
   "key_date_evidence": [{ "type": "the key date's type exactly as listed in key_dates", "date": "the key date's date exactly as listed in key_dates", "quote": "exact wording of the clause stating that date or that it is derived from", "segment": "${segment.label}" }],
   "obligations": ["..."],
-  "obligation_evidence": [{ "obligation": "the obligation's text exactly as listed in obligations", "quote": "exact wording of the clause stating that obligation", "segment": "${segment.label}" }],
+  "obligation_evidence": [{ "obligation": "the obligation's text exactly as listed in obligations", "quote": "exact wording of the clause stating that obligation", "segment": "${segment.label}", "owed_by": "the party that must perform it, exactly as listed in parties, or null", "owed_by_term": "the exact words in quote naming that party, or null" }],
   "parties": ["..."],
   "disclaimer": "This is an AI analysis, not legal advice."
 }
@@ -1577,6 +1580,38 @@ function listedEvidence<F extends KnownListedFact>(
   });
 }
 
+/**
+ * The quotations behind merged obligations (`listedEvidence`), each carrying who owes it only when
+ * the section quotation supports it (attributeObligationsFrom) and no section's claim about the
+ * same obligation names a different party, or claims the naming words for another party. Anything
+ * else is Unclear (`owed_by: null`), which the stored report's own check (attachAnalysisSources)
+ * keeps: it can only turn a party into Unclear.
+ */
+function obligationEvidence(
+  obligations: readonly string[],
+  parties: readonly string[],
+  sections: readonly AnalysedSection[],
+): ObligationEvidence[] {
+  const evidence = listedEvidence(LISTED_OBLIGATIONS, obligations, sections);
+  const quotes = new Map(
+    evidence.map((entry) => [entry.obligation, entry.quote] as const),
+  );
+  const owners = new Map(
+    attributeObligationsFrom({
+      obligations,
+      parties,
+      claims: sections.flatMap(({ result }) => result.obligation_evidence ?? []),
+      quoteOf: (obligation) => quotes.get(obligation) ?? null,
+    }).map(({ obligation, owed_by }) => [obligation, owed_by] as const),
+  );
+  // A quotation that claims no party is left as it is: the stored report finds it Unclear anyway.
+  return evidence.map((entry) =>
+    "owed_by" in entry
+      ? { ...entry, owed_by: owners.get(entry.obligation) ?? null }
+      : entry,
+  );
+}
+
 /** A key date as a section or merge lists it. */
 type KeyDate = AnalysisResult["key_dates"][number];
 
@@ -1656,6 +1691,7 @@ export function mergeSectionResults(
   );
   const fees = uniqueText(all((result) => result.summary.payments.fees));
   const obligations = uniqueText(all((result) => result.obligations));
+  const parties = uniqueText(all((result) => result.parties));
   const keyDates = uniqueBy(
     all((result) => result.key_dates),
     (date) => `${date.type}|${normalizedKey(date.date)}`,
@@ -1732,8 +1768,8 @@ export function mergeSectionResults(
     key_dates: keyDates,
     key_date_evidence: keyDateEvidence(keyDates, sections),
     obligations,
-    obligation_evidence: listedEvidence(LISTED_OBLIGATIONS, obligations, sections),
-    parties: uniqueText(all((result) => result.parties)),
+    obligation_evidence: obligationEvidence(obligations, parties, sections),
+    parties,
     disclaimer: first.disclaimer,
   };
 }
@@ -1764,6 +1800,7 @@ export function buildMergePrompt(
       coverage_notices: _notices,
       obligation_evidence: _obligationEvidence,
       obligation_citations: _obligationCitations,
+      obligation_attributions: _obligationAttributions,
       key_date_evidence: _keyDateEvidence,
       key_date_citations: _keyDateCitations,
       summary,
@@ -1831,6 +1868,7 @@ ${rules}
 Merge rules:
 - "red_flag_ids" lists the IDs of the section red flags to keep, most important first. Keep every distinct risk. When several flags describe the same clause or the same risk, keep only the best-supported one. Never invent an ID: the flags, with their quotations, are copied from the sections by ID.
 - Keep each distinct key point, question, email template, key date, obligation, and party once; merge items that say the same thing.
+- Copy each party's name in "parties" exactly as a section writes it, character for character; do not reword or abbreviate it. Which party owes each obligation is matched to that exact name afterwards.
 - Write one "summary" for the whole contract. A fact stated in any section applies to the whole contract, so prefer a stated value over null or "Not specified" from another section. If sections state conflicting values, use null and explain the conflict in "key_points".
 - "risk_badge" is the overall risk of the whole contract and must be exactly one of: "LOW", "MEDIUM", "HIGH".
 - Do not mention that the contract was analysed in sections.
@@ -1914,6 +1952,7 @@ function parseMergedAnalysis(
     coverage_notices: _modelNotices,
     obligation_evidence: _modelObligationEvidence,
     obligation_citations: _modelObligationCitations,
+    obligation_attributions: _modelObligationAttributions,
     key_date_evidence: _modelKeyDateEvidence,
     key_date_citations: _modelKeyDateCitations,
     ...rest
@@ -1954,6 +1993,7 @@ function parseMergedAnalysis(
   } = merged.summary.term;
   const summary = { ...merged.summary, payments, term, renewal, cancellation };
   const obligations = uniqueText(merged.obligations);
+  const parties = uniqueText(merged.parties);
   return {
     ...merged,
     ...(coverageNotices.length ? { coverage_notices: coverageNotices } : {}),
@@ -1990,8 +2030,8 @@ function parseMergedAnalysis(
     },
     key_date_evidence: keyDateEvidence(merged.key_dates, sections),
     obligations,
-    obligation_evidence: listedEvidence(LISTED_OBLIGATIONS, obligations, sections),
-    parties: uniqueText(merged.parties),
+    obligation_evidence: obligationEvidence(obligations, parties, sections),
+    parties,
   };
 }
 

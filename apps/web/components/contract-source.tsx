@@ -33,6 +33,12 @@ import {
   type KnownListedFact,
 } from "@/lib/listed-citations";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
+import {
+  obligationOwnerLabel,
+  recordsObligationOwners,
+  storedObligationOwner,
+} from "@/lib/obligation-attribution";
+import { cn, isRecord } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -481,12 +487,15 @@ function ListedSources({
   noun,
   empty,
   className,
+  detail,
 }: {
   fact: KnownListedFact;
   items: unknown;
   noun: string;
   empty: ReactNode;
   className: string;
+  /** A line under an item's text, beside its quotation, such as who owes an obligation. */
+  detail?: (item: string) => ReactNode;
 }) {
   const listed = Array.isArray(items)
     ? items.flatMap((item, index) =>
@@ -499,6 +508,7 @@ function ListedSources({
       {listed.map(({ item, index }) => (
         <li key={index}>
           <p>{item}</p>
+          {detail?.(item)}
           <StatedFactSource
             stated
             citationRef={listedCitationRef(fact, index)}
@@ -540,12 +550,35 @@ export function FeesSource({ fees }: { fees: unknown }) {
   );
 }
 
-/** A report's obligations, each with its own quotation (`ListedSources`). */
-export function ObligationsSource({ obligations }: { obligations: unknown }) {
+/**
+ * A report's obligations, each with its own quotation (`ListedSources`) and, when the report records
+ * who owes its obligations, "Owed by ‹party›" or "Unclear who owes this" beside it. A report stored
+ * before attributions shows no label.
+ */
+export function ObligationsSource({ report }: { report: unknown }) {
+  const obligations = isRecord(report) ? report.obligations : undefined;
+  const attributed = recordsObligationOwners(report);
   return (
     <ListedSources
       fact={LISTED_OBLIGATIONS}
       items={obligations}
+      detail={
+        attributed
+          ? (item) => {
+              const owner = storedObligationOwner(report, item) ?? null;
+              return (
+                <p
+                  className={cn(
+                    "mt-1 text-xs",
+                    owner ? "font-medium text-foreground" : "text-muted-foreground",
+                  )}
+                >
+                  {obligationOwnerLabel(owner)}
+                </p>
+              );
+            }
+          : undefined
+      }
       noun="obligation"
       empty={
         <p className="text-muted-foreground">

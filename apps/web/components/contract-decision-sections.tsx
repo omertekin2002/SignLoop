@@ -13,6 +13,11 @@ import {
 } from "lucide-react";
 import type { AnalysisResult } from "@/lib/schemas";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
+import {
+  OBLIGATION_OWNER_LEGACY_NOTE,
+  OBLIGATION_OWNER_NOTE,
+  recordsObligationOwners,
+} from "@/lib/obligation-attribution";
 import { cn, getRiskColor } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -532,9 +537,11 @@ export function ContractDecisionSections({
         icon={<ClipboardList className={ICON} aria-hidden="true" />}
       >
         <p className="mb-3 text-muted-foreground">
-          This analysis does not record which party owes each obligation.
+          {recordsObligationOwners(result)
+            ? OBLIGATION_OWNER_NOTE
+            : OBLIGATION_OWNER_LEGACY_NOTE}
         </p>
-        <ObligationsSource obligations={result.obligations} />
+        <ObligationsSource report={result} />
       </DecisionCard>
 
       <DecisionCard
