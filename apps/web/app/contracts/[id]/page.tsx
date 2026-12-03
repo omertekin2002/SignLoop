@@ -3,6 +3,10 @@
 import { useOperationProgress, isOperationCanceled } from "@/lib/use-operation-progress";
 import { OperationStatus } from "@/components/operation-status";
 import { AnalysisActivityPanel } from "@/components/analysis-activity-panel";
+import {
+  DeleteAnalysisDialog,
+  DeleteOlderAnalysesDialog,
+} from "@/components/analysis-history-delete";
 import { postOperation } from "@/lib/operation-progress-client";
 import { isAnalysisOperationResult } from "@/lib/operation-progress";
 
@@ -785,74 +789,57 @@ const ContractDetails = () => {
                   Manage older analyses for this contract
                 </CardDescription>
               </div>
-              <Button
-                variant="destructive"
-                size="sm"
-                disabled={deleteOlderAnalysesMutation.isPending}
-                onClick={() => {
-                  const ok = window.confirm(
-                    "Delete all older analyses for this contract? This cannot be undone.",
-                  );
-                  if (!ok) return;
-                  deleteOlderAnalysesMutation.mutate();
-                }}
-              >
-                Delete older analyses
-              </Button>
+              <DeleteOlderAnalysesDialog
+                pending={deleteOlderAnalysesMutation.isPending}
+                onConfirm={() => deleteOlderAnalysesMutation.mutate()}
+              />
             </CardHeader>
             <CardContent>
               <div className="space-y-3">
-                {olderAnalyses.map((a) => (
-                  <div
-                    key={a.id}
-                    className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-3"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <Badge
-                          className={getRiskColor(a.riskBadge, { hover: true })}
-                        >
-                          {a.riskBadge || "UNKNOWN"}
-                        </Badge>
-                        <span className="text-sm text-muted-foreground">
-                          {formatDate(a.createdAt, "MMM d, HH:mm")}
-                        </span>
-                      </div>
-                      {!!a.llmModel && (
-                        <div className="text-xs text-muted-foreground">
-                          Model: {a.llmModel}
+                <ul className="space-y-3" aria-label="Older analyses">
+                  {olderAnalyses.map((a) => (
+                    <li
+                      key={a.id}
+                      className="flex items-center justify-between rounded-lg border border-border bg-card px-4 py-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <Badge
+                            className={getRiskColor(a.riskBadge, { hover: true })}
+                          >
+                            {a.riskBadge || "UNKNOWN"}
+                          </Badge>
+                          <span className="text-sm text-muted-foreground">
+                            {formatDate(a.createdAt, "MMM d, HH:mm")}
+                          </span>
                         </div>
-                      )}
-                    </div>
+                        {!!a.llmModel && (
+                          <div className="text-xs text-muted-foreground">
+                            Model: {a.llmModel}
+                          </div>
+                        )}
+                      </div>
 
-                    <div className="flex items-center gap-2">
-                      <Button
-                        variant={
-                          analysis?.id === a.id ? "secondary" : "outline"
-                        }
-                        size="sm"
-                        onClick={() => setSelectedAnalysisId(a.id)}
-                      >
-                        {analysis?.id === a.id ? "Viewing" : "View"}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={deleteAnalysisMutation.isPending}
-                        onClick={() => {
-                          const ok = window.confirm(
-                            "Delete this analysis? This cannot be undone.",
-                          );
-                          if (!ok) return;
-                          deleteAnalysisMutation.mutate(a.id);
-                        }}
-                      >
-                        <Trash2 className="mr-2 h-4 w-4" />
-                        Delete
-                      </Button>
-                    </div>
-                  </div>
-                ))}
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant={
+                            analysis?.id === a.id ? "secondary" : "outline"
+                          }
+                          size="sm"
+                          onClick={() => setSelectedAnalysisId(a.id)}
+                        >
+                          {analysis?.id === a.id ? "Viewing" : "View"}
+                        </Button>
+                        <DeleteAnalysisDialog
+                          riskBadge={a.riskBadge || "UNKNOWN"}
+                          dateLabel={formatDate(a.createdAt, "MMM d, HH:mm")}
+                          pending={deleteAnalysisMutation.isPending}
+                          onConfirm={() => deleteAnalysisMutation.mutate(a.id)}
+                        />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
                 {contract.analysesHasMore && (
                   <Button
                     variant="outline"

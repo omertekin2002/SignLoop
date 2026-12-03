@@ -603,9 +603,10 @@ export function analysisMatchLabel(
 
 /**
  * An excerpt of what the contract's latest analysis said (a finding or a question it said to ask),
- * with the search highlighted. Its dashed outline sets it apart from both the owner's own words
- * (the notes card's filled panel) and the contract's text (no panel), and its label says it is
- * the analysis's wording, not the contract's or the owner's.
+ * with the search highlighted. Its unfilled hairline panel sets it apart from both the owner's own
+ * words (the notes card's filled panel) and the contract's text (no panel), and its label says it
+ * is the analysis's wording, not the contract's or the owner's. No dashed outline: DESIGN.md keeps
+ * those for file drop zones.
  */
 export function ContractAnalysisMatch({
   match,
@@ -615,7 +616,7 @@ export function ContractAnalysisMatch({
   search: string;
 }) {
   return (
-    <div className="mb-3 rounded-card border border-dashed px-3 py-2 text-xs">
+    <div className="mb-3 rounded-card border px-3 py-2 text-xs">
       <p className="flex items-center gap-1.5 text-muted-foreground">
         <ClipboardCheck className="h-3.5 w-3.5 shrink-0" aria-hidden />
         {analysisMatchLabel(match)}
@@ -736,7 +737,8 @@ export function chatMessageMatchLabel(
  * whose words they are and a compact excerpt with the search highlighted; nothing for a title or
  * no search. The excerpt is plain text, never rendered as Markdown, so a cut-off Markdown token in
  * an answer cannot break the layout or add markup. The owner's words sit in a filled panel, as
- * their notes do on the dashboard, and the assistant's in a dashed outline, as the analysis's do.
+ * their notes do on the dashboard, and the assistant's in an unfilled hairline panel, as the
+ * analysis's do.
  */
 export function ChatMatchExcerpt({
   match,
@@ -751,7 +753,7 @@ export function ChatMatchExcerpt({
     <span
       className={cn(
         "mt-1.5 block rounded-md border px-2 py-1 text-[11px]",
-        match.role === "user" ? "bg-secondary/40" : "border-dashed",
+        match.role === "user" && "bg-secondary/40",
       )}
     >
       <span className="flex items-center gap-1 text-muted-foreground">

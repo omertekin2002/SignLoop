@@ -366,8 +366,10 @@ describe("ContractMatchExcerpt", () => {
     expect([...container.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual([
       "Auto-renewal",
     ]);
-    // A dashed outline: neither the notes card's filled panel nor the contract text's bare excerpt.
-    expect(container.firstElementChild).toHaveClass("border-dashed");
+    // An unfilled hairline panel: neither the notes card's filled panel nor the contract text's
+    // bare excerpt, and never a dashed outline, which DESIGN.md keeps for file drop zones.
+    expect(container.firstElementChild).toHaveClass("border");
+    expect(container.firstElementChild).not.toHaveClass("border-dashed");
     expect(container.firstElementChild).not.toHaveClass("bg-secondary/40");
 
     rerender(
@@ -379,7 +381,8 @@ describe("ContractMatchExcerpt", () => {
     expect(screen.getByText("Matched in the analysis · Question to ask")).toBeInTheDocument();
     expect(container.querySelector("b")).toBeNull();
     expect(container).toHaveTextContent("Who owns the <b>IP</b> clause's output?");
-    expect(container.firstElementChild).toHaveClass("border-dashed");
+    expect(container.firstElementChild).toHaveClass("border");
+    expect(container.firstElementChild).not.toHaveClass("border-dashed");
   });
 
   it("shows the contract text excerpt for a text match, and nothing for a title match or no search", () => {
