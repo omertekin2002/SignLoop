@@ -10,6 +10,8 @@ vi.mock("@/lib/api-client", () => ({
 }));
 
 import { BeforeYouSign } from "@/components/before-you-sign";
+import type { StoredClarifyDecision } from "@/components/clarify-decisions";
+import { unclearDecisionKey } from "@/lib/clarify-keys";
 import { ContractSourceProvider } from "@/components/contract-source";
 import type { AnalysisResult } from "@/lib/schemas";
 
@@ -95,8 +97,48 @@ function renderCard({
   return screen.getByRole("region", { name: "Before you sign: what to clarify" });
 }
 
+const DECISIONS_URL = `/api/contracts/${CONTRACT_ID}/decisions`;
+const EXIT_KEY = unclearDecisionKey("exit-right", citation(EXIT_QUOTE));
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+function stored(overrides: Partial<StoredClarifyDecision> = {}): StoredClarifyDecision {
+  return {
+    id: "aaaaaaaa-0000-4000-8000-000000000001",
+    contractId: CONTRACT_ID,
+    analysisId: ANALYSIS_ID,
+    itemKey: EXIT_KEY,
+    sourceRevision: REVISION,
+    state: "resolved",
+    reason: "",
+    itemLabel: `Exit right: ${EXIT}`,
+    createdAt: "2026-12-04T10:00:00.000Z",
+    updatedAt: "2026-12-04T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function requests(fetchMock: ReturnType<typeof vi.fn>, method: string) {
+  return fetchMock.mock.calls
+    .filter(([, init]) => ((init as RequestInit | undefined)?.method ?? "GET") === method)
+    .map(([url, init]) => ({
+      url: String(url),
+      body: (init as RequestInit | undefined)?.body
+        ? JSON.parse(String((init as RequestInit).body))
+        : undefined,
+    }));
+}
+
 const HEADING = "Unclear who owes, pays or holds this";
 const group = (region: HTMLElement) => within(region).getByText(HEADING).closest("section")!;
+/** The Unclear exit right's own list item, the group's third. */
+const exitItem = (region: HTMLElement) =>
+  group(region).querySelectorAll<HTMLElement>(":scope > ul > li")[2]!;
 
 describe("BeforeYouSign Unclear attributions", () => {
   beforeEach(() => {
@@ -192,21 +234,150 @@ describe("BeforeYouSign Unclear attributions", () => {
     );
   });
 
-  it("offers no decision control on an Unclear item", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ decisions: [] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+  it("offers a decision control on each Unclear item, named by its kind and value", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({ decisions: [] }));
     vi.stubGlobal("fetch", fetchMock);
     const region = renderCard({ analysisId: ANALYSIS_ID });
 
     await waitFor(() =>
-      expect(within(region).getAllByRole("button", { name: /^Record decision on / }).length).toBeGreaterThan(0),
+      expect(
+        within(group(region)).getAllByRole("button", { name: /^Record decision on / }),
+      ).toHaveLength(3),
     );
-    expect(within(group(region)).queryAllByRole("button", { name: /^Record decision on / })).toHaveLength(0);
-    expect(within(group(region)).queryByText(/decision/i)).toBeNull();
+    expect(
+      within(group(region))
+        .getAllByRole("button", { name: /^Record decision on / })
+        .map((button) => button.textContent),
+    ).toEqual([
+      `Record decision on Obligation: ${OBLIGATION}`,
+      "Record decision on Payment: £1,000, Monthly",
+      `Record decision on Exit right: ${EXIT}`,
+    ]);
+  });
+
+  it("records, edits and removes a decision on an Unclear item by its unclear key", async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockResolvedValueOnce(json({ decisions: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const region = renderCard({ analysisId: ANALYSIS_ID });
+    const name = `Exit right: ${EXIT}`;
+
+    await user.click(
+      await within(group(region)).findByRole("button", { name: `Record decision on ${name}` }),
+    );
+    const form = screen.getByRole("form", { name: `Your decision on ${name}` });
+    await user.click(within(form).getByRole("radio", { name: "Still open" }));
+    await user.type(
+      within(form).getByLabelText(`Reason for your decision on ${name}`),
+      "Asked who can end it.",
+    );
+    const saved = stored({ state: "open", reason: "Asked who can end it." });
+    fetchMock.mockResolvedValueOnce(json(saved));
+    await user.click(within(form).getByRole("button", { name: `Save decision on ${name}` }));
+
+    expect(requests(fetchMock, "PUT")).toEqual([
+      {
+        url: DECISIONS_URL,
+        body: {
+          analysisId: ANALYSIS_ID,
+          itemKey: EXIT_KEY,
+          state: "open",
+          reason: "Asked who can end it.",
+          itemLabel: name,
+          expectedUpdatedAt: null,
+        },
+      },
+    ]);
+    const item = () => exitItem(region);
+    expect(await within(item()).findByText("Asked who can end it.")).toBeInTheDocument();
+    expect(within(item()).getByText("Still open")).toBeInTheDocument();
+
+    await user.click(within(item()).getByRole("button", { name: `Edit decision on ${name}` }));
+    const edit = screen.getByRole("form", { name: `Your decision on ${name}` });
+    await user.click(within(edit).getByRole("radio", { name: "Resolved" }));
+    fetchMock.mockResolvedValueOnce(
+      json({ ...saved, state: "resolved", updatedAt: "2026-12-04T11:00:00.000Z" }),
+    );
+    await user.click(within(edit).getByRole("button", { name: `Save decision on ${name}` }));
+    expect(requests(fetchMock, "PUT")[1]!.body).toMatchObject({
+      itemKey: EXIT_KEY,
+      state: "resolved",
+      expectedUpdatedAt: saved.updatedAt,
+    });
+    expect(await within(item()).findByText("Resolved")).toBeInTheDocument();
+
+    fetchMock.mockResolvedValueOnce(json({ success: true }));
+    await user.click(within(item()).getByRole("button", { name: `Remove decision on ${name}` }));
+    expect(requests(fetchMock, "DELETE")).toEqual([
+      {
+        url: `${DECISIONS_URL}/${saved.id}`,
+        body: { expectedUpdatedAt: "2026-12-04T11:00:00.000Z" },
+      },
+    ]);
+    expect(
+      await within(item()).findByRole("button", { name: `Record decision on ${name}` }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a saved decision on its Unclear item, not under earlier decisions", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(json({ decisions: [stored({ reason: "They hold it." })] })),
+    );
+    const region = renderCard({ analysisId: ANALYSIS_ID });
+    const item = exitItem(region);
+    expect(await within(item).findByText("They hold it.")).toBeInTheDocument();
+    expect(within(region).queryByText(/Decisions from earlier analyses/)).toBeNull();
+  });
+
+  it("lists a saved decision as earlier once a re-analysis names the item's party", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(json({ decisions: [stored({ reason: "They hold it." })] })),
+    );
+    const named = {
+      ...RESULT,
+      summary: {
+        ...RESULT.summary!,
+        cancellation: {
+          ...RESULT.summary!.cancellation,
+          exit_right_holders: [{ exit_right: EXIT, held_by: CLIENT }],
+        },
+      },
+    } as unknown as Partial<AnalysisResult>;
+    const region = renderCard({ result: named, analysisId: ANALYSIS_ID });
+    expect(
+      await within(region).findByText("Decisions from earlier analyses (1)"),
+    ).toBeInTheDocument();
+    expect(within(group(region)).queryByText("They hold it.")).toBeNull();
+  });
+
+  it("gives an ambiguous Unclear item no control and says why", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ decisions: [] })));
+    const twice = {
+      ...RESULT,
+      obligations: [UNQUOTED, OBLIGATION, `${OBLIGATION} again`],
+      obligation_citations: [
+        { obligation: OBLIGATION, citation: citation(OBLIGATION_QUOTE) },
+        { obligation: `${OBLIGATION} again`, citation: citation(OBLIGATION_QUOTE) },
+      ],
+      obligation_attributions: [
+        { obligation: UNQUOTED, owed_by: null },
+        { obligation: OBLIGATION, owed_by: null },
+        { obligation: `${OBLIGATION} again`, owed_by: null },
+      ],
+    } as unknown as Partial<AnalysisResult>;
+    const region = renderCard({ result: twice, analysisId: ANALYSIS_ID });
+    await waitFor(() =>
+      expect(
+        within(group(region)).getAllByRole("button", { name: /^Record decision on / }),
+      ).toHaveLength(2),
+    );
+    expect(
+      within(group(region)).getAllByText(
+        "Appears more than once in this analysis, so a decision can't be attached.",
+      ),
+    ).toHaveLength(2);
   });
 
   it("shows no group for a report whose attributions all name a party, or that records none", () => {

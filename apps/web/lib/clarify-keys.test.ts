@@ -627,7 +627,7 @@ describe("unclearDecisionKey", () => {
     expect(keys.unclear.every((item) => item.ambiguous)).toBe(true);
   });
 
-  it("attaches no decision to an Unclear item yet", () => {
+  it("attaches a decision to an Unclear item by its key", () => {
     const result = withUnclearObligations();
     const { keys } = keysOf(result);
     const decisions = keys.unclear.map(({ key }) => decision(key, REVISION));
@@ -636,7 +636,58 @@ describe("unclearDecisionKey", () => {
       keys,
       analysisSourceRevision(CONTRACT_ID, result),
     );
+    expect([...matched.keys()]).toEqual(keys.unclear.map(({ key }) => key));
+    expect(earlier).toEqual([]);
+  });
+
+  it("keeps an Unclear item's decision after a re-analysis rewords it but quotes the same clause", () => {
+    const first = withUnclearObligations();
+    const { keys: firstKeys } = keysOf(first);
+    const saved = decision(firstKeys.unclear[0]!.key, REVISION);
+
+    const reworded = withUnclearObligations();
+    reworded.obligations = ["Pay the monthly membership fee", "Give notice of price rises"];
+    reworded.obligation_citations![0]!.obligation = "Pay the monthly membership fee";
+    reworded.obligation_attributions![0]!.obligation = "Pay the monthly membership fee";
+    const { keys } = keysOf(reworded);
+    const { matched, earlier } = matchClarifyDecisions(
+      [saved],
+      keys,
+      analysisSourceRevision(CONTRACT_ID, reworded),
+    );
+    expect(matched.get(saved.itemKey)).toBe(saved);
+    expect(earlier).toEqual([]);
+  });
+
+  it("moves an Unclear item's decision to earlier once a re-analysis names its party", () => {
+    const { keys: firstKeys } = keysOf(withUnclearObligations());
+    const saved = decision(firstKeys.unclear[0]!.key, REVISION);
+
+    const named = withUnclearObligations();
+    named.obligation_attributions![0]!.owed_by = "Member";
+    const { checklist, keys } = keysOf(named);
+    expect(checklist.unclear.map((item) => item.value)).toEqual(["Give notice of price rises"]);
+    const { matched, earlier } = matchClarifyDecisions(
+      [saved],
+      keys,
+      analysisSourceRevision(CONTRACT_ID, named),
+    );
+    // Not re-attached to the remaining Unclear item or to any other item, and not dropped.
     expect(matched.size).toBe(0);
-    expect(earlier).toEqual(decisions);
+    expect(earlier).toEqual([saved]);
+  });
+
+  it("attaches no decision to an ambiguous Unclear key", () => {
+    const quote = "The member pays £45 each month.";
+    const result = withUnclearObligations(quote, quote);
+    const { keys } = keysOf(result);
+    const saved = decision(keys.unclear[0]!.key, REVISION);
+    const { matched, earlier } = matchClarifyDecisions(
+      [saved],
+      keys,
+      analysisSourceRevision(CONTRACT_ID, result),
+    );
+    expect(matched.size).toBe(0);
+    expect(earlier).toEqual([saved]);
   });
 });

@@ -36,8 +36,7 @@ export type ClarifyKeyedItem = {
 
 /**
  * Keys parallel to a `ClarifyChecklist`: `unverified[i]` is the key of `checklist.unverified[i]`,
- * and so on. Coverage gaps get none. `unclear` keys are not matched to decisions yet
- * (`matchClarifyDecisions` leaves them out).
+ * and so on. Coverage gaps get none.
  */
 export type ClarifyChecklistKeys = {
   unverified: ClarifyKeyedItem[];
@@ -268,6 +267,7 @@ export function matchClarifyDecisions<D extends ClarifyDecisionRef>(
   const unambiguous = new Set<string>();
   for (const item of [
     ...keys.unverified,
+    ...keys.unclear,
     ...keys.unstated,
     ...keys.findings,
     ...keys.questions,

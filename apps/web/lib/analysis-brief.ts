@@ -1007,6 +1007,12 @@ function keyedItemLabels(
   checklist.unverified.forEach((fact, index) =>
     add(keys.unverified[index]?.key, `**${inline(fact.fact)}:** ${inline(fact.value)}`),
   );
+  checklist.unclear.forEach((item, index) =>
+    add(
+      keys.unclear[index]?.key,
+      `**${UNCLEAR_KIND_LABELS[item.kind]}:** ${inline(item.value)}`,
+    ),
+  );
   checklist.unstated.forEach((fact, index) =>
     add(keys.unstated[index]?.key, `**${inline(fact.fact)}:** ${NOT_SPECIFIED}`),
   );

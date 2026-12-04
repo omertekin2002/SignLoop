@@ -102,7 +102,7 @@ function AskLink({
  * extracted text, so it cannot see what the analysis did not.
  *
  * With `analysisId` (the analysis shown, whether or not a chat can read the contract), every keyed
- * item except an Unclear one also takes the owner's own decision (`ClarifyDecisions`), and decisions that no longer attach
+ * item also takes the owner's own decision (`ClarifyDecisions`), and decisions that no longer attach
  * to an item are listed at the end. Decisions never change the items, their order, their
  * severities or their Ask links.
  */
@@ -246,6 +246,12 @@ function ChecklistCard({
                         context="Before you sign"
                       />
                     </div>
+                    {decide({
+                      group: "unclear",
+                      index,
+                      label: `${kind}: ${item.value}`,
+                      name: `${kind}: ${item.value}`,
+                    })}
                   </li>
                 );
               })}
