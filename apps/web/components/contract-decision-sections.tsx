@@ -9,15 +9,21 @@ import {
   Mail,
   RefreshCw,
   Shield,
+  UserRound,
   XCircle,
 } from "lucide-react";
 import type { AnalysisResult } from "@/lib/schemas";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
+import { paymentPartiesNotePlacement } from "@/lib/payment-parties";
+import { EXIT_RIGHTS_HEADING, listedExitRights } from "@/lib/exit-rights";
 import {
   OBLIGATION_OWNER_LEGACY_NOTE,
   OBLIGATION_OWNER_NOTE,
+  groupObligationsByParty,
+  obligationGroupsNote,
   recordsObligationOwners,
 } from "@/lib/obligation-attribution";
+import { YOUR_SIDE_HEADING, YOUR_SIDE_NOTE, buildYourSide } from "@/lib/your-side";
 import { cn, getRiskColor } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -29,6 +35,7 @@ import {
 } from "@/components/ui/card";
 import { BeforeYouSign, findingAnchor } from "@/components/before-you-sign";
 import {
+  ExitRightsSource,
   FeesSource,
   FindingSource,
   KeyDateSource,
@@ -37,6 +44,7 @@ import {
   PaymentSource,
   PenaltiesSource,
   RenewalSource,
+  SourceQuotationLink,
   TermSource,
 } from "@/components/contract-source";
 
@@ -288,6 +296,86 @@ function RegionalComparisons({ result }: { result: Partial<AnalysisResult> }) {
   );
 }
 
+const YOUR_SIDE_LIST = "list-disc space-y-3 pl-5";
+
+/**
+ * "Your side": the confirmed party's side of the report in one place (`buildYourSide`), each item
+ * with a link to the quotation its own section shows. Renders nothing without a summary: no listed
+ * confirmed party, a report stored before attributions, or nothing to say.
+ */
+function YourSide({
+  result,
+  party,
+  stale,
+  extractionWarning,
+}: {
+  result: Partial<AnalysisResult>;
+  party: string | null;
+  stale: boolean;
+  extractionWarning: string | null;
+}) {
+  const side = buildYourSide({ report: result, party, stale, extractionWarning });
+  if (!side) return null;
+  return (
+    <DecisionCard
+      title={YOUR_SIDE_HEADING}
+      icon={<UserRound className={ICON} aria-hidden="true" />}
+      description={`As ${side.party}, the party you confirmed.`}
+    >
+      <div className="space-y-5">
+        {side.cautions.map((caution) => (
+          <p
+            key={caution}
+            role="status"
+            className="rounded-card border border-highlight/40 bg-highlight/[0.06] px-4 py-3 text-foreground"
+          >
+            {caution}
+          </p>
+        ))}
+        <p className="text-muted-foreground">{YOUR_SIDE_NOTE}</p>
+        {side.groups.map((group) => (
+          <section key={group.key}>
+            <h4 className="text-sm font-medium text-foreground">{group.heading}</h4>
+            {group.ownerLine ? (
+              <p className="mt-1 text-xs text-muted-foreground">{group.ownerLine}</p>
+            ) : null}
+            <div className="mt-2 space-y-4">
+              {group.lists.map((list) => {
+                const items = (
+                  <ul className={cn(YOUR_SIDE_LIST, list.heading && "mt-2")}>
+                    {list.items.map((item) => (
+                      <li key={String(item.ref)}>
+                        <p>{item.text}</p>
+                        {item.detail ? (
+                          <p className="mt-1 text-xs font-medium text-foreground">{item.detail}</p>
+                        ) : null}
+                        <SourceQuotationLink
+                          citationRef={item.ref}
+                          noun={item.noun}
+                          context={YOUR_SIDE_HEADING}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                );
+                return list.heading ? (
+                  <section key={list.heading}>
+                    <h5 className="text-xs font-medium text-muted-foreground">{list.heading}</h5>
+                    {items}
+                  </section>
+                ) : (
+                  <div key="items">{items}</div>
+                );
+              })}
+            </div>
+          </section>
+        ))}
+        {side.unclearLine ? <p className="text-muted-foreground">{side.unclearLine}</p> : null}
+      </div>
+    </DecisionCard>
+  );
+}
+
 function Findings({ result }: { result: Partial<AnalysisResult> }) {
   const redFlags = Array.isArray(result.red_flags) ? result.red_flags : [];
   if (!redFlags.length) {
@@ -403,8 +491,8 @@ function DraftEmails({ result }: { result: Partial<AnalysisResult> }) {
 
 /**
  * An analysed contract's report, grouped and ordered like the decision brief's level-2 sections:
- * Overview, Jurisdiction (the page's own card, passed in, then the regional comparisons), Before you
- * sign: what to clarify, Payments and fees, Term, renewal and how it ends, Obligations in the
+ * Overview, Jurisdiction (the page's own card, passed in, then the regional comparisons), Your side
+ * (latest analysis with a confirmed party only), Before you sign: what to clarify, Payments and fees, Term, renewal and how it ends, Obligations in the
  * contract, Key dates, and Findings and draft emails, then the disclaimer. Every fact appears once,
  * in its group, with the same quotation or marker as its `*Source` component gives it, and every
  * group shows an empty state instead of disappearing. It needs a `ContractSourceProvider` above it.
@@ -420,6 +508,8 @@ export function ContractDecisionSections({
   model,
   stale,
   jurisdiction,
+  party = null,
+  latest = false,
 }: {
   contractId: string;
   /** The analysis shown, which the checklist's Ask links and the owner's decisions name. */
@@ -435,6 +525,18 @@ export function ContractDecisionSections({
   /** The contract or its context changed after this analysis ran. */
   stale: boolean;
   jurisdiction: ReactNode;
+  /**
+   * The party the person confirmed, when the latest analysis still lists it (`listedConfirmedParty`):
+   * the obligations are grouped by what it delivers and receives, the payment, each fee and each
+   * penalty say "You pay" or "pays you", and each exit right says whether you hold it. Null keeps the
+   * flat list and party names.
+   */
+  party?: string | null;
+  /**
+   * The analysis shown is the contract's latest. Only then does "Your side" sum up `party`'s side of
+   * it; an earlier analysis shows no such card.
+   */
+  latest?: boolean;
 }) {
   const summary = record(result.summary);
   const payments = record(summary.payments);
@@ -459,6 +561,15 @@ export function ContractDecisionSections({
       {jurisdiction}
       <RegionalComparisons result={result} />
 
+      {latest ? (
+        <YourSide
+          result={result}
+          party={party}
+          stale={stale}
+          extractionWarning={extractionWarning}
+        />
+      ) : null}
+
       {/* What to clarify before signing, from the same checklist as the brief. */}
       <BeforeYouSign
         contractId={contractId}
@@ -474,10 +585,15 @@ export function ContractDecisionSections({
       >
         <div className="grid gap-4 md:grid-cols-2">
           <Group title="Payment" className={BOX}>
-            <PaymentSource payments={payments} />
+            <PaymentSource payments={payments} report={result} party={party} />
           </Group>
           <Group title="Fees" className={BOX}>
-            <FeesSource fees={payments.fees} />
+            <FeesSource
+              fees={payments.fees}
+              report={result}
+              party={party}
+              note={paymentPartiesNotePlacement(result) === "fees"}
+            />
           </Group>
         </div>
       </DecisionCard>
@@ -516,6 +632,14 @@ export function ContractDecisionSections({
                   : NOT_SPECIFIED}
               </p>
             </section>
+            {listedExitRights(result).length > 0 && (
+              <section>
+                <h5 className="text-xs font-medium text-muted-foreground">
+                  {EXIT_RIGHTS_HEADING}
+                </h5>
+                <ExitRightsSource report={result} party={party} />
+              </section>
+            )}
             <section>
               <h5 className="text-xs font-medium text-muted-foreground">
                 Notice period
@@ -526,7 +650,11 @@ export function ContractDecisionSections({
               <h5 className="text-xs font-medium text-muted-foreground">
                 Penalties
               </h5>
-              <PenaltiesSource penalties={cancellation.penalties} />
+              <PenaltiesSource
+                penalties={cancellation.penalties}
+                report={result}
+                party={party}
+              />
             </section>
           </Group>
         </div>
@@ -541,7 +669,10 @@ export function ContractDecisionSections({
             ? OBLIGATION_OWNER_NOTE
             : OBLIGATION_OWNER_LEGACY_NOTE}
         </p>
-        <ObligationsSource report={result} />
+        {party && groupObligationsByParty(result, party) ? (
+          <p className="mb-4 text-muted-foreground">{obligationGroupsNote(party)}</p>
+        ) : null}
+        <ObligationsSource report={result} party={party} />
       </DecisionCard>
 
       <DecisionCard

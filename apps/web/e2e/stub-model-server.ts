@@ -123,7 +123,28 @@ export const STUB_RENEWAL_QUOTE = "This agreement renews automatically for succe
  * finding quotes the next line, which also mentions payments.
  */
 export const STUB_PAYMENT_QUOTE =
-  "The Client will pay a monthly fee of 1,200 GBP, invoiced on the first day of each month.";
+  "The Client will pay the Provider a monthly fee of 1,200 GBP, invoiced on the first day of each month.";
+
+/**
+ * Who the stub says pays whom on that payment, exactly as its `parties` lists them, and the words
+ * in the quotation naming each. The payer is named first and the payee after it, with no third
+ * party, so the server's check (`lib/payment-parties.ts`) keeps both.
+ */
+export const STUB_PAYER = "The Client";
+export const STUB_PAYER_TERM = "The Client";
+export const STUB_PAYEE = "Example Studio Ltd";
+export const STUB_PAYEE_TERM = "the Provider";
+
+/**
+ * The model's claim of who pays whom, carried on each payment quotation and on the fee quotation the
+ * stub proposes (both name the same payer and payee by the same words).
+ */
+const STUB_PAYMENT_CLAIM = {
+  paid_by: STUB_PAYER,
+  paid_by_term: STUB_PAYER_TERM,
+  paid_to: STUB_PAYEE,
+  paid_to_term: STUB_PAYEE_TERM,
+};
 
 /**
  * The stub's quotation of the clause stating the term: when it starts and how long it lasts. The
@@ -139,12 +160,48 @@ export const STUB_PENALTY = "Early termination fee equal to two months' fees";
 export const STUB_PENALTY_QUOTE =
   "If the Client ends this agreement before the end of the current term, the Client must pay an early termination fee equal to two months' fees.";
 
+/**
+ * Who the stub says pays that penalty: the Client, named first in its quotation. The quotation
+ * names no payee, so the claim gives none and the page says "Paid by The Client".
+ */
+export const STUB_PENALTY_PAYER_TERM = "Client";
+const STUB_PENALTY_CLAIM = {
+  paid_by: STUB_PAYER,
+  paid_by_term: STUB_PENALTY_PAYER_TERM,
+  paid_to: null,
+  paid_to_term: null,
+};
+
+/**
+ * The stub's first way to end the agreement, as "Ways to end it" lists it: either party may stop the
+ * renewal. Its quotation is the renewal sentence up to the notice, which gives the right to "either
+ * party" with no party named before it, so the server's check (`lib/exit-rights.ts`) keeps "either".
+ * It stops short of the whole sentence, which the first finding quotes, so each has its own text.
+ */
+export const STUB_EITHER_EXIT_RIGHT =
+  "Either party may stop automatic renewal with 60 days' written notice before the end of the current term";
+export const STUB_EITHER_EXIT_RIGHT_QUOTE =
+  "This agreement renews automatically for successive twelve-month terms unless either party gives 60 days' written notice";
+
+/**
+ * The stub's second way to end the agreement: the Client may end it early. Its quotation is the
+ * early-termination sentence's condition, which names the Client first by "Client"; the penalty
+ * quotes the whole sentence.
+ */
+export const STUB_CLIENT_EXIT_RIGHT = "The Client may end the agreement before the end of the current term";
+export const STUB_CLIENT_EXIT_RIGHT_QUOTE =
+  "If the Client ends this agreement before the end of the current term";
+export const STUB_CLIENT_EXIT_RIGHT_HOLDER_TERM = "Client";
+
 /** The stub's one extra fee, as the Fees group lists it. */
 export const STUB_FEE = "Late payment fee of 50 GBP";
 
-/** The stub's quotation of the clause stating that fee. */
+/**
+ * The stub's quotation of the clause stating that fee. It names the payer first and the payee after
+ * it, like the payment's, so the server's check keeps both for the fee too.
+ */
 export const STUB_FEE_QUOTE =
-  "A late payment fee of 50 GBP applies to any invoice paid more than 14 days after its due date.";
+  "The Client must pay the Provider a late payment fee of 50 GBP for any invoice paid more than 14 days after its due date.";
 
 /** The stub's one obligation, as the Obligations in the contract card lists it. */
 export const STUB_OBLIGATION = "Design, host and maintain the Client's website";
@@ -199,7 +256,7 @@ export const STUB_REVISED_MARKER = "This revised draft replaces the earlier draf
 
 /** The revised draft's payment clause, with the new monthly fee. */
 export const STUB_REVISED_PAYMENT_QUOTE =
-  "The Client will pay a monthly fee of 1,500 GBP, invoiced on the first day of each month.";
+  "The Client will pay the Provider a monthly fee of 1,500 GBP, invoiced on the first day of each month.";
 
 /** The revised draft's one question to ask, in place of STUB_QUESTION. */
 export const STUB_REVISED_QUESTION = "Stub question: why did the monthly fee rise to 1,500 GBP?";
@@ -227,8 +284,10 @@ function fixtureAnalysis() {
         amount: "1,200 GBP",
         frequency: "Monthly",
         fees: [STUB_FEE],
-        fee_evidence: [{ fee: STUB_FEE, quote: STUB_FEE_QUOTE, segment: "full" }],
-        payment_evidence: { quote: STUB_PAYMENT_QUOTE, segment: "full" },
+        fee_evidence: [
+          { fee: STUB_FEE, quote: STUB_FEE_QUOTE, segment: "full", ...STUB_PAYMENT_CLAIM },
+        ],
+        payment_evidence: { quote: STUB_PAYMENT_QUOTE, segment: "full", ...STUB_PAYMENT_CLAIM },
       },
       term: {
         start: "The date of the order form",
@@ -247,7 +306,26 @@ function fixtureAnalysis() {
         notice_period_text: "60 days",
         notice_evidence: { quote: STUB_NOTICE_QUOTE, segment: "full" },
         penalties: [STUB_PENALTY],
-        penalty_evidence: [{ penalty: STUB_PENALTY, quote: STUB_PENALTY_QUOTE, segment: "full" }],
+        penalty_evidence: [
+          { penalty: STUB_PENALTY, quote: STUB_PENALTY_QUOTE, segment: "full", ...STUB_PENALTY_CLAIM },
+        ],
+        exit_rights: [STUB_EITHER_EXIT_RIGHT, STUB_CLIENT_EXIT_RIGHT],
+        exit_right_evidence: [
+          {
+            exit_right: STUB_EITHER_EXIT_RIGHT,
+            quote: STUB_EITHER_EXIT_RIGHT_QUOTE,
+            segment: "full",
+            held_by: "either",
+            held_by_term: null,
+          },
+          {
+            exit_right: STUB_CLIENT_EXIT_RIGHT,
+            quote: STUB_CLIENT_EXIT_RIGHT_QUOTE,
+            segment: "full",
+            held_by: STUB_PAYER,
+            held_by_term: STUB_CLIENT_EXIT_RIGHT_HOLDER_TERM,
+          },
+        ],
       },
     },
     red_flags: STUB_ANALYSIS_FLAGS.map(({ type, explanation, quote }, index) => ({
@@ -276,7 +354,7 @@ function fixtureAnalysis() {
         owed_by_term: STUB_OBLIGATION_OWNER_TERM,
       },
     ],
-    parties: [STUB_OBLIGATION_OWNER, "The Client"],
+    parties: [STUB_OBLIGATION_OWNER, STUB_PAYER],
     disclaimer: "This is an AI analysis, not legal advice.",
   };
 }
@@ -295,7 +373,11 @@ export function stubRevisedAnalysis() {
       payments: {
         ...analysis.summary.payments,
         amount: "1,500 GBP",
-        payment_evidence: { quote: STUB_REVISED_PAYMENT_QUOTE, segment: "full" },
+        payment_evidence: {
+          quote: STUB_REVISED_PAYMENT_QUOTE,
+          segment: "full",
+          ...STUB_PAYMENT_CLAIM,
+        },
       },
     },
     red_flags: analysis.red_flags.filter((flag) => flag.type !== "Late payment interest"),

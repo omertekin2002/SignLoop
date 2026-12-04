@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  listedConfirmedParty,
   MAX_PARTY_LENGTH,
   orderPartyChoices,
   parsePartyUpdate,
@@ -19,6 +20,19 @@ describe("partyChoices", () => {
     ]);
     expect(partyChoices(undefined)).toEqual([]);
     expect(partyChoices("Example Studio Ltd")).toEqual([]);
+  });
+});
+
+describe("listedConfirmedParty", () => {
+  it("is the confirmed party only while the latest analysis lists it", () => {
+    expect(listedConfirmedParty("Example Studio Ltd", [" Example Studio Ltd ", "Client Co"])).toBe(
+      "Example Studio Ltd",
+    );
+    expect(listedConfirmedParty("Example Studio Ltd", ["Client Co"])).toBeNull();
+    expect(listedConfirmedParty("example studio ltd", ["Example Studio Ltd"])).toBeNull();
+    expect(listedConfirmedParty("Unknown", ["Unknown"])).toBeNull();
+    expect(listedConfirmedParty(null, ["Example Studio Ltd"])).toBeNull();
+    expect(listedConfirmedParty("Example Studio Ltd", undefined)).toBeNull();
   });
 });
 

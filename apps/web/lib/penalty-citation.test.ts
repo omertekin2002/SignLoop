@@ -229,6 +229,8 @@ describe("finalizing penalty quotations", () => {
           },
         },
       ],
+      // The proposal makes no who-pays claim, so its penalty's payer is unclear.
+      penalty_parties: [{ penalty: earlyExit, paid_by: null, paid_to: null }],
       notice_citation: null,
     });
     const { start, end } = offsetsOf(earlyExitClause);

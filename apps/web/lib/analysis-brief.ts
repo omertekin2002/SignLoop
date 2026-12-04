@@ -4,6 +4,7 @@ import { formatAutoRenew, isRenewalStated } from "@/lib/renewal";
 import { isPaymentStated } from "@/lib/payment";
 import { isTermStated } from "@/lib/term";
 import {
+  LISTED_EXIT_RIGHTS,
   LISTED_FEES,
   LISTED_OBLIGATIONS,
   LISTED_PENALTIES,
@@ -12,12 +13,29 @@ import {
 } from "@/lib/listed-citations";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
 import {
+  EXIT_RIGHTS_HEADING,
+  EXIT_RIGHTS_NOTE,
+  exitRightHolderLine,
+  listedExitRights,
+} from "@/lib/exit-rights";
+import {
   OBLIGATION_OWNER_LEGACY_NOTE,
   OBLIGATION_OWNER_NOTE,
+  groupObligationsByParty,
+  obligationGroupsNote,
   obligationOwnerLabel,
   recordsObligationOwners,
   storedObligationOwner,
+  type ListedObligation,
 } from "@/lib/obligation-attribution";
+import {
+  anyListedPartiesLine,
+  listedPartiesLine,
+  type PaidListedFact,
+  PAYMENT_PARTIES_NOTE,
+  paymentPartiesLine,
+  paymentPartiesNotePlacement,
+} from "@/lib/payment-parties";
 import {
   clarifyBeforeSigning,
   type ClarifyChecklist,
@@ -27,6 +45,12 @@ import {
   quotationStatusLine,
 } from "@/lib/analysis-clarify";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
+import {
+  YOUR_SIDE_HEADING,
+  YOUR_SIDE_NOTE,
+  buildYourSide,
+  type YourSideItem,
+} from "@/lib/your-side";
 import {
   citationForReport,
   JURISDICTION_CITATION,
@@ -126,6 +150,18 @@ export type AnalysisBriefInput = {
    * person's decisions. Left out, the brief has no such section.
    */
   comparison?: BriefComparison;
+  /**
+   * The party the person confirmed, when the latest analysis still lists it (`listedConfirmedParty`):
+   * the identity section names it and the obligations are grouped by it, as on the page. Left out
+   * or null, the brief is unchanged.
+   */
+  party?: string | null;
+  /**
+   * True only when the brief is made from the contract's latest analysis. With `party`, the brief
+   * then adds "Your side" after Jurisdiction (`buildYourSide`). `party` is passed for an earlier
+   * analysis too, so this flag, not `historical`, decides; left out, the brief is unchanged.
+   */
+  latest?: boolean;
 };
 
 function text(value: unknown): string | null {
@@ -248,6 +284,9 @@ function identitySection(input: AnalysisBriefInput, title: string): string[] {
     ),
     `- **Risk level:** ${inline(risk)}`,
   ];
+  if (input.party) {
+    lines.push(`- **Your party:** ${inline(input.party)} (confirmed by you)`);
+  }
   // The schema restricts a revision to "sha256:" and hex digits, so a code span is safe.
   if (revision.success) lines.push(`- **Source revision:** \`${revision.data}\``);
   if (input.contract.status !== "ANALYZED") {
@@ -343,6 +382,56 @@ function jurisdictionSection(
 }
 
 /**
+ * One "Your side" item: its text with a reference to the section that already shows its verified
+ * quotation (never the quotation again), or the "No verified quotation" marker, then the line saying
+ * who owes, pays or holds it.
+ */
+function yourSideItemLines(
+  result: Partial<AnalysisResult>,
+  contractId: string,
+  item: YourSideItem,
+): string[] {
+  const cited = citationForReport(result, contractId, item.ref);
+  return [
+    `- ${inline(item.text)} (${
+      cited ? `quoted under ${inline(item.source)}` : `**${NO_VERIFIED_QUOTATION}**`
+    })`,
+    ...(item.detail ? [`  - **${inline(item.detail)}**`] : []),
+  ];
+}
+
+/**
+ * The confirmed party's side, from the same builder as the page's card (`buildYourSide`): caution
+ * lines, the reading note, each non-empty group and the Unclear count. Empty when the brief is not
+ * made from the latest analysis, has no confirmed party, or has nothing to say.
+ */
+function yourSideSection(input: AnalysisBriefInput): string[] {
+  if (!input.latest) return [];
+  const result = input.analysis.resultJson ?? {};
+  const side = buildYourSide({
+    report: result,
+    party: input.party,
+    stale: input.contract.status !== "ANALYZED",
+    extractionWarning: input.contract.extractionWarning,
+  });
+  if (!side) return [];
+  const lines = [`## ${YOUR_SIDE_HEADING}`, ""];
+  for (const caution of side.cautions) lines.push(`**${inline(caution)}**`, "");
+  lines.push(inline(YOUR_SIDE_NOTE));
+  for (const group of side.groups) {
+    lines.push("", `### ${inline(group.heading)}`);
+    if (group.ownerLine) lines.push("", `**${inline(group.ownerLine)}**`);
+    for (const list of group.lists) {
+      lines.push("");
+      if (list.heading) lines.push(`#### ${inline(list.heading)}`, "");
+      lines.push(...list.items.flatMap((item) => yourSideItemLines(result, input.contract.id, item)));
+    }
+  }
+  if (side.unclearLine) lines.push("", inline(side.unclearLine));
+  return lines;
+}
+
+/**
  * A summary fact's line with its evidence: the verified quotation of the clause stating it, a marker
  * when a stated fact has none, or the line alone when the fact is unknown.
  */
@@ -375,11 +464,30 @@ function listedItemLines(
   fact: KnownListedFact,
   contractId: string,
   indent: string,
-  detail?: (item: unknown) => string,
+  detail?: (item: unknown) => string | null,
 ): string[] {
   const listed = container[fact.list];
-  return (Array.isArray(listed) ? listed : []).flatMap(
-    (item: unknown, index) => {
+  return listedEntryLines(
+    result,
+    (Array.isArray(listed) ? listed : []).map((item: unknown, index) => ({ item, index })),
+    fact,
+    contractId,
+    indent,
+    detail,
+  );
+}
+
+/** `listedItemLines` for chosen entries, each keeping its position in the stored list. */
+function listedEntryLines(
+  result: Partial<AnalysisResult>,
+  entries: readonly { item: unknown; index: number }[],
+  fact: KnownListedFact,
+  contractId: string,
+  indent: string,
+  detail?: (item: unknown) => string | null,
+): string[] {
+  return entries.flatMap(
+    ({ item, index }) => {
       const value = text(item);
       if (!value) return [];
       const [line = "", ...quotation] = quotedFactLines(
@@ -390,9 +498,11 @@ function listedItemLines(
         listedCitationRef(fact, index),
         `${indent}  `,
       );
-      // A detail line (who owes an obligation) sits under the item, before its quotation.
-      return detail
-        ? [line, `${indent}  - ${detail(item)}`, ...quotation]
+      // A detail line (who owes an obligation, who pays a fee) sits under the item, before its
+      // quotation. An item without one has none.
+      const extra = detail?.(item);
+      return extra
+        ? [line, `${indent}  - ${extra}`, ...quotation]
         : [line, ...quotation];
     },
   );
@@ -409,8 +519,9 @@ function listedLines(
   label: string,
   contractId: string,
   itemIndent: string,
+  detail?: (item: unknown) => string | null,
 ): string[] {
-  const items = listedItemLines(result, group, fact, contractId, itemIndent);
+  const items = listedItemLines(result, group, fact, contractId, itemIndent, detail);
   return items.length ? [label, ...items] : [`${label} None listed`];
 }
 
@@ -465,14 +576,18 @@ function renewalLines(
  * The payment amount and frequency with their evidence, as top-level lines of Payments and fees:
  * both lines, then the verified quotation of the clause stating them or a marker on the frequency
  * line. Unknown payment keeps its unchanged values. Each fee has its own quotation (`listedLines`).
+ * When the analysis records who pays whom and the payment is stated, a "Who pays" line follows, in
+ * the page's wording (`paymentPartiesLine`), with the confirmed `party` as "You".
  */
 function paymentLines(
   result: Partial<AnalysisResult>,
   payments: Record<string, unknown>,
   contractId: string,
+  party: string | null,
 ): string[] {
   const amount = text(payments.amount);
   const frequency = text(payments.frequency);
+  const whoPays = paymentPartiesLine(result, party);
   return [
     `- **Amount:** ${inline(amount ?? NOT_SPECIFIED)}`,
     ...quotedFactLines(
@@ -483,6 +598,9 @@ function paymentLines(
       PAYMENT_CITATION,
       "  ",
     ),
+    ...(whoPays
+      ? [`- **Who pays:** ${inline(whoPays)}`, `  - ${inline(PAYMENT_PARTIES_NOTE)}`]
+      : []),
   ];
 }
 
@@ -535,22 +653,74 @@ function overviewSection(result: Partial<AnalysisResult>, keyPoints: string[]): 
 function paymentsSection(
   result: Partial<AnalysisResult>,
   contractId: string,
+  party: string | null,
 ): string[] {
   const payments = record(record(result.summary).payments);
+  // The reading note shows once: under the payment's "Who pays" line, or else on the fees' label.
+  const feesLabel =
+    paymentPartiesNotePlacement(result) === "fees"
+      ? `- **Fees:** ${inline(PAYMENT_PARTIES_NOTE)}`
+      : "- **Fees:**";
   return [
     "## Payments and fees",
     "",
-    ...paymentLines(result, payments, contractId),
-    ...listedLines(result, payments, LISTED_FEES, "- **Fees:**", contractId, "  "),
+    ...paymentLines(result, payments, contractId, party),
+    ...listedLines(
+      result,
+      payments,
+      LISTED_FEES,
+      feesLabel,
+      contractId,
+      "  ",
+      whoPaysDetail(LISTED_FEES, result, party),
+    ),
+  ];
+}
+
+/** The bold "who pays" line under one fee or penalty (`listedPartiesLine`), or null for none. */
+function whoPaysDetail(
+  fact: PaidListedFact,
+  result: Partial<AnalysisResult>,
+  party: string | null,
+): (item: unknown) => string | null {
+  return (item) => {
+    const whoPays = listedPartiesLine(fact, result, item, party);
+    return whoPays ? `**${inline(whoPays)}**` : null;
+  };
+}
+
+/**
+ * "Ways to end it" under the cancellation, as the page shows it: the reading note on its label, then
+ * each exit right with its bold holder line and its evidence. Nothing for a report that lists none,
+ * as reports stored before exit rights do.
+ */
+function exitRightsLines(
+  result: Partial<AnalysisResult>,
+  contractId: string,
+  party: string | null,
+): string[] {
+  const listed = listedExitRights(result);
+  if (!listed.length) return [];
+  return [
+    `  - ${EXIT_RIGHTS_HEADING}: ${inline(EXIT_RIGHTS_NOTE)}`,
+    ...listedEntryLines(result, listed, LISTED_EXIT_RIGHTS, contractId, "    ", (item) => {
+      const holder = exitRightHolderLine(result, item, party);
+      return holder ? `**${inline(holder)}**` : null;
+    }),
   ];
 }
 
 function termSection(
   result: Partial<AnalysisResult>,
   contractId: string,
+  party: string | null,
 ): string[] {
   const summary = record(result.summary);
   const cancellation = record(summary.cancellation);
+  // The reading note shows once, on the penalties' label, when any penalty says who pays it.
+  const penaltiesLabel = anyListedPartiesLine(LISTED_PENALTIES, result)
+    ? `  - Penalties: ${inline(PAYMENT_PARTIES_NOTE)}`
+    : "  - Penalties:";
   return [
     "## Term, renewal and how it ends",
     "",
@@ -560,14 +730,16 @@ function termSection(
     ...renewalLines(result, record(summary.renewal), contractId),
     "- **Cancellation:**",
     `  - How to cancel: ${inline(text(cancellation.how) ?? NOT_SPECIFIED)}`,
+    ...exitRightsLines(result, contractId, party),
     ...noticePeriodLines(result, cancellation, contractId),
     ...listedLines(
       result,
       cancellation,
       LISTED_PENALTIES,
-      "  - Penalties:",
+      penaltiesLabel,
       contractId,
       "    ",
+      whoPaysDetail(LISTED_PENALTIES, result, party),
     ),
   ];
 }
@@ -575,12 +747,36 @@ function termSection(
 /**
  * Each obligation with its evidence and, when the analysis records it, who owes it ("Owed by
  * ‹party›" or "Unclear who owes this"), as the page shows. A report stored before attributions
- * keeps its earlier line and no labels.
+ * keeps its earlier line and no labels. With the confirmed `party`, an attributed report's
+ * obligations are grouped as the page groups them (`groupObligationsByParty`).
  */
 function obligationsSection(
   result: Partial<AnalysisResult>,
   contractId: string,
+  party: string | null,
 ): string[] {
+  const groups = groupObligationsByParty(result, party);
+  if (groups && party) {
+    const items = (listed: readonly ListedObligation[]) =>
+      listedEntryLines(result, listed, LISTED_OBLIGATIONS, contractId, "");
+    return [
+      "## Obligations in the contract",
+      "",
+      OBLIGATION_OWNER_NOTE,
+      "",
+      inline(obligationGroupsNote(party)),
+      ...groups.flatMap((group) => [
+        "",
+        `### ${inline(group.heading)}`,
+        ...(group.ownerLine ? ["", `**${inline(group.ownerLine)}**`] : []),
+        ...group.lists.flatMap((list) => [
+          "",
+          ...(list.heading ? [`#### ${inline(list.heading)}`, ""] : []),
+          ...items(list.items),
+        ]),
+      ]),
+    ];
+  }
   const attributed = recordsObligationOwners(result);
   const obligations = listedItemLines(
     result,
@@ -1227,12 +1423,13 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     overviewSection(result, keyPoints),
     coverageSection(extractionWarning, reportNotices),
     jurisdictionSection(result, contractId),
+    ...[yourSideSection(input)].filter((section) => section.length),
     clarifySection(checklist),
     ...(input.decisions ? [decisionsSection(checklist, input, input.decisions)] : []),
     ...(input.comparison ? [comparisonSection(title, input.comparison)] : []),
-    paymentsSection(result, contractId),
-    termSection(result, contractId),
-    obligationsSection(result, contractId),
+    paymentsSection(result, contractId, input.party ?? null),
+    termSection(result, contractId, input.party ?? null),
+    obligationsSection(result, contractId, input.party ?? null),
     keyDatesSection(result, contractId),
     findingsSection(result, contractId),
     [

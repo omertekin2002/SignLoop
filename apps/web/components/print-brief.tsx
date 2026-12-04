@@ -38,6 +38,8 @@ export function PrintBrief({
   historical,
   decisions,
   comparison,
+  party = null,
+  latest = false,
 }: {
   contract: AnalysisBriefInput["contract"];
   analysis: AnalysisBriefInput["analysis"] | null;
@@ -46,6 +48,10 @@ export function PrintBrief({
   decisions?: BriefDecisions;
   /** What changed since an earlier draft (`useBriefComparison`), under "Changes from the earlier draft". */
   comparison?: BriefComparison;
+  /** The confirmed party the latest analysis still lists (`listedConfirmedParty`), or null. */
+  party?: string | null;
+  /** The analysis is the contract's latest, so the brief may add "Your side" for `party`. */
+  latest?: boolean;
 }) {
   // The brief is portalled into <body>, which only exists on the client.
   const isClient = useIsClient();
@@ -63,6 +69,8 @@ export function PrintBrief({
         historical,
         decisions,
         comparison,
+        party,
+        latest,
       }).markdown;
     } catch {
       return null;
@@ -77,6 +85,8 @@ export function PrintBrief({
     historical,
     decisions,
     comparison,
+    party,
+    latest,
   ]);
 
   const brief = useMemo(

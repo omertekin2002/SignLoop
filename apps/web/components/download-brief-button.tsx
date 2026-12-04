@@ -21,6 +21,8 @@ export function DownloadBriefButton({
   historical,
   decisions,
   comparison,
+  party = null,
+  latest = false,
 }: {
   contract: AnalysisBriefInput["contract"];
   analysis: AnalysisBriefInput["analysis"] | null;
@@ -29,6 +31,10 @@ export function DownloadBriefButton({
   decisions?: BriefDecisions;
   /** What changed since an earlier draft (`useBriefComparison`), under "Changes from the earlier draft". */
   comparison?: BriefComparison;
+  /** The confirmed party the latest analysis still lists (`listedConfirmedParty`), or null. */
+  party?: string | null;
+  /** The analysis is the contract's latest, so the brief may add "Your side" for `party`. */
+  latest?: boolean;
 }) {
   if (!analysis?.resultJson || typeof analysis.resultJson !== "object") {
     return null;
@@ -44,6 +50,8 @@ export function DownloadBriefButton({
         historical,
         decisions,
         comparison,
+        party,
+        latest,
       });
       filename = brief.filename;
       url = URL.createObjectURL(

@@ -26,6 +26,7 @@ import { isPaymentStated } from "@/lib/payment";
 import { isTermStated } from "@/lib/term";
 import { isSubstantiveText } from "@/lib/substantive-text";
 import {
+  LISTED_EXIT_RIGHTS,
   LISTED_FEES,
   LISTED_OBLIGATIONS,
   LISTED_PENALTIES,
@@ -34,10 +35,24 @@ import {
 } from "@/lib/listed-citations";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
 import {
+  groupObligationsByParty,
   obligationOwnerLabel,
   recordsObligationOwners,
   storedObligationOwner,
+  type ListedObligation,
 } from "@/lib/obligation-attribution";
+import {
+  anyListedPartiesLine,
+  listedPartiesLine,
+  type PaidListedFact,
+  PAYMENT_PARTIES_NOTE,
+  paymentPartiesLine,
+} from "@/lib/payment-parties";
+import {
+  EXIT_RIGHTS_NOTE,
+  exitRightHolderLine,
+  listedExitRights,
+} from "@/lib/exit-rights";
 import { cn, isRecord } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -307,6 +322,40 @@ function QuotedSource({
   ) : null;
 }
 
+/**
+ * A link to a quotation another section already shows, for a summary that repeats a cited item
+ * ("Your side"): a "View quotation" button that opens the source text at that quotation, named by
+ * `noun` and `context` so it is told apart from the item's own button, or the "No verified
+ * quotation" marker when the item has none.
+ */
+export function SourceQuotationLink({
+  citationRef,
+  noun,
+  context,
+}: {
+  citationRef: CitationRef;
+  /** What the item is, e.g. "fee 1" or "the payment". */
+  noun: string;
+  context: string;
+}) {
+  const source = useContext(SourceContext);
+  return source?.citation(citationRef) ? (
+    <Button
+      variant="outline"
+      size="sm"
+      className="mt-2"
+      onClick={() => source.open(citationRef)}
+      aria-label={`View quotation of ${noun} (${context})`}
+    >
+      View quotation
+    </Button>
+  ) : (
+    <p className="mt-2 inline-block rounded border border-border px-2 py-0.5 text-xs text-muted-foreground">
+      No verified quotation
+    </p>
+  );
+}
+
 /** The verified governing-law quotation behind a report's jurisdiction proposal, if it has one. */
 export function JurisdictionSource() {
   return (
@@ -418,13 +467,22 @@ export function RenewalSource({
 /**
  * A report's payment amount and frequency in one of three states: with the verified quotation of
  * the clause stating them, stated with a visible "No verified quotation" marker, or the unchanged
- * "Not specified" when neither is stated.
+ * "Not specified" when neither is stated. When `report` records who pays whom
+ * (`paymentPartiesLine`) and the payment is stated, one line under them says so ("Paid by ‹payer›
+ * to ‹payee›", or "You pay ‹payee›" with the confirmed `party`), with its reading note.
  */
 export function PaymentSource({
   payments,
+  report,
+  party = null,
 }: {
   payments: { amount?: string | null; frequency?: string | null };
+  /** The stored report, whose `payment_parties` says who pays whom. */
+  report?: unknown;
+  /** The party the person confirmed, when the latest analysis still lists it. */
+  party?: string | null;
 }) {
+  const whoPays = report === undefined ? null : paymentPartiesLine(report, party);
   return (
     <>
       <p className="text-sm font-medium">
@@ -432,6 +490,12 @@ export function PaymentSource({
       </p>
       {payments.frequency && (
         <p className="text-xs text-muted-foreground">{payments.frequency}</p>
+      )}
+      {whoPays && (
+        <>
+          <p className="mt-1 text-xs font-medium text-foreground">{whoPays}</p>
+          <p className="text-xs text-muted-foreground">{PAYMENT_PARTIES_NOTE}</p>
+        </>
       )}
       <StatedFactSource
         stated={isPaymentStated(payments)}
@@ -504,6 +568,34 @@ function ListedSources({
     : [];
   if (!listed.length) return <>{empty}</>;
   return (
+    <ListedItems
+      fact={fact}
+      listed={listed}
+      noun={noun}
+      className={className}
+      detail={detail}
+    />
+  );
+}
+
+/**
+ * Listed items, each with the quotation its position in the stored list names. Shared by the flat
+ * lists and the obligation groups, so an item keeps its quotation and label in either.
+ */
+function ListedItems({
+  fact,
+  listed,
+  noun,
+  className,
+  detail,
+}: {
+  fact: KnownListedFact;
+  listed: readonly ListedObligation[];
+  noun: string;
+  className: string;
+  detail?: (item: string) => ReactNode;
+}) {
+  return (
     <ul className={className}>
       {listed.map(({ item, index }) => (
         <li key={index}>
@@ -520,44 +612,201 @@ function ListedSources({
   );
 }
 
-/** A report's cancellation penalties, each with its own quotation (`ListedSources`). */
-export function PenaltiesSource({ penalties }: { penalties: unknown }) {
-  return (
-    <ListedSources
-      fact={LISTED_PENALTIES}
-      items={penalties}
-      noun="penalty"
-      empty={<p className="text-sm">None listed</p>}
-      className="list-disc space-y-3 pl-5 text-sm"
-    />
-  );
+/**
+ * The "who pays" line under one item of a cited list (`listedPartiesLine`), or null when it shows
+ * none.
+ */
+function whoPaysLine(
+  fact: PaidListedFact,
+  report: unknown,
+  item: string,
+  party: string | null,
+): ReactNode {
+  const whoPays = listedPartiesLine(fact, report, item, party);
+  return whoPays ? (
+    <p className="mt-1 text-xs font-medium text-foreground">{whoPays}</p>
+  ) : null;
 }
 
-/** A report's extra fees, each with its own quotation (`ListedSources`). */
-export function FeesSource({ fees }: { fees: unknown }) {
+/**
+ * A report's cancellation penalties, each with its own quotation (`ListedSources`). When `report`
+ * records who pays a penalty (`listedPartiesLine`), one line under it says so ("Paid by ‹payer› to
+ * ‹payee›", or "You pay this" with the confirmed `party`), before its quotation, and the reading
+ * note shows once above the list. A penalty without a verified quotation, or a report stored before
+ * penalty parties, shows no such line.
+ */
+export function PenaltiesSource({
+  penalties,
+  report,
+  party = null,
+}: {
+  penalties: unknown;
+  /** The stored report, whose `summary.cancellation.penalty_parties` says who pays each penalty. */
+  report?: unknown;
+  /** The party the person confirmed, when the latest analysis still lists it. */
+  party?: string | null;
+}) {
   return (
-    <ListedSources
-      fact={LISTED_FEES}
-      items={fees}
-      noun="fee"
-      empty={
-        <p className="text-muted-foreground">
-          None identified in this analysis.
-        </p>
-      }
-      className="list-disc space-y-3 pl-5"
-    />
+    <>
+      {report !== undefined && anyListedPartiesLine(LISTED_PENALTIES, report) && (
+        <p className="mb-2 text-xs text-muted-foreground">{PAYMENT_PARTIES_NOTE}</p>
+      )}
+      <ListedSources
+        fact={LISTED_PENALTIES}
+        items={penalties}
+        noun="penalty"
+        empty={<p className="text-sm">None listed</p>}
+        className="list-disc space-y-3 pl-5 text-sm"
+        detail={
+          report === undefined
+            ? undefined
+            : (item) => whoPaysLine(LISTED_PENALTIES, report, item, party)
+        }
+      />
+    </>
   );
 }
 
 /**
+ * A report's ways to end the agreement (`summary.cancellation.exit_rights`), each with its holder
+ * line ("Held by ‹party›", "Either party", "Unclear who holds this right", or "You hold this right"
+ * with the confirmed `party`) and then its own quotation, with the reading note once above the list.
+ * A right without a verified quotation shows "No verified quotation" and no holder line. Renders
+ * nothing for a report that lists none, as reports stored before exit rights do.
+ */
+export function ExitRightsSource({
+  report,
+  party = null,
+}: {
+  /** The stored report, whose `summary.cancellation.exit_right_holders` says who holds each right. */
+  report: unknown;
+  /** The party the person confirmed, when the latest analysis still lists it. */
+  party?: string | null;
+}) {
+  const listed = listedExitRights(report);
+  if (!listed.length) return null;
+  return (
+    <>
+      <p className="mb-2 text-xs text-muted-foreground">{EXIT_RIGHTS_NOTE}</p>
+      <ListedItems
+        fact={LISTED_EXIT_RIGHTS}
+        listed={listed}
+        noun="exit right"
+        className="list-disc space-y-3 pl-5 text-sm"
+        detail={(item) => {
+          const holder = exitRightHolderLine(report, item, party);
+          return holder ? (
+            <p className="mt-1 text-xs font-medium text-foreground">{holder}</p>
+          ) : null;
+        }}
+      />
+    </>
+  );
+}
+
+/**
+ * A report's extra fees, each with its own quotation (`ListedSources`). When `report` records who
+ * pays a fee (`listedPartiesLine`), one line under it says so ("Paid by ‹payer› to ‹payee›", or "You
+ * pay ‹payee›" with the confirmed `party`), before its quotation. A fee without a verified
+ * quotation, or a report stored before fee parties, shows no such line. `note` shows the reading
+ * note above the list, for when the payment does not already show it.
+ */
+export function FeesSource({
+  fees,
+  report,
+  party = null,
+  note = false,
+}: {
+  fees: unknown;
+  /** The stored report, whose `summary.payments.fee_parties` says who pays each fee. */
+  report?: unknown;
+  /** The party the person confirmed, when the latest analysis still lists it. */
+  party?: string | null;
+  /** Whether to show `PAYMENT_PARTIES_NOTE` here (`paymentPartiesNotePlacement`). */
+  note?: boolean;
+}) {
+  return (
+    <>
+      {note && <p className="mb-2 text-xs text-muted-foreground">{PAYMENT_PARTIES_NOTE}</p>}
+      <ListedSources
+        fact={LISTED_FEES}
+        items={fees}
+        noun="fee"
+        empty={
+          <p className="text-muted-foreground">
+            None identified in this analysis.
+          </p>
+        }
+        className="list-disc space-y-3 pl-5"
+        detail={
+          report === undefined
+            ? undefined
+            : (item) => whoPaysLine(LISTED_FEES, report, item, party)
+        }
+      />
+    </>
+  );
+}
+
+const OBLIGATION_LIST = "list-disc space-y-3 pl-5";
+
+/**
  * A report's obligations, each with its own quotation (`ListedSources`) and, when the report records
  * who owes its obligations, "Owed by ‹party›" or "Unclear who owes this" beside it. A report stored
- * before attributions shows no label.
+ * before attributions shows no label. With `party`, the confirmed party the latest analysis still
+ * lists, an attributed report's obligations are grouped instead (`groupObligationsByParty`): what
+ * that party delivers, what it receives, and what is unclear, each obligation once with the same
+ * quotation or marker.
  */
-export function ObligationsSource({ report }: { report: unknown }) {
+export function ObligationsSource({
+  report,
+  party = null,
+}: {
+  report: unknown;
+  party?: string | null;
+}) {
   const obligations = isRecord(report) ? report.obligations : undefined;
   const attributed = recordsObligationOwners(report);
+  const groups = groupObligationsByParty(report, party);
+  if (groups) {
+    return (
+      <div className="space-y-5">
+        {groups.map((group) => (
+          <section key={group.key}>
+            <h4 className="text-sm font-medium text-foreground">{group.heading}</h4>
+            {group.ownerLine ? (
+              <p className="mt-1 text-xs text-muted-foreground">{group.ownerLine}</p>
+            ) : null}
+            <div className="mt-2 space-y-4">
+              {group.lists.map((list) =>
+                list.heading ? (
+                  <section key={list.heading}>
+                    <h5 className="text-xs font-medium text-muted-foreground">
+                      {list.heading}
+                    </h5>
+                    <ListedItems
+                      fact={LISTED_OBLIGATIONS}
+                      listed={list.items}
+                      noun="obligation"
+                      className={cn(OBLIGATION_LIST, "mt-2")}
+                    />
+                  </section>
+                ) : (
+                  <ListedItems
+                    key="items"
+                    fact={LISTED_OBLIGATIONS}
+                    listed={list.items}
+                    noun="obligation"
+                    className={OBLIGATION_LIST}
+                  />
+                ),
+              )}
+            </div>
+          </section>
+        ))}
+      </div>
+    );
+  }
   return (
     <ListedSources
       fact={LISTED_OBLIGATIONS}
@@ -585,7 +834,7 @@ export function ObligationsSource({ report }: { report: unknown }) {
           None identified in this analysis.
         </p>
       }
-      className="list-disc space-y-3 pl-5"
+      className={OBLIGATION_LIST}
     />
   );
 }

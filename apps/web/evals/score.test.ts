@@ -11,6 +11,7 @@ import {
   canonicalDuration,
   caseMetrics,
   changedMetrics,
+  classifyAttribution,
   classifyField,
   diagnoseQuote,
   imperfections,
@@ -656,5 +657,209 @@ describe("jurisdiction proposals", () => {
       unverified: 0,
     });
     expect(metricsOf(idealAnalysis())).not.toHaveProperty("jurisdiction.proposal");
+  });
+});
+
+describe("party attributions", () => {
+  const PAYMENT = "The Subscriber shall pay Example Plans LLC $10 per month.";
+  const FEE = "A setup fee of $5 applies.";
+  const EXIT = "Either party may end this plan on 30 days' notice.";
+  const DUTY = "The Subscriber shall keep its login private.";
+  const attributed = buildLoadedCase({
+    spec: {
+      ...spec,
+      id: "score-unit-attributions",
+      clauses: [],
+      fields: {},
+      key_dates: [],
+      attributions: [
+        { kind: "payment", span: PAYMENT, party: "Subscriber", paid_to: "Example Plans LLC" },
+        { kind: "fee", span: FEE, party: null, paid_to: null },
+        { kind: "exit_right", span: EXIT, party: "either" },
+        { kind: "obligation", span: DUTY, party: "Subscriber" },
+      ],
+    },
+    text: [
+      "Example Plans LLC and the Subscriber agree as follows.",
+      `1. ${PAYMENT}`,
+      `2. ${FEE}`,
+      `3. ${EXIT}`,
+      `4. ${DUTY}`,
+    ].join("\n"),
+  });
+  const PROVIDER = "Example Plans LLC (Provider)";
+  const SUBSCRIBER = "The Subscriber";
+
+  function claimed(): AnalysisResult {
+    const base = idealAnalysis();
+    return {
+      ...base,
+      red_flags: [],
+      key_dates: [],
+      summary: {
+        ...base.summary,
+        payments: {
+          amount: "$10",
+          frequency: "Monthly",
+          fees: ["$5 setup fee"],
+          fee_evidence: [
+            { fee: "$5 setup fee", quote: FEE, segment: "full", paid_by: null, paid_by_term: null, paid_to: null, paid_to_term: null },
+          ],
+          payment_evidence: {
+            quote: PAYMENT,
+            segment: "full",
+            paid_by: SUBSCRIBER,
+            paid_by_term: "The Subscriber",
+            paid_to: PROVIDER,
+            paid_to_term: "Example Plans LLC",
+          },
+        },
+        cancellation: {
+          ...base.summary.cancellation,
+          exit_rights: ["Either party may end the plan"],
+          exit_right_evidence: [
+            { exit_right: "Either party may end the plan", quote: EXIT, segment: "full", held_by: "either", held_by_term: null },
+          ],
+        },
+      },
+      obligations: ["Keep the login private", "Protect the login"],
+      obligation_evidence: [
+        { obligation: "Keep the login private", quote: DUTY, segment: "full", owed_by: SUBSCRIBER, owed_by_term: "The Subscriber" },
+        { obligation: "Protect the login", quote: DUTY, segment: "full", owed_by: SUBSCRIBER, owed_by_term: "The Subscriber" },
+      ],
+      parties: [PROVIDER, SUBSCRIBER],
+    };
+  }
+  const scoreOf = (run: RunOutput) => scoreCase(attributed, run);
+  const outcomes = (run: RunOutput) =>
+    scoreOf(run).attributions.map(({ kind, outcome, payee }) => [kind, outcome, payee?.outcome]);
+
+  it("classifies gold against stored parties", () => {
+    expect(classifyAttribution("Subscriber", "Subscriber")).toBe("correct");
+    expect(classifyAttribution("either", null)).toBe("unclear");
+    expect(classifyAttribution("either", "Subscriber")).toBe("wrong");
+    expect(classifyAttribution("Subscriber", "either")).toBe("wrong");
+    expect(classifyAttribution(null, null)).toBe("correct_unclear");
+    expect(classifyAttribution(null, "Subscriber")).toBe("fabricated");
+  });
+
+  it("matches stored items by citation and parties through aliases, with every outcome counted", () => {
+    const run = runOf(claimed(), attributed);
+    expect(outcomes(run)).toEqual([
+      ["payment", "correct", "correct"],
+      ["fee", "correct_unclear", "correct_unclear"],
+      ["exit_right", "correct", undefined],
+      ["obligation", "correct", undefined],
+    ]);
+    const metrics = caseMetrics(scoreOf(run));
+    expect(metrics).toMatchObject({
+      "attributions.payment.correct": 1,
+      "attributions.payment.payee.correct": 1,
+      "attributions.fee.correct_unclear": 1,
+      "attributions.fee.payee.correct_unclear": 1,
+      "attributions.obligation.correct": 1,
+      "attributions.obligation.wrong": 0,
+      "attributions.obligation.missing": 0,
+    });
+    expect(metrics).not.toHaveProperty("attributions.penalty.correct");
+    expect(metrics).not.toHaveProperty("attributions.exit_right.payee.correct");
+    expect(imperfections(metrics)).toEqual({});
+  });
+
+  it("leaves a claim the quotation does not support Unclear", () => {
+    const analysis = claimed();
+    for (const entry of analysis.obligation_evidence!) {
+      entry.owed_by = PROVIDER;
+      entry.owed_by_term = "Example Plans";
+    }
+    const before = caseMetrics(scoreOf(runOf(claimed(), attributed)));
+    const after = caseMetrics(scoreOf(runOf(analysis, attributed)));
+    expect(changedMetrics(before, after)).toEqual([
+      "attributions.obligation.correct",
+      "attributions.obligation.unclear",
+    ]);
+    expect(imperfections(after)).toEqual({ "attributions.obligation.unclear": 1 });
+  });
+
+  it("scores wrong, fabricated and missing parties in a stored report, and the worst of several items", () => {
+    const run = runOf(claimed(), attributed);
+    type Parties = Array<Record<string, string | null>>;
+    const stored = structuredClone(run.stored!) as {
+      summary: {
+        payments: { payment_citation: unknown; fee_parties: Parties };
+        cancellation: { exit_right_holders: Parties };
+      };
+      obligation_attributions: Parties;
+    };
+    const tampered = () => ({
+      ...run,
+      stored: stored as unknown as Record<string, unknown>,
+    });
+    stored.summary.payments.payment_citation = null;
+    stored.summary.payments.fee_parties[0]!.paid_by = "Example Plans";
+    stored.summary.cancellation.exit_right_holders[0]!.held_by = SUBSCRIBER;
+    // Two obligations cite the duty; one wrong owner outweighs a correct one.
+    stored.obligation_attributions[1]!.owed_by = PROVIDER;
+    expect(outcomes(tampered())).toEqual([
+      ["payment", "missing", "missing"],
+      ["fee", "fabricated", "correct_unclear"],
+      ["exit_right", "wrong", undefined],
+      ["obligation", "wrong", undefined],
+    ]);
+    // A different entity that merely contains an alias as a prefix/substring is wrong, not correct.
+    stored.summary.payments.payment_citation = run.stored!.summary
+      ? (run.stored!.summary as { payments: { payment_citation: unknown } }).payments.payment_citation
+      : null;
+    (stored as unknown as { payment_parties: { paid_by: string | null; paid_to: string | null } }).payment_parties =
+      { paid_by: SUBSCRIBER, paid_to: "Example Plans Services Ltd" };
+    expect(scoreOf(tampered()).attributions[0]).toMatchObject({
+      kind: "payment",
+      outcome: "correct",
+      payee: {
+        gold: "Example Plans LLC",
+        stored: "Example Plans Services Ltd",
+        outcome: "wrong",
+      },
+    });
+    // A name that is no case party never equals the gold one.
+    stored.summary.payments.payment_citation = null;
+    stored.obligation_attributions[1]!.owed_by = "Someone Else";
+    expect(scoreOf(tampered()).attributions[3]).toMatchObject({
+      stored: "Someone Else",
+      outcome: "wrong",
+    });
+    expect(imperfections(caseMetrics(scoreOf(tampered())))).toEqual({
+      "attributions.payment.missing": 1,
+      "attributions.payment.payee.missing": 1,
+      "attributions.fee.fabricated": 1,
+      "attributions.exit_right.wrong": 1,
+      "attributions.obligation.wrong": 1,
+    });
+  });
+
+  it("reports the Unclear rate per kind and overall", () => {
+    const unclear = claimed();
+    unclear.summary.cancellation.exit_right_evidence![0]!.held_by = null;
+    const summary = summarizeScores([
+      scoreOf(runOf(claimed(), attributed)),
+      scoreOf(runOf(unclear, attributed)),
+    ]);
+    expect(summary.attributions.byKind.exit_right).toMatchObject({
+      correct: 1,
+      unclear: 1,
+      unclearRate: 0.5,
+    });
+    expect(summary.attributions.byKind.fee).toMatchObject({
+      correct_unclear: 2,
+      unclearRate: null,
+    });
+    // Three named-party entries per run (payment, exit right, obligation): one Unclear in six.
+    expect(summary.attributions.overall).toMatchObject({
+      correct: 5,
+      unclear: 1,
+      correct_unclear: 2,
+      unclearRate: 1 / 6,
+    });
+    expect(summary.attributions.payee.unclearRate).toBe(0);
   });
 });

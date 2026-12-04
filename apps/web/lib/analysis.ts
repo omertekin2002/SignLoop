@@ -17,13 +17,17 @@ import {
   PartialAnalysisResultSchema,
   FeeEvidenceSchema,
   ObligationEvidenceSchema,
+  PaymentEvidenceSchema,
   KeyDateEvidenceSchema,
   PenaltyEvidenceSchema,
+  ExitRightEvidenceSchema,
   AnalysisResult,
+  type ExitRightEvidence,
   type KeyDateEvidence,
   type ObligationEvidence,
 } from "@/lib/schemas";
 import {
+  LISTED_EXIT_RIGHTS,
   LISTED_FEES,
   LISTED_OBLIGATIONS,
   LISTED_PENALTIES,
@@ -301,9 +305,15 @@ Required JSON rules:
 - When a notice period is stated, "summary.cancellation.notice_evidence" quotes the exact sentence or clause stating it, under the same quotation rules, including its qualifying language: business or calendar days, the event that starts the clock, and which party gives notice. Quote only that sentence or clause, normally under 500 characters. Use null when no notice period is stated.
 - When the contract states whether it renews automatically (auto_renew is true or false because the contract says so) or states a renewal period, "summary.renewal.renewal_evidence" quotes the exact sentence or clause that says so, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. Use null when renewal is not stated.
 - When the contract states a payment amount or frequency, "summary.payments.payment_evidence" quotes the exact sentence or clause that says so, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. Use null when neither a payment amount nor a frequency is stated.
+- In "summary.payments.payment_evidence", "paid_by" names the party that pays, copied exactly from one entry of "parties", and "paid_by_term" is the exact words in its "quote" that name that party (for example "The Client"). "paid_to" and "paid_to_term" do the same for the party that is paid (for example "the Provider"). Use null for "paid_by" and "paid_by_term" when the clause is passive with no named payer, when the parties share the payment, or when it is unclear who pays. Use null for "paid_to" and "paid_to_term" when the quote does not name who is paid. Never guess.
 - When the contract states when it starts, when it ends or a minimum term, "summary.term.term_evidence" quotes the exact sentence or clause that states the term, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. Use null when none of the start, end or minimum term is stated.
 - For each entry in "summary.cancellation.penalties", add one entry to "summary.cancellation.penalty_evidence": its "penalty" repeats that penalty's text exactly, character for character, and its "quote" is the exact sentence or clause stating that penalty, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no penalties are listed, "penalty_evidence" is an empty array.
+- "summary.cancellation.exit_rights" lists each distinct way a party may end the agreement or stop it renewing, as the contract states it (for example "The Client may end the agreement before the end of the current term"). List only rights the contract states; never infer one. Use an empty array when it states none.
+- For each entry in "summary.cancellation.exit_rights", add one entry to "summary.cancellation.exit_right_evidence": its "exit_right" repeats that right's text exactly, character for character, and its "quote" is the exact sentence or clause stating that right, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no exit rights are listed, "exit_right_evidence" is an empty array.
+- In each "summary.cancellation.exit_right_evidence" entry, "held_by" names the party that holds that right, copied exactly from one entry of "parties", and "held_by_term" is the exact words in that entry's "quote" that name that party (for example "Client"). Use "either" for "held_by" (and null for "held_by_term") when the quote gives the right to either party, each party or both parties. Use null for both when the clause is passive with no named party or when it is unclear who holds the right. Never guess.
 - For each entry in "summary.payments.fees", add one entry to "summary.payments.fee_evidence": its "fee" repeats that fee's text exactly, character for character, and its "quote" is the exact sentence or clause stating that fee, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no fees are listed, "fee_evidence" is an empty array.
+- In each "summary.payments.fee_evidence" entry, "paid_by", "paid_by_term", "paid_to" and "paid_to_term" say who pays that fee to whom, under the same rules as "payment_evidence": each party copied exactly from one entry of "parties", each term the exact words in that entry's "quote" naming that party, and null for passive wording with no named payer (for example "A late payment fee applies"), a shared fee, a payee the quote does not name, or an unclear clause. Never guess.
+- In each "summary.cancellation.penalty_evidence" entry, "paid_by", "paid_by_term", "paid_to" and "paid_to_term" say who pays that penalty to whom, under the same rules: each party copied exactly from one entry of "parties", each term the exact words in that entry's "quote" naming that party, and null for passive wording with no named payer (for example "An early termination fee applies"), a penalty either party may owe, a payee the quote does not name, or an unclear clause. Never guess.
 - For each entry in "obligations", add one entry to "obligation_evidence": its "obligation" repeats that obligation's text exactly, character for character, and its "quote" is the exact sentence or clause stating that obligation, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no obligations are listed, "obligation_evidence" is an empty array.
 - In each "obligation_evidence" entry, "owed_by" names the party that must perform that duty, copied exactly from one entry of "parties", and "owed_by_term" is the exact words in that entry's "quote" that name that party (for example "The Provider"). Use null for both when the duty is joint, when the clause is passive with no named actor, or when it is unclear who must perform it. Never guess.
 - For each entry in "key_dates", add one entry to "key_date_evidence": its "type" and "date" repeat that key date's "type" and "date" exactly, character for character, and its "quote" is the exact sentence or clause that states the date or that it is derived from, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. When no key dates are listed, "key_date_evidence" is an empty array.
@@ -317,10 +327,10 @@ Expected shape:
   "key_points": ["..."],
   "summary": {
     "what_it_is": "...",
-    "payments": { "amount": null, "frequency": null, "fees": ["..."], "fee_evidence": [{ "fee": "the fee's text exactly as listed in fees", "quote": "exact wording of the clause stating that fee", "segment": "${segment.label}" }], "payment_evidence": { "quote": "exact wording of the clause stating the payment amount or frequency", "segment": "${segment.label}" } },
+    "payments": { "amount": null, "frequency": null, "fees": ["..."], "fee_evidence": [{ "fee": "the fee's text exactly as listed in fees", "quote": "exact wording of the clause stating that fee", "segment": "${segment.label}", "paid_by": "the party that pays this fee, exactly as listed in parties, or null", "paid_by_term": "the exact words in quote naming the payer, or null", "paid_to": "the party this fee is paid to, exactly as listed in parties, or null", "paid_to_term": "the exact words in quote naming the payee, or null" }], "payment_evidence": { "quote": "exact wording of the clause stating the payment amount or frequency", "segment": "${segment.label}", "paid_by": "the party that pays, exactly as listed in parties, or null", "paid_by_term": "the exact words in quote naming the payer, or null", "paid_to": "the party that is paid, exactly as listed in parties, or null", "paid_to_term": "the exact words in quote naming the payee, or null" } },
     "term": { "start": null, "end": null, "minimum_term": null, "term_evidence": { "quote": "exact wording of the clause stating the term", "segment": "${segment.label}" } },
     "renewal": { "auto_renew": null, "renewal_period": null, "renewal_evidence": { "quote": "exact wording of the clause stating whether and how the contract renews", "segment": "${segment.label}" } },
-    "cancellation": { "how": "...", "notice_period_days": null, "notice_period_text": null, "notice_evidence": { "quote": "exact wording of the clause stating the notice period", "segment": "${segment.label}" }, "penalties": ["..."], "penalty_evidence": [{ "penalty": "the penalty's text exactly as listed in penalties", "quote": "exact wording of the clause stating that penalty", "segment": "${segment.label}" }] }
+    "cancellation": { "how": "...", "notice_period_days": null, "notice_period_text": null, "notice_evidence": { "quote": "exact wording of the clause stating the notice period", "segment": "${segment.label}" }, "penalties": ["..."], "penalty_evidence": [{ "penalty": "the penalty's text exactly as listed in penalties", "quote": "exact wording of the clause stating that penalty", "segment": "${segment.label}", "paid_by": "the party that pays this penalty, exactly as listed in parties, or null", "paid_by_term": "the exact words in quote naming the payer, or null", "paid_to": "the party this penalty is paid to, exactly as listed in parties, or null", "paid_to_term": "the exact words in quote naming the payee, or null" }], "exit_rights": ["..."], "exit_right_evidence": [{ "exit_right": "the right's text exactly as listed in exit_rights", "quote": "exact wording of the clause stating that right", "segment": "${segment.label}", "held_by": "the party that holds this right, exactly as listed in parties, or either, or null", "held_by_term": "the exact words in quote naming that party, or null" }] }
   },
   "red_flags": [{ "type": "...", "severity": 5, "explanation": "...", "where": null, "confidence": 50, "evidence": { "quote": "exact contract wording", "segment": "${segment.label}" } }],
   "proposed_jurisdiction": { "jurisdiction": "the jurisdiction the governing-law clause names", "evidence": { "quote": "exact governing-law clause wording", "segment": "${segment.label}" } },
@@ -753,7 +763,7 @@ function normalizeAnalysisPayload(parsed: unknown): AnalysisResult {
           FeeEvidenceSchema,
         ),
         payment_evidence:
-          EvidenceProposalSchema.safeParse(
+          PaymentEvidenceSchema.safeParse(
             pickFirst(payments, ["payment_evidence", "paymentEvidence"]),
           ).data ?? null,
       },
@@ -797,6 +807,19 @@ function normalizeAnalysisPayload(parsed: unknown): AnalysisResult {
         penalty_evidence: parsedEntries(
           pickFirst(cancellation, ["penalty_evidence", "penaltyEvidence"]),
           PenaltyEvidenceSchema,
+        ),
+        // An omitted list stays omitted, so a sectioned merge still falls back to the sections'
+        // rights (mergedExitRights) when its answer needed normalizing for another field.
+        ...(pickFirst(cancellation, ["exit_rights", "exitRights"]) === undefined
+          ? {}
+          : {
+              exit_rights: toStringArray(
+                pickFirst(cancellation, ["exit_rights", "exitRights"]),
+              ),
+            }),
+        exit_right_evidence: parsedEntries(
+          pickFirst(cancellation, ["exit_right_evidence", "exitRightEvidence"]),
+          ExitRightEvidenceSchema,
         ),
       },
     },
@@ -1552,7 +1575,7 @@ function sectionListed<F extends KnownListedFact>(
 }
 
 /**
- * The quotations behind a merged list's items (cancellation penalties, fees, obligations). Each item keeps a
+ * The quotations behind a merged list's items (cancellation penalties, exit rights, fees, obligations). Each item keeps a
  * quotation only from a section that lists exactly that text and whose quotation of it is found in
  * that section, so an item the merge reworded has none, and no quotation sits beside an item
  * another section stated differently.
@@ -1610,6 +1633,70 @@ function obligationEvidence(
       ? { ...entry, owed_by: owners.get(entry.obligation) ?? null }
       : entry,
   );
+}
+
+/**
+ * The quotations behind merged exit rights (`listedEvidence`), each keeping the claim of who holds
+ * the right only when no section's claim about the same right names a different holder (a party,
+ * "either", or none). Anything else is Unclear (`held_by: null`), which the stored report's own
+ * check (attachAnalysisSources) keeps: it can only turn a holder into Unclear.
+ */
+function exitRightEvidence(
+  rights: readonly string[],
+  sections: readonly AnalysedSection[],
+): ExitRightEvidence[] {
+  const claims = sections.flatMap(
+    ({ result }) => result.summary.cancellation.exit_right_evidence ?? [],
+  );
+  const holderOf = (held: unknown) =>
+    typeof held === "string" && held.trim().toLowerCase() === "either"
+      ? "either"
+      : held;
+  return (
+    listedEvidence(LISTED_EXIT_RIGHTS, rights, sections) as ExitRightEvidence[]
+  ).map((entry) => {
+    const holders = new Set(
+      claims
+        .filter(
+          (claim) =>
+            claim.exit_right === entry.exit_right && claim.held_by !== undefined,
+        )
+        .map((claim) => holderOf(claim.held_by)),
+    );
+    return holders.size > 1
+      ? { ...entry, held_by: null, held_by_term: null }
+      : entry;
+  });
+}
+
+/**
+ * Whether any section lists exit rights. A merge of sections that all predate them (or whose answers
+ * omit them) adds no exit-right keys, as a single analysis without them has none.
+ */
+const listsExitRights = (sections: readonly AnalysedSection[]) =>
+  sections.some(({ result }) =>
+    Array.isArray(result.summary.cancellation.exit_rights),
+  );
+
+/** Every exit right the sections list, in document order and de-duplicated. */
+const sectionExitRights = (sections: readonly AnalysedSection[]) =>
+  uniqueText(
+    sections.flatMap(
+      ({ result }) => result.summary.cancellation.exit_rights ?? [],
+    ),
+  );
+
+/** The merged exit rights with their quotations, or nothing when no section lists any. */
+function mergedExitRights(
+  rights: readonly string[] | undefined,
+  sections: readonly AnalysedSection[],
+) {
+  if (!listsExitRights(sections) && rights === undefined) return {};
+  const exitRights = uniqueText(rights ?? sectionExitRights(sections));
+  return {
+    exit_rights: exitRights,
+    exit_right_evidence: exitRightEvidence(exitRights, sections),
+  };
 }
 
 /** A key date as a section or merge lists it. */
@@ -1748,6 +1835,7 @@ export function mergeSectionResults(
         ),
         penalties,
         penalty_evidence: listedEvidence(LISTED_PENALTIES, penalties, sections),
+        ...mergedExitRights(undefined, sections),
       },
     },
     red_flags: uniqueRedFlags(all((result) => result.red_flags)),
@@ -1801,6 +1889,7 @@ export function buildMergePrompt(
       obligation_evidence: _obligationEvidence,
       obligation_citations: _obligationCitations,
       obligation_attributions: _obligationAttributions,
+      payment_parties: _paymentParties,
       key_date_evidence: _keyDateEvidence,
       key_date_citations: _keyDateCitations,
       summary,
@@ -1813,6 +1902,10 @@ export function buildMergePrompt(
       notice_citation: _noticeCitation,
       penalty_evidence: _penaltyEvidence,
       penalty_citations: _penaltyCitations,
+      penalty_parties: _penaltyParties,
+      exit_right_evidence: _exitRightEvidence,
+      exit_right_citations: _exitRightCitations,
+      exit_right_holders: _exitRightHolders,
       ...cancellation
     } = summary.cancellation;
     const {
@@ -1825,6 +1918,7 @@ export function buildMergePrompt(
       payment_citation: _paymentCitation,
       fee_evidence: _feeEvidence,
       fee_citations: _feeCitations,
+      fee_parties: _feeParties,
       ...payments
     } = summary.payments;
     const {
@@ -1867,8 +1961,8 @@ ${rules}
 
 Merge rules:
 - "red_flag_ids" lists the IDs of the section red flags to keep, most important first. Keep every distinct risk. When several flags describe the same clause or the same risk, keep only the best-supported one. Never invent an ID: the flags, with their quotations, are copied from the sections by ID.
-- Keep each distinct key point, question, email template, key date, obligation, and party once; merge items that say the same thing.
-- Copy each party's name in "parties" exactly as a section writes it, character for character; do not reword or abbreviate it. Which party owes each obligation is matched to that exact name afterwards.
+- Keep each distinct key point, question, email template, key date, obligation, exit right, and party once; merge items that say the same thing.
+- Copy each party's name in "parties" exactly as a section writes it, character for character; do not reword or abbreviate it. Which party owes each obligation, who pays whom on the payment, each fee and each penalty, and who holds each exit right, is matched to that exact name afterwards.
 - Write one "summary" for the whole contract. A fact stated in any section applies to the whole contract, so prefer a stated value over null or "Not specified" from another section. If sections state conflicting values, use null and explain the conflict in "key_points".
 - "risk_badge" is the overall risk of the whole contract and must be exactly one of: "LOW", "MEDIUM", "HIGH".
 - Do not mention that the contract was analysed in sections.
@@ -1886,7 +1980,7 @@ Expected shape:
     "payments": { "amount": null, "frequency": null, "fees": [] },
     "term": { "start": null, "end": null, "minimum_term": null },
     "renewal": { "auto_renew": null, "renewal_period": null },
-    "cancellation": { "how": "...", "notice_period_days": null, "notice_period_text": null, "penalties": [] }
+    "cancellation": { "how": "...", "notice_period_days": null, "notice_period_text": null, "penalties": [], "exit_rights": [] }
   },
   "red_flag_ids": ["${sectionFlagId(1, 0)}"],
   "normal_in_region": ${comparisonShape},
@@ -1909,8 +2003,8 @@ ${JSON.stringify(analyses, null, 2)}
 /**
  * Validates the merge call's answer. Red flags are the section flags it names by ID, de-duplicated;
  * if it names none, or an ID that cannot be read, although the sections found some, all of them are
- * kept rather than lost. The jurisdiction proposal and the notice-period, penalty, renewal,
- * payment, fee, term, obligation and key-date quotations are the sections' own, so their quotations
+ * kept rather than lost. The jurisdiction proposal and the notice-period, penalty, exit-right,
+ * renewal, payment, fee, term, obligation and key-date quotations are the sections' own, so their quotations
  * are never the merge model's.
  */
 function parseMergedAnalysis(
@@ -1953,6 +2047,7 @@ function parseMergedAnalysis(
     obligation_evidence: _modelObligationEvidence,
     obligation_citations: _modelObligationCitations,
     obligation_attributions: _modelObligationAttributions,
+    payment_parties: _modelPaymentParties,
     key_date_evidence: _modelKeyDateEvidence,
     key_date_citations: _modelKeyDateCitations,
     ...rest
@@ -1972,6 +2067,11 @@ function parseMergedAnalysis(
     notice_citation: _modelNoticeCitation,
     penalty_evidence: _modelPenaltyEvidence,
     penalty_citations: _modelPenaltyCitations,
+    penalty_parties: _modelPenaltyParties,
+    exit_rights: mergedRights,
+    exit_right_evidence: _modelExitRightEvidence,
+    exit_right_citations: _modelExitRightCitations,
+    exit_right_holders: _modelExitRightHolders,
     ...cancellation
   } = merged.summary.cancellation;
   const {
@@ -1984,6 +2084,7 @@ function parseMergedAnalysis(
     payment_citation: _modelPaymentCitation,
     fee_evidence: _modelFeeEvidence,
     fee_citations: _modelFeeCitations,
+    fee_parties: _modelFeeParties,
     ...payments
   } = merged.summary.payments;
   const {
@@ -2020,6 +2121,7 @@ function parseMergedAnalysis(
           cancellation.penalties,
           sections,
         ),
+        ...mergedExitRights(mergedRights, sections),
       },
     },
     red_flags: uniqueRedFlags(merged.red_flags),

@@ -32,9 +32,10 @@ const noticeComparison: Comparison = {
   label: "typical",
 };
 
-function Sections({ result }: { result: unknown }) {
+function Sections({ result, party }: { result: unknown; party?: string | null }) {
   return (
     <ContractDecisionSections
+      party={party}
       contractId="11111111-2222-4333-8444-555555555555"
       // Saved reports and streamed partial results can hold values the schema would reject.
       result={result as Partial<AnalysisResult>}
@@ -343,16 +344,18 @@ describe("ContractDecisionSections obligations", () => {
     return { ...SOURCE, status: "verified" as const, quote, start, end: start + quote.length };
   }
 
-  function renderObligations(fields: Record<string, unknown>) {
+  function renderObligations(fields: Record<string, unknown>, party?: string | null) {
     const result = { source: SOURCE, ...fields };
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    return render(
+    const ui = (who?: string | null) => (
       <QueryClientProvider client={queryClient}>
         <ContractSourceProvider contractId={CONTRACT_ID} analysisId={ANALYSIS_ID} result={result}>
-          <Sections result={result} />
+          <Sections result={result} party={who} />
         </ContractSourceProvider>
-      </QueryClientProvider>,
+      </QueryClientProvider>
     );
+    const rendered = render(ui(party));
+    return { ...rendered, setParty: (who: string | null) => rendered.rerender(ui(who)) };
   }
 
   const view = (index: number) => ({ name: `View matched quotation of obligation ${index + 1}` });
@@ -486,6 +489,124 @@ describe("ContractDecisionSections obligations", () => {
     expect(text).not.toMatch(/verified (party|attribution|owner)/i);
   });
 
+  describe("grouped by the confirmed party", () => {
+    const HOST = "Host the website";
+    const ATTRIBUTED = {
+      parties: ["Provider", "Client"],
+      obligations: [ACCESS, BUILD],
+      obligation_citations: [
+        { obligation: BUILD, citation: citation(BUILD_QUOTE) },
+        { obligation: ACCESS, citation: citation(ACCESS_QUOTE) },
+      ],
+      obligation_attributions: [
+        { obligation: ACCESS, owed_by: "Client" },
+        { obligation: BUILD, owed_by: "Provider" },
+      ],
+    };
+
+    /** A group or sub-group: the section under the heading with exactly this name. */
+    const group = (heading: string) => section(heading, screen.getByRole("region", { name: OBLIGATIONS }));
+    const headings = () =>
+      within(screen.getByRole("region", { name: OBLIGATIONS }))
+        .queryAllByRole("heading")
+        .map((heading) => `${heading.tagName}:${heading.textContent}`);
+
+    it("shows what you deliver and what you receive, each obligation once with its quotation", () => {
+      renderObligations(ATTRIBUTED, "Provider");
+      const obligations = card(OBLIGATIONS);
+      expect(
+        obligations.getByText(
+          "Who owes each obligation is this analysis's reading of the quoted clause; check it against the quotation.",
+        ),
+      ).toBeInTheDocument();
+      expect(obligations.getByText("Grouped by the party you confirmed: Provider.")).toBeInTheDocument();
+      expect(headings()).toEqual([
+        `H3:${OBLIGATIONS}`,
+        "H4:What you deliver",
+        "H4:What you receive",
+      ]);
+
+      const deliver = group("What you deliver");
+      const [build] = deliver.getAllByRole("listitem");
+      expect(deliver.getAllByRole("listitem")).toHaveLength(1);
+      expect(within(build!).getByText(BUILD)).toBeInTheDocument();
+      expect(within(build!).getByText(`“${BUILD_QUOTE}”`).tagName).toBe("BLOCKQUOTE");
+      // The quotation keeps its position in the stored list, so it opens the same clause.
+      expect(within(build!).getByRole("button", view(1))).toBeInTheDocument();
+
+      const receive = group("What you receive");
+      expect(receive.getByText("Owed by Client")).toBeInTheDocument();
+      const [access] = receive.getAllByRole("listitem");
+      expect(receive.getAllByRole("listitem")).toHaveLength(1);
+      expect(within(access!).getByText(ACCESS)).toBeInTheDocument();
+      expect(within(access!).getByText(`“${ACCESS_QUOTE}”`).tagName).toBe("BLOCKQUOTE");
+      expect(within(access!).getByRole("button", view(0))).toBeInTheDocument();
+
+      expect(obligations.getAllByRole("listitem")).toHaveLength(2);
+      expect(obligations.queryByText("Unclear who owes this")).toBeNull();
+    });
+
+    it("lists the other parties' duties per party, and unclear ones last with their marker", () => {
+      renderObligations(
+        {
+          parties: ["Provider", "Client", "Agency"],
+          obligations: [HOST, BUILD, ACCESS, LATE],
+          obligation_citations: [{ obligation: BUILD, citation: citation(BUILD_QUOTE) }],
+          obligation_attributions: [
+            { obligation: HOST, owed_by: "Agency" },
+            { obligation: BUILD, owed_by: "Provider" },
+            { obligation: ACCESS, owed_by: "Client" },
+            { obligation: LATE, owed_by: null },
+          ],
+        },
+        "Provider",
+      );
+      expect(headings()).toEqual([
+        `H3:${OBLIGATIONS}`,
+        "H4:What you deliver",
+        "H4:What the other parties owe",
+        "H5:Owed by Client",
+        "H5:Owed by Agency",
+        "H4:Unclear who owes this",
+      ]);
+      expect(group("Owed by Client").getByText(ACCESS)).toBeInTheDocument();
+      expect(group("Owed by Agency").getByText(HOST)).toBeInTheDocument();
+      expect(group("What the other parties owe").getAllByRole("listitem")).toHaveLength(2);
+      expect(card(OBLIGATIONS).queryByText("What you receive")).toBeNull();
+      const unclear = group("Unclear who owes this");
+      expect(unclear.getByText(LATE)).toBeInTheDocument();
+      expect(unclear.getByText("No verified quotation")).toBeInTheDocument();
+      expect(card(OBLIGATIONS).getAllByRole("listitem")).toHaveLength(4);
+    });
+
+    it("regroups when the party changes, and keeps the flat list when it is cleared", () => {
+      const { setParty } = renderObligations(ATTRIBUTED, "Provider");
+      expect(group("What you deliver").getByText(BUILD)).toBeInTheDocument();
+      setParty("Client");
+      expect(card(OBLIGATIONS).getByText("Grouped by the party you confirmed: Client.")).toBeInTheDocument();
+      expect(group("What you deliver").getByText(ACCESS)).toBeInTheDocument();
+      expect(group("What you receive").getByText("Owed by Provider")).toBeInTheDocument();
+      setParty(null);
+      expect(headings()).toEqual([`H3:${OBLIGATIONS}`]);
+      expect(card(OBLIGATIONS).queryByText(/Grouped by/)).toBeNull();
+      const [first, second] = card(OBLIGATIONS).getAllByRole("listitem");
+      expect(within(first!).getByText("Owed by Client")).toBeInTheDocument();
+      expect(within(second!).getByText("Owed by Provider")).toBeInTheDocument();
+    });
+
+    it("keeps the flat list for an analysis stored before attributions", () => {
+      renderObligations(
+        { parties: ["Provider", "Client"], obligations: [BUILD] },
+        "Provider",
+      );
+      expect(headings()).toEqual([`H3:${OBLIGATIONS}`]);
+      expect(
+        card(OBLIGATIONS).getByText("This analysis does not record which party owes each obligation."),
+      ).toBeInTheDocument();
+      expect(card(OBLIGATIONS).queryByText(/Grouped by|Owed by|Unclear who owes/)).toBeNull();
+    });
+  });
+
   it("shows Unclear for a party the report does not list or an obligation it does not attribute", () => {
     renderObligations({
       parties: ["Provider", "Client"],
@@ -521,6 +642,372 @@ describe("ContractDecisionSections obligations", () => {
       expect(document.querySelector("blockquote")).toBeNull();
     },
   );
+});
+
+describe("ContractDecisionSections who pays whom", () => {
+  const PAYMENTS = "Payments and fees";
+  const PROVIDER = "Example Studio Ltd";
+  const CLIENT = "The Client";
+  const NOTE =
+    "Who pays is this analysis's reading of the quoted clause; check it against the quotation.";
+  const paying = (fields: Record<string, unknown> = {}) => ({
+    parties: [PROVIDER, CLIENT],
+    summary: { payments: { amount: "1,200 GBP", frequency: "Monthly", fees: [] } },
+    payment_parties: { paid_by: CLIENT, paid_to: PROVIDER },
+    ...fields,
+  });
+  const paymentBox = () => section("Payment", screen.getByRole("region", { name: PAYMENTS }));
+
+  it("shows who pays whom under the amount and frequency, with the reading note once", () => {
+    render(<Sections result={paying()} />);
+    expect(paymentBox().getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+    expect(card(PAYMENTS).getAllByText(NOTE)).toHaveLength(1);
+    expect(card(PAYMENTS).queryByText(/\byou\b/i)).not.toBeInTheDocument();
+  });
+
+  it("says You for the confirmed party, and changes with it", () => {
+    const { rerender } = render(<Sections result={paying()} party={CLIENT} />);
+    expect(paymentBox().getByText(`You pay ${PROVIDER}`)).toBeInTheDocument();
+    rerender(<Sections result={paying()} party={PROVIDER} />);
+    expect(paymentBox().getByText(`${CLIENT} pays you`)).toBeInTheDocument();
+    rerender(<Sections result={paying()} party={null} />);
+    expect(paymentBox().getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+  });
+
+  it("names only the payer when no payee is recorded, and says Unclear without a payer", () => {
+    const payerOnly = paying({ payment_parties: { paid_by: CLIENT, paid_to: null } });
+    const { rerender } = render(<Sections result={payerOnly} />);
+    expect(paymentBox().getByText(`Paid by ${CLIENT}`)).toBeInTheDocument();
+    rerender(<Sections result={payerOnly} party={CLIENT} />);
+    expect(paymentBox().getByText("You pay this")).toBeInTheDocument();
+    // Someone else pays and no payee is named: the confirmed party is never inferred as the payee.
+    rerender(<Sections result={payerOnly} party={PROVIDER} />);
+    expect(paymentBox().getByText(`Paid by ${CLIENT}`)).toBeInTheDocument();
+    rerender(
+      <Sections result={paying({ payment_parties: { paid_by: null, paid_to: null } })} party={CLIENT} />,
+    );
+    expect(paymentBox().getByText("Unclear who pays this")).toBeInTheDocument();
+    expect(card(PAYMENTS).getAllByText(NOTE)).toHaveLength(1);
+  });
+
+  it("renders a report stored before payment_parties, and an unstated payment, exactly as before", () => {
+    // The Payments card's markup, without React's generated ids.
+    const paymentsHtml = (result: unknown, party: string | null) => {
+      const view = render(<Sections result={result} party={party} />);
+      const html = screen
+        .getByRole("region", { name: PAYMENTS })
+        .innerHTML.replace(/_r_[0-9a-z]+_/g, "id");
+      expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/Paid by|pays you|You pay|Unclear who pays/),
+      ).not.toBeInTheDocument();
+      view.unmount();
+      return html;
+    };
+    const { payment_parties: _unused, ...legacy } = paying();
+    expect(paymentsHtml(legacy, CLIENT)).toBe(paymentsHtml(legacy, null));
+
+    const unstatedPayments = { amount: "Not specified", frequency: null, fees: [] };
+    const unstated = { ...legacy, summary: { payments: unstatedPayments } };
+    expect(
+      paymentsHtml({ ...unstated, payment_parties: { paid_by: CLIENT, paid_to: PROVIDER } }, CLIENT),
+    ).toBe(paymentsHtml(unstated, null));
+  });
+});
+
+describe("ContractDecisionSections who pays each extra fee", () => {
+  const PAYMENTS = "Payments and fees";
+  const PROVIDER = "Example Studio Ltd";
+  const CLIENT = "The Client";
+  const LATE = "Late payment fee of 50 GBP";
+  const SETUP = "Setup fee of 300 GBP";
+  const OVERAGE = "Overage charge of 2 GBP per GB";
+  const NOTE =
+    "Who pays is this analysis's reading of the quoted clause; check it against the quotation.";
+  const charging = (payments: Record<string, unknown> = {}, fields: Record<string, unknown> = {}) => ({
+    parties: [PROVIDER, CLIENT],
+    summary: {
+      payments: {
+        amount: "Not specified",
+        frequency: null,
+        fees: [LATE, SETUP, OVERAGE],
+        fee_parties: [
+          { fee: LATE, paid_by: CLIENT, paid_to: PROVIDER },
+          { fee: SETUP, paid_by: null, paid_to: null },
+        ],
+        ...payments,
+      },
+    },
+    ...fields,
+  });
+  const feesBox = () => section("Fees", screen.getByRole("region", { name: PAYMENTS }));
+  const feeItem = (fee: string) =>
+    within(feesBox().getByText(fee, { exact: true }).closest("li")!);
+
+  it("shows who pays under each fee with an entry, before its quotation, with the note once", () => {
+    render(<Sections result={charging()} />);
+    const late = feeItem(LATE);
+    expect(late.getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+    expect(feeItem(SETUP).getByText("Unclear who pays this")).toBeInTheDocument();
+    // A fee without a verified quotation has no entry, so no line: never "Unclear".
+    expect(feeItem(OVERAGE).queryByText(/Paid by|Unclear who pays|You pay|pays you/)).toBeNull();
+    // The line sits right under the fee's text, before its quotation or marker.
+    const line = late.getByText(`Paid by ${CLIENT} to ${PROVIDER}`);
+    expect(line.previousElementSibling?.textContent).toBe(LATE);
+    expect(card(PAYMENTS).getAllByText(NOTE)).toHaveLength(1);
+    expect(feesBox().getByText(NOTE)).toBeInTheDocument();
+    expect(card(PAYMENTS).queryByText(/\byou\b/i)).not.toBeInTheDocument();
+  });
+
+  it("says You for the confirmed party, and changes with it", () => {
+    const { rerender } = render(<Sections result={charging()} party={CLIENT} />);
+    expect(feeItem(LATE).getByText(`You pay ${PROVIDER}`)).toBeInTheDocument();
+    rerender(<Sections result={charging()} party={PROVIDER} />);
+    expect(feeItem(LATE).getByText(`${CLIENT} pays you`)).toBeInTheDocument();
+    rerender(<Sections result={charging()} party={null} />);
+    expect(feeItem(LATE).getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+  });
+
+  it("keeps the note with the payment's line when both show, never twice", () => {
+    render(
+      <Sections
+        result={charging(
+          { amount: "1,200 GBP", frequency: "Monthly" },
+          { payment_parties: { paid_by: CLIENT, paid_to: PROVIDER } },
+        )}
+      />,
+    );
+    expect(card(PAYMENTS).getAllByText(NOTE)).toHaveLength(1);
+    expect(section("Payment", screen.getByRole("region", { name: PAYMENTS })).getByText(NOTE))
+      .toBeInTheDocument();
+    expect(feesBox().queryByText(NOTE)).not.toBeInTheDocument();
+    expect(feeItem(LATE).getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+  });
+
+  it("renders a report stored before fee_parties exactly as before", () => {
+    // The Payments card's markup, without React's generated ids.
+    const paymentsHtml = (result: unknown, party: string | null) => {
+      const view = render(<Sections result={result} party={party} />);
+      const html = screen
+        .getByRole("region", { name: PAYMENTS })
+        .innerHTML.replace(/_r_[0-9a-z]+_/g, "id");
+      expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/Paid by|pays you|You pay|Unclear who pays/),
+      ).not.toBeInTheDocument();
+      view.unmount();
+      return html;
+    };
+    const legacy = charging({ fee_parties: undefined });
+    const before = paymentsHtml(legacy, null);
+    expect(paymentsHtml(legacy, CLIENT)).toBe(before);
+    // The same markup as a report whose fees have no who-pays entries: nothing is added.
+    expect(paymentsHtml(charging({ fee_parties: [] }), CLIENT)).toBe(before);
+    expect(
+      paymentsHtml(
+        charging({ fee_parties: [{ fee: "Another fee", paid_by: CLIENT, paid_to: PROVIDER }] }),
+        CLIENT,
+      ),
+    ).toBe(before);
+  });
+});
+
+describe("ContractDecisionSections who pays each cancellation penalty", () => {
+  const TERM_CARD = "Term, renewal and how it ends";
+  const PAYMENTS = "Payments and fees";
+  const PROVIDER = "Example Studio Ltd";
+  const CLIENT = "The Client";
+  const EARLY = "Early termination fee of 500 GBP";
+  const CHARGE = "Cancellation charge of 100 GBP";
+  const BREAK = "Break fee of 2,000 GBP";
+  const LATE = "Late payment fee of 50 GBP";
+  const NOTE =
+    "Who pays is this analysis's reading of the quoted clause; check it against the quotation.";
+  const ending = (cancellation: Record<string, unknown> = {}, payments: Record<string, unknown> = {}) => ({
+    parties: [PROVIDER, CLIENT],
+    summary: {
+      payments: {
+        amount: "Not specified",
+        frequency: null,
+        fees: [LATE],
+        fee_parties: [{ fee: LATE, paid_by: CLIENT, paid_to: PROVIDER }],
+        ...payments,
+      },
+      cancellation: {
+        how: "In writing",
+        notice_period_days: null,
+        penalties: [EARLY, CHARGE, BREAK],
+        penalty_parties: [
+          { penalty: EARLY, paid_by: CLIENT, paid_to: PROVIDER },
+          { penalty: CHARGE, paid_by: null, paid_to: null },
+        ],
+        ...cancellation,
+      },
+    },
+  });
+  const penaltiesBox = () => section("Penalties", screen.getByRole("region", { name: TERM_CARD }));
+  const penaltyItem = (penalty: string) =>
+    within(penaltiesBox().getByText(penalty, { exact: true }).closest("li")!);
+
+  it("shows who pays under each penalty with an entry, before its quotation, with the note once", () => {
+    render(<Sections result={ending()} />);
+    const early = penaltyItem(EARLY);
+    const line = early.getByText(`Paid by ${CLIENT} to ${PROVIDER}`);
+    expect(line.previousElementSibling?.textContent).toBe(EARLY);
+    expect(penaltyItem(CHARGE).getByText("Unclear who pays this")).toBeInTheDocument();
+    // A penalty without a verified quotation has no entry, so no line: never "Unclear".
+    expect(penaltyItem(BREAK).queryByText(/Paid by|Unclear who pays|You pay|pays you/)).toBeNull();
+    expect(card(TERM_CARD).getAllByText(NOTE)).toHaveLength(1);
+    expect(penaltiesBox().getByText(NOTE)).toBeInTheDocument();
+    expect(card(TERM_CARD).queryByText(/\byou\b/i)).not.toBeInTheDocument();
+    // Payments and fees keeps its own note, once, with the fees.
+    expect(card(PAYMENTS).getAllByText(NOTE)).toHaveLength(1);
+  });
+
+  it("says You for the confirmed party, and changes with it", () => {
+    const { rerender } = render(<Sections result={ending()} party={CLIENT} />);
+    expect(penaltyItem(EARLY).getByText(`You pay ${PROVIDER}`)).toBeInTheDocument();
+    rerender(<Sections result={ending()} party={PROVIDER} />);
+    expect(penaltyItem(EARLY).getByText(`${CLIENT} pays you`)).toBeInTheDocument();
+    rerender(
+      <Sections
+        result={ending({ penalty_parties: [{ penalty: EARLY, paid_by: CLIENT, paid_to: null }] })}
+        party={CLIENT}
+      />,
+    );
+    expect(penaltyItem(EARLY).getByText("You pay this")).toBeInTheDocument();
+    // A party the analysis does not list is never "you": the page passes only a listed one, and
+    // the label names the parties.
+    rerender(<Sections result={ending()} party={null} />);
+    expect(penaltyItem(EARLY).getByText(`Paid by ${CLIENT} to ${PROVIDER}`)).toBeInTheDocument();
+  });
+
+  it("shows no note when no listed penalty has a line, and leaves the fees' note alone", () => {
+    render(<Sections result={ending({ penalty_parties: [] }, { fee_parties: undefined })} />);
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+  });
+
+  it("renders a report stored before penalty_parties exactly as before", () => {
+    // The Term card's markup, without React's generated ids.
+    const termHtml = (result: unknown, party: string | null) => {
+      const view = render(<Sections result={result} party={party} />);
+      const html = screen
+        .getByRole("region", { name: TERM_CARD })
+        .innerHTML.replace(/_r_[0-9a-z]+_/g, "id");
+      expect(card(TERM_CARD).queryByText(NOTE)).not.toBeInTheDocument();
+      expect(
+        card(TERM_CARD).queryByText(/Paid by|pays you|You pay|Unclear who pays/),
+      ).not.toBeInTheDocument();
+      view.unmount();
+      return html;
+    };
+    const legacy = ending({ penalty_parties: undefined });
+    const before = termHtml(legacy, null);
+    expect(termHtml(legacy, CLIENT)).toBe(before);
+    expect(termHtml(ending({ penalty_parties: [] }), CLIENT)).toBe(before);
+    expect(
+      termHtml(
+        ending({ penalty_parties: [{ penalty: "Another penalty", paid_by: CLIENT, paid_to: PROVIDER }] }),
+        CLIENT,
+      ),
+    ).toBe(before);
+  });
+});
+
+describe("ContractDecisionSections ways to end it", () => {
+  const TERM_CARD = "Term, renewal and how it ends";
+  const PROVIDER = "Example Studio Ltd";
+  const CLIENT = "The Client";
+  const EARLY = "The Client may end the agreement early";
+  const RENEWAL = "Either party may stop the renewal";
+  const BREACH = "The Provider may end the agreement for unpaid invoices";
+  const UNQUOTED = "The Client may end the agreement if the Provider is sold";
+  const NOTE =
+    "Who holds each right is this analysis's reading of the quoted clause, not legal advice; check it against the quotation.";
+  const ending = (cancellation: Record<string, unknown> = {}) => ({
+    parties: [PROVIDER, CLIENT],
+    summary: {
+      cancellation: {
+        how: "In writing",
+        notice_period_days: null,
+        penalties: [],
+        exit_rights: [EARLY, RENEWAL, BREACH, UNQUOTED],
+        exit_right_holders: [
+          { exit_right: EARLY, held_by: CLIENT },
+          { exit_right: RENEWAL, held_by: "either" },
+          { exit_right: BREACH, held_by: null },
+        ],
+        ...cancellation,
+      },
+    },
+  });
+  const waysBox = () => section("Ways to end it", screen.getByRole("region", { name: TERM_CARD }));
+  const rightItem = (right: string) =>
+    within(waysBox().getByText(right, { exact: true }).closest("li")!);
+  const cancellationHeadings = () =>
+    within(screen.getByRole("heading", { name: "Cancellation" }).parentElement!.parentElement!)
+      .getAllByRole("heading", { level: 5 })
+      .map((heading) => heading.textContent);
+
+  it("lists each right under How to cancel, with its holder line before its quotation and the note once", () => {
+    render(<Sections result={ending()} />);
+    expect(cancellationHeadings()).toEqual([
+      "How to cancel",
+      "Ways to end it",
+      "Notice period",
+      "Penalties",
+    ]);
+    const line = rightItem(EARLY).getByText(`Held by ${CLIENT}`);
+    expect(line.previousElementSibling?.textContent).toBe(EARLY);
+    expect(rightItem(RENEWAL).getByText("Either party")).toBeInTheDocument();
+    expect(rightItem(BREACH).getByText("Unclear who holds this right")).toBeInTheDocument();
+    // A right without a verified quotation has no holder entry, so no line: never "Unclear".
+    expect(rightItem(UNQUOTED).queryByText(/Held by|Either party|Unclear who holds|hold/)).toBeNull();
+    expect(rightItem(UNQUOTED).getByText("No verified quotation")).toBeInTheDocument();
+    expect(card(TERM_CARD).getAllByText(NOTE)).toHaveLength(1);
+    expect(waysBox().getByText(NOTE)).toBeInTheDocument();
+    expect(card(TERM_CARD).queryByText(/\byou\b/i)).not.toBeInTheDocument();
+  });
+
+  it("says You for the confirmed party, and changes with it", () => {
+    const { rerender } = render(<Sections result={ending()} party={CLIENT} />);
+    expect(rightItem(EARLY).getByText("You hold this right")).toBeInTheDocument();
+    expect(rightItem(RENEWAL).getByText("Either party, including you")).toBeInTheDocument();
+    expect(rightItem(BREACH).getByText("Unclear who holds this right")).toBeInTheDocument();
+    rerender(<Sections result={ending()} party={PROVIDER} />);
+    expect(rightItem(EARLY).getByText(`${CLIENT} holds this right`)).toBeInTheDocument();
+    expect(rightItem(RENEWAL).getByText("Either party, including you")).toBeInTheDocument();
+    // Without a confirmed party (the page passes only one the analysis lists), names are shown.
+    rerender(<Sections result={ending()} party={null} />);
+    expect(rightItem(EARLY).getByText(`Held by ${CLIENT}`)).toBeInTheDocument();
+    expect(rightItem(RENEWAL).getByText("Either party")).toBeInTheDocument();
+  });
+
+  it("renders a report stored before exit rights exactly as before", () => {
+    // The Term card's markup, without React's generated ids.
+    const termHtml = (result: unknown, party: string | null) => {
+      const view = render(<Sections result={result} party={party} />);
+      const html = screen
+        .getByRole("region", { name: TERM_CARD })
+        .innerHTML.replace(/_r_[0-9a-z]+_/g, "id");
+      expect(cancellationHeadings()).toEqual(["How to cancel", "Notice period", "Penalties"]);
+      expect(card(TERM_CARD).queryByText(NOTE)).not.toBeInTheDocument();
+      expect(
+        card(TERM_CARD).queryByText(/Ways to end it|Held by|Either party|holds? this right/),
+      ).not.toBeInTheDocument();
+      view.unmount();
+      return html;
+    };
+    const legacy = {
+      parties: [PROVIDER, CLIENT],
+      summary: { cancellation: { how: "In writing", notice_period_days: null, penalties: [] } },
+    };
+    const before = termHtml(legacy, null);
+    expect(termHtml(legacy, CLIENT)).toBe(before);
+    // An empty or blank list adds nothing either.
+    expect(termHtml(ending({ exit_rights: [], exit_right_holders: [] }), CLIENT)).toBe(before);
+    expect(termHtml(ending({ exit_rights: ["  "] }), CLIENT)).toBe(before);
+  });
 });
 
 describe("ContractDecisionSections layout", () => {
@@ -822,5 +1309,204 @@ describe("ContractDecisionSections layout", () => {
     expect(overview.getByText(COVERAGE)).toBeInTheDocument();
     expect(overview.getByText(/This analysis uses older evidence/)).toBeInTheDocument();
     expect(overview.queryByText("Scanned pages were read with OCR.")).toBeNull();
+  });
+});
+
+describe("ContractDecisionSections Your side", () => {
+  const CONTRACT_ID = "11111111-2222-4333-8444-555555555555";
+  const ANALYSIS_ID = "22222222-3333-4444-8555-666666666666";
+  const REVISION = `sha256:${"a".repeat(64)}`;
+  const SOURCE = {
+    contract_id: CONTRACT_ID,
+    revision: REVISION,
+    index_unit: "unicode-code-points" as const,
+  };
+  const PROVIDER = "Example Studio Ltd";
+  const CLIENT = "The Client";
+  const TEXT =
+    "1. Services. The Provider will build the website. 2. Fees. The Client pays the Provider 1,200 GBP monthly. 3. Exit. Either party may end this agreement on 30 days' notice.";
+  const BUILD = "Build the website";
+  const BUILD_QUOTE = "The Provider will build the website.";
+  const PAYMENT_QUOTE = "The Client pays the Provider 1,200 GBP monthly.";
+  const EXIT = "End on 30 days' notice";
+  const EXIT_QUOTE = "Either party may end this agreement on 30 days' notice.";
+  const KEEP = "Keep records";
+  const YOUR_SIDE = "Your side";
+
+  function citation(quote: string) {
+    const start = TEXT.indexOf(quote);
+    return { ...SOURCE, status: "verified" as const, quote, start, end: start + quote.length };
+  }
+
+  const attributed = (fields: Record<string, unknown> = {}) => ({
+    source: SOURCE,
+    parties: [PROVIDER, CLIENT],
+    obligations: [BUILD, KEEP],
+    obligation_citations: [{ obligation: BUILD, citation: citation(BUILD_QUOTE) }],
+    obligation_attributions: [
+      { obligation: BUILD, owed_by: PROVIDER },
+      { obligation: KEEP, owed_by: null },
+    ],
+    payment_parties: { paid_by: CLIENT, paid_to: PROVIDER },
+    summary: {
+      payments: {
+        amount: "1,200 GBP",
+        frequency: "monthly",
+        payment_citation: citation(PAYMENT_QUOTE),
+      },
+      cancellation: {
+        exit_rights: [EXIT],
+        exit_right_citations: [{ exit_right: EXIT, citation: citation(EXIT_QUOTE) }],
+        exit_right_holders: [{ exit_right: EXIT, held_by: "either" }],
+      },
+    },
+    ...fields,
+  });
+
+  function renderSide(
+    result: unknown,
+    props: Partial<Parameters<typeof ContractDecisionSections>[0]> = {},
+  ) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <ContractSourceProvider contractId={CONTRACT_ID} analysisId={ANALYSIS_ID} result={result}>
+          <ContractDecisionSections
+            contractId={CONTRACT_ID}
+            result={result as Partial<AnalysisResult>}
+            extractionWarning={null}
+            riskBadge="MEDIUM"
+            analyzedOn="Jan 2, 10:00"
+            model={null}
+            stale={false}
+            jurisdiction={<h3>Jurisdiction</h3>}
+            party={CLIENT}
+            latest
+            {...props}
+          />
+        </ContractSourceProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  const titles = () =>
+    screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+
+  beforeEach(() => {
+    mocks.get.mockReset();
+  });
+
+  it("sits after Jurisdiction and before Before you sign, with each group and the Unclear count", () => {
+    renderSide(attributed());
+    const order = titles();
+    expect(order.indexOf(YOUR_SIDE)).toBe(order.indexOf("Jurisdiction") + 1);
+    expect(order.indexOf("Before you sign: what to clarify")).toBe(order.indexOf(YOUR_SIDE) + 1);
+
+    const side = card(YOUR_SIDE);
+    expect(side.getByText(`As ${CLIENT}, the party you confirmed.`)).toBeInTheDocument();
+    expect(
+      side.getByText(
+        "Who owes, pays or holds each item is this analysis's reading of the quoted clause; check it against the quotation.",
+      ),
+    ).toBeInTheDocument();
+    expect(side.getAllByRole("heading", { level: 4 }).map((h) => h.textContent)).toEqual([
+      "What you receive",
+      "What you pay",
+      "How you can exit",
+    ]);
+    // An empty group is left out, never "you have no obligations".
+    expect(side.queryByText("What you deliver")).toBeNull();
+    expect(side.queryByText(/no obligations/i)).toBeNull();
+    expect(side.getByText(`Owed by ${PROVIDER}`)).toBeInTheDocument();
+    expect(side.getByText("Payment: 1,200 GBP, monthly")).toBeInTheDocument();
+    expect(side.getByText(`You pay ${PROVIDER}`)).toBeInTheDocument();
+    expect(side.getByText("Either party, including you")).toBeInTheDocument();
+    expect(
+      side.getByText("1 item doesn't say clearly who owes, pays or holds it; see the sections below."),
+    ).toBeInTheDocument();
+    // It links to the quotations the sections below show, without repeating them.
+    expect(side.queryByText(`“${BUILD_QUOTE}”`)).toBeNull();
+    expect(screen.getAllByText(`“${BUILD_QUOTE}”`)).toHaveLength(1);
+    expect(side.queryByRole("status")).toBeNull();
+  });
+
+  it("opens each item's quotation in the source text", async () => {
+    mocks.get.mockResolvedValue({
+      data: {
+        contractId: CONTRACT_ID,
+        revision: REVISION,
+        text: TEXT,
+        offset: 0,
+        totalCharacters: TEXT.length,
+        nextOffset: null,
+        previousOffset: null,
+        extractionWarning: null,
+        highlight: citation(PAYMENT_QUOTE),
+      },
+    });
+    renderSide(attributed());
+    const side = card(YOUR_SIDE);
+    for (const name of [
+      "View quotation of obligation 1 (Your side)",
+      "View quotation of the payment (Your side)",
+      "View quotation of exit right 1 (Your side)",
+    ]) {
+      expect(side.getByRole("button", { name })).toBeInTheDocument();
+    }
+    await userEvent.click(side.getByRole("button", { name: "View quotation of the payment (Your side)" }));
+    const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
+    expect(
+      within(dialog).getByRole("region", { name: "Source passage" }).querySelector("mark"),
+    ).toHaveTextContent(PAYMENT_QUOTE);
+    expect(mocks.get).toHaveBeenCalledWith(
+      `/contracts/${CONTRACT_ID}/source`,
+      expect.objectContaining({
+        params: expect.objectContaining({ analysisId: ANALYSIS_ID, flag: "payment" }),
+      }),
+    );
+  });
+
+  it("marks an item without a verified quotation", () => {
+    renderSide(attributed({ obligation_citations: [] }));
+    const receive = section("What you receive", screen.getByRole("region", { name: YOUR_SIDE }));
+    expect(receive.getByText("No verified quotation")).toBeInTheDocument();
+    expect(receive.queryByRole("button")).toBeNull();
+  });
+
+  it("opens with caution lines for a stale analysis and one with coverage or extraction warnings", () => {
+    renderSide(attributed(), { stale: true, extractionWarning: "Page 3 could not be read." });
+    expect(card(YOUR_SIDE).getAllByRole("status").map((line) => line.textContent)).toEqual([
+      "The contract or its context changed after this analysis.",
+      "This analysis has coverage or extraction warnings for the contract or its context; your side may include more.",
+    ]);
+  });
+
+  it("renders nothing for an earlier analysis, without a confirmed party, or for a legacy report", () => {
+    const legacy = {
+      source: SOURCE,
+      parties: [PROVIDER, CLIENT],
+      obligations: [BUILD],
+      summary: { payments: { amount: "1,200 GBP" } },
+    };
+    for (const [result, props] of [
+      [attributed(), { latest: false }],
+      [attributed(), { party: null }],
+      [attributed(), { party: "Northwind Hosting Ltd" }],
+      [legacy, {}],
+    ] as const) {
+      const view = renderSide(result, props);
+      expect(screen.queryByRole("region", { name: YOUR_SIDE })).toBeNull();
+      view.unmount();
+    }
+    // Left out, `latest` is false: the card never shows unless the page says this is the latest.
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ContractSourceProvider contractId={CONTRACT_ID} analysisId={ANALYSIS_ID} result={attributed()}>
+          <Sections result={attributed()} party={CLIENT} />
+        </ContractSourceProvider>
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByRole("region", { name: YOUR_SIDE })).toBeNull();
+    view.unmount();
   });
 });

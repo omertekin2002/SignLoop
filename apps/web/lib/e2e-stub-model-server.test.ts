@@ -4,7 +4,11 @@ import {
   STUB_ANALYSIS_FLAGS,
   STUB_ANALYSIS_REASONING,
   STUB_ANALYSIS_SUMMARY,
+  STUB_CLIENT_EXIT_RIGHT,
+  STUB_CLIENT_EXIT_RIGHT_QUOTE,
   STUB_CONTRACT_FIXTURE,
+  STUB_EITHER_EXIT_RIGHT,
+  STUB_EITHER_EXIT_RIGHT_QUOTE,
   STUB_FEE,
   STUB_FEE_QUOTE,
   STUB_MODEL,
@@ -16,6 +20,8 @@ import {
   STUB_KEY_DATE,
   STUB_KEY_DATE_DERIVED_FROM,
   STUB_KEY_DATE_QUOTE,
+  STUB_PAYEE,
+  STUB_PAYER,
   STUB_PAYMENT_QUOTE,
   STUB_PENALTY,
   STUB_PENALTY_QUOTE,
@@ -215,6 +221,8 @@ describe("the end-to-end stub model", () => {
       payment_citation: { status: "verified", contract_id: contractId, quote: STUB_PAYMENT_QUOTE },
     });
     expect(stored.summary.payments).not.toHaveProperty("payment_evidence");
+    // Who pays whom: the quotation names the payer first and the payee after it.
+    expect(stored).toHaveProperty("payment_parties", { paid_by: STUB_PAYER, paid_to: STUB_PAYEE });
 
     // So does the term, from the clause stating when it starts and how long it lasts.
     expect(stored.summary.term).toMatchObject({
@@ -234,6 +242,32 @@ describe("the end-to-end stub model", () => {
       },
     ]);
     expect(stored.summary.cancellation).not.toHaveProperty("penalty_evidence");
+    // Who pays that penalty: its quotation names the Client first and no payee.
+    expect(stored.summary.cancellation).toHaveProperty("penalty_parties", [
+      { penalty: STUB_PENALTY, paid_by: STUB_PAYER, paid_to: null },
+    ]);
+
+    // And its two ways to end the agreement, each with its quotation and the holder its quotation
+    // supports: "either party" for the renewal, and the Client, named first, for ending early.
+    expect(stored.summary.cancellation.exit_rights).toEqual([
+      STUB_EITHER_EXIT_RIGHT,
+      STUB_CLIENT_EXIT_RIGHT,
+    ]);
+    expect(stored.summary.cancellation.exit_right_citations).toEqual([
+      {
+        exit_right: STUB_EITHER_EXIT_RIGHT,
+        citation: expect.objectContaining({ status: "verified", contract_id: contractId, quote: STUB_EITHER_EXIT_RIGHT_QUOTE }),
+      },
+      {
+        exit_right: STUB_CLIENT_EXIT_RIGHT,
+        citation: expect.objectContaining({ status: "verified", contract_id: contractId, quote: STUB_CLIENT_EXIT_RIGHT_QUOTE }),
+      },
+    ]);
+    expect(stored.summary.cancellation).not.toHaveProperty("exit_right_evidence");
+    expect(stored.summary.cancellation).toHaveProperty("exit_right_holders", [
+      { exit_right: STUB_EITHER_EXIT_RIGHT, held_by: "either" },
+      { exit_right: STUB_CLIENT_EXIT_RIGHT, held_by: STUB_PAYER },
+    ]);
 
     // And its one extra fee, keyed by the fee's exact text, beside the payment's own quotation.
     expect(stored.summary.payments.fees).toEqual([STUB_FEE]);
@@ -244,6 +278,10 @@ describe("the end-to-end stub model", () => {
       },
     ]);
     expect(stored.summary.payments).not.toHaveProperty("fee_evidence");
+    // Who pays that fee: its quotation names the same payer first and payee after it.
+    expect(stored.summary.payments).toHaveProperty("fee_parties", [
+      { fee: STUB_FEE, paid_by: STUB_PAYER, paid_to: STUB_PAYEE },
+    ]);
 
     // And its quoted obligation, keyed by the obligation's exact text, from a clause no other fact
     // quotes. The second obligation has no proposal, so it has no citation.
@@ -311,6 +349,20 @@ describe("the end-to-end stub model", () => {
     const earlier = await analyse(earlierId, earlierText);
     const later = await analyse(laterId, laterText);
     expect(stub.requests().map((request) => request.kind)).toEqual(["analysis", "analysis"]);
+    // The revised payment clause, and the reworded fee clause, name the same payer and payee; the
+    // unchanged penalty clause names the same payer.
+    for (const draft of [earlier, later]) {
+      expect(draft.analysis.resultJson).toHaveProperty("payment_parties", {
+        paid_by: STUB_PAYER,
+        paid_to: STUB_PAYEE,
+      });
+      expect(draft.analysis.resultJson).toHaveProperty("summary.payments.fee_parties", [
+        { fee: STUB_FEE, paid_by: STUB_PAYER, paid_to: STUB_PAYEE },
+      ]);
+      expect(draft.analysis.resultJson).toHaveProperty("summary.cancellation.penalty_parties", [
+        { penalty: STUB_PENALTY, paid_by: STUB_PAYER, paid_to: null },
+      ]);
+    }
 
     const comparison = compareDrafts(earlier, later);
     expect(comparison).toMatchObject({

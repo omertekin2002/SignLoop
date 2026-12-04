@@ -1,5 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildAnalysisPrompt, parseStrictJson } from "./analysis";
+import { finalizeAnalysisResult } from "./analysis-sources";
+import {
+  completed,
+  contractOf,
+  failure,
+  mergeOutput,
+  provider,
+  sectionOutput,
+} from "./fixtures/analysis-provider";
 import {
   CONTRACT_ANALYSIS_LIMIT,
   contractAnalysisSegments,
@@ -429,5 +438,586 @@ describe("buildAnalysisPrompt", () => {
     expect(prompt).not.toContain(
       "omitted from the middle of project context document 1",
     );
+  });
+});
+
+describe("who pays whom in long contracts", () => {
+  const CONTRACT_ID = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+  const quote = "The Customer pays the Provider 500 EUR each month for the Services.";
+  const claim = {
+    paid_by: "Customer",
+    paid_by_term: "The Customer",
+    paid_to: "Provider",
+    paid_to_term: "the Provider",
+  };
+  // The same payment clause in two sections, so either could supply the merged quotation.
+  const text = contractOf(400, {
+    100: `100.1 Fees. ${quote}\n`,
+    300: `300.1 Fees. ${quote}\n`,
+  });
+  const segments = contractAnalysisSegments(text);
+  const sectionOf = (clause: string) =>
+    Number(segments.find((part) => part.text.includes(clause))!.label.slice("section-".length));
+  const first = sectionOf("100.1 Fees.");
+  const second = sectionOf("300.1 Fees.");
+  const stating = { amount: "500 EUR", frequency: "Monthly", paymentQuote: quote };
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("PRIMARY_LLM_BASE_URL", "https://analysis.test/v1");
+    vi.stubEnv("PRIMARY_LLM_API_KEY", "test-primary-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  async function analyse(
+    merge: "fails" | Record<string, unknown>,
+    bySection: Record<number, Parameters<typeof sectionOutput>[1]>,
+  ) {
+    const double = provider(segments, (call) => {
+      if (call.section === "merge")
+        return merge === "fails" ? failure() : completed(mergeOutput(merge));
+      return completed(sectionOutput(double.segment(call), bySection[call.section] ?? {}));
+    });
+    const { analyzeText } = await import("./analysis");
+    const answer = await analyzeText(text);
+    expect(double.mergeCalls()).toHaveLength(1);
+    const stored = finalizeAnalysisResult(answer.result, { id: CONTRACT_ID, text });
+    return { answer, stored: stored as typeof stored & { payment_parties?: unknown } };
+  }
+
+  const mergedPayment = {
+    summary: {
+      ...mergeOutput().summary,
+      payments: { amount: "500 EUR", frequency: "Monthly", fees: [] },
+    },
+  };
+
+  it("stores who pays whom from the chosen section's evidence when the merge call fails", async () => {
+    expect(first).toBeLessThan(second);
+    const { answer, stored } = await analyse("fails", {
+      [first]: { ...stating, paymentClaim: claim },
+    });
+    expect(answer.result.summary.payments.payment_evidence).toEqual({
+      quote,
+      segment: `section-${first}`,
+      ...claim,
+    });
+    expect(stored.summary.payments.payment_citation?.quote).toBe(quote);
+    expect(stored.payment_parties).toEqual({ paid_by: "Customer", paid_to: "Provider" });
+  });
+
+  it("stores it from the chosen section's evidence when the merge model states the same payment", async () => {
+    const { stored } = await analyse(
+      { ...mergedPayment, payment_parties: { paid_by: "Provider", paid_to: "Customer" } },
+      { [first]: { ...stating, paymentClaim: claim } },
+    );
+    expect(stored.payment_parties).toEqual({ paid_by: "Customer", paid_to: "Provider" });
+  });
+
+  it("never uses a claim from a section whose evidence was not chosen", async () => {
+    for (const merge of ["fails", mergedPayment] as const) {
+      const { answer, stored } = await analyse(merge, {
+        [first]: stating,
+        [second]: { ...stating, paymentClaim: claim },
+      });
+      expect(answer.result.summary.payments.payment_evidence).toEqual({
+        quote,
+        segment: `section-${first}`,
+      });
+      expect(stored.payment_parties).toEqual({ paid_by: null, paid_to: null });
+    }
+  });
+
+  it("keeps nothing when the merged payment has no quotation", async () => {
+    const { stored } = await analyse(
+      {
+        summary: {
+          ...mergeOutput().summary,
+          payments: { amount: "900 EUR", frequency: "Yearly", fees: [] },
+        },
+      },
+      { [first]: { ...stating, paymentClaim: claim } },
+    );
+    expect(stored.summary.payments.payment_citation).toBeNull();
+    expect(stored.payment_parties).toEqual({ paid_by: null, paid_to: null });
+  });
+});
+
+describe("who pays each extra fee in long contracts", () => {
+  const CONTRACT_ID = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+  const fee = "Late fee of 40 EUR";
+  const quote = "The Customer must pay the Provider a late fee of 40 EUR for each overdue invoice.";
+  const claim = {
+    paid_by: "Customer",
+    paid_by_term: "The Customer",
+    paid_to: "Provider",
+    paid_to_term: "the Provider",
+  };
+  // The same fee clause in two sections, so either could supply the merged quotation.
+  const text = contractOf(400, {
+    100: `100.1 Late fees. ${quote}\n`,
+    300: `300.1 Late fees. ${quote}\n`,
+  });
+  const segments = contractAnalysisSegments(text);
+  const sectionOf = (clause: string) =>
+    Number(segments.find((part) => part.text.includes(clause))!.label.slice("section-".length));
+  const first = sectionOf("100.1 Late fees.");
+  const second = sectionOf("300.1 Late fees.");
+  const stating = { fees: [fee], feeQuotes: { [fee]: quote } };
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("PRIMARY_LLM_BASE_URL", "https://analysis.test/v1");
+    vi.stubEnv("PRIMARY_LLM_API_KEY", "test-primary-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  async function analyse(
+    merge: "fails" | Record<string, unknown>,
+    bySection: Record<number, Parameters<typeof sectionOutput>[1]>,
+  ) {
+    const double = provider(segments, (call) => {
+      if (call.section === "merge")
+        return merge === "fails" ? failure() : completed(mergeOutput(merge));
+      return completed(sectionOutput(double.segment(call), bySection[call.section] ?? {}));
+    });
+    const { analyzeText } = await import("./analysis");
+    const answer = await analyzeText(text);
+    expect(double.mergeCalls()).toHaveLength(1);
+    const stored = finalizeAnalysisResult(answer.result, { id: CONTRACT_ID, text });
+    return {
+      answer,
+      stored: stored as typeof stored & {
+        summary: { payments: { fee_parties?: unknown } };
+      },
+    };
+  }
+
+  const mergedFee = (payments: Record<string, unknown> = {}) => ({
+    summary: {
+      ...mergeOutput().summary,
+      payments: { amount: null, frequency: null, fees: [fee], ...payments },
+    },
+  });
+
+  it("stores who pays the fee from the chosen section's evidence when the merge call fails", async () => {
+    expect(first).toBeLessThan(second);
+    const { answer, stored } = await analyse("fails", {
+      [first]: { ...stating, feeClaims: { [fee]: claim } },
+    });
+    expect(answer.result.summary.payments.fee_evidence).toEqual([
+      { fee, quote, segment: `section-${first}`, ...claim },
+    ]);
+    expect(stored.summary.payments.fee_parties).toEqual([
+      { fee, paid_by: "Customer", paid_to: "Provider" },
+    ]);
+  });
+
+  it("stores it from the chosen section's evidence when the merge model lists the same fee", async () => {
+    const { stored } = await analyse(
+      mergedFee({ fee_parties: [{ fee, paid_by: "Provider", paid_to: "Customer" }] }),
+      { [first]: { ...stating, feeClaims: { [fee]: claim } } },
+    );
+    expect(stored.summary.payments.fee_parties).toEqual([
+      { fee, paid_by: "Customer", paid_to: "Provider" },
+    ]);
+  });
+
+  it("never uses a claim from a section whose evidence was not chosen", async () => {
+    for (const merge of ["fails", mergedFee()] as const) {
+      const { answer, stored } = await analyse(merge, {
+        [first]: stating,
+        [second]: { ...stating, feeClaims: { [fee]: claim } },
+      });
+      expect(answer.result.summary.payments.fee_evidence).toEqual([
+        { fee, quote, segment: `section-${first}` },
+      ]);
+      expect(stored.summary.payments.fee_parties).toEqual([
+        { fee, paid_by: null, paid_to: null },
+      ]);
+    }
+  });
+
+  it("records no entry for a fee the merge reworded, which has no quotation", async () => {
+    const { stored } = await analyse(
+      mergedFee({ fees: ["A 40 EUR fee for late payment"] }),
+      { [first]: { ...stating, feeClaims: { [fee]: claim } } },
+    );
+    expect(stored.summary.payments.fee_citations).toEqual([]);
+    expect(stored.summary.payments.fee_parties).toEqual([]);
+  });
+});
+
+describe("who pays each cancellation penalty in long contracts", () => {
+  const CONTRACT_ID = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+  const penalty = "Early termination fee of 600 EUR";
+  const quote =
+    "If the Customer ends this agreement early, the Customer must pay the Provider an early termination fee of 600 EUR.";
+  const claim = {
+    paid_by: "Customer",
+    paid_by_term: "the Customer",
+    paid_to: "Provider",
+    paid_to_term: "the Provider",
+  };
+  // The same penalty clause in two sections, so either could supply the merged quotation.
+  const text = contractOf(400, {
+    100: `100.1 Ending early. ${quote}\n`,
+    300: `300.1 Ending early. ${quote}\n`,
+  });
+  const segments = contractAnalysisSegments(text);
+  const sectionOf = (clause: string) =>
+    Number(segments.find((part) => part.text.includes(clause))!.label.slice("section-".length));
+  const first = sectionOf("100.1 Ending early.");
+  const second = sectionOf("300.1 Ending early.");
+  const stating = { penalties: [penalty], penaltyQuotes: { [penalty]: quote } };
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("PRIMARY_LLM_BASE_URL", "https://analysis.test/v1");
+    vi.stubEnv("PRIMARY_LLM_API_KEY", "test-primary-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  async function analyse(
+    merge: "fails" | Record<string, unknown>,
+    bySection: Record<number, Parameters<typeof sectionOutput>[1]>,
+  ) {
+    const double = provider(segments, (call) => {
+      if (call.section === "merge")
+        return merge === "fails" ? failure() : completed(mergeOutput(merge));
+      return completed(sectionOutput(double.segment(call), bySection[call.section] ?? {}));
+    });
+    const { analyzeText } = await import("./analysis");
+    const answer = await analyzeText(text);
+    expect(double.mergeCalls()).toHaveLength(1);
+    const stored = finalizeAnalysisResult(answer.result, { id: CONTRACT_ID, text });
+    return {
+      answer,
+      stored: stored as typeof stored & {
+        summary: { cancellation: { penalty_parties?: unknown; penalty_citations?: unknown } };
+      },
+    };
+  }
+
+  const mergedPenalty = (cancellation: Record<string, unknown> = {}) => ({
+    summary: {
+      ...mergeOutput().summary,
+      cancellation: {
+        how: "In writing",
+        notice_period_days: null,
+        notice_period_text: null,
+        penalties: [penalty],
+        ...cancellation,
+      },
+    },
+  });
+
+  it("stores who pays the penalty from the chosen section's evidence when the merge call fails", async () => {
+    expect(first).toBeLessThan(second);
+    const { answer, stored } = await analyse("fails", {
+      [first]: { ...stating, penaltyClaims: { [penalty]: claim } },
+    });
+    expect(answer.result.summary.cancellation.penalty_evidence).toEqual([
+      { penalty, quote, segment: `section-${first}`, ...claim },
+    ]);
+    expect(stored.summary.cancellation.penalty_parties).toEqual([
+      { penalty, paid_by: "Customer", paid_to: "Provider" },
+    ]);
+  });
+
+  it("stores it from the chosen section's evidence, never the merge model's penalty_parties", async () => {
+    const { stored } = await analyse(
+      mergedPenalty({ penalty_parties: [{ penalty, paid_by: "Provider", paid_to: "Customer" }] }),
+      { [first]: { ...stating, penaltyClaims: { [penalty]: claim } } },
+    );
+    expect(stored.summary.cancellation.penalty_parties).toEqual([
+      { penalty, paid_by: "Customer", paid_to: "Provider" },
+    ]);
+  });
+
+  it("never uses a claim from a section whose evidence was not chosen", async () => {
+    for (const merge of ["fails", mergedPenalty()] as const) {
+      const { answer, stored } = await analyse(merge, {
+        [first]: stating,
+        [second]: { ...stating, penaltyClaims: { [penalty]: claim } },
+      });
+      expect(answer.result.summary.cancellation.penalty_evidence).toEqual([
+        { penalty, quote, segment: `section-${first}` },
+      ]);
+      expect(stored.summary.cancellation.penalty_parties).toEqual([
+        { penalty, paid_by: null, paid_to: null },
+      ]);
+    }
+  });
+
+  it("records no entry for a penalty the merge reworded, which has no quotation", async () => {
+    const { stored } = await analyse(
+      mergedPenalty({ penalties: ["A 600 EUR fee for ending early"] }),
+      { [first]: { ...stating, penaltyClaims: { [penalty]: claim } } },
+    );
+    expect(stored.summary.cancellation.penalty_citations).toEqual([]);
+    expect(stored.summary.cancellation.penalty_parties).toEqual([]);
+  });
+});
+
+describe("exit rights in the analysis prompt and payload", () => {
+  it("asks for each stated exit right, its quotation and who holds it", () => {
+    const { prompt } = buildAnalysisPrompt("Contract body");
+    expect(prompt).toContain('"summary.cancellation.exit_rights" lists each distinct way a party may end the agreement or stop it renewing');
+    expect(prompt).toContain("List only rights the contract states; never infer one.");
+    expect(prompt).toContain(
+      'Use "either" for "held_by" (and null for "held_by_term") when the quote gives the right to either party, each party or both parties.',
+    );
+    expect(prompt).toContain('"exit_rights": ["..."], "exit_right_evidence": [{ "exit_right":');
+  });
+
+  it("reads exit rights under their camel-case names when the payload needs normalizing", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = parseStrictJson<AnalysisResult>(
+        JSON.stringify({
+          ...validPayload,
+          risk_badge: "moderate",
+          summary: {
+            ...validPayload.summary,
+            cancellation: {
+              ...validPayload.summary.cancellation,
+              exitRights: "The Member may cancel on 30 days' notice",
+              exitRightEvidence: [
+                {
+                  exit_right: "The Member may cancel on 30 days' notice",
+                  quote: "The Member may cancel on 30 days' notice.",
+                  segment: "full",
+                  held_by: "Member",
+                  held_by_term: "Member",
+                },
+                { exit_right: "", quote: "malformed" },
+              ],
+            },
+          },
+        }),
+      );
+      expect(result.summary.cancellation.exit_rights).toEqual([
+        "The Member may cancel on 30 days' notice",
+      ]);
+      expect(result.summary.cancellation.exit_right_evidence).toEqual([
+        {
+          exit_right: "The Member may cancel on 30 days' notice",
+          quote: "The Member may cancel on 30 days' notice.",
+          segment: "full",
+          held_by: "Member",
+          held_by_term: "Member",
+        },
+      ]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("parses a report stored before exit rights without adding them", () => {
+    const result = parseStrictJson<AnalysisResult>(JSON.stringify(validPayload));
+    expect(Object.keys(result.summary.cancellation).filter((key) => key.startsWith("exit_right"))).toEqual(
+      [],
+    );
+  });
+});
+
+describe("who holds each exit right in long contracts", () => {
+  const CONTRACT_ID = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+  const right = "The Customer may end the agreement early on 30 days' notice";
+  const quote = "The Customer may end this agreement early by giving 30 days' written notice.";
+  const claim = { held_by: "Customer", held_by_term: "The Customer" };
+  // The same clause in two sections, so either could supply the merged quotation.
+  const text = contractOf(400, {
+    100: `100.1 Ending early. ${quote}\n`,
+    300: `300.1 Ending early. ${quote}\n`,
+  });
+  const segments = contractAnalysisSegments(text);
+  const sectionOf = (clause: string) =>
+    Number(segments.find((part) => part.text.includes(clause))!.label.slice("section-".length));
+  const first = sectionOf("100.1 Ending early.");
+  const second = sectionOf("300.1 Ending early.");
+  const stating = { exitRights: [right], exitRightQuotes: { [right]: quote } };
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("PRIMARY_LLM_BASE_URL", "https://analysis.test/v1");
+    vi.stubEnv("PRIMARY_LLM_API_KEY", "test-primary-key");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  async function analyse(
+    merge: "fails" | Record<string, unknown>,
+    bySection: Record<number, Parameters<typeof sectionOutput>[1]>,
+  ) {
+    const double = provider(segments, (call) => {
+      if (call.section === "merge")
+        return merge === "fails" ? failure() : completed(mergeOutput(merge));
+      return completed(sectionOutput(double.segment(call), bySection[call.section] ?? {}));
+    });
+    const { analyzeText } = await import("./analysis");
+    const answer = await analyzeText(text);
+    expect(double.mergeCalls()).toHaveLength(1);
+    const stored = finalizeAnalysisResult(answer.result, { id: CONTRACT_ID, text });
+    return {
+      answer,
+      stored: stored as typeof stored & {
+        summary: {
+          cancellation: {
+            exit_rights?: unknown;
+            exit_right_citations?: unknown;
+            exit_right_holders?: unknown;
+          };
+        };
+      },
+    };
+  }
+
+  const merged = (cancellation: Record<string, unknown> = {}) => ({
+    summary: {
+      ...mergeOutput().summary,
+      cancellation: {
+        how: "In writing",
+        notice_period_days: null,
+        notice_period_text: null,
+        penalties: [],
+        exit_rights: [right],
+        ...cancellation,
+      },
+    },
+  });
+
+  it("stores who holds the right from the chosen section's evidence when the merge call fails", async () => {
+    expect(first).toBeLessThan(second);
+    const { answer, stored } = await analyse("fails", {
+      [first]: { ...stating, exitRightClaims: { [right]: claim } },
+    });
+    expect(answer.result.summary.cancellation.exit_right_evidence).toEqual([
+      { exit_right: right, quote, segment: `section-${first}`, ...claim },
+    ]);
+    expect(stored.summary.cancellation.exit_right_citations).toEqual([
+      { exit_right: right, citation: expect.objectContaining({ status: "verified", quote }) },
+    ]);
+    expect(stored.summary.cancellation.exit_right_holders).toEqual([
+      { exit_right: right, held_by: "Customer" },
+    ]);
+  });
+
+  it("stores it from the chosen section's evidence, never the merge model's lists", async () => {
+    const { stored } = await analyse(
+      merged({
+        exit_right_evidence: [{ exit_right: right, quote: "forged", segment: "section-1", held_by: "Provider" }],
+        exit_right_citations: [{ exit_right: right, citation: { status: "verified", quote: "forged" } }],
+        exit_right_holders: [{ exit_right: right, held_by: "Provider" }],
+      }),
+      { [first]: { ...stating, exitRightClaims: { [right]: claim } } },
+    );
+    expect(stored.summary.cancellation.exit_right_citations).toEqual([
+      { exit_right: right, citation: expect.objectContaining({ status: "verified", quote }) },
+    ]);
+    expect(stored.summary.cancellation.exit_right_holders).toEqual([
+      { exit_right: right, held_by: "Customer" },
+    ]);
+  });
+
+  it("keeps a section's holder only when no section claims a different one for the same right", async () => {
+    for (const merge of ["fails", merged()] as const) {
+      for (const other of [{ held_by: "either", held_by_term: null }, { held_by: null, held_by_term: null }]) {
+        const { answer, stored } = await analyse(merge, {
+          [first]: { ...stating, exitRightClaims: { [right]: claim } },
+          [second]: { ...stating, exitRightClaims: { [right]: other } },
+        });
+        expect(answer.result.summary.cancellation.exit_right_evidence).toEqual([
+          { exit_right: right, quote, segment: `section-${first}`, held_by: null, held_by_term: null },
+        ]);
+        expect(stored.summary.cancellation.exit_right_holders).toEqual([
+          { exit_right: right, held_by: null },
+        ]);
+      }
+      // A section that lists the right without a claim about its holder disagrees with nobody.
+      const { stored } = await analyse(merge, {
+        [first]: { ...stating, exitRightClaims: { [right]: claim } },
+        [second]: stating,
+      });
+      expect(stored.summary.cancellation.exit_right_holders).toEqual([
+        { exit_right: right, held_by: "Customer" },
+      ]);
+    }
+  });
+
+  it("records no quotation or holder for a right the merge reworded", async () => {
+    const { stored } = await analyse(
+      merged({ exit_rights: ["The Customer can leave early"] }),
+      { [first]: { ...stating, exitRightClaims: { [right]: claim } } },
+    );
+    expect(stored.summary.cancellation.exit_rights).toEqual(["The Customer can leave early"]);
+    expect(stored.summary.cancellation.exit_right_citations).toEqual([]);
+    expect(stored.summary.cancellation.exit_right_holders).toEqual([]);
+  });
+
+  it("keeps the sections' rights when the merge answer omits the list", async () => {
+    const { stored } = await analyse(
+      { summary: mergeOutput().summary },
+      { [first]: { ...stating, exitRightClaims: { [right]: claim } } },
+    );
+    expect(stored.summary.cancellation.exit_rights).toEqual([right]);
+    expect(stored.summary.cancellation.exit_right_holders).toEqual([
+      { exit_right: right, held_by: "Customer" },
+    ]);
+  });
+
+  it("keeps the sections' rights when a merge answer that needs normalizing omits the list", async () => {
+    const { stored } = await analyse(
+      { risk_badge: "high", summary: mergeOutput().summary },
+      { [first]: { ...stating, exitRightClaims: { [right]: claim } } },
+    );
+    expect(stored.summary.cancellation.exit_rights).toEqual([right]);
+    expect(stored.summary.cancellation.exit_right_citations).toEqual([
+      { exit_right: right, citation: expect.objectContaining({ status: "verified", quote }) },
+    ]);
+    expect(stored.summary.cancellation.exit_right_holders).toEqual([
+      { exit_right: right, held_by: "Customer" },
+    ]);
+  });
+
+  it("adds no exit-right keys when no section lists any", async () => {
+    for (const merge of ["fails", { summary: mergeOutput().summary }] as const) {
+      const { stored } = await analyse(merge, {});
+      expect(
+        Object.keys(stored.summary.cancellation).filter((key) => key.startsWith("exit_right")),
+      ).toEqual([]);
+    }
   });
 });

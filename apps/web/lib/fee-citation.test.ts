@@ -238,6 +238,8 @@ describe("finalizing fee quotations", () => {
           },
         },
       ],
+      // The proposal names no payer, so who pays the quoted fee is unclear.
+      fee_parties: [{ fee: late, paid_by: null, paid_to: null }],
       payment_citation: null,
     });
     const { start, end } = offsetsOf(lateClause);

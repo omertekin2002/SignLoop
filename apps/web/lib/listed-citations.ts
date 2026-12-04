@@ -45,6 +45,19 @@ export const LISTED_FEES = {
   prefix: "fee",
 } as const satisfies ListedFact;
 
+/**
+ * Each way a party may end the agreement or stop it renewing (`summary.cancellation.exit_rights`).
+ * Reports stored before it have no list.
+ */
+export const LISTED_EXIT_RIGHTS = {
+  group: "cancellation",
+  list: "exit_rights",
+  item: "exit_right",
+  evidence: "exit_right_evidence",
+  citations: "exit_right_citations",
+  prefix: "exit-right",
+} as const satisfies ListedFact;
+
 /** Each obligation (`obligations`, at the report's root). */
 export const LISTED_OBLIGATIONS = {
   group: null,
@@ -59,6 +72,7 @@ export const LISTED_FACTS = [
   LISTED_PENALTIES,
   LISTED_FEES,
   LISTED_OBLIGATIONS,
+  LISTED_EXIT_RIGHTS,
 ] as const;
 
 /** One of the cited lists, with its literal field names. */
@@ -129,7 +143,7 @@ export function listedCitationIndex(
 
 /**
  * Whether a value is a reference to an item of any cited list (`penalty-<n>`, `fee-<n>`,
- * `obligation-<n>`).
+ * `obligation-<n>`, `exit-right-<n>`).
  */
 export function isListedCitationRef(ref: unknown): ref is ListedCitationRef {
   return LISTED_FACTS.some((fact) => listedCitationIndex(fact, ref) !== null);

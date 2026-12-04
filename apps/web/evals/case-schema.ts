@@ -52,6 +52,41 @@ const GoldClauseSchema = z.strictObject({
   segment: SegmentLabelSchema.optional(),
 });
 
+/** The kinds of party attribution production stores, each checked against its own verified quotation. */
+export const ATTRIBUTION_KINDS = [
+  "obligation",
+  "payment",
+  "fee",
+  "penalty",
+  "exit_right",
+] as const;
+export type AttributionKind = (typeof ATTRIBUTION_KINDS)[number];
+/** The kinds whose quotation also says whom the payer pays (`paid_to`). */
+export const PAID_KINDS: readonly AttributionKind[] = [
+  "payment",
+  "fee",
+  "penalty",
+];
+/** The holder of an exit right the contract gives to either party, as production stores it. */
+export const EITHER_PARTY = "either";
+
+/**
+ * Who a clause makes responsible, as an ideal reading of its exact text gives it: `party` owes the
+ * obligation, pays the payment, fee or penalty, or holds the exit right. It is a case `parties`
+ * name, "either" (exit rights only), or null when the clause names nobody (passive or joint
+ * wording). `paid_to`, for the paid kinds only, is the party paid, or null when the clause does not
+ * name one; absent means the payee is not scored.
+ */
+const GoldAttributionSchema = z.strictObject({
+  kind: z.enum(ATTRIBUTION_KINDS),
+  span: GoldSpanSchema,
+  /** Asserted when present: "full", or the "section-N" of a long contract the span lies in. */
+  segment: SegmentLabelSchema.optional(),
+  party: z.string().min(1).nullable(),
+  paid_to: z.string().min(1).nullable().optional(),
+});
+export type GoldAttribution = z.infer<typeof GoldAttributionSchema>;
+
 export const EvalCaseSchema = z
   .strictObject({
     id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
@@ -101,6 +136,8 @@ export const EvalCaseSchema = z
         }),
       )
       .default([]),
+    /** Gold parties for the clauses an ideal answer attributes; not every attribution need be listed. */
+    attributions: z.array(GoldAttributionSchema).default([]),
   })
   .superRefine((value, context) => {
     for (const clause of value.clauses) {
@@ -109,6 +146,44 @@ export const EvalCaseSchema = z
           code: "custom",
           path: ["absent"],
           message: `${clause.category} is both a gold clause and an absent category`,
+        });
+      }
+    }
+    const names = new Set(value.parties.map((party) => party.name));
+    for (const [index, attribution] of value.attributions.entries()) {
+      const { kind, party } = attribution;
+      if (party === EITHER_PARTY && kind !== "exit_right") {
+        context.addIssue({
+          code: "custom",
+          path: ["attributions", index, "party"],
+          message: `"${EITHER_PARTY}" holds only an exit right, not a ${kind}`,
+        });
+      } else if (
+        party !== null &&
+        party !== EITHER_PARTY &&
+        !names.has(party)
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["attributions", index, "party"],
+          message: `${party} is not one of the case's parties`,
+        });
+      }
+      if (attribution.paid_to === undefined) continue;
+      if (!PAID_KINDS.includes(kind)) {
+        context.addIssue({
+          code: "custom",
+          path: ["attributions", index, "paid_to"],
+          message: `A ${kind} has no payee`,
+        });
+      } else if (
+        attribution.paid_to !== null &&
+        !names.has(attribution.paid_to)
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["attributions", index, "paid_to"],
+          message: `${attribution.paid_to} is not one of the case's parties`,
         });
       }
     }
@@ -123,12 +198,26 @@ const MetricValueSchema = z.union([
   z.null(),
 ]);
 
+/**
+ * Attribution outcomes no oracle may excuse: production must never store a wrong party, or a party
+ * where the clause names none, even from an ideal answer.
+ */
+export const UNEXCUSABLE_ATTRIBUTION =
+  /^attributions\.[a-z_]+(?:\.payee)?\.(?:wrong|fabricated)$/;
+
 /** A hand-written ideal model output for one case, replayed through the real pipeline. */
 export const OracleSchema = z.strictObject({
   case: z.string().min(1),
   note: z.string().optional(),
   /** Metrics where even the ideal answer is imperfect, with the value the pipeline yields. */
-  ideal: z.record(z.string(), MetricValueSchema).default({}),
+  ideal: z
+    .record(z.string(), MetricValueSchema)
+    .default({})
+    .refine(
+      (ideal) =>
+        !Object.keys(ideal).some((key) => UNEXCUSABLE_ATTRIBUTION.test(key)),
+      "A wrong or fabricated party attribution can never be an ideal",
+    ),
   output: z.record(z.string(), z.unknown()),
 });
 export type Oracle = z.infer<typeof OracleSchema>;

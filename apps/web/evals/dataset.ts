@@ -37,6 +37,13 @@ export type LocatedClause = EvalCase["clauses"][number] & {
   location: GoldLocation;
 };
 
+/** A gold attribution with its span located like a clause's. */
+export type LocatedAttribution = EvalCase["attributions"][number] & {
+  start: number;
+  end: number;
+  location: GoldLocation;
+};
+
 export type LoadedCase = {
   spec: EvalCase;
   contractId: string;
@@ -44,6 +51,7 @@ export type LoadedCase = {
   segments: ContractSegment[];
   context: AnalysisContextDocument[];
   clauses: LocatedClause[];
+  attributions: LocatedAttribution[];
   /** The located governing-law clause; null when the contract has none, undefined if unscored. */
   governingLaw?: { jurisdiction: string; start: number; end: number } | null;
   /** Notices production adds for this input; the stored report must keep them. */
@@ -165,6 +173,27 @@ export function buildLoadedCase(input: {
     });
   }
 
+  const attributions: LocatedAttribution[] = [];
+  for (const [index, attribution] of spec.attributions.entries()) {
+    const location = locateGoldSpan(
+      input.text,
+      attribution.span,
+      attribution.segment,
+    );
+    if (!location.ok) {
+      problems.push(
+        `attribution ${index} (${attribution.kind}) ${location.problem}: ${location.detail}`,
+      );
+      continue;
+    }
+    attributions.push({
+      ...attribution,
+      start: location.start,
+      end: location.end,
+      location: location.location,
+    });
+  }
+
   let governingLaw: LoadedCase["governingLaw"] = null;
   if (spec.governing_law) {
     const location = locateGoldSpan(input.text, spec.governing_law.span);
@@ -189,6 +218,7 @@ export function buildLoadedCase(input: {
     segments: contractAnalysisSegments(input.text),
     context,
     clauses,
+    attributions,
     ...(spec.governing_law !== undefined ? { governingLaw } : {}),
     expectedCoverageNotices: buildAnalysisPrompt(input.text, undefined, context)
       .coverageNotices,

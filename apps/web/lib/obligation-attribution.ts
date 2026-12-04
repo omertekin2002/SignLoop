@@ -1,4 +1,5 @@
 // Dependency-free so the server (analysis, sources) and the page and briefs can share it.
+import { namedFirst, termOwnersOf, wholeWordIndex, type TermClaim } from "@/lib/party-terms";
 
 /**
  * Who owes one obligation, as stored in a report's `obligation_attributions`: the exact `parties`
@@ -28,45 +29,7 @@ const strings = (value: unknown): string[] =>
     ? value.filter((item): item is string => typeof item === "string")
     : [];
 
-/** Lower case with runs of whitespace as one space, so "the  Provider" and "The provider" agree. */
-const normalized = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
-
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** Whole-word match bounds in `text` for `words`, ignoring case and whitespace runs. */
-function wholeWordMatch(text: string, words: string): { index: number; end: number } | null {
-  const parts = words.trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return null;
-  const pattern = new RegExp(
-    `(?<![\\p{L}\\p{N}_])${parts.map(escapeRegExp).join("\\s+")}(?![\\p{L}\\p{N}_])`,
-    "iu",
-  );
-  const match = pattern.exec(text);
-  return match ? { index: match.index, end: match.index + match[0].length } : null;
-}
-
-/**
- * Where `words` first appears in `text` as whole words, ignoring case and treating any run of
- * whitespace as one space, or -1. "Client" is found in "the Client's", never in "Clientele".
- */
-export function wholeWordIndex(text: string, words: string): number {
-  return wholeWordMatch(text, words)?.index ?? -1;
-}
-
-/**
- * Whether `other` immediately joins the claimed party in the same compound subject right after its
- * naming words (e.g. "The Provider and the Client shall share the cost").
- */
-function isJointSubjectWith(afterTerm: string, other: string): boolean {
-  const parts = other.trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return false;
-  const otherPattern = parts.map(escapeRegExp).join("\\s+");
-  const joint = new RegExp(
-    `^(?:\\s*,\\s*(?:(?:and\\/or|and|or|&|(?:together|along|jointly)\\s+with|as\\s+well\\s+as)\\s+)?|\\s+(?:and\\/or|and|or|&|(?:together|along|jointly)\\s+with|as\\s+well\\s+as)\\s+)(?:the\\s+)?${otherPattern}(?![\\p{L}\\p{N}_])`,
-    "iu",
-  );
-  return joint.test(afterTerm);
-}
+export { wholeWordIndex };
 
 /** The claim's party: a string, null (stated as nobody in particular), or undefined (no claim). */
 function claimedOwner(claim: OwnerClaim): string | null | undefined {
@@ -83,6 +46,17 @@ function claimedTerm(claim: OwnerClaim): string | null {
 }
 
 /**
+ * The words each `obligation_evidence` entry claims for a party, so other checks (who pays whom,
+ * `lib/payment-parties.ts`) see every term the analysis claims.
+ */
+export function obligationTermClaims(evidence: unknown): TermClaim[] {
+  return (Array.isArray(evidence) ? evidence.filter(isObject) : []).map((claim) => ({
+    party: claimedOwner(claim),
+    term: claimedTerm(claim),
+  }));
+}
+
+/**
  * Decides who owes each obligation from the model's claims, keeping a party only when the
  * obligation's verified quotation supports it, and Unclear (null) otherwise. A party is kept only
  * when all of these hold:
@@ -95,7 +69,9 @@ function claimedTerm(claim: OwnerClaim): string | null {
  * 4. no other party's name, and no words claimed anywhere in the analysis for another party, appear
  *    in the quotation before those words, within them, or immediately joined to them in a compound
  *    subject (e.g. "The Provider and the Client shall…");
- * 5. those words are never claimed for two different parties in the analysis.
+ * 5. those words are never claimed for two different parties in the analysis (obligations, and
+ *    `otherClaims`: the payment's, every fee's and every penalty's who-pays claims, and every exit
+ *    right's holder claim).
  *
  * Anything else is Unclear. The rules can only turn a party into Unclear, never into another party.
  * Returns one entry per distinct obligation, in list order.
@@ -105,6 +81,7 @@ export function attributeObligationsFrom({
   parties,
   claims,
   quoteOf,
+  otherClaims = [],
 }: {
   obligations: readonly string[];
   parties: readonly string[];
@@ -112,20 +89,14 @@ export function attributeObligationsFrom({
   claims: readonly OwnerClaim[];
   /** The verified quotation of the clause stating an obligation, or null. */
   quoteOf: (obligation: string) => string | null;
+  /** Every other claim in the analysis that some words name a party (who pays what). */
+  otherClaims?: readonly TermClaim[];
 }): ObligationAttribution[] {
-  const partySet = new Set(parties);
-  // Which parties each normalized term is claimed for, across the whole analysis. A claim of no
-  // party (a joint duty) claims its words for nobody.
-  const termOwners = new Map<string, Set<string>>();
-  for (const claim of claims) {
-    const term = claimedTerm(claim);
-    const owner = claimedOwner(claim);
-    if (!term || typeof owner !== "string") continue;
-    const key = normalized(term);
-    const owners = termOwners.get(key) ?? new Set<string>();
-    owners.add(owner);
-    termOwners.set(key, owners);
-  }
+  // Which parties each normalized term is claimed for, across the whole analysis.
+  const termOwners = termOwnersOf([
+    ...claims.map((claim) => ({ party: claimedOwner(claim), term: claimedTerm(claim) })),
+    ...otherClaims,
+  ]);
 
   const owe = (obligation: string): string | null => {
     const quote = quoteOf(obligation);
@@ -136,31 +107,13 @@ export function attributeObligationsFrom({
     );
     if (owners.size !== 1) return null;
     const [owner] = [...owners];
-    if (owner === null || owner === undefined || !partySet.has(owner)) return null;
+    if (owner === null || owner === undefined) return null;
     // The words naming the party: the first claim for this obligation that gives some.
     const term = about.map(claimedTerm).find((value) => value !== null);
     if (!term) return null;
-    const termOwnersOf = termOwners.get(normalized(term));
-    if (termOwnersOf && termOwnersOf.size > 1) return null;
-    const match = wholeWordMatch(quote, term);
-    if (!match) return null;
-    // Other parties' names, and words claimed for any other party, must not come first, appear
-    // inside the claimed words, or join them directly in a compound subject.
-    // (The term's own claims all name `owner`, checked above, so it is never among them.)
-    const others = [
-      ...parties.filter((party) => party !== owner),
-      ...[...termOwners.entries()]
-        .filter(([, claimed]) => [...claimed].some((party) => party !== owner))
-        .map(([key]) => key),
-    ];
-    const afterTerm = quote.slice(match.end);
-    for (const other of others) {
-      if (wholeWordIndex(term, other) >= 0) return null;
-      const otherAt = wholeWordIndex(quote, other);
-      if (otherAt >= 0 && otherAt < match.index) return null;
-      if (isJointSubjectWith(afterTerm, other)) return null;
-    }
-    return owner;
+    // (The term's own obligation claims all name `owner`, checked above; words also claimed for
+    // another party elsewhere are refused by `namedFirst`.)
+    return namedFirst({ quote, party: owner, term, parties, termOwners }) ? owner : null;
   };
 
   return [...new Set(obligations)].map((obligation) => ({
@@ -172,13 +125,17 @@ export function attributeObligationsFrom({
 /**
  * `attributeObligationsFrom` for a report whose obligation quotations are verified: its
  * `obligation_evidence` entries are the claims and its `obligation_citations` the quotations.
+ * `otherClaims` are the words the rest of the analysis claims for a party (who pays what).
  */
-export function attributeObligations(result: {
-  obligations?: unknown;
-  parties?: unknown;
-  obligation_evidence?: unknown;
-  obligation_citations?: unknown;
-}): ObligationAttribution[] {
+export function attributeObligations(
+  result: {
+    obligations?: unknown;
+    parties?: unknown;
+    obligation_evidence?: unknown;
+    obligation_citations?: unknown;
+  },
+  otherClaims: readonly TermClaim[] = [],
+): ObligationAttribution[] {
   const quotes = new Map<string, string>();
   for (const entry of Array.isArray(result.obligation_citations)
     ? result.obligation_citations
@@ -200,6 +157,7 @@ export function attributeObligations(result: {
       ? result.obligation_evidence.filter(isObject)
       : [],
     quoteOf: (obligation) => quotes.get(obligation) ?? null,
+    otherClaims,
   });
 }
 
@@ -241,3 +199,104 @@ export const OBLIGATION_OWNER_NOTE =
 /** The line a report stored before attributions keeps. */
 export const OBLIGATION_OWNER_LEGACY_NOTE =
   "This analysis does not record which party owes each obligation.";
+
+/** One listed obligation and its position in the stored `obligations`, which names its quotation. */
+export type ListedObligation = { item: string; index: number };
+
+/**
+ * One group of "Obligations in the contract" once the person has confirmed their party: a heading,
+ * an optional "Owed by ‹party›" line under it, and its obligations in list order, either as one list
+ * (`heading: null`) or as one sub-list per party, each headed "Owed by ‹party›".
+ */
+export type ObligationGroup = {
+  key: "deliver" | "receive" | "others" | "unclear";
+  heading: string;
+  ownerLine: string | null;
+  lists: { heading: string | null; items: ListedObligation[] }[];
+};
+
+export const OBLIGATIONS_DELIVER_HEADING = "What you deliver";
+export const OBLIGATIONS_RECEIVE_HEADING = "What you receive";
+export const OBLIGATIONS_OTHERS_HEADING = "What the other parties owe";
+export const OBLIGATIONS_UNCLEAR_HEADING = obligationOwnerLabel(null);
+
+/** The line above the groups naming whose view they take. */
+export function obligationGroupsNote(party: string): string {
+  return `Grouped by the party you confirmed: ${party}.`;
+}
+
+/**
+ * A report's obligations grouped for the party the person confirmed (`party`, already checked
+ * against the latest analysis's parties): "What you deliver" (stored owner exactly `party`), "What
+ * you receive" (one other named party) or "What the other parties owe" (one sub-list per party, in
+ * the report's `parties` order), then "Unclear who owes this" (stored as Unclear, not attributed,
+ * or naming `party` with different spacing). Each group appears only when it has obligations, and
+ * every listed obligation is in exactly one, in list order. Returns null when the page and briefs
+ * keep the flat list: no party, a report stored before attributions, or no listed obligations.
+ * The page (`ObligationsSource`) and the briefs (`obligationsSection`) share it.
+ */
+export function groupObligationsByParty(
+  report: unknown,
+  party: string | null | undefined,
+): ObligationGroup[] | null {
+  if (typeof party !== "string" || !party || !recordsObligationOwners(report)) return null;
+  const listed = isObject(report) && Array.isArray(report.obligations) ? report.obligations : [];
+  const deliver: ListedObligation[] = [];
+  const unclear: ListedObligation[] = [];
+  const owed = new Map<string, ListedObligation[]>();
+  let count = 0;
+  listed.forEach((item: unknown, index) => {
+    if (typeof item !== "string" || !item.trim()) return;
+    count += 1;
+    const entry = { item, index };
+    const owner = storedObligationOwner(report, item);
+    if (owner === party) deliver.push(entry);
+    // The same name with other spacing is not another party, nor exactly the confirmed one.
+    else if (typeof owner === "string" && owner.trim() !== party) {
+      owed.set(owner, [...(owed.get(owner) ?? []), entry]);
+    } else unclear.push(entry);
+  });
+  if (!count) return null;
+
+  const parties = strings(isObject(report) ? report.parties : undefined);
+  const others = [...owed.keys()].sort(
+    (a, b) => parties.indexOf(a) - parties.indexOf(b),
+  );
+  const groups: ObligationGroup[] = [];
+  if (deliver.length) {
+    groups.push({
+      key: "deliver",
+      heading: OBLIGATIONS_DELIVER_HEADING,
+      ownerLine: null,
+      lists: [{ heading: null, items: deliver }],
+    });
+  }
+  if (others.length === 1) {
+    const [other] = others as [string];
+    groups.push({
+      key: "receive",
+      heading: OBLIGATIONS_RECEIVE_HEADING,
+      ownerLine: obligationOwnerLabel(other),
+      lists: [{ heading: null, items: owed.get(other)! }],
+    });
+  } else if (others.length > 1) {
+    groups.push({
+      key: "others",
+      heading: OBLIGATIONS_OTHERS_HEADING,
+      ownerLine: null,
+      lists: others.map((other) => ({
+        heading: obligationOwnerLabel(other),
+        items: owed.get(other)!,
+      })),
+    });
+  }
+  if (unclear.length) {
+    groups.push({
+      key: "unclear",
+      heading: OBLIGATIONS_UNCLEAR_HEADING,
+      ownerLine: null,
+      lists: [{ heading: null, items: unclear }],
+    });
+  }
+  return groups;
+}

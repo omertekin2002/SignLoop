@@ -35,6 +35,13 @@ export function sectionOutput(
     frequency?: string | null;
     /** The section's quotation of the clause stating its payment amount and frequency. */
     paymentQuote?: string;
+    /** Who the section says pays whom, carried on its payment quotation. */
+    paymentClaim?: {
+      paid_by?: string | null;
+      paid_by_term?: string | null;
+      paid_to?: string | null;
+      paid_to_term?: string | null;
+    };
     start?: string | null;
     end?: string | null;
     minimumTerm?: string | null;
@@ -43,6 +50,16 @@ export function sectionOutput(
     fees?: string[];
     /** The section's quotations of the clauses stating its fees, keyed by fee text. */
     feeQuotes?: Record<string, string>;
+    /** Who the section says pays each quoted fee to whom, keyed by fee text. */
+    feeClaims?: Record<
+      string,
+      {
+        paid_by?: string | null;
+        paid_by_term?: string | null;
+        paid_to?: string | null;
+        paid_to_term?: string | null;
+      }
+    >;
     /** The section's quotation of the clause stating its renewal. */
     renewalQuote?: string;
     noticeDays?: number | null;
@@ -52,6 +69,25 @@ export function sectionOutput(
     penalties?: string[];
     /** The section's quotations of the clauses stating its penalties, keyed by penalty text. */
     penaltyQuotes?: Record<string, string>;
+    /** Who the section says pays each quoted penalty to whom, keyed by penalty text. */
+    penaltyClaims?: Record<
+      string,
+      {
+        paid_by?: string | null;
+        paid_by_term?: string | null;
+        paid_to?: string | null;
+        paid_to_term?: string | null;
+      }
+    >;
+    /** The section's ways to end the agreement. Without it the section lists none, as older ones. */
+    exitRights?: string[];
+    /** The section's quotations of the clauses stating its exit rights, keyed by right text. */
+    exitRightQuotes?: Record<string, string>;
+    /** Who the section says holds each quoted exit right, keyed by right text. */
+    exitRightClaims?: Record<
+      string,
+      { held_by?: string | null; held_by_term?: string | null }
+    >;
     obligations?: string[];
     /** The section's quotations of the clauses stating its obligations, keyed by obligation text. */
     obligationQuotes?: Record<string, string>;
@@ -77,10 +113,19 @@ export function sectionOutput(
         frequency: options.frequency ?? null,
         fees: options.fees ?? [],
         fee_evidence: Object.entries(options.feeQuotes ?? {}).map(
-          ([fee, quote]) => ({ fee, quote, segment: segment.label }),
+          ([fee, quote]) => ({
+            fee,
+            quote,
+            segment: segment.label,
+            ...options.feeClaims?.[fee],
+          }),
         ),
         payment_evidence: options.paymentQuote
-          ? { quote: options.paymentQuote, segment: segment.label }
+          ? {
+              quote: options.paymentQuote,
+              segment: segment.label,
+              ...options.paymentClaim,
+            }
           : null,
       },
       term: {
@@ -107,8 +152,26 @@ export function sectionOutput(
           : null,
         penalties: options.penalties ?? [],
         penalty_evidence: Object.entries(options.penaltyQuotes ?? {}).map(
-          ([penalty, quote]) => ({ penalty, quote, segment: segment.label }),
+          ([penalty, quote]) => ({
+            penalty,
+            quote,
+            segment: segment.label,
+            ...options.penaltyClaims?.[penalty],
+          }),
         ),
+        ...(options.exitRights
+          ? {
+              exit_rights: options.exitRights,
+              exit_right_evidence: Object.entries(
+                options.exitRightQuotes ?? {},
+              ).map(([exit_right, quote]) => ({
+                exit_right,
+                quote,
+                segment: segment.label,
+                ...options.exitRightClaims?.[exit_right],
+              })),
+            }
+          : {}),
       },
     },
     red_flags: (options.flags ?? []).map((flag) => ({

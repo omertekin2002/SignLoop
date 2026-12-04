@@ -1,14 +1,22 @@
 import { isSubstantiveText, type AnalysisResult } from "@/lib/schemas";
 import {
+  CitationSchema,
   citationForReport,
   JURISDICTION_CITATION,
   MAX_EVIDENCE_QUOTE,
   verifyQuote,
   type ContractSegment,
+  SourceIdentitySchema,
   type SourceCitation,
 } from "@/lib/source-citations";
-import type { DurationUnit, FieldPath } from "./case-schema";
-import type { LoadedCase, LocatedClause } from "./dataset";
+import {
+  ATTRIBUTION_KINDS,
+  EITHER_PARTY,
+  type AttributionKind,
+  type DurationUnit,
+  type FieldPath,
+} from "./case-schema";
+import type { LoadedCase, LocatedAttribution, LocatedClause } from "./dataset";
 import {
   normalizeLabel,
   resolveCategories,
@@ -61,6 +69,31 @@ export type QuoteDiagnosis =
   | "unicode_drift"
   | "near_miss"
   | "fabricated";
+
+/**
+ * One gold attribution against what production stored for the item citing its span: the gold party
+ * (`correct`), Unclear for a named gold party or "either" (`unclear`), another party (`wrong`),
+ * Unclear where the clause names nobody (`correct_unclear`), a party where it names nobody
+ * (`fabricated`), or no stored item of that kind citing the span (`missing`).
+ */
+export type AttributionOutcome =
+  | "correct"
+  | "unclear"
+  | "wrong"
+  | "correct_unclear"
+  | "fabricated"
+  | "missing";
+export const ATTRIBUTION_OUTCOMES: readonly AttributionOutcome[] = [
+  "correct",
+  "unclear",
+  "wrong",
+  "correct_unclear",
+  "fabricated",
+  "missing",
+];
+/** Attribution counts that only record success, so any value is ideal. */
+export const GOOD_ATTRIBUTION_COUNT =
+  /^attributions\.[a-z_]+(?:\.payee)?\.(?:correct|correct_unclear)$/;
 
 type JsonRecord = Record<string, unknown>;
 type MetricValue = number | string | boolean | null;
@@ -416,8 +449,26 @@ export type CaseScore = {
     recall: number | null;
     unmatchedPredicted: string[];
   };
+  /** One entry per gold attribution, in gold order. */
+  attributions: AttributionScore[];
   parsePath: ParsePath;
   coverage: { expected: string[]; reported: boolean };
+};
+
+export type AttributionScore = {
+  kind: AttributionKind;
+  span: string;
+  /** The gold party, "either", or null. */
+  gold: string | null;
+  /** The stored party as a case party name, "either", null for Unclear, or the raw stored text. */
+  stored: string | null;
+  outcome: AttributionOutcome;
+  /** Scored only when the gold entry declares `paid_to`. */
+  payee?: {
+    gold: string | null;
+    stored: string | null;
+    outcome: AttributionOutcome;
+  };
 };
 
 function overlap(
@@ -439,6 +490,12 @@ function mergeIntervals(clauses: readonly LocatedClause[]) {
 }
 
 type EvalCaseParty = LoadedCase["spec"]["parties"][number];
+
+/** Whether normalized, space-padded text names the party by its name or an alias, as whole words. */
+const namesParty = (normalized: string, party: EvalCaseParty) =>
+  [party.name, ...party.aliases].some((alias) =>
+    normalized.includes(` ${normalizeLabel(alias)} `),
+  );
 
 const isoDate = (value: unknown) =>
   typeof value === "string"
@@ -477,6 +534,263 @@ function scoreJurisdiction(
     overlap(citation, gold) / (citation.end - citation.start) >=
     CLAUSE_OVERLAP_THRESHOLD;
   return { outcome: names && inside ? "correct" : "wrong", unverified };
+}
+
+// --- Party attributions ----------------------------------------------------------------------
+
+/** Gold against stored, both a case party name, "either", or null (Unclear / names nobody). */
+export function classifyAttribution(
+  gold: string | null,
+  stored: string | null,
+): Exclude<AttributionOutcome, "missing"> {
+  if (gold === null) return stored === null ? "correct_unclear" : "fabricated";
+  if (stored === null) return "unclear";
+  return stored === gold ? "correct" : "wrong";
+}
+
+// When several stored items of one kind cite a gold span, the worst of them is scored.
+const ATTRIBUTION_SEVERITY: AttributionOutcome[] = [
+  "wrong",
+  "fabricated",
+  "unclear",
+  "correct",
+  "correct_unclear",
+];
+
+/** One stored item with a verified citation and the parties production derived for it. */
+type StoredAttribution = {
+  start: number;
+  end: number;
+  party: string | null;
+  paidTo: string | null;
+};
+
+const arrayOf = (value: unknown): unknown[] =>
+  Array.isArray(value) ? value : [];
+const textOf = (value: unknown): string | null =>
+  typeof value === "string" ? value : null;
+
+/** A stored citation, kept only when it is verified for this contract and revision. */
+function verifiedCitationOf(
+  stored: JsonRecord,
+  contractId: string,
+  value: unknown,
+): SourceCitation | null {
+  const source = SourceIdentitySchema.safeParse(stored.source);
+  const citation = CitationSchema.safeParse(value);
+  if (!source.success || !citation.success) return null;
+  const id = contractId.toLowerCase();
+  return source.data.contract_id.toLowerCase() === id &&
+    citation.data.contract_id.toLowerCase() === id &&
+    citation.data.revision === source.data.revision
+    ? citation.data
+    : null;
+}
+
+/**
+ * A cited list's stored items: each item's verified citation (`<citations>`) with the parties
+ * stored for that item's exact text (`<parties>`), or no parties when none are stored for it.
+ */
+function storedListed(
+  stored: JsonRecord,
+  contractId: string,
+  container: JsonRecord | null,
+  keys: { citations: string; parties: string; item: string; party: string },
+): StoredAttribution[] {
+  if (!container) return [];
+  const parties = arrayOf(container[keys.parties]).map(asRecord);
+  return arrayOf(container[keys.citations]).flatMap((entry) => {
+    const record = asRecord(entry);
+    const item = record?.[keys.item];
+    const citation = verifiedCitationOf(stored, contractId, record?.citation);
+    if (typeof item !== "string" || !citation) return [];
+    const derived = parties.find(
+      (candidate) => candidate?.[keys.item] === item,
+    );
+    return [
+      {
+        start: citation.start,
+        end: citation.end,
+        party: textOf(derived?.[keys.party]),
+        paidTo: textOf(derived?.paid_to),
+      },
+    ];
+  });
+}
+
+/** Every stored item of one attribution kind, with its verified citation and stored parties. */
+function storedAttributions(
+  stored: JsonRecord,
+  contractId: string,
+  kind: AttributionKind,
+): StoredAttribution[] {
+  const payments = asRecord(readPath(stored, "summary.payments"));
+  const cancellation = asRecord(readPath(stored, "summary.cancellation"));
+  switch (kind) {
+    case "obligation":
+      return storedListed(stored, contractId, stored, {
+        citations: "obligation_citations",
+        parties: "obligation_attributions",
+        item: "obligation",
+        party: "owed_by",
+      });
+    case "payment": {
+      const citation = verifiedCitationOf(
+        stored,
+        contractId,
+        payments?.payment_citation,
+      );
+      const parties = asRecord(stored.payment_parties);
+      return citation
+        ? [
+            {
+              start: citation.start,
+              end: citation.end,
+              party: textOf(parties?.paid_by),
+              paidTo: textOf(parties?.paid_to),
+            },
+          ]
+        : [];
+    }
+    case "fee":
+      return storedListed(stored, contractId, payments, {
+        citations: "fee_citations",
+        parties: "fee_parties",
+        item: "fee",
+        party: "paid_by",
+      });
+    case "penalty":
+      return storedListed(stored, contractId, cancellation, {
+        citations: "penalty_citations",
+        parties: "penalty_parties",
+        item: "penalty",
+        party: "paid_by",
+      });
+    case "exit_right":
+      return storedListed(stored, contractId, cancellation, {
+        citations: "exit_right_citations",
+        parties: "exit_right_holders",
+        item: "exit_right",
+        party: "held_by",
+      });
+  }
+}
+
+const stripLeadingThe = (normalized: string) =>
+  normalized.replace(/^the\s+/, "");
+
+const TRAILING_ROLE_RE = /(?:\s*\([^()]*\))+\s*$/;
+
+/** Whole-name forms of a stored party: as written, and with any trailing role annotation "(...)" stripped. */
+function matchesStoredParty(
+  stored: string,
+  party: EvalCaseParty,
+  otherParties: readonly EvalCaseParty[],
+): boolean {
+  const exact = stripLeadingThe(normalizeLabel(stored));
+  const targets = [party.name, ...party.aliases]
+    .map((alias) => stripLeadingThe(normalizeLabel(alias)))
+    .filter(Boolean);
+  if (exact && targets.includes(exact)) return true;
+
+  const withoutRole = stored.replace(TRAILING_ROLE_RE, "");
+  if (withoutRole === stored) return false;
+  const roleNotes = [...stored.slice(withoutRole.length).matchAll(/\(([^()]*)\)/g)]
+    .map((match) => stripLeadingThe(normalizeLabel(match[1] ?? "")))
+    .filter(Boolean);
+  const roleNamesOther = roleNotes.some((note) =>
+    otherParties.some((other) =>
+      [other.name, ...other.aliases]
+        .map((alias) => stripLeadingThe(normalizeLabel(alias)))
+        .includes(note),
+    ),
+  );
+  if (roleNamesOther) return false;
+  const base = stripLeadingThe(normalizeLabel(withoutRole));
+  return Boolean(base) && targets.includes(base);
+}
+
+/**
+ * The case party a stored name refers to, matched by whole normalized name or explicit alias (with
+ * trailing parenthetical role annotations such as "(Provider)" and leading "the" handled
+ * separately). "either" stays "either", and a name matching no case party, or more than one, is
+ * kept as written so it can never equal a gold party.
+ */
+function resolveStoredParty(
+  stored: string | null,
+  parties: readonly EvalCaseParty[],
+): string | null {
+  if (stored === null) return null;
+  if (stored.trim().toLowerCase() === EITHER_PARTY) return EITHER_PARTY;
+  const named = parties.filter((party) =>
+    matchesStoredParty(
+      stored,
+      party,
+      parties.filter((other) => other !== party),
+    ),
+  );
+  return named.length === 1 ? named[0]!.name : stored;
+}
+
+/** The worst outcome among the stored items, with the stored party it came from. */
+function worstOf(
+  gold: string | null,
+  storedParties: readonly (string | null)[],
+): { stored: string | null; outcome: AttributionOutcome } {
+  if (!storedParties.length) return { stored: null, outcome: "missing" };
+  return storedParties
+    .map((stored) => ({ stored, outcome: classifyAttribution(gold, stored) }))
+    .sort(
+      (a, b) =>
+        ATTRIBUTION_SEVERITY.indexOf(a.outcome) -
+        ATTRIBUTION_SEVERITY.indexOf(b.outcome),
+    )[0]!;
+}
+
+/**
+ * Scores each gold attribution against the stored items of its kind whose verified citation lies
+ * mostly inside its span (the clause-recall rule), comparing parties through the case's aliases.
+ */
+export function scoreAttributions(
+  loaded: LoadedCase,
+  stored: JsonRecord | null,
+): AttributionScore[] {
+  const byKind = new Map<AttributionKind, StoredAttribution[]>(
+    ATTRIBUTION_KINDS.map((kind) => [
+      kind,
+      stored ? storedAttributions(stored, loaded.contractId, kind) : [],
+    ]),
+  );
+  const parties = loaded.spec.parties;
+  return loaded.attributions.map((gold: LocatedAttribution) => {
+    const citing = byKind
+      .get(gold.kind)!
+      .filter(
+        (item) =>
+          overlap(item, gold) / (item.end - item.start) >=
+          CLAUSE_OVERLAP_THRESHOLD,
+      );
+    const payer = worstOf(
+      gold.party,
+      citing.map((item) => resolveStoredParty(item.party, parties)),
+    );
+    const score: AttributionScore = {
+      kind: gold.kind,
+      span: gold.span,
+      gold: gold.party,
+      ...payer,
+    };
+    if (gold.paid_to !== undefined) {
+      score.payee = {
+        gold: gold.paid_to,
+        ...worstOf(
+          gold.paid_to,
+          citing.map((item) => resolveStoredParty(item.paidTo, parties)),
+        ),
+      };
+    }
+    return score;
+  });
 }
 
 export function scoreCase(loaded: LoadedCase, run: RunOutput): CaseScore {
@@ -624,10 +938,6 @@ export function scoreCase(loaded: LoadedCase, run: RunOutput): CaseScore {
   )
     .filter((party): party is string => typeof party === "string")
     .map((party) => ({ party, normalized: ` ${normalizeLabel(party)} ` }));
-  const namesParty = (normalized: string, party: EvalCaseParty) =>
-    [party.name, ...party.aliases].some((alias) =>
-      normalized.includes(` ${normalizeLabel(alias)} `),
-    );
   const matchedParties = spec.parties.filter((party) =>
     predictedParties.some(({ normalized }) => namesParty(normalized, party)),
   );
@@ -686,6 +996,7 @@ export function scoreCase(loaded: LoadedCase, run: RunOutput): CaseScore {
         )
         .map(({ party }) => party),
     },
+    attributions: scoreAttributions(loaded, stored),
     parsePath: run.parsePath,
     coverage: {
       expected: loaded.expectedCoverageNotices,
@@ -734,10 +1045,27 @@ export function caseMetrics(score: CaseScore): CaseMetrics {
   if (score.negatives.benignAlarms !== null) {
     metrics["negatives.benign_alarms"] = score.negatives.benignAlarms;
   }
+  // Every outcome of each kind the case has gold for, zeros included, so a count that should stay
+  // 0 is always visible.
+  const tally = (prefix: string, outcome: AttributionOutcome) => {
+    for (const each of ATTRIBUTION_OUTCOMES) metrics[`${prefix}.${each}`] ??= 0;
+    metrics[`${prefix}.${outcome}`] =
+      (metrics[`${prefix}.${outcome}`] as number) + 1;
+  };
+  for (const attribution of score.attributions) {
+    tally(`attributions.${attribution.kind}`, attribution.outcome);
+    if (attribution.payee)
+      tally(
+        `attributions.${attribution.kind}.payee`,
+        attribution.payee.outcome,
+      );
+  }
   return metrics;
 }
 
 function isIdeal(key: string, value: MetricValue): boolean {
+  if (key.startsWith("attributions."))
+    return GOOD_ATTRIBUTION_COUNT.test(key) || value === 0;
   if (key.startsWith("fields.") || key === "jurisdiction.proposal")
     return value === "correct" || value === "correct_abstention";
   if (
@@ -786,6 +1114,15 @@ type ConfusionKey = "true" | "false" | "null";
 const confusionKey = (value: boolean | null): ConfusionKey =>
   String(value) as ConfusionKey;
 
+const emptyOutcomes = (): Record<AttributionOutcome, number> =>
+  Object.fromEntries(
+    ATTRIBUTION_OUTCOMES.map((outcome) => [outcome, 0]),
+  ) as Record<AttributionOutcome, number>;
+
+/** Of the gold entries naming a party or "either" that production stored, the share left Unclear. */
+export const unclearRate = (outcomes: Record<AttributionOutcome, number>) =>
+  ratio(outcomes.unclear, outcomes.correct + outcomes.unclear + outcomes.wrong);
+
 export function summarizeScores(scores: readonly CaseScore[]) {
   const sum = (pick: (score: CaseScore) => number) =>
     scores.reduce((total, score) => total + pick(score), 0);
@@ -798,6 +1135,11 @@ export function summarizeScores(scores: readonly CaseScore[]) {
   > = {};
   const parsePaths: Partial<Record<ParsePath, number>> = {};
   const jurisdiction: Partial<Record<FieldOutcome, number>> = {};
+  const attributionKinds: Partial<
+    Record<AttributionKind, Record<AttributionOutcome, number>>
+  > = {};
+  const attributionsOverall = emptyOutcomes();
+  const payees = emptyOutcomes();
   const autoRenewConfusion = Object.fromEntries(
     (["true", "false", "null"] as const).map((gold) => [
       gold,
@@ -827,6 +1169,13 @@ export function summarizeScores(scores: readonly CaseScore[]) {
     parsePaths[score.parsePath] = (parsePaths[score.parsePath] ?? 0) + 1;
     const proposal = score.jurisdiction.outcome;
     if (proposal) jurisdiction[proposal] = (jurisdiction[proposal] ?? 0) + 1;
+    for (const attribution of score.attributions) {
+      (attributionKinds[attribution.kind] ??= emptyOutcomes())[
+        attribution.outcome
+      ] += 1;
+      attributionsOverall[attribution.outcome] += 1;
+      if (attribution.payee) payees[attribution.payee.outcome] += 1;
+    }
     if (score.autoRenew) {
       autoRenewConfusion[confusionKey(score.autoRenew.gold)][
         confusionKey(score.autoRenew.predicted)
@@ -885,6 +1234,29 @@ export function summarizeScores(scores: readonly CaseScore[]) {
       sum((s) => s.parties.matched),
       sum((s) => s.parties.gold),
     ),
+    /**
+     * Gold party attributions by outcome, per kind, overall (who owes, pays or holds) and for the
+     * payee, each with its Unclear rate: unclear / (correct + unclear + wrong), over gold entries
+     * that name a party or "either".
+     */
+    attributions: {
+      byKind: Object.fromEntries(
+        Object.entries(attributionKinds).map(([kind, outcomes]) => [
+          kind,
+          { ...outcomes, unclearRate: unclearRate(outcomes) },
+        ]),
+      ) as Partial<
+        Record<
+          AttributionKind,
+          Record<AttributionOutcome, number> & { unclearRate: number | null }
+        >
+      >,
+      overall: {
+        ...attributionsOverall,
+        unclearRate: unclearRate(attributionsOverall),
+      },
+      payee: { ...payees, unclearRate: unclearRate(payees) },
+    },
     parsePaths,
   };
 }

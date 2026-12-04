@@ -16,7 +16,26 @@
         "frequency": "Monthly in arrears",
         "fees": [
           "Pre-approved travel expenses"
-        ]
+        ],
+        "fee_evidence": [
+          {
+            "fee": "Pre-approved travel expenses",
+            "quote": "Client will reimburse reasonable travel expenses that Client approves in advance.",
+            "segment": "full",
+            "paid_by": "Teal Harbor Community Alliance (Client)",
+            "paid_by_term": "Client",
+            "paid_to": null,
+            "paid_to_term": null
+          }
+        ],
+        "payment_evidence": {
+          "quote": "Client will pay Consultant $95.00 per hour, invoiced monthly in arrears, up to a maximum of $12,000.00 for the term unless Client approves additional hours in writing.",
+          "segment": "full",
+          "paid_by": "Teal Harbor Community Alliance (Client)",
+          "paid_by_term": "Client",
+          "paid_to": "Marigold Lane Consulting LLC (Consultant)",
+          "paid_to_term": "Consultant"
+        }
       },
       "term": {
         "start": "2026-05-11",
@@ -31,7 +50,20 @@
         "how": "Either party may terminate for any reason by written notice; Client pays for services performed through the termination date.",
         "notice_period_days": 15,
         "notice_period_text": "15 calendar days",
-        "penalties": []
+        "penalties": [],
+        "penalty_evidence": [],
+        "exit_rights": [
+          "Either party may terminate for any reason on 15 calendar days' written notice"
+        ],
+        "exit_right_evidence": [
+          {
+            "exit_right": "Either party may terminate for any reason on 15 calendar days' written notice",
+            "quote": "Either party may terminate this Agreement for any reason by giving the other party 15 calendar days' written notice.",
+            "segment": "full",
+            "held_by": "either",
+            "held_by_term": null
+          }
+        ]
       }
     },
     "red_flags": [
@@ -76,6 +108,22 @@
     "obligations": [
       "Client pays hourly fees monthly, up to the $12,000.00 cap",
       "Consultant delivers two workshops and up to four application reviews"
+    ],
+    "obligation_evidence": [
+      {
+        "obligation": "Client pays hourly fees monthly, up to the $12,000.00 cap",
+        "quote": "Client will pay Consultant $95.00 per hour, invoiced monthly in arrears, up to a maximum of $12,000.00 for the term unless Client approves additional hours in writing.",
+        "segment": "full",
+        "owed_by": "Teal Harbor Community Alliance (Client)",
+        "owed_by_term": "Client"
+      },
+      {
+        "obligation": "Consultant delivers two workshops and up to four application reviews",
+        "quote": "Consultant will deliver two grant-writing workshops for Client's staff and review up to four (4) grant applications, as described in Exhibit A.",
+        "segment": "full",
+        "owed_by": "Marigold Lane Consulting LLC (Consultant)",
+        "owed_by_term": "Consultant"
+      }
     ],
     "parties": [
       "Marigold Lane Consulting LLC (Consultant)",

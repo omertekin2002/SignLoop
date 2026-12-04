@@ -26,5 +26,14 @@
   "parties": [
     { "name": "Copperleaf Equipment Rentals Ltd.", "aliases": ["Copperleaf Equipment Rentals"] },
     { "name": "Juniper Street Studio LLC", "aliases": ["Juniper Street Studio"] }
+  ],
+  "attributions": [
+    { "kind": "payment", "span": "Renter shall pay rent of $310.00 per month, in advance, on the first day of each month.", "party": "Juniper Street Studio LLC", "paid_to": null },
+    { "kind": "fee", "span": "Renter shall pay a refundable security deposit of $500.00 before delivery.", "party": "Juniper Street Studio LLC", "paid_to": null },
+    { "kind": "penalty", "span": "If Renter returns the Equipment before the end of the initial rental period, Renter shall pay the rent for the remainder of the initial rental period.", "party": "Juniper Street Studio LLC", "paid_to": null },
+    { "kind": "exit_right", "span": "After the initial rental period, either party may terminate this Agreement by giving the other party not less than thirty (30) days’ prior written notice.", "party": "either" },
+    { "kind": "obligation", "span": "Renter shall pay rent of $310.00 per month, in advance, on the first day of each month.", "party": "Juniper Street Studio LLC" },
+    { "kind": "obligation", "span": "Renter will keep the Equipment at Renter's premises, follow the manufacturer's cleaning instructions, and allow Owner to inspect the Equipment on reasonable notice.", "party": "Juniper Street Studio LLC" },
+    { "kind": "obligation", "span": "Renter must make the Equipment available for collection on the termination date.", "party": "Juniper Street Studio LLC" }
   ]
 }

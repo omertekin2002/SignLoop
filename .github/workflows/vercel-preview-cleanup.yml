@@ -2,14 +2,20 @@ name: Vercel preview cleanup
 
 # Each Vercel preview creates a Neon database branch (Vercel's Neon integration), and the Neon
 # Free plan allows about 10 branches. Deleting a preview deployment frees its Neon branch, so this
-# deletes a branch's previews once its pull request closes. Run it manually to sweep previews of
-# every branch without an open pull request.
+# deletes a branch's previews once its pull request closes. A daily scheduled run, and any manual
+# run, sweeps previews of every branch without an open pull request.
 #
-# pull_request_target runs with the repository's secrets for fork pull requests too. That is safe
-# here because the job never checks out or runs pull request code; it only calls two APIs.
+# It triggers on pull_request, not pull_request_target: GitHub's default Actions policy for public
+# repositories refuses pull_request_target, and every run then ends in startup_failure. A
+# pull_request run gets the repository's secrets only for branches of this repository, and pushing
+# one already needs write access. A fork's run would get no secrets, so its job is skipped; the
+# sweep removes fork previews instead. The job never checks out or runs pull request code; it only
+# calls two APIs.
 on:
-  pull_request_target:
+  pull_request:
     types: [closed]
+  schedule:
+    - cron: "17 4 * * *"
   workflow_dispatch:
 
 permissions:
@@ -21,6 +27,8 @@ concurrency:
 jobs:
   delete-previews:
     name: Delete closed branches' preview deployments
+    # A fork's pull request (or one whose fork was deleted) gets no secrets here; skip it.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.id == github.repository_id
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -38,6 +46,13 @@ jobs:
       - name: Delete preview deployments
         run: |
           set -euo pipefail
+          case "$GITHUB_EVENT_NAME" in
+            pull_request | schedule | workflow_dispatch) ;;
+            *)
+              echo "Nothing to do for a $GITHUB_EVENT_NAME event." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+              ;;
+          esac
           if [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_TEAM_ID" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
             echo "::error::Set the VERCEL_PREVIEW_CLEANUP_TOKEN secret and the VERCEL_TEAM_ID and VERCEL_PROJECT_ID variables."
             exit 1
@@ -70,7 +85,7 @@ jobs:
             deleted=$((deleted + 1))
           }
 
-          if [ "$GITHUB_EVENT_NAME" = "pull_request_target" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             # A pull request closed: only previews built from its own repository and branch.
             if [ -z "$HEAD_REPO_ID" ] || [ -z "$HEAD_REF" ]; then
               echo "The pull request's head repository is gone; nothing to match."
@@ -81,8 +96,8 @@ jobs:
                 fi
               done < previews.txt
             fi
-          else
-            # Manual sweep: previews whose owner/repo:branch has no open pull request.
+          elif [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            # Daily or manual sweep: previews whose owner/repo:branch has no open pull request.
             gh pr list --state open --limit 500 \
               --json headRepositoryOwner,headRepository,headRefName \
               --jq '.[] | "\(.headRepositoryOwner.login)/\(.headRepository.name):\(.headRefName)"' \

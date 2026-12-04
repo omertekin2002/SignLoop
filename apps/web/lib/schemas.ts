@@ -31,6 +31,35 @@ const ProposedJurisdictionSchema = z
 const FactEvidenceSchema = EvidenceProposalSchema.nullable().optional().catch(null);
 const FactCitationSchema = CitationSchema.nullable().optional().catch(null);
 
+/** A model's claim naming a party, or the words naming it: dropped when malformed, never fatal. */
+const PartyClaimSchema = z.string().trim().min(1).max(500).nullable().optional().catch(undefined);
+/**
+ * The payment's quotation (`summary.payments.payment_evidence`), with the model's claim of who pays
+ * whom: `paid_by` and `paid_to` are each exactly one `parties` entry, or null for passive wording,
+ * a joint payment or an unclear clause, and `paid_by_term` / `paid_to_term` the words in the
+ * quotation naming that party. paymentParties (`lib/payment-parties.ts`) checks the claim against
+ * the verified quotation.
+ */
+export const PaymentEvidenceSchema = EvidenceProposalSchema.extend({
+  paid_by: PartyClaimSchema,
+  paid_by_term: PartyClaimSchema,
+  paid_to: PartyClaimSchema,
+  paid_to_term: PartyClaimSchema,
+});
+export type PaymentEvidence = z.infer<typeof PaymentEvidenceSchema>;
+const PaymentFactEvidenceSchema = PaymentEvidenceSchema.nullable().optional().catch(null);
+/**
+ * Server-derived: who pays whom on the stated payment (`payment_parties`, at the report's root),
+ * each an exact `parties` entry or null. Reports stored before it have no key at all.
+ */
+const PaymentPartiesSchema = z
+  .object({
+    paid_by: z.string().min(1).nullable(),
+    paid_to: z.string().min(1).nullable(),
+  })
+  .optional()
+  .catch(undefined);
+
 /**
  * The model's quotation of the clause stating one item of a summary list (`ListedFact`), keyed by
  * the item's exact text rather than its position, since list items are filtered, split and
@@ -45,14 +74,66 @@ const listedCitationSchema = <K extends string>(item: K) =>
   z.object({ [item]: z.string().min(1) } as Record<K, z.ZodString>).extend({
     citation: CitationSchema,
   });
-/** One cancellation penalty's quotation (`summary.cancellation.penalty_evidence`). */
-export const PenaltyEvidenceSchema = listedEvidenceSchema("penalty");
+/**
+ * The model's claim of who pays one listed item (an extra fee, a cancellation penalty) to whom, on
+ * the same rules as the payment's (`PaymentEvidenceSchema`). listedPartiesFrom
+ * (`lib/payment-parties.ts`) checks the claim against the item's verified quotation. A malformed
+ * claim is dropped, never fatal, and older proposals without one still parse.
+ */
+const paidClaimFields = {
+  paid_by: PartyClaimSchema,
+  paid_by_term: PartyClaimSchema,
+  paid_to: PartyClaimSchema,
+  paid_to_term: PartyClaimSchema,
+};
+/**
+ * Server-derived: who pays one listed item to whom, one entry per item with a verified quotation,
+ * each party an exact `parties` entry or null. Reports stored before it have no list at all.
+ */
+const listedPartiesSchema = <K extends string>(item: K) =>
+  z.object({ [item]: z.string().min(1) } as Record<K, z.ZodString>).extend({
+    paid_by: z.string().min(1).nullable(),
+    paid_to: z.string().min(1).nullable(),
+  });
+/**
+ * One cancellation penalty's quotation (`summary.cancellation.penalty_evidence`), with the model's
+ * claim of who pays that penalty to whom (`paidClaimFields`).
+ */
+export const PenaltyEvidenceSchema = listedEvidenceSchema("penalty").extend(paidClaimFields);
 export type PenaltyEvidence = z.infer<typeof PenaltyEvidenceSchema>;
 export const PenaltyCitationSchema = listedCitationSchema("penalty");
-/** One extra fee's quotation (`summary.payments.fee_evidence`). */
-export const FeeEvidenceSchema = listedEvidenceSchema("fee");
+/** Server-derived: who pays one cancellation penalty (`summary.cancellation.penalty_parties`). */
+export const PenaltyPartiesSchema = listedPartiesSchema("penalty");
+/**
+ * One extra fee's quotation (`summary.payments.fee_evidence`), with the model's claim of who pays
+ * that fee to whom (`paidClaimFields`).
+ */
+export const FeeEvidenceSchema = listedEvidenceSchema("fee").extend(paidClaimFields);
 export type FeeEvidence = z.infer<typeof FeeEvidenceSchema>;
 export const FeeCitationSchema = listedCitationSchema("fee");
+/** Server-derived: who pays one extra fee (`summary.payments.fee_parties`). */
+export const FeePartiesSchema = listedPartiesSchema("fee");
+/**
+ * One exit right's quotation (`summary.cancellation.exit_right_evidence`), with the model's claim of
+ * who holds it: `held_by` is exactly one `parties` entry, `"either"` when the quotation gives the
+ * right to either, each or both parties, or null for passive or unclear wording, and `held_by_term`
+ * the words in the quotation naming that party. exitRightHolderFrom (`lib/exit-rights.ts`) checks
+ * the claim against the verified quotation. A malformed claim is dropped, never fatal.
+ */
+export const ExitRightEvidenceSchema = listedEvidenceSchema("exit_right").extend({
+  held_by: PartyClaimSchema,
+  held_by_term: PartyClaimSchema,
+});
+export type ExitRightEvidence = z.infer<typeof ExitRightEvidenceSchema>;
+export const ExitRightCitationSchema = listedCitationSchema("exit_right");
+/**
+ * Server-derived: who holds one exit right (`summary.cancellation.exit_right_holders`), one entry
+ * per right with a verified quotation: an exact `parties` entry, `"either"`, or null for Unclear.
+ */
+export const ExitRightHolderSchema = z.object({
+  exit_right: z.string().min(1),
+  held_by: z.string().min(1).nullable(),
+});
 /**
  * One obligation's quotation (`obligation_evidence`, at the report's root), with the model's claim
  * of who owes it: `owed_by` is exactly one `parties` entry, or null for a joint duty, passive
@@ -86,13 +167,19 @@ const entriesOf = <T extends z.ZodType>(entry: T) =>
     )
     .optional()
     .catch(undefined);
-// `penalty_evidence`, `fee_evidence` and `obligation_evidence` are the model's proposals;
-// attachAnalysisSources replaces them with `penalty_citations`, `fee_citations` and
-// `obligation_citations`, one entry per listed item whose proposal verifies.
+// `penalty_evidence`, `fee_evidence`, `exit_right_evidence` and `obligation_evidence` are the model's
+// proposals; attachAnalysisSources replaces them with `penalty_citations`, `fee_citations`,
+// `exit_right_citations` and `obligation_citations`, one entry per listed item whose proposal
+// verifies.
 const PenaltyEvidenceListSchema = entriesOf(PenaltyEvidenceSchema);
 const PenaltyCitationListSchema = entriesOf(PenaltyCitationSchema);
+const PenaltyPartiesListSchema = entriesOf(PenaltyPartiesSchema);
 const FeeEvidenceListSchema = entriesOf(FeeEvidenceSchema);
 const FeeCitationListSchema = entriesOf(FeeCitationSchema);
+const FeePartiesListSchema = entriesOf(FeePartiesSchema);
+const ExitRightEvidenceListSchema = entriesOf(ExitRightEvidenceSchema);
+const ExitRightCitationListSchema = entriesOf(ExitRightCitationSchema);
+const ExitRightHolderListSchema = entriesOf(ExitRightHolderSchema);
 const ObligationEvidenceListSchema = entriesOf(ObligationEvidenceSchema);
 const ObligationCitationListSchema = entriesOf(ObligationCitationSchema);
 const ObligationAttributionListSchema = entriesOf(ObligationAttributionSchema);
@@ -141,7 +228,8 @@ const BaseAnalysisResultSchema = z.object({
       fees: z.array(z.string()),
       fee_evidence: FeeEvidenceListSchema,
       fee_citations: FeeCitationListSchema,
-      payment_evidence: FactEvidenceSchema,
+      fee_parties: FeePartiesListSchema,
+      payment_evidence: PaymentFactEvidenceSchema,
       payment_citation: FactCitationSchema,
     }),
     term: z.object({
@@ -166,6 +254,13 @@ const BaseAnalysisResultSchema = z.object({
       penalties: z.array(z.string()),
       penalty_evidence: PenaltyEvidenceListSchema,
       penalty_citations: PenaltyCitationListSchema,
+      penalty_parties: PenaltyPartiesListSchema,
+      // Each way a party may end the agreement or stop it renewing. Reports stored before it have
+      // none of these keys.
+      exit_rights: z.array(z.string()).optional(),
+      exit_right_evidence: ExitRightEvidenceListSchema,
+      exit_right_citations: ExitRightCitationListSchema,
+      exit_right_holders: ExitRightHolderListSchema,
     }),
   }),
 
@@ -216,6 +311,7 @@ const BaseAnalysisResultSchema = z.object({
   obligation_evidence: ObligationEvidenceListSchema,
   obligation_citations: ObligationCitationListSchema,
   obligation_attributions: ObligationAttributionListSchema,
+  payment_parties: PaymentPartiesSchema,
 
   parties: z.array(z.string()),
 
@@ -252,6 +348,7 @@ export function hasSubstantiveAnalysisContent(result: AnalysisResult): boolean {
     (summary.cancellation.notice_period_days ?? 0) > 0 ||
     isSubstantiveText(summary.cancellation.notice_period_text) ||
     summary.cancellation.penalties.some(isSubstantiveText) ||
+    (summary.cancellation.exit_rights ?? []).some(isSubstantiveText) ||
     result.red_flags.some(
       (flag) =>
         isSubstantiveText(flag.type) || isSubstantiveText(flag.explanation),
@@ -313,7 +410,8 @@ export const PartialAnalysisResultSchema = z
           fees: z.array(z.string()).optional().default([]),
           fee_evidence: FeeEvidenceListSchema,
           fee_citations: FeeCitationListSchema,
-          payment_evidence: FactEvidenceSchema,
+          fee_parties: FeePartiesListSchema,
+          payment_evidence: PaymentFactEvidenceSchema,
           payment_citation: FactCitationSchema,
         })
         .optional()
@@ -343,6 +441,11 @@ export const PartialAnalysisResultSchema = z
         penalties: z.array(z.string()).optional().default([]),
         penalty_evidence: PenaltyEvidenceListSchema,
         penalty_citations: PenaltyCitationListSchema,
+        penalty_parties: PenaltyPartiesListSchema,
+        exit_rights: z.array(z.string()).optional(),
+        exit_right_evidence: ExitRightEvidenceListSchema,
+        exit_right_citations: ExitRightCitationListSchema,
+        exit_right_holders: ExitRightHolderListSchema,
       }),
     }),
     red_flags: z
@@ -414,6 +517,7 @@ export const PartialAnalysisResultSchema = z
     obligation_evidence: ObligationEvidenceListSchema,
     obligation_citations: ObligationCitationListSchema,
     obligation_attributions: ObligationAttributionListSchema,
+    payment_parties: PaymentPartiesSchema,
     parties: z.array(z.string()).optional().default([]),
     disclaimer: z
       .string()
