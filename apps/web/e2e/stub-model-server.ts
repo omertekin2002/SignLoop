@@ -193,6 +193,16 @@ export const STUB_CLIENT_EXIT_RIGHT_QUOTE =
   "If the Client ends this agreement before the end of the current term";
 export const STUB_CLIENT_EXIT_RIGHT_HOLDER_TERM = "Client";
 
+/**
+ * The stub's third way to end the agreement. Its quotation is passive ("may be terminated") and names
+ * no party, so the stub claims no holder and the server stores it as Unclear: a quoted item the
+ * "Before you sign" card lists under "Unclear who owes, pays or holds this".
+ */
+export const STUB_UNCLEAR_EXIT_RIGHT =
+  "End the agreement by written notice if the services are suspended for more than 30 days";
+export const STUB_UNCLEAR_EXIT_RIGHT_QUOTE =
+  "This agreement may be terminated by written notice if the services are suspended for more than 30 days.";
+
 /** The stub's one extra fee, as the Fees group lists it. */
 export const STUB_FEE = "Late payment fee of 50 GBP";
 
@@ -309,7 +319,7 @@ function fixtureAnalysis() {
         penalty_evidence: [
           { penalty: STUB_PENALTY, quote: STUB_PENALTY_QUOTE, segment: "full", ...STUB_PENALTY_CLAIM },
         ],
-        exit_rights: [STUB_EITHER_EXIT_RIGHT, STUB_CLIENT_EXIT_RIGHT],
+        exit_rights: [STUB_EITHER_EXIT_RIGHT, STUB_CLIENT_EXIT_RIGHT, STUB_UNCLEAR_EXIT_RIGHT],
         exit_right_evidence: [
           {
             exit_right: STUB_EITHER_EXIT_RIGHT,
@@ -324,6 +334,13 @@ function fixtureAnalysis() {
             segment: "full",
             held_by: STUB_PAYER,
             held_by_term: STUB_CLIENT_EXIT_RIGHT_HOLDER_TERM,
+          },
+          {
+            exit_right: STUB_UNCLEAR_EXIT_RIGHT,
+            quote: STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
+            segment: "full",
+            held_by: null,
+            held_by_term: null,
           },
         ],
       },

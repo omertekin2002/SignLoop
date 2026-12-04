@@ -14,6 +14,7 @@ The Provider may review the monthly fee once a year, on 1 April.
 This agreement starts on the date of the order form and lasts for twelve months.
 This agreement renews automatically for successive twelve-month terms unless either party gives 60 days' written notice before the end of the current term.
 If the Client ends this agreement before the end of the current term, the Client must pay an early termination fee equal to two months' fees.
+This agreement may be terminated by written notice if the services are suspended for more than 30 days.
 
 4. Liability
 The Provider's total liability under this agreement is limited to the fees paid in the previous month.
