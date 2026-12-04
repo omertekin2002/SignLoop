@@ -1973,6 +1973,90 @@ describe("renderAnalysisBriefMarkdown: Unclear attributions in Before you sign",
     expect(markdown).not.toContain(UNCLEAR);
     await expect(markdown).toMatchFileSnapshot("__snapshots__/before-you-sign-no-unclear.md");
   });
+
+  describe("Your decisions", () => {
+    function keysOf(result: Partial<AnalysisResult>) {
+      const checklist = clarifyBeforeSigning({ contractId: CONTRACT_ID, resultJson: result });
+      return clarifyChecklistKeys(checklist, { contractId: CONTRACT_ID, resultJson: result });
+    }
+    function decision(itemKey: string, overrides: Partial<BriefDecision> = {}): BriefDecision {
+      return {
+        itemKey,
+        sourceRevision: REVISION,
+        state: "open",
+        reason: "Asked the club.",
+        itemLabel: "Saved label",
+        updatedAt: "2026-12-04T09:30:00.000Z",
+        ...overrides,
+      };
+    }
+    const decisionsOf = (result: Partial<AnalysisResult>, decisions: BriefDecision[]) =>
+      section(
+        brief(result, { decisions: { status: "loaded", decisions } }).markdown,
+        "Your decisions",
+      );
+
+    it("lists a decision under its Unclear item, after unverified items and before findings", () => {
+      const result = attributed(null);
+      const keys = keysOf(result);
+      expect(keys.unclear).toHaveLength(6);
+      const lines = decisionsOf(result, [
+        decision(keys.findings[0]!.key, { reason: "Finding reason." }),
+        decision(keys.unclear[5]!.key, { reason: "Who holds the early exit?" }),
+        decision(keys.unverified[0]!.key, { reason: "Unverified reason." }),
+      ])
+        .trim()
+        .split("\n")
+        .filter((line) => line.startsWith("- **"));
+      expect(lines).toHaveLength(3);
+      expect(lines[1]).toBe(`- **Exit right:** ${early}`);
+      expect(lines[2]).toMatch(/^- \*\*Finding \d+:\*\* /);
+      const markdown = decisionsOf(result, [
+        decision(keys.unclear[0]!.key, { reason: "Who keeps it tidy?" }),
+      ]);
+      expect(markdown.trim().split("\n").slice(4)).toEqual([
+        "- **Obligation:** Keep the \\*locker\\* tidy",
+        "  - Your decision: Still open",
+        "  - Last updated: Dec 4, 2026",
+        "  - Your reason:",
+        "    > Who keeps it tidy?",
+      ]);
+      expect(markdown).not.toContain("From earlier analyses");
+    });
+
+    it("lists an Unclear item's decision under From earlier analyses once its party is named", () => {
+      const key = keysOf(attributed(null)).unclear[0]!.key;
+      const markdown = decisionsOf(attributed("The Member"), [
+        decision(key, { itemLabel: `Obligation: ${tidy}` }),
+      ]);
+      expect(markdown).toContain("### From earlier analyses");
+      expect(markdown).toContain(`- **Item when saved:** Obligation: Keep the \\*locker\\* tidy`);
+    });
+
+    it("renders a brief whose decisions touch no Unclear item byte-for-byte as before", async () => {
+      // The snapshot was rendered by the code before Unclear items took decisions.
+      const result = attributed(null);
+      const keys = keysOf(result);
+      const { markdown } = brief(result, {
+        decisions: {
+          status: "loaded",
+          decisions: [
+            decision(keys.questions[0]!.key, { state: "resolved", reason: "They said no." }),
+            decision(keys.findings[1]!.key, { state: "accepted", reason: "" }),
+            decision(keys.unverified[0]!.key),
+            decision(keys.findings[0]!.key, {
+              sourceRevision: `sha256:${"b".repeat(64)}`,
+              itemLabel: "Finding: an older one",
+            }),
+          ],
+        },
+      });
+      expect(markdown).toContain(UNCLEAR);
+      await expect(markdown).toMatchFileSnapshot(
+        "__snapshots__/your-decisions-no-unclear-decision.md",
+      );
+    });
+  });
 });
 
 describe("renderAnalysisBriefMarkdown: decision order", () => {

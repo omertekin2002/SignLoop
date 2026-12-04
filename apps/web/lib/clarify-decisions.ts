@@ -103,9 +103,13 @@ export function clarifyItemKeyStatus(
   const result = resultJson as Partial<AnalysisResult> | null;
   const checklist = clarifyBeforeSigning({ contractId, resultJson: result });
   const keys = clarifyChecklistKeys(checklist, { contractId, resultJson: result });
-  const items = [...keys.unverified, ...keys.unstated, ...keys.findings, ...keys.questions].filter(
-    (item) => item.key === itemKey,
-  );
+  const items = [
+    ...keys.unverified,
+    ...keys.unclear,
+    ...keys.unstated,
+    ...keys.findings,
+    ...keys.questions,
+  ].filter((item) => item.key === itemKey);
   if (!items.length) return "unknown";
   return items.some((item) => item.ambiguous) ? "ambiguous" : "ok";
 }
