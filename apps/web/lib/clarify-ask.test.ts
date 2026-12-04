@@ -10,6 +10,7 @@ import {
   findingItemKey,
   isClarifyItemKey,
   questionItemKey,
+  unclearItemKey,
   unstatedItemKey,
   unverifiedItemKey,
 } from "@/lib/clarify-ask";
@@ -61,6 +62,8 @@ describe("item keys", () => {
       "unstated-term",
       "finding-2",
       "question-12",
+      "unclear-1",
+      "unclear-10",
     ])
       expect(isClarifyItemKey(key), key).toBe(true);
     for (const key of [
@@ -69,6 +72,9 @@ describe("item keys", () => {
       "unverified-01",
       "finding-",
       "finding-12345",
+      "unclear-0",
+      "unclear-obligation",
+      "unclear-1 ",
       "question--1",
       "unstated-fee",
       "unstated-Notice",
@@ -89,6 +95,7 @@ describe("item keys", () => {
     expect(unstatedItemKey("Term")).toBe("unstated-term");
     expect(findingItemKey(2)).toBe("finding-2");
     expect(questionItemKey(1)).toBe("question-2");
+    expect(unclearItemKey(0)).toBe("unclear-1");
   });
 
   it("links with only the two ids and the key", () => {
@@ -258,11 +265,15 @@ describe("clarifyItemDraft", () => {
     const list: ClarifyChecklist = {
       coverageGaps: [],
       unverified: [{ fact: "Fee", value: "Not specified", ref: NOTICE_CITATION }],
+      unclear: [{ kind: "fee", value: "N/A", ref: "fee-0", question: "Unclear who pays this" }],
       everyStatedFactQuoted: false,
       unstated: [],
       findings: [{ number: 1, type: "General risk", severity: 5 }],
       questions: ["N/A"],
     };
+    expect(clarifyItemDraft(TITLE, list, "unclear-1")).toBe(
+      `${PREFIX}The analysis could not tell who pays this fee, and to whom. Which party does the clause that states it make pay, and which party is paid? Quote the clause.`,
+    );
     const fee = clarifyItemDraft(TITLE, list, "unverified-1");
     expect(fee).toBe(
       `${PREFIX}The analysis states a fee but found no quotation for it. Which clause states it? Quote it, or say none was found.`,
@@ -272,5 +283,102 @@ describe("clarifyItemDraft", () => {
     // cannot see the analysis's numbered findings), so the plain draft is used.
     expect(clarifyItemDraft(TITLE, list, "finding-1")).toBe(contractChatDraft(TITLE));
     expect(clarifyItemDraft(TITLE, list, "question-1")).toBe(contractChatDraft(TITLE));
+  });
+});
+
+describe("clarifyItemDraft: Unclear attributions", () => {
+  const PARTY = "Example Gym Ltd";
+  const SOURCE = {
+    contract_id: CONTRACT_ID,
+    revision: `sha256:${"a".repeat(64)}`,
+    index_unit: "unicode-code-points" as const,
+  };
+  const cited = (quote: string, start: number) => ({
+    ...SOURCE,
+    status: "verified" as const,
+    quote,
+    start,
+    end: start + quote.length,
+  });
+  // One quoted item of each kind, none of whose stored attributions names a party.
+  const UNCLEAR_RESULT = {
+    source: SOURCE,
+    parties: [PARTY, "Member"],
+    summary: {
+      payments: {
+        amount: "£45",
+        frequency: "Monthly",
+        fees: ["Joining fee of £20"],
+        payment_citation: cited("£45 a month is payable", 0),
+        fee_citations: [{ fee: "Joining fee of £20", citation: cited("a joining fee of £20", 30) }],
+        fee_parties: [{ fee: "Joining fee of £20", paid_by: null, paid_to: null }],
+      },
+      term: { start: null, end: null, minimum_term: null },
+      renewal: { auto_renew: null, renewal_period: null },
+      cancellation: {
+        how: "",
+        notice_period_days: null,
+        notice_period_text: null,
+        penalties: ["Early exit fee"],
+        penalty_citations: [{ penalty: "Early exit fee", citation: cited("an early exit fee", 60) }],
+        penalty_parties: [{ penalty: "Early exit fee", paid_by: null, paid_to: null }],
+        exit_rights: ["Cancel on 30 days' notice"],
+        exit_right_citations: [
+          { exit_right: "Cancel on 30 days' notice", citation: cited("may be cancelled", 90) },
+        ],
+        exit_right_holders: [{ exit_right: "Cancel on 30 days' notice", held_by: null }],
+      },
+    },
+    payment_parties: { paid_by: null, paid_to: null },
+    obligations: ["Keep the locker tidy"],
+    obligation_citations: [
+      { obligation: "Keep the locker tidy", citation: cited("lockers must be kept tidy", 120) },
+    ],
+    obligation_attributions: [{ obligation: "Keep the locker tidy", owed_by: null }],
+    red_flags: [],
+  } as unknown as Partial<AnalysisResult>;
+  const unclearChecklist = () =>
+    clarifyBeforeSigning({ contractId: CONTRACT_ID, resultJson: UNCLEAR_RESULT });
+
+  it("asks a neutral who-question for each kind, naming the item and no party", () => {
+    const list = unclearChecklist();
+    expect(list.unclear.map((item) => item.kind)).toEqual([
+      "obligation",
+      "payment",
+      "fee",
+      "penalty",
+      "exit-right",
+    ]);
+    const drafts = list.unclear.map((_, index) =>
+      clarifyItemDraft(TITLE, list, unclearItemKey(index)),
+    );
+    expect(drafts).toEqual([
+      `${PREFIX}The analysis could not tell who owes this obligation: “Keep the locker tidy”. Which party does the clause that states it make responsible? Quote the clause.`,
+      `${PREFIX}The analysis could not tell who makes this payment, and to whom: “£45, Monthly”. Which party does the clause that states it make pay, and which party is paid? Quote the clause.`,
+      `${PREFIX}The analysis could not tell who pays this fee, and to whom: “Joining fee of £20”. Which party does the clause that states it make pay, and which party is paid? Quote the clause.`,
+      `${PREFIX}The analysis could not tell who pays this penalty: “Early exit fee”. Which party does the clause that states it make pay? Quote the clause.`,
+      `${PREFIX}The analysis could not tell who holds this exit right: “Cancel on 30 days' notice”. Which party does the clause that states it allow to use it? Quote the clause.`,
+    ]);
+    for (const draft of drafts) {
+      expect(draft).not.toContain(PARTY);
+      expect(draft).not.toContain("Member");
+    }
+  });
+
+  it("falls back to the plain contract draft for an out-of-range Unclear position", () => {
+    expect(clarifyItemDraft(TITLE, unclearChecklist(), "unclear-6")).toBe(
+      contractChatDraft(TITLE),
+    );
+    expect(clarifyItemDraft(TITLE, checklist(), "unclear-1")).toBe(contractChatDraft(TITLE));
+  });
+
+  it("links an Unclear item with only the two ids and its position", () => {
+    const href = askAboutItemHref(CONTRACT_ID, ANALYSIS_ID, unclearItemKey(2));
+    const params = new URL(href, "https://app.test").searchParams;
+    expect([...params.entries()]).toEqual([
+      ["contract", CONTRACT_ID],
+      ["analysis", ANALYSIS_ID],
+      ["ask", "unclear-3"],
+    ]);
   });
 });

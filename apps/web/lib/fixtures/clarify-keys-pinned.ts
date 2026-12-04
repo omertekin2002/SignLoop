@@ -27,6 +27,8 @@ export const PINNED_KEYS: ClarifyChecklistKeys = {
       ambiguous: false,
     },
   ],
+  // The stored analysis records no attributions, so nothing is listed as Unclear.
+  unclear: [],
   unstated: [
     {
       key: "v1:unstated:term",

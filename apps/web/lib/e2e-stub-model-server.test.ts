@@ -1,11 +1,14 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
 import {
   STUB_ANALYSIS_FLAGS,
   STUB_ANALYSIS_REASONING,
   STUB_ANALYSIS_SUMMARY,
   STUB_CLIENT_EXIT_RIGHT,
   STUB_CLIENT_EXIT_RIGHT_QUOTE,
+  STUB_UNCLEAR_EXIT_RIGHT,
+  STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
   STUB_CONTRACT_FIXTURE,
   STUB_EITHER_EXIT_RIGHT,
   STUB_EITHER_EXIT_RIGHT_QUOTE,
@@ -247,11 +250,13 @@ describe("the end-to-end stub model", () => {
       { penalty: STUB_PENALTY, paid_by: STUB_PAYER, paid_to: null },
     ]);
 
-    // And its two ways to end the agreement, each with its quotation and the holder its quotation
-    // supports: "either party" for the renewal, and the Client, named first, for ending early.
+    // And its three ways to end the agreement, each with its quotation and the holder its quotation
+    // supports: "either party" for the renewal, the Client, named first, for ending early, and nobody
+    // (Unclear) for the passive termination clause, which names no party.
     expect(stored.summary.cancellation.exit_rights).toEqual([
       STUB_EITHER_EXIT_RIGHT,
       STUB_CLIENT_EXIT_RIGHT,
+      STUB_UNCLEAR_EXIT_RIGHT,
     ]);
     expect(stored.summary.cancellation.exit_right_citations).toEqual([
       {
@@ -262,11 +267,25 @@ describe("the end-to-end stub model", () => {
         exit_right: STUB_CLIENT_EXIT_RIGHT,
         citation: expect.objectContaining({ status: "verified", contract_id: contractId, quote: STUB_CLIENT_EXIT_RIGHT_QUOTE }),
       },
+      {
+        exit_right: STUB_UNCLEAR_EXIT_RIGHT,
+        citation: expect.objectContaining({ status: "verified", contract_id: contractId, quote: STUB_UNCLEAR_EXIT_RIGHT_QUOTE }),
+      },
     ]);
     expect(stored.summary.cancellation).not.toHaveProperty("exit_right_evidence");
     expect(stored.summary.cancellation).toHaveProperty("exit_right_holders", [
       { exit_right: STUB_EITHER_EXIT_RIGHT, held_by: "either" },
       { exit_right: STUB_CLIENT_EXIT_RIGHT, held_by: STUB_PAYER },
+      { exit_right: STUB_UNCLEAR_EXIT_RIGHT, held_by: null },
+    ]);
+    // That right is the one quoted item whose party is Unclear, so Before you sign lists it alone.
+    expect(clarifyBeforeSigning({ contractId, resultJson: stored }).unclear).toEqual([
+      {
+        kind: "exit-right",
+        value: STUB_UNCLEAR_EXIT_RIGHT,
+        ref: "exit-right-2",
+        question: "Unclear who holds this right",
+      },
     ]);
 
     // And its one extra fee, keyed by the fee's exact text, beside the payment's own quotation.

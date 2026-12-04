@@ -1849,6 +1849,132 @@ describe("renderAnalysisBriefMarkdown: Before you sign", () => {
   });
 });
 
+describe("renderAnalysisBriefMarkdown: Unclear attributions in Before you sign", () => {
+  const CLARIFY = "Before you sign: what to clarify";
+  const UNCLEAR = "### Unclear who owes, pays or holds this";
+  const tidy = "Keep the *locker* tidy";
+  const dues = "Pay monthly dues";
+  const exit = "End the membership on one month's notice";
+  const early = "End it early if the club closes";
+  /**
+   * Every attribution recorded and every item quoted except the obligation `dues`; `who` sets what
+   * the stored attributions say (null for Unclear). `dues` is always Unclear and unquoted, so it
+   * stays under "Stated without a verified quotation".
+   */
+  const attributed = (who: string | null, holder: string | null = who) => ({
+    ...FULL_RESULT,
+    coverage_notices: [],
+    parties: ["Riverside Club", "The Member"],
+    obligations: [tidy, dues],
+    obligation_citations: [{ obligation: tidy, citation: citation("lockers are kept tidy", 200) }],
+    obligation_attributions: [
+      { obligation: tidy, owed_by: who },
+      { obligation: dues, owed_by: null },
+    ],
+    payment_parties: { paid_by: who, paid_to: null },
+    summary: {
+      ...FULL_RESULT.summary,
+      payments: {
+        amount: "£45",
+        frequency: "Monthly",
+        fees: ["Joining fee of £20"],
+        payment_citation: citation("£45 each month", 300),
+        fee_citations: [{ fee: "Joining fee of £20", citation: citation("a joining fee", 320) }],
+        fee_parties: [{ fee: "Joining fee of £20", paid_by: who, paid_to: null }],
+      },
+      cancellation: {
+        ...FULL_RESULT.summary.cancellation,
+        penalty_citations: [
+          { penalty: "Early exit fee of two months' dues", citation: citation("an exit fee", 340) },
+        ],
+        penalty_parties: [
+          { penalty: "Early exit fee of two months' dues", paid_by: who, paid_to: null },
+        ],
+        exit_rights: [exit, early],
+        exit_right_citations: [
+          { exit_right: exit, citation: citation("on one month's notice", 400) },
+          { exit_right: early, citation: citation("if the club closes", 440) },
+        ],
+        exit_right_holders: [
+          { exit_right: exit, held_by: holder === null ? null : "either" },
+          { exit_right: early, held_by: holder },
+        ],
+      },
+    },
+  });
+
+  it("lists each quoted Unclear item after the unverified list, with its kind, label and section", () => {
+    const clarify = section(brief(attributed(null)).markdown, CLARIFY);
+    const lines = clarify.trim().split("\n");
+    const start = lines.indexOf(UNCLEAR);
+    expect(start).toBeGreaterThan(lines.indexOf("### Stated without a verified quotation"));
+    expect(lines.slice(start, start + 10)).toEqual([
+      UNCLEAR,
+      "",
+      "- **Obligation:** Keep the \\*locker\\* tidy (Unclear who owes this; quoted under Obligations in the contract)",
+      "- **Payment:** £45, Monthly (Unclear who pays this; quoted under Payments and fees)",
+      "- **Fee:** Joining fee of £20 (Unclear who pays this; quoted under Payments and fees)",
+      "- **Penalty:** Early exit fee of two months' dues (Unclear who pays this; quoted under Term, renewal and how it ends)",
+      `- **Exit right:** ${exit} (Unclear who holds this right; quoted under Term, renewal and how it ends)`,
+      `- **Exit right:** ${early} (Unclear who holds this right; quoted under Term, renewal and how it ends)`,
+      "",
+      "### Findings",
+    ]);
+    // The unquoted Unclear obligation is listed once, as unverified.
+    expect(clarify).toContain(`- **Obligation:** ${dues} (No verified quotation)`);
+    expect(clarify.split(dues)).toHaveLength(2);
+  });
+
+  it("lists the group even when every stated fact is quoted", () => {
+    const result = attributed(null);
+    result.obligations = [tidy];
+    result.key_dates = [];
+    result.summary.cancellation = {
+      ...result.summary.cancellation,
+      notice_citation: citation("one calendar month", 500),
+    } as typeof result.summary.cancellation;
+    result.summary.renewal = { ...result.summary.renewal, renewal_citation: citation("renews", 520) };
+    result.summary.term = { ...result.summary.term, term_citation: citation("twelve months", 540) };
+    const clarify = section(brief(result).markdown, CLARIFY);
+    expect(clarify).not.toContain("### Stated without a verified quotation");
+    const lines = clarify.trim().split("\n");
+    expect(lines.indexOf(UNCLEAR)).toBe(
+      lines.indexOf("Every stated fact has a verified quotation.") + 2,
+    );
+  });
+
+  it("is the same with or without a confirmed party", () => {
+    const without = section(brief(attributed(null)).markdown, CLARIFY);
+    const withParty = section(
+      brief(attributed(null), { party: "The Member", latest: true }).markdown,
+      CLARIFY,
+    );
+    expect(withParty).toBe(without);
+    expect(withParty).not.toContain("The Member");
+  });
+
+  it("lists a stated exit right without a verified quotation as unverified, after key dates", () => {
+    const result = attributed("The Member");
+    result.summary.cancellation.exit_right_citations = [];
+    result.summary.cancellation.exit_right_holders = [];
+    const clarify = section(brief(result).markdown, CLARIFY);
+    expect(clarify).not.toContain(UNCLEAR);
+    const lines = clarify.trim().split("\n");
+    const keyDate = lines.indexOf("- **Key date:** Notice cutoff: 2026-11-30 (No verified quotation)");
+    expect(lines.slice(keyDate + 1, keyDate + 3)).toEqual([
+      `- **Exit right:** ${exit} (No verified quotation)`,
+      `- **Exit right:** ${early} (No verified quotation)`,
+    ]);
+  });
+
+  it("renders a brief with no Unclear items byte-for-byte as before", async () => {
+    // Every attribution names a party; the snapshot was rendered by the code before this group.
+    const { markdown } = brief(attributed("The Member", "The Member"));
+    expect(markdown).not.toContain(UNCLEAR);
+    await expect(markdown).toMatchFileSnapshot("__snapshots__/before-you-sign-no-unclear.md");
+  });
+});
+
 describe("renderAnalysisBriefMarkdown: decision order", () => {
   const VALUE_CAVEAT =
     "matched in the extracted contract text; it shows where this value comes from, not that this reading is correct";

@@ -1,5 +1,6 @@
 import type {
   ClarifyChecklist,
+  ClarifyUnclearKind,
   ClarifyUnstatedFact,
 } from "@/lib/analysis-clarify";
 import type { AnalysisResult } from "@/lib/schemas";
@@ -35,10 +36,12 @@ export type ClarifyKeyedItem = {
 
 /**
  * Keys parallel to a `ClarifyChecklist`: `unverified[i]` is the key of `checklist.unverified[i]`,
- * and so on. Coverage gaps get none.
+ * and so on. Coverage gaps get none. `unclear` keys are not matched to decisions yet
+ * (`matchClarifyDecisions` leaves them out).
  */
 export type ClarifyChecklistKeys = {
   unverified: ClarifyKeyedItem[];
+  unclear: ClarifyKeyedItem[];
   unstated: ClarifyKeyedItem[];
   findings: ClarifyKeyedItem[];
   questions: ClarifyKeyedItem[];
@@ -61,6 +64,7 @@ const UNVERIFIED_KINDS: Record<string, string> = {
   Penalty: "penalty",
   Obligation: "obligation",
   "Key date": "key-date",
+  "Exit right": "exit-right",
 };
 
 const FNV_OFFSET = 0xcbf29ce484222325n;
@@ -127,6 +131,22 @@ export function findingDecisionKey(
   return `${CLARIFY_KEY_VERSION}:finding:${hashParts(parts)}`;
 }
 
+/**
+ * A quoted item whose party is Unclear: its kind and its verified quotation's text and span, as
+ * `findingDecisionKey` keys a quoted finding. The item's own wording is left out, so a re-analysis
+ * that rewords it but quotes the same clause keeps the key.
+ */
+export function unclearDecisionKey(
+  kind: ClarifyUnclearKind,
+  quote: { quote: string; start: number; end: number },
+): string {
+  return `${CLARIFY_KEY_VERSION}:unclear:${kind}:${hashParts([
+    normalize(quote.quote),
+    quote.start,
+    quote.end,
+  ])}`;
+}
+
 export function questionDecisionKey(question: string): string {
   return `${CLARIFY_KEY_VERSION}:question:${hashParts([normalize(question)])}`;
 }
@@ -152,6 +172,18 @@ export function clarifyChecklistKeys(
   const unverified = checklist.unverified.map((item) =>
     unverifiedDecisionKey(item.fact, item.value),
   );
+  // `clarifyBeforeSigning` lists only items whose quotation verifies, so the fallback (keyed by the
+  // stated value instead of a quotation) is only for a checklist built from another analysis.
+  const unclear = checklist.unclear.map((item) =>
+    unclearDecisionKey(
+      item.kind,
+      citationForReport(result, input.contractId, item.ref) ?? {
+        quote: item.value,
+        start: -1,
+        end: -1,
+      },
+    ),
+  );
   const unstated = checklist.unstated.map((item) =>
     unstatedDecisionKey(item.fact),
   );
@@ -170,7 +202,13 @@ export function clarifyChecklistKeys(
   const questions = checklist.questions.map(questionDecisionKey);
 
   const counts = new Map<string, number>();
-  for (const key of [...unverified, ...unstated, ...findings, ...questions]) {
+  for (const key of [
+    ...unverified,
+    ...unclear,
+    ...unstated,
+    ...findings,
+    ...questions,
+  ]) {
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
   const keyed = (keys: string[]): ClarifyKeyedItem[] =>
@@ -178,6 +216,7 @@ export function clarifyChecklistKeys(
 
   return {
     unverified: keyed(unverified),
+    unclear: keyed(unclear),
     unstated: keyed(unstated),
     findings: keyed(findings),
     questions: keyed(questions),

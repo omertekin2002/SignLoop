@@ -43,6 +43,9 @@ import {
   NO_VERIFIED_QUOTATION,
   NOT_SPECIFIED,
   quotationStatusLine,
+  UNCLEAR_ATTRIBUTIONS_HEADING,
+  UNCLEAR_KIND_LABELS,
+  UNCLEAR_KIND_SECTIONS,
 } from "@/lib/analysis-clarify";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
 import {
@@ -938,6 +941,19 @@ function clarifySection(checklist: ClarifyChecklist): string[] {
       ...checklist.unverified.map(
         (fact) =>
           `- **${fact.fact}:** ${inline(fact.value)} (${NO_VERIFIED_QUOTATION})`,
+      ),
+    );
+  }
+  if (checklist.unclear.length) {
+    lines.push(
+      "",
+      `### ${UNCLEAR_ATTRIBUTIONS_HEADING}`,
+      "",
+      ...checklist.unclear.map(
+        (item) =>
+          `- **${UNCLEAR_KIND_LABELS[item.kind]}:** ${inline(item.value)} (${inline(
+            item.question,
+          )}; quoted under ${UNCLEAR_KIND_SECTIONS[item.kind]})`,
       ),
     );
   }
