@@ -80,6 +80,7 @@ import {
   type ClarifyDecisionState,
 } from "@/lib/clarify-decisions";
 import type {
+  AttributionMove,
   ChecklistItemRef,
   DraftComparison,
   DraftComparisonSideSummary,
@@ -88,6 +89,10 @@ import type {
   UnclearSide,
 } from "@/lib/draft-comparison";
 import {
+  ATTRIBUTION_MOVE_LABELS,
+  ATTRIBUTION_MOVES_HEADING,
+  ATTRIBUTION_MOVES_NOTE,
+  attributionMoveLabel,
   COMPARISON_GROUPS,
   EARLIER_DECISION,
   FACT_LABELS,
@@ -1244,7 +1249,8 @@ function comparisonHasDifferences(comparison: DraftComparison): boolean {
     list(findings?.paired).some((pair) => pair.status === "changed") ||
     list(comparison.facts).some((fact) => fact.status !== "unchanged") ||
     list(comparison.questions?.new).length > 0 ||
-    list(comparison.questions?.noLongerAsked).length > 0
+    list(comparison.questions?.noLongerAsked).length > 0 ||
+    list(comparison.attributionMoves).length > 0
   );
 }
 
@@ -1403,6 +1409,30 @@ function comparisonFactsLines(comparison: DraftComparison): string[] {
   ];
 }
 
+/**
+ * The paired items whose party moved, as the page lists them: each side's party label and verified
+ * quotation, under one reading note. Nothing at all when none moved, so such a brief is unchanged.
+ */
+function comparisonAttributionMovesLines(comparison: DraftComparison): string[] {
+  const moves = list(comparison.attributionMoves);
+  if (!moves.length) return [];
+  const side = (move: AttributionMove, which: "earlier" | "later", label: string) => [
+    `  - ${label}: ${inline(attributionMoveLabel(move, which))}`,
+    ...comparedQuotation(move[which]?.quotation, "    "),
+  ];
+  return [
+    `### ${ATTRIBUTION_MOVES_HEADING}`,
+    "",
+    ATTRIBUTION_MOVES_NOTE,
+    "",
+    ...moves.flatMap((move) => [
+      `- **${ATTRIBUTION_MOVE_LABELS[move.kind] ?? "Item"}:** ${inline(text(move.later?.text) ?? text(move.earlier?.text) ?? "")}`,
+      ...side(move, "earlier", "Earlier draft"),
+      ...side(move, "later", "This draft"),
+    ]),
+  ];
+}
+
 function comparisonQuestionsLines(comparison: DraftComparison): string[] {
   const questions = comparison.questions;
   const items = comparison.questionItems;
@@ -1440,7 +1470,7 @@ function comparisonQuestionsLines(comparison: DraftComparison): string[] {
 /**
  * What changed since the earlier draft, as "Changes since ‹title›" shows it on the page: coverage,
  * partial and stale notices and the "not a redline" line first, then findings, Unclear items (only
- * when either draft has one), cited facts and questions in the page's groups and labels. "Quotation removed from the text" and "Not flagged
+ * when either draft has one), cited facts, items whose party moved (only when any did) and questions in the page's groups and labels. "Quotation removed from the text" and "Not flagged
  * this time" stay apart; unchanged facts are only counted. Decisions shown are the person's own on
  * the earlier draft, labelled so. Everything from the contract, the model or the person is escaped.
  */
@@ -1473,12 +1503,14 @@ function comparisonSection(title: string, comparison: BriefComparison): string[]
     );
   }
   const unclearLines = comparisonUnclearLines(data);
+  const moveLines = comparisonAttributionMovesLines(data);
   lines.push(
     "",
     ...comparisonFindingsLines(data),
     ...(unclearLines.length ? ["", ...unclearLines] : []),
     "",
     ...comparisonFactsLines(data),
+    ...(moveLines.length ? ["", ...moveLines] : []),
     "",
     ...comparisonQuestionsLines(data),
   );

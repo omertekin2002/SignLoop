@@ -1,4 +1,7 @@
-import type { FactChange, FactSide } from "@/lib/draft-comparison";
+import type { AttributionMove, FactChange, FactSide } from "@/lib/draft-comparison";
+import { exitRightHolderLabel } from "@/lib/exit-rights";
+import { obligationOwnerLabel } from "@/lib/obligation-attribution";
+import { paymentPartiesLabel, type PaymentParties } from "@/lib/payment-parties";
 
 /**
  * The wording "Changes since ‹title›" (`components/draft-comparison-section.tsx`) and the brief's
@@ -131,5 +134,39 @@ export function factValue(change: FactChange, side: "before" | "after"): string 
     }
     default:
       return change[side]!.value.text;
+  }
+}
+
+/** The heading of the paired items whose party moved, on the page and in the brief. */
+export const ATTRIBUTION_MOVES_HEADING = "Who owes, pays or holds this changed";
+
+/** The reading note shown once with them. */
+export const ATTRIBUTION_MOVES_NOTE =
+  "Who owes, pays or holds each item is each analysis's reading of its quoted clause; check both quotations.";
+
+export const ATTRIBUTION_MOVE_LABELS: Record<AttributionMove["kind"], string> = {
+  obligation: FACT_LABELS.obligation,
+  payment: FACT_LABELS.payment,
+  fee: FACT_LABELS.fee,
+  penalty: FACT_LABELS.penalty,
+  "exit-right": "Exit right",
+};
+
+/**
+ * One side's party of a moved item, in the page's existing wording ("Owed by ‹party›", "Paid by
+ * ‹payer› to ‹payee›", "Held by ‹party›", "Either party", or their Unclear line), never "you".
+ */
+export function attributionMoveLabel(
+  move: AttributionMove,
+  side: "earlier" | "later",
+): string {
+  const reading = move[side].reading;
+  switch (move.kind) {
+    case "obligation":
+      return obligationOwnerLabel((reading as { owed_by: string | null }).owed_by);
+    case "exit-right":
+      return exitRightHolderLabel((reading as { held_by: string | null }).held_by);
+    default:
+      return paymentPartiesLabel(reading as PaymentParties);
   }
 }

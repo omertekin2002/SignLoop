@@ -368,13 +368,18 @@ describe("the end-to-end stub model", () => {
     const earlier = await analyse(earlierId, earlierText);
     const later = await analyse(laterId, laterText);
     expect(stub.requests().map((request) => request.kind)).toEqual(["analysis", "analysis"]);
-    // The revised payment clause, and the reworded fee clause, name the same payer and payee; the
-    // unchanged penalty clause names the same payer.
+    // The revised payment clause names the same payer, but its analysis claims no payee; the
+    // reworded fee clause names the same payer and payee, and the unchanged penalty clause the same
+    // payer.
+    expect(earlier.analysis.resultJson).toHaveProperty("payment_parties", {
+      paid_by: STUB_PAYER,
+      paid_to: STUB_PAYEE,
+    });
+    expect(later.analysis.resultJson).toHaveProperty("payment_parties", {
+      paid_by: STUB_PAYER,
+      paid_to: null,
+    });
     for (const draft of [earlier, later]) {
-      expect(draft.analysis.resultJson).toHaveProperty("payment_parties", {
-        paid_by: STUB_PAYER,
-        paid_to: STUB_PAYEE,
-      });
       expect(draft.analysis.resultJson).toHaveProperty("summary.payments.fee_parties", [
         { fee: STUB_FEE, paid_by: STUB_PAYER, paid_to: STUB_PAYEE },
       ]);
@@ -415,6 +420,23 @@ describe("the end-to-end stub model", () => {
       new: [STUB_REVISED_QUESTION],
       noLongerAsked: [STUB_QUESTION],
     });
+    // The payment's payee is the one party that moved: nothing else is listed.
+    expect(comparison.attributionMoves).toEqual([
+      {
+        kind: "payment",
+        move: "toOtherParty",
+        earlier: {
+          text: "1,200 GBP · Monthly",
+          quotation: STUB_PAYMENT_QUOTE,
+          reading: { paid_by: STUB_PAYER, paid_to: STUB_PAYEE },
+        },
+        later: {
+          text: "1,500 GBP · Monthly",
+          quotation: STUB_REVISED_PAYMENT_QUOTE,
+          reading: { paid_by: STUB_PAYER, paid_to: null },
+        },
+      },
+    ]);
   });
 
   it("streams the same analysis with its reasoning summary when the page follows the analysis's activity", async () => {

@@ -13,8 +13,10 @@ import {
   type ClarifyDecisionRef,
   type ClarifyKeyedItem,
 } from "@/lib/clarify-keys";
+import { listedExitRights, storedExitRightHolder } from "@/lib/exit-rights";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
 import {
+  LISTED_EXIT_RIGHTS,
   LISTED_FEES,
   LISTED_OBLIGATIONS,
   LISTED_PENALTIES,
@@ -23,7 +25,13 @@ import {
   type KnownListedFact,
 } from "@/lib/listed-citations";
 import { isNoticePeriodStated } from "@/lib/notice-period";
+import { storedObligationOwner } from "@/lib/obligation-attribution";
 import { isPaymentStated } from "@/lib/payment";
+import {
+  storedListedParties,
+  storedPaymentParties,
+  type PaymentParties,
+} from "@/lib/payment-parties";
 import { isRenewalStated } from "@/lib/renewal";
 import {
   citationForReport,
@@ -246,6 +254,39 @@ export type DraftComparisonUnclear = {
   new: UnclearSide[];
 };
 
+/** The kinds of item whose party an analysis records, in the order their moves are listed. */
+export type AttributionMoveKind = "obligation" | "payment" | "fee" | "penalty" | "exit-right";
+
+/**
+ * Who owes, pays or holds one item, as one analysis stores it: the obligation's owner, the payer
+ * and payee of the payment, a fee or a penalty, or the exit right's holder (a party or `"either"`).
+ * null is Unclear.
+ */
+type AttributionReadings = {
+  obligation: { owed_by: string | null };
+  payment: PaymentParties;
+  fee: PaymentParties;
+  penalty: PaymentParties;
+  "exit-right": { held_by: string | null };
+};
+
+/** One side of a moved item: its stored text, its verified quotation (or null) and its reading. */
+export type AttributionMoveSide<R> = { text: string; quotation: string | null; reading: R };
+
+/**
+ * One paired item whose party the two analyses read differently. `toUnclear`: a named party (or
+ * "either") became Unclear. `toOtherParty`: a different party or "either", including a change of
+ * payee alone. Unclear on the earlier draft and named on the later one is never a move.
+ */
+export type AttributionMove = {
+  [K in AttributionMoveKind]: {
+    kind: K;
+    move: "toUnclear" | "toOtherParty";
+    earlier: AttributionMoveSide<AttributionReadings[K]>;
+    later: AttributionMoveSide<AttributionReadings[K]>;
+  };
+}[AttributionMoveKind];
+
 export type DraftComparisonSideSummary = {
   contractId: string;
   analysisId: string;
@@ -285,6 +326,11 @@ export type DraftComparison = {
   questions: DraftComparisonQuestions;
   questionItems: DraftComparisonQuestionItems;
   unclear: DraftComparisonUnclear;
+  /**
+   * Paired items whose party moved between the drafts, read only from the attributions both
+   * analyses store (`attributionMoves`). A response from before this existed has none.
+   */
+  attributionMoves: AttributionMove[];
 };
 
 function text(value: unknown): string | null {
@@ -705,6 +751,172 @@ function compareUnclear(
   };
 }
 
+/** One stated item of a kind, with its pairing key and, when it has one, its recorded party. */
+type AttributedItem<R> = { key: string; side: AttributionMoveSide<R> | null };
+
+/** The stored party of an attributed item, its Unclear (null) included, as one comparable reading. */
+function readingParty(kind: AttributionMoveKind, reading: AttributionReadings[AttributionMoveKind]) {
+  return kind === "obligation"
+    ? (reading as AttributionReadings["obligation"]).owed_by
+    : kind === "exit-right"
+      ? (reading as AttributionReadings["exit-right"]).held_by
+      : (reading as PaymentParties).paid_by;
+}
+
+/** A reading compared after trimming: the payer and payee together for payments, fees and penalties. */
+function readingKey(kind: AttributionMoveKind, reading: AttributionReadings[AttributionMoveKind]) {
+  const trim = (value: string | null) => (value === null ? null : value.trim());
+  const payee =
+    kind === "payment" || kind === "fee" || kind === "penalty"
+      ? trim((reading as PaymentParties).paid_to)
+      : null;
+  return JSON.stringify([trim(readingParty(kind, reading)), payee]);
+}
+
+/** A stored payer and payee, rebuilt so its fields are always the same two, in the same order. */
+function paymentReading(parties: PaymentParties | null | undefined): PaymentParties | null {
+  return parties ? { paid_by: parties.paid_by, paid_to: parties.paid_to } : null;
+}
+
+/**
+ * One side's stated items of a cited list (fees, penalties, obligations), as `listedItems` pairs
+ * them, each with its recorded party (`read`, given the stored item text), or none when `read`
+ * gives none (null or undefined) or, with `needsQuotation`, the item has no verified quotation.
+ */
+function attributedListed<R>(
+  report: Report,
+  fact: KnownListedFact,
+  read: (item: string) => R | null | undefined,
+  needsQuotation = false,
+): AttributedItem<R>[] {
+  const items = listedContainer(fact, report.result)?.[fact.list];
+  return (Array.isArray(items) ? items : []).flatMap((item: unknown, index) => {
+    const value = stated(item);
+    if (value === null || typeof item !== "string") return [];
+    const quotation = quotationOf(report, listedCitationRef(fact, index));
+    const reading = read(item);
+    return [
+      {
+        key: valueKey(value),
+        side:
+          reading === null || reading === undefined || (needsQuotation && quotation === null)
+            ? null
+            : { text: value, quotation, reading },
+      },
+    ];
+  });
+}
+
+/** One side's listed exit rights (`listedExitRights`), each with its recorded holder, if any. */
+function attributedExitRights(report: Report): AttributedItem<AttributionReadings["exit-right"]>[] {
+  return listedExitRights(report.result).map(({ item, index }) => {
+    const holder = storedExitRightHolder(report.result, item);
+    return {
+      key: valueKey(item),
+      side: holder
+        ? {
+            text: item.trim(),
+            quotation: quotationOf(report, listedCitationRef(LISTED_EXIT_RIGHTS, index)),
+            reading: { held_by: holder.held_by },
+          }
+        : null,
+    };
+  });
+}
+
+/**
+ * Who owes one obligation, as `storedObligationOwner` reads it, but only when the report records
+ * an entry for exactly that obligation: every obligation gets one, so the entry alone doesn't say
+ * whether its clause was quoted (the caller checks that).
+ */
+function obligationReading(
+  result: Record<string, unknown>,
+  item: string,
+): AttributionReadings["obligation"] | null | undefined {
+  const owner = storedObligationOwner(result, item);
+  if (owner === undefined) return undefined;
+  const entries = result.obligation_attributions as unknown[];
+  return entries.some((entry) => isRecord(entry) && entry.obligation === item)
+    ? { owed_by: owner }
+    : null;
+}
+
+/** One side's stated payment with its recorded payer and payee, when it has a verified quotation. */
+function attributedPayment(
+  report: Report,
+  payment: FactSide<PaymentValue> | null,
+): AttributedItem<PaymentParties>[] {
+  if (!payment) return [];
+  const reading = paymentReading(storedPaymentParties(report.result));
+  return [
+    {
+      key: "payment",
+      side:
+        reading && payment.quotation !== null
+          ? {
+              text: [payment.value.amount, payment.value.frequency].filter(Boolean).join(" · "),
+              quotation: payment.quotation,
+              reading,
+            }
+          : null,
+    },
+  ];
+}
+
+/**
+ * The paired items whose party moved (`AttributionMove`), in kind order (obligation, payment, fee,
+ * penalty, exit right) and the earlier draft's order within each. Items pair in order by normalised
+ * text, as the facts do, and the payment whenever both drafts state one. An item counts only when
+ * both analyses record parties for its kind, both have an entry for it (obligations and the payment
+ * also need a verified quotation, since their entry exists without one) and the readings differ.
+ */
+function compareAttributions(
+  earlier: Report,
+  later: Report,
+  payments: { earlier: FactSide<PaymentValue> | null; later: FactSide<PaymentValue> | null },
+): AttributionMove[] {
+  const moves: AttributionMove[] = [];
+  const kind = <K extends AttributionMoveKind>(
+    name: K,
+    before: AttributedItem<AttributionReadings[K]>[],
+    after: AttributedItem<AttributionReadings[K]>[],
+  ) => {
+    const { matches } = matchInOrder(before, after, (item) => item.key);
+    before.forEach((item, index) => {
+      const match = matches[index];
+      const partner = match === null || match === undefined ? null : after[match]!;
+      if (!item.side || !partner?.side) return;
+      const from = item.side.reading;
+      const to = partner.side.reading;
+      if (readingParty(name, from) === null) return;
+      if (readingKey(name, from) === readingKey(name, to)) return;
+      moves.push({
+        kind: name,
+        move: readingParty(name, to) === null ? "toUnclear" : "toOtherParty",
+        earlier: item.side,
+        later: partner.side,
+      } as AttributionMove);
+    });
+  };
+  const obligations = (report: Report) =>
+    attributedListed(
+      report,
+      LISTED_OBLIGATIONS,
+      (item) => obligationReading(report.result, item),
+      true,
+    );
+  const paid = (report: Report, fact: typeof LISTED_FEES | typeof LISTED_PENALTIES) =>
+    attributedListed(report, fact, (item) =>
+      paymentReading(storedListedParties(fact, report.result, item)),
+    );
+  kind("obligation", obligations(earlier), obligations(later));
+  kind("payment", attributedPayment(earlier, payments.earlier), attributedPayment(later, payments.later));
+  kind("fee", paid(earlier, LISTED_FEES), paid(later, LISTED_FEES));
+  kind("penalty", paid(earlier, LISTED_PENALTIES), paid(later, LISTED_PENALTIES));
+  kind("exit-right", attributedExitRights(earlier), attributedExitRights(later));
+  return moves;
+}
+
 function hasText(value: string | null): boolean {
   return typeof value === "string" && /\S/.test(value);
 }
@@ -861,5 +1073,9 @@ export function compareDrafts(
       unclearOf(later, laterChecklist, laterItems),
       inLaterText,
     ),
+    attributionMoves: compareAttributions(earlier, later, {
+      earlier: earlierSingular.payment,
+      later: laterSingular.payment,
+    }),
   };
 }

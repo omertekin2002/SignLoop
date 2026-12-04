@@ -6,7 +6,11 @@ import { expectNoCspViolations, recordCspViolations } from "../csp";
 import {
   STUB_ANALYSIS_FLAGS,
   STUB_CONTRACT_FIXTURE,
+  STUB_PAYEE,
+  STUB_PAYER,
+  STUB_PAYMENT_QUOTE,
   STUB_REVISED_CONTRACT_FIXTURE,
+  STUB_REVISED_PAYMENT_QUOTE,
   STUB_UNCLEAR_EXIT_RIGHT,
   STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
 } from "../stub-model-server";
@@ -31,6 +35,8 @@ const LATER_TEXT = readFileSync(STUB_REVISED_CONTRACT_FIXTURE, "utf8").trim();
 const NOT_A_REDLINE =
   "Comparison of the two stored analyses, not a line-by-line redline of the text.";
 const LATE_INTEREST = STUB_ANALYSIS_FLAGS[1].type;
+const ATTRIBUTION_MOVES_NOTE =
+  "Who owes, pays or holds each item is each analysis's reading of its quoted clause; check both quotations.";
 
 /** Downloads the page's decision brief and returns its "Changes from the earlier draft" section. */
 async function downloadedChanges(page: Page): Promise<string> {
@@ -138,6 +144,12 @@ test("a revised draft compares with the earlier one picked on its page, and the 
     await expect(changedFacts).toContainText("Payment");
     await expect(changedFacts).toContainText("1,200 GBP · Monthly");
     await expect(changedFacts).toContainText("1,500 GBP · Monthly");
+    // The revised analysis claims no payee for the payment, so its party moved.
+    const moved = section.getByRole("region", { name: "Who owes, pays or holds this changed" });
+    await expect(moved.getByRole("listitem")).toHaveCount(1);
+    await expect(moved).toContainText(`Paid by ${STUB_PAYER} to ${STUB_PAYEE}`);
+    await expect(moved).toContainText(STUB_PAYMENT_QUOTE);
+    await expect(moved).toContainText(STUB_REVISED_PAYMENT_QUOTE);
     // Both analyses read their contracts' current text, and nothing was missed.
     await expect(section.getByText("Partial comparison")).toHaveCount(0);
     await expect(section.getByText(/analysis is out of date/)).toHaveCount(0);
@@ -154,6 +166,7 @@ test("a revised draft compares with the earlier one picked on its page, and the 
     later: { stale: boolean };
     facts: { kind: string; status: string }[];
     findings: { textRemoved: { type: string }[] };
+    attributionMoves: { kind: string; move: string }[];
   };
   expect(comparison).toMatchObject({
     partial: false,
@@ -161,6 +174,9 @@ test("a revised draft compares with the earlier one picked on its page, and the 
     later: { stale: false },
   });
   expect(comparison.findings.textRemoved.map((finding) => finding.type)).toEqual([LATE_INTEREST]);
+  expect(comparison.attributionMoves).toEqual([
+    expect.objectContaining({ kind: "payment", move: "toOtherParty" }),
+  ]);
   expect(comparison.facts.filter((fact) => fact.status !== "unchanged")).toEqual([
     expect.objectContaining({ kind: "payment", status: "changed" }),
   ]);
@@ -278,6 +294,9 @@ test("a revised draft uploaded from the earlier contract links both pages and is
   expect(linkedChanges).toContain(`**${NOT_A_REDLINE}**`);
   expect(linkedChanges).toContain("#### Quotation removed from the text (1)");
   expect(linkedChanges).toContain(LATE_INTEREST);
+  expect(linkedChanges).toContain(
+    `### Who owes, pays or holds this changed\n\n${ATTRIBUTION_MOVES_NOTE}\n\n- **Payment:** 1,500 GBP · Monthly\n  - Earlier draft: Paid by ${STUB_PAYER} to ${STUB_PAYEE}\n`,
+  );
   expect(linkedChanges.indexOf(NOT_A_REDLINE)).toBeLessThan(linkedChanges.indexOf("### Findings"));
   await page.getByRole("button", { name: "Compare with an earlier draft" }).click();
   const picker = page.getByRole("dialog", { name: "Compare with an earlier draft" });
