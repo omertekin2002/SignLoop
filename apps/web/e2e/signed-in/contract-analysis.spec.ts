@@ -399,7 +399,8 @@ async function expectStubAnalysis(page: Page) {
   ).toContainText("No verified quotation");
   await expect(checklist.getByText("Every stated fact has a verified quotation", { exact: false })).toHaveCount(0);
   // The passive exit right is quoted but names no party, so it is listed under its own group, with
-  // its quotation one click away and an Ask link holding only ids and its key. Nothing else is.
+  // its quotation one click away, a decision control and an Ask link holding only ids and its key.
+  // Nothing else is.
   await expect(checklist.getByRole("heading", { level: 4 })).toHaveText([
     "Stated without a verified quotation",
     UNCLEAR_GROUP,
@@ -412,7 +413,12 @@ async function expectStubAnalysis(page: Page) {
   await expect(unclearItems.getByText("Unclear who holds this right", { exact: true })).toBeVisible();
   await expect(unclearItems.getByText("No verified quotation", { exact: true })).toHaveCount(0);
   await expect(unclearItems.getByRole("button", { name: UNCLEAR_QUOTATION_BUTTON })).toBeVisible();
-  await expect(unclearItems.getByRole("button", { name: /^Record decision/ })).toHaveCount(0);
+  await expect(
+    unclearItems.getByRole("button", {
+      name: `Record decision on Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`,
+      exact: true,
+    }),
+  ).toBeVisible();
   const unclearAsk = unclearItems.getByRole("link", {
     name: `Ask who owes, pays or holds Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`,
     exact: true,

@@ -8,6 +8,7 @@ import {
   STUB_CONTRACT_FIXTURE,
   STUB_QUESTION,
   STUB_RISK_BADGE,
+  STUB_UNCLEAR_EXIT_RIGHT,
 } from "../stub-model-server";
 import { openDashboard, openSidebar, uploadThroughDashboard } from "./dashboard";
 import { SIGNED_IN_ORIGIN } from "./env";
@@ -50,7 +51,14 @@ function decisionsResponse(page: Page, id: string, method: "PUT" | "DELETE") {
   );
 }
 
-type StoredDecision = { id: string; analysisId: string | null; state: string; reason: string; itemLabel: string };
+type StoredDecision = {
+  id: string;
+  analysisId: string | null;
+  itemKey: string;
+  state: string;
+  reason: string;
+  itemLabel: string;
+};
 
 async function storedDecisions(page: Page, id: string): Promise<StoredDecision[]> {
   const response = await page.request.get(`/api/contracts/${id}/decisions`);
@@ -543,5 +551,100 @@ test("the dashboard's still-open decisions filter lists a contract until its dec
   await expect(page.getByRole("combobox", { name: "Decisions" })).toHaveValue("");
 
   expectNoCspViolations(violations, "the dashboard's still-open decisions filter");
+  expect(pageErrors).toEqual([]);
+});
+
+test("a decision on an Unclear attribution survives a reload, counts as still open and reaches the brief", async ({
+  page,
+}) => {
+  const pageErrors = collectPageErrors(page);
+  const violations = await recordCspViolations(page);
+  await startInTheme(page, "dark");
+  const stamp = Date.now();
+  const title = `E2E unclear decision agreement ${stamp}`;
+  const id = await uploadThroughDashboard(
+    page,
+    title,
+    `${FIXTURE_TEXT}\n\nAgreement reference: E2E-UNCLEAR-DECISION-${stamp}.\n`,
+  );
+
+  await page.goto(`/contracts/${id}`);
+  await expect(page.getByRole("heading", { level: 1, name: title })).toBeVisible();
+  const analysed = analyzeResponse(page, id);
+  await page.getByRole("button", { name: "Start Analysis" }).click();
+  expect((await analysed).status()).toBe(200);
+  const checklist = page.getByRole("region", { name: "Before you sign: what to clarify" });
+  await expect(checklist).toBeVisible({ timeout: 30_000 });
+
+  // The stub's passive exit right (`unclear-1`), the group's only item.
+  const name = `Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`;
+  const item = checklist
+    .locator("section")
+    .filter({
+      has: page.getByRole("heading", { level: 4, name: "Unclear who owes, pays or holds this", exact: true }),
+    })
+    .getByRole("listitem");
+  await expect(item).toHaveCount(1);
+  const reason = `Asked who may end it, ref ${stamp}.`;
+  await item.getByRole("button", { name: `Record decision on ${name}`, exact: true }).click();
+  const form = checklist.getByRole("form", { name: `Your decision on ${name}` });
+  await form.getByRole("radio", { name: "Still open" }).check();
+  await form.getByLabel(`Reason for your decision on ${name}`).fill(reason);
+  await expectNoA11yViolations(page, { theme: "dark" });
+  const saved = decisionsResponse(page, id, "PUT");
+  await form.getByRole("button", { name: `Save decision on ${name}` }).click();
+  expect((await saved).status()).toBe(200);
+  await expect(item).toContainText(reason);
+  await expect(item).toContainText("Still open");
+  expect(await storedDecisions(page, id)).toMatchObject([
+    {
+      itemKey: expect.stringMatching(/^v1:unclear:exit-right:[0-9a-f]{16}$/),
+      state: "open",
+      reason,
+      itemLabel: name,
+    },
+  ]);
+
+  // Still on its item after a reload, not under the earlier group.
+  await page.reload();
+  await expect(item).toContainText(reason);
+  await expect(checklist.getByText(/Decisions from earlier analyses/)).toHaveCount(0);
+
+  // It counts under the still-open decisions filter.
+  const filteredApi = `/api/contracts?standalone=true&decisions=open&q=${encodeURIComponent(title)}`;
+  expect(await (await page.request.get(filteredApi)).json()).toMatchObject({ total: 1, data: [{ id }] });
+
+  // The downloaded brief lists it under its Unclear item in Your decisions.
+  const downloading = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download brief" }).click();
+  const download = await downloading;
+  expect(await download.failure()).toBeNull();
+  const markdown = await readFile((await download.path())!, "utf8");
+  const yours = markdown.slice(
+    markdown.indexOf("\n## Your decisions\n"),
+    markdown.indexOf("\n## Payments and fees\n"),
+  );
+  expect(yours).toContain(`- **${name.replace(": ", ":** ")}\n  - Your decision: Still open\n`);
+  expect(yours).toContain(`  - Your reason:\n    > ${reason}\n`);
+  expect(yours).not.toContain("From earlier analyses");
+
+  // Resolved, it no longer counts; then it is removed.
+  await startInTheme(page, "light");
+  await page.reload();
+  await item.getByRole("button", { name: `Edit decision on ${name}`, exact: true }).click();
+  await form.getByRole("radio", { name: "Resolved" }).check();
+  const resolved = decisionsResponse(page, id, "PUT");
+  await form.getByRole("button", { name: `Save decision on ${name}` }).click();
+  expect((await resolved).status()).toBe(200);
+  await expect(item).toContainText("Resolved");
+  expect(await (await page.request.get(filteredApi)).json()).toMatchObject({ total: 0, data: [] });
+  await expectNoA11yViolations(page, { theme: "light" });
+  const removed = decisionsResponse(page, id, "DELETE");
+  await item.getByRole("button", { name: `Remove decision on ${name}`, exact: true }).click();
+  expect((await removed).status()).toBe(200);
+  await expect(item.getByRole("button", { name: `Record decision on ${name}`, exact: true })).toBeVisible();
+  expect(await storedDecisions(page, id)).toEqual([]);
+
+  expectNoCspViolations(violations, "a decision on an Unclear attribution");
   expect(pageErrors).toEqual([]);
 });
