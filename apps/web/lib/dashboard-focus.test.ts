@@ -19,11 +19,21 @@ describe("dashboardFocusFromSearchParams", () => {
     });
   });
 
+  it("keeps an Unclear item's key", () => {
+    expect(
+      dashboardFocusFromSearchParams({ contract: CONTRACT, analysis: ANALYSIS, ask: "unclear-3" }),
+    ).toEqual({
+      focusContractId: CONTRACT,
+      focusAsk: { analysisId: ANALYSIS, itemKey: "unclear-3" },
+    });
+  });
+
   it("keeps only the contract when the analysis id or the key is malformed or missing", () => {
     for (const params of [
       { analysis: "not-a-uuid", ask: "finding-2" },
       { analysis: ANALYSIS, ask: "Auto-renewal trap" },
       { analysis: ANALYSIS, ask: "finding-0" },
+      { analysis: ANALYSIS, ask: "unclear-0" },
       { analysis: ANALYSIS },
       { ask: "question-1" },
       {},

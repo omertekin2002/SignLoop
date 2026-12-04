@@ -4,6 +4,7 @@ import { formatAutoRenew, isRenewalStated } from "@/lib/renewal";
 import { isPaymentStated } from "@/lib/payment";
 import { isTermStated } from "@/lib/term";
 import {
+  LISTED_EXIT_RIGHTS,
   LISTED_FEES,
   LISTED_OBLIGATIONS,
   LISTED_PENALTIES,
@@ -12,6 +13,21 @@ import {
   type KnownListedFact,
 } from "@/lib/listed-citations";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
+import {
+  obligationOwnerLabel,
+  storedObligationOwner,
+} from "@/lib/obligation-attribution";
+import {
+  paymentPartiesLabel,
+  storedListedParties,
+  storedPaymentParties,
+  type PaidListedFact,
+} from "@/lib/payment-parties";
+import {
+  exitRightHolderLabel,
+  listedExitRights,
+  storedExitRightHolder,
+} from "@/lib/exit-rights";
 import {
   citationForReport,
   NOTICE_CITATION,
@@ -57,6 +73,49 @@ export type ClarifyUnstatedFact = {
   fact: "Notice period" | "Renewal" | "Payment" | "Term";
 };
 
+/** The kinds of item that carry a code-checked party attribution. */
+export type ClarifyUnclearKind =
+  | "obligation"
+  | "payment"
+  | "fee"
+  | "penalty"
+  | "exit-right";
+
+/** How each kind reads beside its value on the page and in the briefs. */
+export const UNCLEAR_KIND_LABELS: Record<ClarifyUnclearKind, string> = {
+  obligation: "Obligation",
+  payment: "Payment",
+  fee: "Fee",
+  penalty: "Penalty",
+  "exit-right": "Exit right",
+};
+
+/** The page's and the briefs' section holding each kind's own quotation and "who" label. */
+export const UNCLEAR_KIND_SECTIONS: Record<ClarifyUnclearKind, string> = {
+  obligation: "Obligations in the contract",
+  payment: "Payments and fees",
+  fee: "Payments and fees",
+  penalty: "Term, renewal and how it ends",
+  "exit-right": "Term, renewal and how it ends",
+};
+
+/** The title of the group listing Unclear attributions, on the page and in both briefs. */
+export const UNCLEAR_ATTRIBUTIONS_HEADING = "Unclear who owes, pays or holds this";
+
+/**
+ * An item with a verified quotation whose stored attribution names no party: an obligation nobody
+ * is recorded as owing, a payment, fee or penalty with no payer, or an exit right with no holder.
+ */
+export type ClarifyUnclearAttribution = {
+  kind: ClarifyUnclearKind;
+  /** The stored item text; for the payment, its amount and frequency as `unverified` joins them. */
+  value: string;
+  /** Its verified quotation's reference, for opening it in the source text. */
+  ref: CitationRef;
+  /** The "who" label the item's own section shows, e.g. "Unclear who owes this". */
+  question: string;
+};
+
 export type ClarifyFinding = {
   /** Its 1-based position in the stored findings: "Finding N" in the brief. */
   number: number;
@@ -67,11 +126,19 @@ export type ClarifyFinding = {
 
 /**
  * What to clarify before signing, in a fixed order: coverage gaps, stated facts without a verified
- * quotation, facts not stated, findings (highest severity first) and the analysis's questions.
+ * quotation, quoted items whose party is Unclear, facts not stated, findings (highest severity
+ * first) and the analysis's questions.
  */
 export type ClarifyChecklist = {
   coverageGaps: ClarifyCoverageGap[];
   unverified: ClarifyUnverifiedFact[];
+  /**
+   * Items with a verified quotation whose stored attribution is Unclear, in the order obligations,
+   * payment, fees, penalties, exit rights (each in stored-list order). Empty for a report stored
+   * before attributions. Never holds an item without a verified quotation (that one is in
+   * `unverified`) or an exit right held by either party.
+   */
+  unclear: ClarifyUnclearAttribution[];
   /**
    * True when at least one fact is stated and every stated fact has a verified quotation. Only then
    * may a reader be told so; `coverageGaps` says whether that holds for the whole contract.
@@ -118,8 +185,14 @@ function joinStated(parts: (string | null)[]): string {
  * `citationForReport` rejects), and unstated exactly when they show "Not specified".
  *
  * Fields with no citation slot (how to cancel, the parties, what it is, key points) are never
- * listed. Empty fee, penalty, obligation and key-date lists add nothing. An analysis from before
- * quotations existed lists each stated fact as unverified.
+ * listed. Empty fee, penalty, obligation, key-date and exit-right lists add nothing. An analysis
+ * from before quotations existed lists each stated fact as unverified. Exit rights come after key
+ * dates, so every earlier `unverified` position is the same as before they were listed.
+ *
+ * `unclear` reads only the attributions the report already stores (`storedObligationOwner`,
+ * `storedPaymentParties`, `storedListedParties`, `storedExitRightHolder`) and adds no inference: an
+ * item is listed when its kind's attributions are recorded, its quotation verifies, and its stored
+ * attribution names no party. It takes no confirmed party, so it is the same for every reader.
  */
 export function clarifyBeforeSigning(input: ClarifyInput): ClarifyChecklist {
   const result: Partial<AnalysisResult> = isRecord(input.resultJson)
@@ -229,6 +302,82 @@ export function clarifyBeforeSigning(input: ClarifyInput): ClarifyChecklist {
     },
   );
 
+  // Exit rights last, so the positions of everything listed before them never move.
+  const exitRights = listedExitRights(result);
+  for (const { item, index } of exitRights) {
+    const value = text(item);
+    if (value) stated("Exit right", value, listedCitationRef(LISTED_EXIT_RIGHTS, index));
+  }
+
+  // Quoted items whose stored attribution names no party. An unquoted one is already unverified.
+  const unclear: ClarifyUnclearAttribution[] = [];
+  const unclearItem = (
+    kind: ClarifyUnclearKind,
+    value: string,
+    ref: CitationRef,
+    question: string,
+  ) => {
+    if (verified(ref)) unclear.push({ kind, value, ref, question });
+  };
+  const listedItems = (fact: KnownListedFact) => {
+    const items = listedContainer(fact, result)?.[fact.list];
+    return (Array.isArray(items) ? items : []).flatMap((item: unknown, index) => {
+      const value = text(item);
+      return value && typeof item === "string" ? [{ item, value, index }] : [];
+    });
+  };
+
+  for (const { item, value, index } of listedItems(LISTED_OBLIGATIONS)) {
+    if (storedObligationOwner(result, item) === null) {
+      unclearItem(
+        "obligation",
+        value,
+        listedCitationRef(LISTED_OBLIGATIONS, index),
+        obligationOwnerLabel(null),
+      );
+    }
+  }
+
+  const payment = storedPaymentParties(result);
+  if (payment && !payment.paid_by && isPaymentStated({ amount, frequency })) {
+    unclearItem(
+      "payment",
+      joinStated([amount, frequency]),
+      PAYMENT_CITATION,
+      paymentPartiesLabel(payment),
+    );
+  }
+
+  for (const [fact, kind] of [
+    [LISTED_FEES, "fee"],
+    [LISTED_PENALTIES, "penalty"],
+  ] as const satisfies readonly (readonly [PaidListedFact, ClarifyUnclearKind])[]) {
+    for (const { item, value, index } of listedItems(fact)) {
+      const stored = storedListedParties(fact, result, item);
+      if (stored !== undefined && !stored?.paid_by) {
+        unclearItem(
+          kind,
+          value,
+          listedCitationRef(fact, index),
+          paymentPartiesLabel({ paid_by: null, paid_to: null }),
+        );
+      }
+    }
+  }
+
+  for (const { item, index } of exitRights) {
+    const value = text(item);
+    const stored = storedExitRightHolder(result, item);
+    if (value && stored !== undefined && !stored?.held_by) {
+      unclearItem(
+        "exit-right",
+        value,
+        listedCitationRef(LISTED_EXIT_RIGHTS, index),
+        exitRightHolderLabel(null),
+      );
+    }
+  }
+
   // Highest severity first; findings without one last; ties keep their stored order.
   const findings = (Array.isArray(result.red_flags) ? result.red_flags : [])
     .map((value: unknown, index): ClarifyFinding => {
@@ -250,6 +399,7 @@ export function clarifyBeforeSigning(input: ClarifyInput): ClarifyChecklist {
   return {
     coverageGaps,
     unverified,
+    unclear,
     everyStatedFactQuoted: quoted > 0 && unverified.length === 0,
     unstated,
     findings,

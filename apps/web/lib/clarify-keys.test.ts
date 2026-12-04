@@ -6,6 +6,7 @@ import {
   clarifyChecklistKeys,
   matchClarifyDecisions,
   stableHash64,
+  unclearDecisionKey,
   type ClarifyChecklistKeys,
   type ClarifyDecisionRef,
 } from "@/lib/clarify-keys";
@@ -111,6 +112,7 @@ describe("clarifyChecklistKeys", () => {
     expect(checklist.coverageGaps).toHaveLength(1);
     expect(Object.keys(keys)).toEqual([
       "unverified",
+      "unclear",
       "unstated",
       "findings",
       "questions",
@@ -554,5 +556,87 @@ describe("matchClarifyDecisions", () => {
     );
     expect(none.matched.size).toBe(0);
     expect(none.earlier).toEqual(decisions);
+  });
+});
+
+/** `storedAnalysis()` with two quoted obligations nobody is recorded as owing. */
+function withUnclearObligations(
+  first = "The member pays £45 each month.",
+  second = "The club may raise prices by 5% once a year.",
+): StoredAnalysis {
+  const result = storedAnalysis();
+  result.parties = ["Example Gym Ltd", "Member"];
+  result.obligations = ["Pay monthly dues", "Give notice of price rises"];
+  result.obligation_citations = [
+    { obligation: "Pay monthly dues", citation: citation(first) },
+    { obligation: "Give notice of price rises", citation: citation(second) },
+  ] as unknown as StoredAnalysis["obligation_citations"];
+  result.obligation_attributions = [
+    { obligation: "Pay monthly dues", owed_by: null },
+    { obligation: "Give notice of price rises", owed_by: null },
+  ];
+  return result;
+}
+
+describe("unclearDecisionKey", () => {
+  it("keys an Unclear item by kind and its verified quotation's text and span", () => {
+    const quote = { quote: "The member pays £45 each month.", start: 3, end: 34 };
+    for (const kind of ["obligation", "payment", "fee", "penalty", "exit-right"] as const) {
+      expect(unclearDecisionKey(kind, quote)).toMatch(
+        new RegExp(`^v1:unclear:${kind}:[0-9a-f]{16}$`),
+      );
+    }
+    expect(unclearDecisionKey("fee", quote)).toBe(
+      unclearDecisionKey("fee", { ...quote, quote: " The member  pays £45 each month. " }),
+    );
+    expect(unclearDecisionKey("fee", quote)).not.toBe(unclearDecisionKey("penalty", quote));
+    expect(unclearDecisionKey("fee", quote)).not.toBe(
+      unclearDecisionKey("fee", { ...quote, start: 4, end: 35 }),
+    );
+  });
+
+  it("keys the checklist's Unclear items in parallel, by quotation rather than wording", () => {
+    const result = withUnclearObligations();
+    const { checklist, keys } = keysOf(result);
+    expect(checklist.unclear.map((item) => item.value)).toEqual([
+      "Pay monthly dues",
+      "Give notice of price rises",
+    ]);
+    expect(keys.unclear).toEqual([
+      {
+        key: unclearDecisionKey("obligation", citation("The member pays £45 each month.")),
+        ambiguous: false,
+      },
+      {
+        key: unclearDecisionKey(
+          "obligation",
+          citation("The club may raise prices by 5% once a year."),
+        ),
+        ambiguous: false,
+      },
+    ]);
+    // Every other key is the same as without the Unclear items.
+    expect({ ...keys, unclear: [] }).toEqual(PINNED_KEYS);
+  });
+
+  it("marks two Unclear items of one kind with the same quotation and span ambiguous", () => {
+    const quote = "The member pays £45 each month.";
+    const { keys } = keysOf(withUnclearObligations(quote, quote));
+    expect(keys.unclear).toHaveLength(2);
+    expect(keys.unclear[0]!.key).toBe(keys.unclear[1]!.key);
+    expect(keys.unclear.every((item) => item.ambiguous)).toBe(true);
+  });
+
+  it("attaches no decision to an Unclear item yet", () => {
+    const result = withUnclearObligations();
+    const { keys } = keysOf(result);
+    const decisions = keys.unclear.map(({ key }) => decision(key, REVISION));
+    const { matched, earlier } = matchClarifyDecisions(
+      decisions,
+      keys,
+      analysisSourceRevision(CONTRACT_ID, result),
+    );
+    expect(matched.size).toBe(0);
+    expect(earlier).toEqual(decisions);
   });
 });

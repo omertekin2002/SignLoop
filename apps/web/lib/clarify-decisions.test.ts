@@ -8,8 +8,17 @@ import {
   parseClarifyDecisionDelete,
   parseClarifyDecisionSave,
 } from "@/lib/clarify-decisions";
-import { questionDecisionKey, unstatedDecisionKey } from "@/lib/clarify-keys";
-import { CONTRACT_ID, REVISION, storedAnalysis } from "@/lib/fixtures/clarify-analysis";
+import {
+  questionDecisionKey,
+  unclearDecisionKey,
+  unstatedDecisionKey,
+} from "@/lib/clarify-keys";
+import {
+  citation,
+  CONTRACT_ID,
+  REVISION,
+  storedAnalysis,
+} from "@/lib/fixtures/clarify-analysis";
 
 const ANALYSIS_ID = "22222222-3333-4444-8555-666666666666";
 const valid = {
@@ -156,5 +165,37 @@ describe("hasAttachedClarifyDecision", () => {
     const question = "How much is the early exit fee?";
     ambiguous.next_actions = { questions_to_ask: [question, question], email_templates: [] };
     expect(hasAttachedClarifyDecision(CONTRACT_ID, ambiguous, [decision(exitFee)], "open")).toBe(false);
+  });
+});
+
+describe("Unclear attribution keys (decisions come in a later slice)", () => {
+  function withUnclearObligation() {
+    const result = storedAnalysis();
+    result.parties = ["Example Gym Ltd", "Member"];
+    result.obligations = ["Pay monthly dues"];
+    result.obligation_citations = [
+      { obligation: "Pay monthly dues", citation: citation("The member pays £45 each month.") },
+    ] as unknown as typeof result.obligation_citations;
+    result.obligation_attributions = [{ obligation: "Pay monthly dues", owed_by: null }];
+    return result;
+  }
+
+  it("is a key the decisions API's grammar accepts", () => {
+    const itemKey = unclearDecisionKey("exit-right", citation("The member pays £45 each month."));
+    expect(parseClarifyDecisionSave({ ...valid, itemKey })).not.toBeNull();
+  });
+
+  it("is still unknown to the decisions API, and no decision on it counts as attached", () => {
+    const result = withUnclearObligation();
+    const itemKey = unclearDecisionKey("obligation", citation("The member pays £45 each month."));
+    expect(clarifyItemKeyStatus(CONTRACT_ID, result, itemKey)).toBe("unknown");
+    expect(
+      hasAttachedClarifyDecision(
+        CONTRACT_ID,
+        result,
+        [{ itemKey, sourceRevision: REVISION, state: "open" }],
+        "open",
+      ),
+    ).toBe(false);
   });
 });
