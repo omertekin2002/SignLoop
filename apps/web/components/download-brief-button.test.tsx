@@ -193,6 +193,7 @@ describe("DownloadBriefButton", () => {
         new: [{ text: "Is the deposit refundable?", itemKey: null, decision: null }],
         noLongerAsked: [],
       },
+      unclear: { paired: [], textRemoved: [], noLongerUnclear: [], new: [] },
     };
     const { rerender } = render(
       <DownloadBriefButton

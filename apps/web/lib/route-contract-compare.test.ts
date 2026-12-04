@@ -312,6 +312,8 @@ describe("GET /api/contracts/[id]/compare", () => {
         decision: null,
       }),
     ]);
+    // Additive: neither draft lists an Unclear item, so every group is empty.
+    expect(body.unclear).toEqual({ paired: [], textRemoved: [], noLongerUnclear: [], new: [] });
     expect(JSON.stringify(body)).not.toContain("Someone else's words.");
     expect(listClarifyDecisionsForUser.mock.calls).toEqual([
       [OWNER, EARLIER_ID],

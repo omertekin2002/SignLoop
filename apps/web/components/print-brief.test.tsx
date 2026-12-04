@@ -376,6 +376,20 @@ describe("PrintBrief", () => {
       },
       questions: { unchanged: [], new: [], noLongerAsked: [] },
       questionItems: { unchanged: [], new: [], noLongerAsked: [] },
+      unclear: {
+        paired: [],
+        textRemoved: [],
+        noLongerUnclear: [],
+        new: [
+          {
+            kind: "exit-right",
+            value: "Ends if services are suspended",
+            quotation: "This agreement may be terminated if services are suspended.",
+            itemKey: null,
+            decision: null,
+          },
+        ],
+      },
     };
     const { rerender } = render(
       <PrintBrief
@@ -393,6 +407,21 @@ describe("PrintBrief", () => {
       sections.indexOf("h2 Changes from the earlier draft") + 1,
     );
     expect(headings).toContain("h4 New in this draft (1)");
+    // The Unclear items' own section, between the findings and the cited facts.
+    expect(
+      headings
+        .slice(
+          headings.indexOf("h2 Changes from the earlier draft"),
+          headings.indexOf("h2 Payments and fees"),
+        )
+        .filter((heading) => heading.startsWith("h3 ")),
+    ).toEqual([
+      "h3 Findings",
+      "h3 Unclear who owes, pays or holds this",
+      "h3 Cited facts",
+      "h3 Questions to ask",
+    ]);
+    expect(printedBrief()).toHaveTextContent("Exit right: Ends if services are suspended");
     expect(printedBrief()).toHaveTextContent("Changes since Gym membership v1, the earlier draft");
     expect(printedBrief()).toHaveTextContent(`Partial comparison. ${PARTIAL_COMPARISON_DETAIL}`);
     expect(printedBrief()).toHaveTextContent(NOT_A_REDLINE);

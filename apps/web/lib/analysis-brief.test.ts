@@ -6,13 +6,14 @@ import {
   type BriefComparison,
   type BriefDecision,
 } from "@/lib/analysis-brief";
-import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
+import { clarifyBeforeSigning, UNCLEAR_ATTRIBUTIONS_HEADING } from "@/lib/analysis-clarify";
 import { clarifyChecklistKeys } from "@/lib/clarify-keys";
 import type {
   ComparedDecision,
   DraftComparison,
   FindingSide,
   QuestionSide,
+  UnclearSide,
 } from "@/lib/draft-comparison";
 import { COMPARISON_GROUPS, NOT_A_REDLINE } from "@/lib/draft-comparison-labels";
 import type { AnalysisResult } from "@/lib/schemas";
@@ -2568,6 +2569,7 @@ describe("renderAnalysisBriefMarkdown: Changes from the earlier draft", () => {
       findings: { paired: [], textRemoved: [], notReflagged: [], new: [], ambiguous: [] },
       questions: { unchanged: [], new: [], noLongerAsked: [] },
       questionItems: { unchanged: [], new: [], noLongerAsked: [] },
+      unclear: { paired: [], textRemoved: [], noLongerUnclear: [], new: [] },
       ...extra,
     };
   }
@@ -2941,6 +2943,105 @@ describe("renderAnalysisBriefMarkdown: Changes from the earlier draft", () => {
       expect("text" in link && link.text).toBe(link.raw);
     }
     expect(markdown).toContain("Changes since \\# Heading \\#\\# Payments and fees");
+  });
+
+  it("leaves a comparison with no Unclear item on either side byte-for-byte as before", async () => {
+    // The snapshot was rendered by the code before Unclear items were compared.
+    const markdown = brief(FULL_RESULT, { comparison: loaded() }).markdown;
+    await expect(markdown).toMatchFileSnapshot("__snapshots__/comparison-no-unclear.md");
+    const empty = { paired: [], textRemoved: [], noLongerUnclear: [], new: [] };
+    expect(brief(FULL_RESULT, { comparison: loaded({ ...FULL, unclear: empty }) }).markdown).toBe(
+      markdown,
+    );
+    const none = emptyComparison();
+    expect(changes(loaded({ ...none, unclear: empty }))).toBe(
+      changes(loaded({ ...none, unclear: undefined } as unknown as DraftComparison)),
+    );
+  });
+
+  it("lists Unclear items after Findings in the page's groups, with earlier decisions, never as resolved", () => {
+    const item = (kind: UnclearSide["kind"], value: string, quotation: string, extra: Partial<UnclearSide> = {}): UnclearSide => ({
+      kind,
+      value,
+      quotation,
+      itemKey: null,
+      decision: null,
+      ...extra,
+    });
+    const markdown = changes(
+      loaded({
+        ...FULL,
+        unclear: {
+          paired: [
+            {
+              earlier: item("exit-right", "Ends on transfer", "This membership ends on transfer.", {
+                decision: earlierDecision({ id: "d-u1", state: "open", reason: "Who ends it?" }),
+              }),
+              later: item("exit-right", "Ends on transfer", "This membership ends on transfer."),
+            },
+          ],
+          textRemoved: [
+            item("fee", "Locker fee of £5", "A locker fee of £5 is payable.", {
+              decision: earlierDecision({ id: "d-u2", reason: "Paid at the desk." }),
+            }),
+          ],
+          noLongerUnclear: [
+            item("obligation", "Keep the *locker* tidy", "Lockers must be kept tidy.", {
+              decision: earlierDecision({ id: "d-u3", state: "resolved", reason: "" }),
+            }),
+          ],
+          new: [item("penalty", "Late return fee", "A late return fee applies.")],
+        },
+      }),
+    );
+    const order = [
+      "### Findings",
+      "#### Unchanged findings (1)",
+      `### ${UNCLEAR_ATTRIBUTIONS_HEADING}`,
+      `#### ${COMPARISON_GROUPS.unclearTextRemoved.title} (1)`,
+      COMPARISON_GROUPS.unclearTextRemoved.description,
+      "- **Fee:** Locker fee of £5\n  - Verified quotation:\n    > A locker fee of £5 is payable.\n  - Your decision on the earlier draft: Accepted\n    - Your reason:\n      > Paid at the desk.",
+      `#### ${COMPARISON_GROUPS.unclearNoLongerListed.title} (1)`,
+      COMPARISON_GROUPS.unclearNoLongerListed.description,
+      "- **Obligation:** Keep the \\*locker\\* tidy\n  - Verified quotation:\n    > Lockers must be kept tidy.\n  - Your decision on the earlier draft: Resolved\n    - Your reason: None given.",
+      `#### ${COMPARISON_GROUPS.unclearNew.title} (1)`,
+      "- **Penalty:** Late return fee\n  - Verified quotation:\n    > A late return fee applies.",
+      "#### Still Unclear on both drafts (1)",
+      "- **Exit right:** Ends on transfer\n  - Your decision on the earlier draft: Still open\n    - Your reason:\n      > Who ends it?",
+      "### Cited facts",
+    ];
+    // Each in turn after the last: the group titles repeat the findings' own.
+    let from = 0;
+    for (const needle of order) {
+      const at = markdown.indexOf(needle, from);
+      expect(at, needle).toBeGreaterThanOrEqual(from);
+      from = at + needle.length;
+    }
+    const unclear = markdown.slice(
+      markdown.indexOf(`### ${UNCLEAR_ATTRIBUTIONS_HEADING}`),
+      markdown.indexOf("### Cited facts"),
+    );
+    expect(unclear).not.toMatch(/resolved by|now attributed|is resolved/i);
+  });
+
+  it("counts Unclear items that moved as differences, but not those still Unclear on both drafts", () => {
+    const item: UnclearSide = {
+      kind: "obligation",
+      value: "Keep it tidy",
+      quotation: "Keep it tidy.",
+      itemKey: null,
+      decision: null,
+    };
+    const none = emptyComparison();
+    const paired = changes(
+      loaded({ ...none, unclear: { paired: [{ earlier: item, later: item }], textRemoved: [], noLongerUnclear: [], new: [] } }),
+    );
+    expect(paired).toContain("The two stored analyses list no differences.");
+    expect(paired).toContain("#### Still Unclear on both drafts (1)");
+    const added = changes(
+      loaded({ ...none, unclear: { paired: [], textRemoved: [], noLongerUnclear: [], new: [item] } }),
+    );
+    expect(added).not.toContain("The two stored analyses list no differences.");
   });
 
   it("does not throw on a comparison with missing parts", () => {

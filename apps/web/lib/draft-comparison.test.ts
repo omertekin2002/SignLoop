@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { contractSourceRevision } from "@/lib/analysis-sources";
-import { findingDecisionKey, questionDecisionKey } from "@/lib/clarify-keys";
+import {
+  findingDecisionKey,
+  questionDecisionKey,
+  unclearDecisionKey,
+} from "@/lib/clarify-keys";
 import {
   compareDrafts,
   type DraftComparison,
@@ -37,7 +41,16 @@ type DraftSpec = {
   coverage?: string[];
   /** Leave out `source`, as an analysis from before quotations existed. */
   noSource?: boolean;
+  /**
+   * Who owes each obligation (`obligation_attributions`), by its position in `obligations`: a
+   * party's name, or null for Unclear. Left out, the analysis records no owners at all.
+   */
+  owedBy?: (string | null)[];
+  /** Record every fee's payer as Unclear (`fee_parties`). */
+  unclearFees?: boolean;
 };
+
+const PARTIES = ["The Client", "The Supplier"];
 
 /** A verified citation at the quotation's real offsets in `text`, as the analysis stores it. */
 function cite(contractId: string, text: string, quote: string) {
@@ -80,6 +93,15 @@ function analysisJson(contractId: string, text: string, spec: DraftSpec) {
         frequency: spec.payment?.frequency ?? null,
         fees: (spec.fees ?? []).map((fee) => fee.text),
         fee_citations: listed("fee", spec.fees),
+        ...(spec.unclearFees
+          ? {
+              fee_parties: (spec.fees ?? []).map((fee) => ({
+                fee: fee.text,
+                paid_by: null,
+                paid_to: null,
+              })),
+            }
+          : {}),
         payment_citation: quoted(spec.payment),
       },
       term: {
@@ -120,6 +142,15 @@ function analysisJson(contractId: string, text: string, spec: DraftSpec) {
       .map((keyDate) => ({ type: keyDate.type, date: keyDate.date, citation: quoted(keyDate) })),
     obligations: (spec.obligations ?? []).map((obligation) => obligation.text),
     obligation_citations: listed("obligation", spec.obligations),
+    ...(spec.owedBy || spec.unclearFees ? { parties: PARTIES } : {}),
+    ...(spec.owedBy
+      ? {
+          obligation_attributions: (spec.obligations ?? []).map((obligation, index) => ({
+            obligation: obligation.text,
+            owed_by: spec.owedBy![index] ?? null,
+          })),
+        }
+      : {}),
     next_actions: { questions_to_ask: spec.questions ?? [], email_templates: [] },
   };
 }
@@ -948,5 +979,215 @@ describe("compareDrafts decisions", () => {
         }),
       ),
     ).toEqual(strip(compare()));
+  });
+});
+
+describe("compareDrafts Unclear items", () => {
+  const SHIFTED = `0. Definitions. Words in this agreement mean what they usually mean.\n${EARLIER_TEXT}`;
+  const unclearObligation = (text: string, quote: string): DraftSpec => ({
+    obligations: [{ text, quote }],
+    owedBy: [null],
+  });
+  const decision = (
+    itemKey: string,
+    text: string,
+    extra: Partial<DraftComparisonDecision> = {},
+  ): DraftComparisonDecision => ({
+    id: "decision-unclear",
+    itemKey,
+    sourceRevision: contractSourceRevision(text),
+    state: "open",
+    reason: "Ask who uses which supplier.",
+    updatedAt: "2026-11-21T10:00:00.000Z",
+    ...extra,
+  });
+
+  it("lists nothing when neither side has an Unclear item", () => {
+    expect(compareDrafts(earlierDraft(FULL_SPEC), laterDraft(FULL_SPEC)).unclear).toEqual({
+      paired: [],
+      textRemoved: [],
+      noLongerUnclear: [],
+      new: [],
+    });
+  });
+
+  it("pairs an Unclear item whose clause moved, keyed on each side by its own offsets, with the earlier decision attached", () => {
+    const earlierKey = unclearDecisionKey(
+      "obligation",
+      cite(EARLIER_ID, EARLIER_TEXT, EXCLUSIVITY),
+    );
+    const laterKey = unclearDecisionKey("obligation", cite(LATER_ID, SHIFTED, EXCLUSIVITY));
+    expect(laterKey).not.toBe(earlierKey);
+
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      // Reworded by the later analysis: pairing reads the quotation, never the item's wording.
+      laterDraft(unclearObligation("Engage no other supplier", EXCLUSIVITY), SHIFTED),
+      { earlier: [decision(earlierKey, EARLIER_TEXT)], later: [] },
+    );
+
+    expect(comparison.unclear).toEqual({
+      paired: [
+        {
+          earlier: {
+            kind: "obligation",
+            value: "Use no other supplier",
+            quotation: EXCLUSIVITY,
+            itemKey: earlierKey,
+            decision: {
+              id: "decision-unclear",
+              state: "open",
+              reason: "Ask who uses which supplier.",
+              updatedAt: "2026-11-21T10:00:00.000Z",
+            },
+          },
+          later: {
+            kind: "obligation",
+            value: "Engage no other supplier",
+            quotation: EXCLUSIVITY,
+            itemKey: laterKey,
+            decision: null,
+          },
+        },
+      ],
+      textRemoved: [],
+      noLongerUnclear: [],
+      new: [],
+    });
+    expect(comparison.later.canCarryDecisions).toBe(true);
+  });
+
+  it("shows a decision already recorded on the later item", () => {
+    const laterKey = unclearDecisionKey("obligation", cite(LATER_ID, SHIFTED, EXCLUSIVITY));
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft(unclearObligation("Use no other supplier", EXCLUSIVITY), SHIFTED),
+      { earlier: [], later: [decision(laterKey, SHIFTED, { state: "resolved" })] },
+    );
+    expect(comparison.unclear.paired[0]!.later.decision).toMatchObject({ state: "resolved" });
+    expect(comparison.unclear.paired[0]!.earlier.decision).toBeNull();
+  });
+
+  it("never pairs a different kind with the same quotation", () => {
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Pay late fees", LATE_FEE)),
+      laterDraft({ fees: [{ text: "Late fee of £50", quote: LATE_FEE }], unclearFees: true }),
+    );
+    expect(comparison.unclear.paired).toEqual([]);
+    expect(comparison.unclear.noLongerUnclear).toEqual([
+      expect.objectContaining({ kind: "obligation", quotation: LATE_FEE }),
+    ]);
+    expect(comparison.unclear.new).toEqual([
+      expect.objectContaining({ kind: "fee", value: "Late fee of £50", quotation: LATE_FEE }),
+    ]);
+  });
+
+  it("never pairs the same kind with a different quotation, or by kind alone", () => {
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft(unclearObligation("Use no other supplier", LIABILITY)),
+    );
+    expect(comparison.unclear.paired).toEqual([]);
+    expect(comparison.unclear.noLongerUnclear).toEqual([
+      expect.objectContaining({ quotation: EXCLUSIVITY }),
+    ]);
+    expect(comparison.unclear.new).toEqual([expect.objectContaining({ quotation: LIABILITY })]);
+  });
+
+  it("pairs on quotation text as the verifier normalises it, whitespace aside", () => {
+    const spaced = SHIFTED.replace(EXCLUSIVITY, "The Client  may not engage any other supplier.");
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft(
+        unclearObligation("Use no other supplier", "The Client  may not engage any other supplier."),
+        spaced,
+      ),
+    );
+    expect(comparison.unclear.paired).toHaveLength(1);
+  });
+
+  it("gives no key, so no carry, to identical (kind, quotation) items on one side, but still pairs them", () => {
+    const twice: DraftSpec = {
+      obligations: [
+        { text: "Use no other supplier", quote: EXCLUSIVITY },
+        { text: "Engage no other supplier", quote: EXCLUSIVITY },
+      ],
+      owedBy: [null, null],
+    };
+    const earlierKey = unclearDecisionKey(
+      "obligation",
+      cite(EARLIER_ID, EARLIER_TEXT, EXCLUSIVITY),
+    );
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft(twice, SHIFTED),
+      { earlier: [decision(earlierKey, EARLIER_TEXT)], later: [] },
+    );
+    expect(comparison.unclear.paired).toHaveLength(1);
+    expect(comparison.unclear.paired[0]!.earlier.decision).not.toBeNull();
+    expect(comparison.unclear.paired[0]!.later.itemKey).toBeNull();
+    expect(comparison.unclear.new).toEqual([
+      expect.objectContaining({ value: "Engage no other supplier", itemKey: null }),
+    ]);
+
+    // The same on the earlier side: neither item's key, and so no decision, is attached.
+    const reverse = compareDrafts(earlierDraft(twice), laterDraft(twice, SHIFTED), {
+      earlier: [decision(earlierKey, EARLIER_TEXT)],
+      later: [],
+    });
+    expect(reverse.unclear.paired).toHaveLength(2);
+    for (const pair of reverse.unclear.paired) {
+      expect(pair.earlier).toMatchObject({ itemKey: null, decision: null });
+      expect(pair.later.itemKey).toBeNull();
+    }
+  });
+
+  it("puts an earlier item whose quotation left the later text under text removed", () => {
+    const laterText = EARLIER_TEXT.replace(EXCLUSIVITY, "The Client may use any supplier.");
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft({}, laterText),
+    );
+    expect(comparison.unclear.textRemoved).toEqual([
+      expect.objectContaining({ kind: "obligation", quotation: EXCLUSIVITY }),
+    ]);
+    expect(comparison.unclear.noLongerUnclear).toEqual([]);
+  });
+
+  it("puts an earlier item whose quotation is still there, but isn't Unclear in the later analysis, under no longer Unclear", () => {
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft({
+        obligations: [{ text: "Use no other supplier", quote: EXCLUSIVITY }],
+        owedBy: ["The Client"],
+      }),
+    );
+    expect(comparison.unclear.paired).toEqual([]);
+    expect(comparison.unclear.textRemoved).toEqual([]);
+    expect(comparison.unclear.noLongerUnclear).toEqual([
+      expect.objectContaining({ kind: "obligation", quotation: EXCLUSIVITY }),
+    ]);
+    expect(comparison.unclear.new).toEqual([]);
+  });
+
+  it("leaves every other field exactly as without the Unclear items", () => {
+    const plain = (spec: DraftSpec): DraftSpec => ({ ...spec, owedBy: undefined, unclearFees: false });
+    const earlierSpec: DraftSpec = {
+      ...FULL_SPEC,
+      obligations: [{ text: "Use no other supplier", quote: EXCLUSIVITY }],
+      owedBy: [null],
+      unclearFees: true,
+    };
+    const laterSpec: DraftSpec = { ...earlierSpec, owedBy: ["The Client"] };
+    const withUnclear = compareDrafts(earlierDraft(earlierSpec), laterDraft(laterSpec, SHIFTED));
+    const without = compareDrafts(
+      earlierDraft(plain(earlierSpec)),
+      laterDraft(plain(laterSpec), SHIFTED),
+    );
+    expect(withUnclear.unclear.paired).toHaveLength(1);
+    expect(withUnclear.unclear.noLongerUnclear).toHaveLength(1);
+    const { unclear: _withUnclear, ...rest } = withUnclear;
+    const { unclear: _without, ...restWithout } = without;
+    expect(rest).toEqual(restWithout);
   });
 });

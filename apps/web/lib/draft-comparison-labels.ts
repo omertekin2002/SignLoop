@@ -58,6 +58,17 @@ export const COMPARISON_GROUPS = {
   },
   questionsNew: { title: "New questions" },
   questionsNoLongerAsked: { title: "No longer asked" },
+  unclearTextRemoved: {
+    title: "Quotation removed from the text",
+    description:
+      "The earlier draft's quoted wording for these items is no longer in this draft's text.",
+  },
+  unclearNoLongerListed: {
+    title: "Not listed as Unclear this time",
+    description:
+      "The quoted wording is still in this draft's text, but this draft's analysis doesn't list these under Unclear. Check the item in this draft's analysis before relying on it.",
+  },
+  unclearNew: { title: "New in this draft" },
 } as const satisfies Record<string, { title: string; description?: string }>;
 
 /** The label of a decision recorded on the earlier draft's item: the person's own, never this draft's. */
