@@ -20,7 +20,26 @@
         "frequency": "Monthly in advance",
         "fees": [
           "$500.00 refundable security deposit"
-        ]
+        ],
+        "fee_evidence": [
+          {
+            "fee": "$500.00 refundable security deposit",
+            "quote": "Renter shall pay a refundable security deposit of $500.00 before delivery.",
+            "segment": "full",
+            "paid_by": "Juniper Street Studio LLC (Renter)",
+            "paid_by_term": "Renter",
+            "paid_to": null,
+            "paid_to_term": null
+          }
+        ],
+        "payment_evidence": {
+          "quote": "Renter shall pay rent of $310.00 per month, in advance, on the first day of each month.",
+          "segment": "full",
+          "paid_by": "Juniper Street Studio LLC (Renter)",
+          "paid_by_term": "Renter",
+          "paid_to": null,
+          "paid_to_term": null
+        }
       },
       "term": {
         "start": "2026-06-01",
@@ -37,6 +56,29 @@
         "notice_period_text": "thirty (30) days",
         "penalties": [
           "Rent for the remainder of the initial rental period if the Equipment is returned early"
+        ],
+        "penalty_evidence": [
+          {
+            "penalty": "Rent for the remainder of the initial rental period if the Equipment is returned early",
+            "quote": "If Renter returns the Equipment before the end of the initial rental period, Renter shall pay the rent for the remainder of the initial rental period.",
+            "segment": "full",
+            "paid_by": "Juniper Street Studio LLC (Renter)",
+            "paid_by_term": "Renter",
+            "paid_to": null,
+            "paid_to_term": null
+          }
+        ],
+        "exit_rights": [
+          "Either party may terminate after the initial rental period on thirty days’ prior written notice"
+        ],
+        "exit_right_evidence": [
+          {
+            "exit_right": "Either party may terminate after the initial rental period on thirty days’ prior written notice",
+            "quote": "After the initial rental period, either party may terminate this Agreement by giving the other party not less than thirty (30) days’ prior written notice.",
+            "segment": "full",
+            "held_by": "either",
+            "held_by_term": null
+          }
         ]
       }
     },
@@ -105,6 +147,29 @@
       "Pay rent monthly in advance",
       "Keep and clean the Equipment as instructed",
       "Make the Equipment available for collection on termination"
+    ],
+    "obligation_evidence": [
+      {
+        "obligation": "Pay rent monthly in advance",
+        "quote": "Renter shall pay rent of $310.00 per month, in advance, on the first day of each month.",
+        "segment": "full",
+        "owed_by": "Juniper Street Studio LLC (Renter)",
+        "owed_by_term": "Renter"
+      },
+      {
+        "obligation": "Keep and clean the Equipment as instructed",
+        "quote": "Renter will keep the Equipment at Renter's premises, follow the manufacturer's cleaning instructions, and allow Owner to inspect the Equipment on reasonable notice.",
+        "segment": "full",
+        "owed_by": "Juniper Street Studio LLC (Renter)",
+        "owed_by_term": "Renter"
+      },
+      {
+        "obligation": "Make the Equipment available for collection on termination",
+        "quote": "Renter must make the Equipment available for collection on the termination date.",
+        "segment": "full",
+        "owed_by": "Juniper Street Studio LLC (Renter)",
+        "owed_by_term": "Renter"
+      }
     ],
     "parties": [
       "Copperleaf Equipment Rentals Ltd. (Owner)",

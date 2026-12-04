@@ -18,7 +18,44 @@
           "$59.00 annual facility maintenance fee",
           "$15.00 late fee for payments unpaid ten days after the due date",
           "$10.00 per month for a membership freeze"
-        ]
+        ],
+        "fee_evidence": [
+          {
+            "fee": "$59.00 annual facility maintenance fee",
+            "quote": "An annual facility maintenance fee of $59.00 is charged on the Start Date and on each anniversary of the Start Date.",
+            "segment": "full",
+            "paid_by": null,
+            "paid_by_term": null,
+            "paid_to": null,
+            "paid_to_term": null
+          },
+          {
+            "fee": "$15.00 late fee for payments unpaid ten days after the due date",
+            "quote": "A late fee of $15.00 applies to any payment that remains unpaid ten (10) days after its due date.",
+            "segment": "full",
+            "paid_by": null,
+            "paid_by_term": null,
+            "paid_to": null,
+            "paid_to_term": null
+          },
+          {
+            "fee": "$10.00 per month for a membership freeze",
+            "quote": "Membership freezes of up to three (3) months per year are available for a fee of $10.00 per month and do not extend the Initial Term.",
+            "segment": "full",
+            "paid_by": null,
+            "paid_by_term": null,
+            "paid_to": null,
+            "paid_to_term": null
+          }
+        ],
+        "payment_evidence": {
+          "quote": "Monthly dues of $49.00 are charged on the first day of each month to the payment method on file.",
+          "segment": "full",
+          "paid_by": null,
+          "paid_by_term": null,
+          "paid_to": null,
+          "paid_to_term": null
+        }
       },
       "term": {
         "start": "2026-03-01",
@@ -35,6 +72,29 @@
         "notice_period_text": "10 business days",
         "penalties": [
           "Early termination fee of 50% of the monthly dues remaining in the Initial Term, unless the member relocates more than 25 miles or cannot exercise for documented medical reasons"
+        ],
+        "penalty_evidence": [
+          {
+            "penalty": "Early termination fee of 50% of the monthly dues remaining in the Initial Term, unless the member relocates more than 25 miles or cannot exercise for documented medical reasons",
+            "quote": "If the Member cancels during the Initial Term for any reason other than relocation of more than twenty-five (25) miles or a documented medical inability to exercise, the Member shall pay an early termination fee equal to fifty percent (50%) of the monthly dues remaining in the Initial Term.",
+            "segment": "full",
+            "paid_by": "Jordan Sample (Member)",
+            "paid_by_term": "the Member",
+            "paid_to": null,
+            "paid_to_term": null
+          }
+        ],
+        "exit_rights": [
+          "The Member may cancel at the end of the Initial Term or any Renewal Term by written notice at least ten business days before the Renewal Date"
+        ],
+        "exit_right_evidence": [
+          {
+            "exit_right": "The Member may cancel at the end of the Initial Term or any Renewal Term by written notice at least ten business days before the Renewal Date",
+            "quote": "To cancel at the end of the Initial Term or any Renewal Term, the Member must deliver written notice to the Club at least ten (10) business days before the Renewal Date.",
+            "segment": "full",
+            "held_by": "Jordan Sample (Member)",
+            "held_by_term": "the Member"
+          }
         ]
       }
     },
@@ -131,6 +191,29 @@
       "Pay monthly dues of $49.00 and the annual $59.00 maintenance fee",
       "Follow the posted Club rules",
       "Give written notice at least ten business days before the Renewal Date to cancel"
+    ],
+    "obligation_evidence": [
+      {
+        "obligation": "Pay monthly dues of $49.00 and the annual $59.00 maintenance fee",
+        "quote": "Monthly dues of $49.00 are charged on the first day of each month to the payment method on file.",
+        "segment": "full",
+        "owed_by": null,
+        "owed_by_term": null
+      },
+      {
+        "obligation": "Follow the posted Club rules",
+        "quote": "The Member may use all Club facilities during staffed hours, subject to the posted Club rules.",
+        "segment": "full",
+        "owed_by": "Jordan Sample (Member)",
+        "owed_by_term": "The Member"
+      },
+      {
+        "obligation": "Give written notice at least ten business days before the Renewal Date to cancel",
+        "quote": "To cancel at the end of the Initial Term or any Renewal Term, the Member must deliver written notice to the Club at least ten (10) business days before the Renewal Date.",
+        "segment": "full",
+        "owed_by": "Jordan Sample (Member)",
+        "owed_by_term": "the Member"
+      }
     ],
     "parties": [
       "Brightwater Athletic Club, LLC (Club)",

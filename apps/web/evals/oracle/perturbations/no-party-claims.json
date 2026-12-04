@@ -1,0 +1,61 @@
+{
+  "id": "no-party-claims",
+  "case": "consulting-no-renewal-03",
+  "description": "Every quotation is kept but no party claim is sent (no paid_by, held_by or owed_by), as from a model that ignores those rules. Each named-party attribution must end Unclear, not wrong.",
+  "patch": [
+    {
+      "path": "/summary/payments/payment_evidence",
+      "value": {
+        "quote": "Client will pay Consultant $95.00 per hour, invoiced monthly in arrears, up to a maximum of $12,000.00 for the term unless Client approves additional hours in writing.",
+        "segment": "full"
+      }
+    },
+    {
+      "path": "/summary/payments/fee_evidence",
+      "value": [
+        {
+          "fee": "Pre-approved travel expenses",
+          "quote": "Client will reimburse reasonable travel expenses that Client approves in advance.",
+          "segment": "full"
+        }
+      ]
+    },
+    {
+      "path": "/summary/cancellation/exit_right_evidence",
+      "value": [
+        {
+          "exit_right": "Either party may terminate for any reason on 15 calendar days' written notice",
+          "quote": "Either party may terminate this Agreement for any reason by giving the other party 15 calendar days' written notice.",
+          "segment": "full"
+        }
+      ]
+    },
+    {
+      "path": "/obligation_evidence",
+      "value": [
+        {
+          "obligation": "Client pays hourly fees monthly, up to the $12,000.00 cap",
+          "quote": "Client will pay Consultant $95.00 per hour, invoiced monthly in arrears, up to a maximum of $12,000.00 for the term unless Client approves additional hours in writing.",
+          "segment": "full"
+        },
+        {
+          "obligation": "Consultant delivers two workshops and up to four application reviews",
+          "quote": "Consultant will deliver two grant-writing workshops for Client's staff and review up to four (4) grant applications, as described in Exhibit A.",
+          "segment": "full"
+        }
+      ]
+    }
+  ],
+  "targets": [
+    "attributions.exit_right.correct",
+    "attributions.exit_right.unclear",
+    "attributions.fee.correct",
+    "attributions.fee.unclear",
+    "attributions.obligation.correct",
+    "attributions.obligation.unclear",
+    "attributions.payment.correct",
+    "attributions.payment.payee.correct",
+    "attributions.payment.payee.unclear",
+    "attributions.payment.unclear"
+  ]
+}

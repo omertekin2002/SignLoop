@@ -30,5 +30,16 @@
   "parties": [
     { "name": "Brightwater Athletic Club, LLC", "aliases": ["Brightwater Athletic Club"] },
     { "name": "Jordan Sample" }
+  ],
+  "attributions": [
+    { "kind": "payment", "span": "Monthly dues of $49.00 are charged on the first day of each month to the payment method on file.", "party": null, "paid_to": null },
+    { "kind": "fee", "span": "An annual facility maintenance fee of $59.00 is charged on the Start Date and on each anniversary of the Start Date.", "party": null, "paid_to": null },
+    { "kind": "fee", "span": "A late fee of $15.00 applies to any payment that remains unpaid ten (10) days after its due date.", "party": null, "paid_to": null },
+    { "kind": "fee", "span": "Membership freezes of up to three (3) months per year are available for a fee of $10.00 per month and do not extend the Initial Term.", "party": null, "paid_to": null },
+    { "kind": "penalty", "span": "If the Member cancels during the Initial Term for any reason other than relocation of more than twenty-five (25) miles or a documented medical inability to exercise, the Member shall pay an early termination fee equal to fifty percent (50%) of the monthly dues remaining in the Initial Term.", "party": "Jordan Sample", "paid_to": null },
+    { "kind": "exit_right", "span": "To cancel at the end of the Initial Term or any Renewal Term, the Member must deliver written notice to the Club at least ten (10) business days before the Renewal Date.", "party": "Jordan Sample" },
+    { "kind": "obligation", "span": "Monthly dues of $49.00 are charged on the first day of each month to the payment method on file.", "party": null },
+    { "kind": "obligation", "span": "The Member may use all Club facilities during staffed hours, subject to the posted Club rules.", "party": "Jordan Sample" },
+    { "kind": "obligation", "span": "To cancel at the end of the Initial Term or any Renewal Term, the Member must deliver written notice to the Club at least ten (10) business days before the Renewal Date.", "party": "Jordan Sample" }
   ]
 }
