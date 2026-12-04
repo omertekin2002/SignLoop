@@ -47,6 +47,10 @@ import {
   UNCLEAR_KIND_LABELS,
   UNCLEAR_KIND_SECTIONS,
 } from "@/lib/analysis-clarify";
+import {
+  UNCLEAR_CLARIFICATION_BRIEF_LABEL,
+  unclearClarificationDraft,
+} from "@/lib/unclear-clarification";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
 import {
   YOUR_SIDE_HEADING,
@@ -913,9 +917,14 @@ function findingsSection(
 /**
  * What to clarify before signing (`clarifyBeforeSigning`), as one checklist: templated text and
  * escaped stored values only. It never says there is nothing to clarify, and lists every coverage
- * gap again even though the Coverage section above has them.
+ * gap again even though the Coverage section above has them. Each Unclear item carries the
+ * question of SignLoop's clarification template (`unclearClarificationDraft`), labelled as SignLoop's.
  */
-function clarifySection(checklist: ClarifyChecklist): string[] {
+function clarifySection(
+  checklist: ClarifyChecklist,
+  result: Partial<AnalysisResult>,
+  contractId: string,
+): string[] {
   const lines = [
     "## Before you sign: what to clarify",
     "",
@@ -950,12 +959,19 @@ function clarifySection(checklist: ClarifyChecklist): string[] {
       "",
       `### ${UNCLEAR_ATTRIBUTIONS_HEADING}`,
       "",
-      ...checklist.unclear.map(
-        (item) =>
+      ...checklist.unclear.flatMap((item) => {
+        // SignLoop's own template question, never the analysis's: only the question, since the
+        // item's section already quotes the clause.
+        const draft = unclearClarificationDraft(item, result, contractId);
+        return [
           `- **${UNCLEAR_KIND_LABELS[item.kind]}:** ${inline(item.value)} (${inline(
             item.question,
           )}; quoted under ${UNCLEAR_KIND_SECTIONS[item.kind]})`,
-      ),
+          ...(draft
+            ? [`  - ${UNCLEAR_CLARIFICATION_BRIEF_LABEL}: ${inline(draft.question)}`]
+            : []),
+        ];
+      }),
     );
   }
   if (checklist.unstated.length) {
@@ -1506,7 +1522,7 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     coverageSection(extractionWarning, reportNotices),
     jurisdictionSection(result, contractId),
     ...[yourSideSection(input)].filter((section) => section.length),
-    clarifySection(checklist),
+    clarifySection(checklist, result, contractId),
     ...(input.decisions ? [decisionsSection(checklist, input, input.decisions)] : []),
     ...(input.comparison ? [comparisonSection(title, input.comparison)] : []),
     paymentsSection(result, contractId, input.party ?? null),

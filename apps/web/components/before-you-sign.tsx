@@ -27,6 +27,8 @@ import {
   type ClarifyDecisionsView,
 } from "@/components/clarify-decisions";
 import { SourceQuotationLink } from "@/components/contract-source";
+import { UnclearClarificationDraft } from "@/components/unclear-clarification-draft";
+import { unclearClarificationDraft } from "@/lib/unclear-clarification";
 import {
   Card,
   CardContent,
@@ -101,6 +103,9 @@ function AskLink({
  * every item except coverage gaps gets an Ask link. Coverage gaps get none: a chat reads the same
  * extracted text, so it cannot see what the analysis did not.
  *
+ * Each Unclear item also offers SignLoop's own editable clarification draft
+ * (`unclearClarificationDraft`), closed by default and kept apart from the analysis's draft emails.
+ *
  * With `analysisId` (the analysis shown, whether or not a chat can read the contract), every keyed
  * item also takes the owner's own decision (`ClarifyDecisions`), and decisions that no longer attach
  * to an item are listed at the end. Decisions never change the items, their order, their
@@ -128,6 +133,7 @@ export function BeforeYouSign({
     <ChecklistCard
       contractId={contractId}
       checklist={checklist}
+      result={result}
       askAnalysisId={askAnalysisId}
       decisions={decisions}
     />
@@ -149,16 +155,26 @@ export function BeforeYouSign({
 function ChecklistCard({
   contractId,
   checklist,
+  result,
   askAnalysisId,
   decisions,
 }: {
   contractId: string;
   checklist: ClarifyChecklist;
+  result: Partial<AnalysisResult> | null;
   askAnalysisId: string | null;
   decisions: ClarifyDecisionsView | null;
 }) {
   const status = quotationStatusLine(checklist);
   const titleId = useId();
+  // SignLoop's template, from the stored report alone: no confirmed party, decision or note.
+  const drafts = useMemo(
+    () =>
+      checklist.unclear.map((item) =>
+        unclearClarificationDraft(item, result, contractId),
+      ),
+    [checklist, result, contractId],
+  );
   const decide = (item: ClarifyDecisionItem) => decisions?.control(item) ?? null;
   const ask = (itemKey: ClarifyItemKey, label: string) =>
     askAnalysisId ? (
@@ -253,6 +269,14 @@ function ChecklistCard({
                         context="Before you sign"
                       />
                     </div>
+                    {/* After the Ask link, the decision and the quotation, on its own row, so it never crowds them. */}
+                    {drafts[index] ? (
+                      <UnclearClarificationDraft
+                        key={`${drafts[index].subject}\n${drafts[index].body}`}
+                        draft={drafts[index]}
+                        name={`${kind}: ${item.value}`}
+                      />
+                    ) : null}
                   </li>
                 );
               })}

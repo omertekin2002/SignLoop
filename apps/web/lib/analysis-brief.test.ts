@@ -1909,21 +1909,40 @@ describe("renderAnalysisBriefMarkdown: Unclear attributions in Before you sign",
     const lines = clarify.trim().split("\n");
     const start = lines.indexOf(UNCLEAR);
     expect(start).toBeGreaterThan(lines.indexOf("### Stated without a verified quotation"));
-    expect(lines.slice(start, start + 10)).toEqual([
+    // Each item carries the question of SignLoop's own template, labelled as SignLoop's.
+    const question = (text: string) => `  - Question to send (SignLoop's template): ${text}`;
+    expect(lines.slice(start, start + 16)).toEqual([
       UNCLEAR,
       "",
       "- **Obligation:** Keep the \\*locker\\* tidy (Unclear who owes this; quoted under Obligations in the contract)",
+      question("Which party is responsible for this?"),
       "- **Payment:** £45, Monthly (Unclear who pays this; quoted under Payments and fees)",
+      question("Which party pays this, and to whom?"),
       "- **Fee:** Joining fee of £20 (Unclear who pays this; quoted under Payments and fees)",
+      question("Which party pays this fee?"),
       "- **Penalty:** Early exit fee of two months' dues (Unclear who pays this; quoted under Term, renewal and how it ends)",
+      question("Which party pays this penalty?"),
       `- **Exit right:** ${exit} (Unclear who holds this right; quoted under Term, renewal and how it ends)`,
+      question("Which party holds this right to end the agreement?"),
       `- **Exit right:** ${early} (Unclear who holds this right; quoted under Term, renewal and how it ends)`,
+      question("Which party holds this right to end the agreement?"),
       "",
       "### Findings",
     ]);
     // The unquoted Unclear obligation is listed once, as unverified.
     expect(clarify).toContain(`- **Obligation:** ${dues} (No verified quotation)`);
     expect(clarify.split(dues)).toHaveLength(2);
+  });
+
+  it("keeps SignLoop's template out of the analysis's draft emails", () => {
+    const { markdown } = brief(attributed(null));
+    const draftEmails = markdown.slice(markdown.indexOf("### Draft emails"));
+    expect(draftEmails).not.toContain("SignLoop's template");
+    expect(draftEmails).not.toContain("Which party");
+    expect(draftEmails).not.toContain("Question before signing");
+    // Only the question reaches the brief, never the template's message or subject.
+    expect(markdown).not.toContain("I'm reviewing the draft agreement before signing");
+    expect(markdown).not.toContain("Question before signing");
   });
 
   it("lists the group even when every stated fact is quoted", () => {
