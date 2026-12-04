@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-query";
 import { apiClient, type ApiError } from "@/lib/api-client";
 import type { BriefComparison } from "@/lib/analysis-brief";
+import { UNCLEAR_ATTRIBUTIONS_HEADING, UNCLEAR_KIND_LABELS } from "@/lib/analysis-clarify";
 import {
   CLARIFY_DECISION_STATE_LABELS,
   type ClarifyDecisionState,
@@ -20,8 +21,10 @@ import type {
   ComparedDecision,
   DraftComparison,
   DraftComparisonSideSummary,
+  DraftComparisonUnclear,
   FactChange,
   FindingSide,
+  UnclearSide,
 } from "@/lib/draft-comparison";
 import {
   COMPARISON_GROUPS,
@@ -407,11 +410,14 @@ function Item({ children }: { children: ReactNode }) {
 function UnchangedCount({
   count,
   noun,
+  label,
   defaultOpen = false,
   children,
 }: {
   count: number;
   noun: [string, string];
+  /** The toggle's text in place of "N unchanged ‹noun›". */
+  label?: string;
   /** Open at first, as when an item holds a decision to carry. */
   defaultOpen?: boolean;
   children: ReactNode;
@@ -426,7 +432,7 @@ function UnchangedCount({
             className={cn("mr-1 h-4 w-4 transition-transform", open && "rotate-180")}
             aria-hidden="true"
           />
-          {count} unchanged {count === 1 ? noun[0] : noun[1]}
+          {label ?? `${count} unchanged ${count === 1 ? noun[0] : noun[1]}`}
         </Button>
       </CollapsibleTrigger>
       <CollapsibleContent>
@@ -629,6 +635,37 @@ function findingCarryProps(finding: FindingSide) {
   return { label: `Finding: ${type}`, name: `finding: ${type}` };
 }
 
+/** An Unclear item's checklist label and accessible name, as "Before you sign" words them. */
+function unclearCarryProps(item: UnclearSide) {
+  const label = `${UNCLEAR_KIND_LABELS[item.kind] ?? "Item"}: ${item.value}`;
+  return { label, name: label };
+}
+
+const NO_UNCLEAR: DraftComparisonUnclear = {
+  paired: [],
+  textRemoved: [],
+  noLongerUnclear: [],
+  new: [],
+};
+
+/** A comparison's Unclear items; a response from before they were compared has none. */
+function unclearOf(comparison: DraftComparison): DraftComparisonUnclear {
+  return comparison.unclear ?? NO_UNCLEAR;
+}
+
+/** An Unclear item: its kind, value and verified quotation. */
+function UnclearBody({ item }: { item: UnclearSide }) {
+  return (
+    <div className="space-y-1">
+      <p className="text-sm text-foreground">
+        <span className="font-medium">{UNCLEAR_KIND_LABELS[item.kind] ?? "Item"}:</span>{" "}
+        {item.value}
+      </p>
+      <Quotation text={item.quotation} />
+    </div>
+  );
+}
+
 function FactRow({ change }: { change: FactChange }) {
   const before = factValue(change, "before");
   const after = factValue(change, "after");
@@ -657,7 +694,11 @@ function FactRow({ change }: { change: FactChange }) {
 
 function hasDifferences(comparison: DraftComparison): boolean {
   const { findings, questions, facts } = comparison;
+  const unclear = unclearOf(comparison);
   return (
+    unclear.textRemoved.length > 0 ||
+    unclear.noLongerUnclear.length > 0 ||
+    unclear.new.length > 0 ||
     findings.textRemoved.length > 0 ||
     findings.notReflagged.length > 0 ||
     findings.new.length > 0 ||
@@ -747,6 +788,12 @@ function ComparisonBody({
 }) {
   const { findings, facts, questions } = comparison;
   const questionItems = comparison.questionItems;
+  const unclear = unclearOf(comparison);
+  const hasUnclear =
+    unclear.paired.length > 0 ||
+    unclear.textRemoved.length > 0 ||
+    unclear.noLongerUnclear.length > 0 ||
+    unclear.new.length > 0;
   const target: CarryTarget = {
     contractId,
     earlierId,
@@ -775,6 +822,26 @@ function ComparisonBody({
             earlier={pair.earlier}
             later={pair.later}
             {...findingCarryProps(pair.later)}
+          />
+        </li>
+      ))}
+    </UnchangedCount>
+  );
+  const unchangedUnclearToggle = (
+    <UnchangedCount
+      count={unclear.paired.length}
+      noun={["item", "items"]}
+      label={`${unclear.paired.length} ${unclear.paired.length === 1 ? "item" : "items"} still Unclear on both drafts`}
+      defaultOpen={unclear.paired.some(hasDecision)}
+    >
+      {unclear.paired.map((pair, index) => (
+        <li key={index} className="text-sm text-muted-foreground">
+          {unclearCarryProps(pair.later).label}
+          <CarryDecision
+            target={target}
+            earlier={pair.earlier}
+            later={pair.later}
+            {...unclearCarryProps(pair.later)}
           />
         </li>
       ))}
@@ -818,6 +885,7 @@ function ComparisonBody({
   if (!hasDifferences(comparison)) {
     const hasUnchanged =
       unchangedFindings.length > 0 ||
+      unclear.paired.length > 0 ||
       unchangedFacts.length > 0 ||
       questions.unchanged.length > 0;
     return (
@@ -827,6 +895,7 @@ function ComparisonBody({
         {hasUnchanged ? (
           <div className="space-y-2">
             {unchangedFindingsToggle}
+            {unchangedUnclearToggle}
             {unchangedFactsToggle}
             {unchangedQuestionsToggle}
           </div>
@@ -917,6 +986,44 @@ function ComparisonBody({
         </Group>
         {unchangedFindingsToggle}
       </div>
+
+      {hasUnclear ? (
+        <div className="space-y-5">
+          <h4 className="text-base font-semibold text-foreground">
+            {UNCLEAR_ATTRIBUTIONS_HEADING}
+          </h4>
+          <Group
+            {...COMPARISON_GROUPS.unclearTextRemoved}
+            count={unclear.textRemoved.length}
+          >
+            {unclear.textRemoved.map((item, index) => (
+              <Item key={index}>
+                <UnclearBody item={item} />
+                <EarlierDecisionNote item={item} />
+              </Item>
+            ))}
+          </Group>
+          <Group
+            {...COMPARISON_GROUPS.unclearNoLongerListed}
+            count={unclear.noLongerUnclear.length}
+          >
+            {unclear.noLongerUnclear.map((item, index) => (
+              <Item key={index}>
+                <UnclearBody item={item} />
+                <EarlierDecisionNote item={item} />
+              </Item>
+            ))}
+          </Group>
+          <Group {...COMPARISON_GROUPS.unclearNew} count={unclear.new.length}>
+            {unclear.new.map((item, index) => (
+              <Item key={index}>
+                <UnclearBody item={item} />
+              </Item>
+            ))}
+          </Group>
+          {unchangedUnclearToggle}
+        </div>
+      ) : null}
 
       <div className="space-y-5">
         <h4 className="text-base font-semibold text-foreground">Cited facts</h4>

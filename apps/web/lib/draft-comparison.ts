@@ -1,6 +1,7 @@
 import {
   clarifyBeforeSigning,
   type ClarifyCoverageGap,
+  type ClarifyUnclearKind,
 } from "@/lib/analysis-clarify";
 import { contractSourceRevision } from "@/lib/analysis-sources";
 import type { ClarifyDecisionState } from "@/lib/clarify-decisions";
@@ -215,6 +216,36 @@ export type DraftComparisonQuestionItems = {
   noLongerAsked: QuestionSide[];
 };
 
+/**
+ * One quoted item whose party is Unclear (`ClarifyChecklist.unclear`) as one side's checklist lists
+ * it, with its item key and decision.
+ */
+export type UnclearSide = ChecklistItemRef & {
+  kind: ClarifyUnclearKind;
+  /** The stored item text, as "Before you sign" shows it. */
+  value: string;
+  /** Its verified quotation's text. */
+  quotation: string;
+};
+
+/**
+ * Unclear items paired across the drafts by kind and verified quotation text (offsets ignored, so
+ * text inserted before a clause leaves its item paired). Nothing pairs by kind alone or by wording.
+ */
+export type DraftComparisonUnclear = {
+  /** Listed as Unclear on both drafts, with the same kind and quotation. */
+  paired: { earlier: UnclearSide; later: UnclearSide }[];
+  /** Earlier items left unpaired whose quotation is no longer in the later text. */
+  textRemoved: UnclearSide[];
+  /**
+   * Earlier items left unpaired whose quotation is still in the later text: the later analysis
+   * doesn't list them as Unclear. That says nothing about who the later analysis names, if anyone.
+   */
+  noLongerUnclear: UnclearSide[];
+  /** Later items left unpaired. */
+  new: UnclearSide[];
+};
+
 export type DraftComparisonSideSummary = {
   contractId: string;
   analysisId: string;
@@ -253,6 +284,7 @@ export type DraftComparison = {
   findings: DraftComparisonFindings;
   questions: DraftComparisonQuestions;
   questionItems: DraftComparisonQuestionItems;
+  unclear: DraftComparisonUnclear;
 };
 
 function text(value: unknown): string | null {
@@ -451,6 +483,8 @@ type SideItems = {
   finding: (number: number) => ChecklistItemRef;
   /** By the question's index in the checklist's `questions`. */
   question: (index: number) => ChecklistItemRef;
+  /** By the item's index in the checklist's `unclear`. */
+  unclear: (index: number) => ChecklistItemRef;
 };
 
 function sideItems(
@@ -488,6 +522,7 @@ function sideItems(
   return {
     finding: (number) => ref(byNumber.get(number)),
     question: (index) => ref(keys.questions[index]),
+    unclear: (index) => ref(keys.unclear[index]),
   };
 }
 
@@ -624,6 +659,49 @@ function compareQuestions(
       noLongerAsked: noLongerAsked.map((question) => question.text),
     },
     questionItems: { unchanged, new: added, noLongerAsked },
+  };
+}
+
+function unclearOf(
+  report: Report,
+  checklist: ReturnType<typeof clarifyBeforeSigning>,
+  items: SideItems,
+): UnclearSide[] {
+  return checklist.unclear.flatMap((item, index) => {
+    // The checklist lists only items whose quotation verifies, so this is never null in practice.
+    const quotation = quotationOf(report, item.ref);
+    return quotation === null
+      ? []
+      : [{ ...items.unclear(index), kind: item.kind, value: item.value, quotation }];
+  });
+}
+
+function compareUnclear(
+  earlier: UnclearSide[],
+  later: UnclearSide[],
+  inLaterText: (quote: string) => boolean,
+): DraftComparisonUnclear {
+  const { matches, unmatchedLater } = matchInOrder(earlier, later, (item) =>
+    JSON.stringify([item.kind, quotationKey(item.quotation)]),
+  );
+  const paired: DraftComparisonUnclear["paired"] = [];
+  const textRemoved: UnclearSide[] = [];
+  const noLongerUnclear: UnclearSide[] = [];
+  earlier.forEach((item, index) => {
+    const match = matches[index];
+    if (match !== null && match !== undefined) {
+      paired.push({ earlier: item, later: later[match]! });
+    } else if (!inLaterText(item.quotation)) {
+      textRemoved.push(item);
+    } else {
+      noLongerUnclear.push(item);
+    }
+  });
+  return {
+    paired,
+    textRemoved,
+    noLongerUnclear,
+    new: unmatchedLater.map((index) => later[index]!),
   };
 }
 
@@ -777,6 +855,11 @@ export function compareDrafts(
       laterChecklist.questions,
       earlierItems,
       laterItems,
+    ),
+    unclear: compareUnclear(
+      unclearOf(earlier, earlierChecklist, earlierItems),
+      unclearOf(later, laterChecklist, laterItems),
+      inLaterText,
     ),
   };
 }
