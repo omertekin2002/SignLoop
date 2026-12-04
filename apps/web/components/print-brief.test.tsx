@@ -237,6 +237,44 @@ describe("PrintBrief", () => {
     expect(joining!.querySelector("blockquote")).toBeNull();
   });
 
+  it("prints SignLoop's template question under each Unclear item in Before you sign", () => {
+    const exitRight = "End the membership on one month's notice";
+    const exitClause = "This membership may be ended on one month's notice.";
+    const withUnclear = {
+      ...ANALYSIS,
+      resultJson: {
+        ...RESULT,
+        parties: ["Riverside Club", "The Member"],
+        summary: {
+          ...RESULT.summary!,
+          cancellation: {
+            ...RESULT.summary!.cancellation,
+            exit_rights: [exitRight],
+            exit_right_citations: [
+              {
+                exit_right: exitRight,
+                citation: { ...SOURCE, status: "verified" as const, quote: exitClause, start: 400, end: 451 },
+              },
+            ],
+            exit_right_holders: [{ exit_right: exitRight, held_by: null }],
+          },
+        },
+      } as Partial<AnalysisResult>,
+    };
+    render(<PrintBrief contract={CONTRACT} analysis={withUnclear} />);
+    const heading = Array.from(printedBrief().querySelectorAll("h3")).find(
+      (item) => item.textContent === "Unclear who owes, pays or holds this",
+    );
+    const [item] = Array.from(heading!.nextElementSibling!.querySelectorAll(":scope > li"));
+    expect(item).toHaveTextContent(`Exit right: ${exitRight}`);
+    expect(item!.querySelector(":scope > ul > li")).toHaveTextContent(
+      "Question to send (SignLoop's template): Which party holds this right to end the agreement?",
+    );
+    // Only the question: the template's message never reaches the brief, nor the draft emails.
+    expect(printedBrief()).not.toHaveTextContent("I'm reviewing the draft agreement");
+    expect(printedBrief().querySelector("pre")).toHaveTextContent("Dear club, I wish to cancel.");
+  });
+
   it("prints each obligation with its own quotation, or marks it", () => {
     const payClause = "The Member pays the monthly dues by direct debit.";
     const withObligations = {

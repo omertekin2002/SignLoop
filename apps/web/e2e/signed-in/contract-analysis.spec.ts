@@ -221,6 +221,10 @@ async function expectPayeeYourSide(page: Page) {
   }
 }
 
+/** The caption labelling an Unclear item's clarification draft as SignLoop's. */
+const CLARIFICATION_LABEL =
+  "Drafted by SignLoop from a fixed template, not by the analysis. Check and edit it before you send it. Edits stay in this browser and aren't saved. Not legal advice.";
+
 /** The "Before you sign" group listing quoted items whose party is Unclear. */
 const UNCLEAR_GROUP = "Unclear who owes, pays or holds this";
 const UNCLEAR_QUOTATION_BUTTON = "View quotation of exit right 3 (Before you sign)";
@@ -575,6 +579,48 @@ for (const theme of THEMES) {
     await expect(page.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
     await expectStubAnalysis(page);
     await page.waitForLoadState("networkidle");
+
+    // The Unclear exit right (`unclear-1`) offers SignLoop's own editable clarification draft,
+    // closed by default. Opened, it is labelled as SignLoop's, quotes the clause, names the stub's
+    // parties as the choices, and copies the edited text. The axe scan below runs with it open.
+    const unclearName = `Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`;
+    const draftToggle = unclearGroup(page).getByRole("button", {
+      name: `Draft a clarification question on ${unclearName}`,
+      exact: true,
+    });
+    await expect(draftToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(unclearGroup(page).getByText(CLARIFICATION_LABEL)).toHaveCount(0);
+    await draftToggle.click();
+    await expect(draftToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(unclearGroup(page).getByText(CLARIFICATION_LABEL, { exact: true })).toBeVisible();
+    await expect(
+      unclearGroup(page).getByRole("textbox", { name: `Subject of the clarification question on ${unclearName}` }),
+    ).toHaveValue("Question before signing: who holds this right to end the agreement");
+    const draftBody = unclearGroup(page).getByRole("textbox", {
+      name: `Message of the clarification question on ${unclearName}`,
+    });
+    const prefilled = await draftBody.inputValue();
+    expect(prefilled).toContain(`"${STUB_UNCLEAR_EXIT_RIGHT_QUOTE}"`);
+    expect(prefilled).toContain(
+      `Which party holds this right to end the agreement? Could you confirm whether it is ${STUB_OBLIGATION_OWNER}, ${STUB_PAYER} or both, and name that party in the clause?`,
+    );
+    const edited = `${prefilled}\n\nEdited before sending (${stamp}).`;
+    await draftBody.fill(edited);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: SIGNED_IN_ORIGIN,
+    });
+    await unclearGroup(page)
+      .getByRole("button", { name: `Copy clarification question on ${unclearName}`, exact: true })
+      .click();
+    await expect(
+      unclearGroup(page).getByRole("button", { name: `Copied clarification question on ${unclearName}`, exact: true }),
+    ).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      `Subject: Question before signing: who holds this right to end the agreement\n\n${edited}`,
+    );
+    // Kept apart from the analysis's draft emails.
+    await expect(page.locator("#red-flags")).not.toContainText("Question before signing");
+
     await expectNoA11yViolations(page, { theme });
 
     // The downloaded brief carries the same labels and line, built from the page's data.
@@ -622,8 +668,11 @@ for (const theme of THEMES) {
       brief.indexOf("## Payments and fees"),
     );
     expect(clarifyBrief).toContain(
-      `### ${UNCLEAR_GROUP}\n\n- **Exit right:** ${STUB_UNCLEAR_EXIT_RIGHT} (Unclear who holds this right; quoted under Term, renewal and how it ends)\n`,
+      `### ${UNCLEAR_GROUP}\n\n- **Exit right:** ${STUB_UNCLEAR_EXIT_RIGHT} (Unclear who holds this right; quoted under Term, renewal and how it ends)\n  - Question to send (SignLoop's template): Which party holds this right to end the agreement?\n`,
     );
+    // Only the question: the edited draft and its message never reach the brief.
+    expect(brief).not.toContain("I'm reviewing the draft agreement");
+    expect(brief).not.toContain(`Edited before sending (${stamp}).`);
     expect(clarifyBrief.indexOf("### Stated without a verified quotation")).toBeLessThan(
       clarifyBrief.indexOf(`### ${UNCLEAR_GROUP}`),
     );

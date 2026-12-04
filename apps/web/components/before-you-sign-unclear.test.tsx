@@ -3,7 +3,8 @@ import { cleanup, render, screen, waitFor, within } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ get: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), toastError: vi.fn() }));
+vi.mock("sonner", () => ({ toast: { error: mocks.toastError, success: vi.fn() } }));
 vi.mock("@/lib/api-client", () => ({
   apiClient: { get: mocks.get },
   getApiErrorMessage: (_error: unknown, fallback: string) => fallback,
@@ -163,9 +164,9 @@ describe("BeforeYouSign Unclear attributions", () => {
     ]);
     const items = within(group(region)).getAllByRole("listitem");
     expect(items.map((item) => item.textContent)).toEqual([
-      `Obligation: ${OBLIGATION}Unclear who owes thisAskView quotation`,
-      "Payment: £1,000, MonthlyUnclear who pays thisAskView quotation",
-      `Exit right: ${EXIT}Unclear who holds this rightAskView quotation`,
+      `Obligation: ${OBLIGATION}Unclear who owes thisAskView quotationDraft a clarification question on Obligation: ${OBLIGATION}`,
+      "Payment: £1,000, MonthlyUnclear who pays thisAskView quotationDraft a clarification question on Payment: £1,000, Monthly",
+      `Exit right: ${EXIT}Unclear who holds this rightAskView quotationDraft a clarification question on Exit right: ${EXIT}`,
     ]);
     // The unquoted Unclear obligation is listed once, as unverified.
     expect(within(region).getAllByText(UNQUOTED, { exact: false })).toHaveLength(1);
@@ -409,5 +410,120 @@ describe("BeforeYouSign Unclear attributions", () => {
     expect(
       within(renderCard({ result: legacy as Partial<AnalysisResult> })).queryByText(HEADING),
     ).toBeNull();
+  });
+  describe("SignLoop's clarification draft", () => {
+    const LABEL =
+      "Drafted by SignLoop from a fixed template, not by the analysis. Check and edit it before you send it. Edits stay in this browser and aren't saved. Not legal advice.";
+    const disclosure = (region: HTMLElement) =>
+      within(exitItem(region)).getByRole("button", {
+        name: `Draft a clarification question on Exit right: ${EXIT}`,
+      });
+
+    it("offers one closed disclosure per Unclear item, after its other controls", () => {
+      const region = renderCard();
+      const buttons = within(group(region)).getAllByRole("button", {
+        name: /^Draft a clarification question on /,
+      });
+      expect(buttons).toHaveLength(3);
+      for (const button of buttons) {
+        expect(button).toHaveAttribute("aria-expanded", "false");
+      }
+      expect(within(region).queryByText(LABEL)).toBeNull();
+      expect(within(region).queryByRole("textbox")).toBeNull();
+      // Last in its item, after the Ask link and the quotation button.
+      const item = exitItem(region);
+      const controls = [...item.querySelectorAll("a, button")];
+      expect(controls.at(-1)).toBe(disclosure(region));
+    });
+
+    it("opens a labelled, editable draft quoting the clause and naming the parties", async () => {
+      const user = userEvent.setup();
+      const region = renderCard();
+      await user.click(disclosure(region));
+      expect(disclosure(region)).toHaveAttribute("aria-expanded", "true");
+      const item = exitItem(region);
+      expect(within(item).getByText(LABEL)).toBeVisible();
+      const subject = within(item).getByRole("textbox", {
+        name: `Subject of the clarification question on Exit right: ${EXIT}`,
+      });
+      const body = within(item).getByRole("textbox", {
+        name: `Message of the clarification question on Exit right: ${EXIT}`,
+      });
+      expect(subject).toHaveValue(
+        "Question before signing: who holds this right to end the agreement",
+      );
+      expect((body as HTMLTextAreaElement).value).toContain(`"${EXIT_QUOTE}"`);
+      expect((body as HTMLTextAreaElement).value).toContain(
+        `Which party holds this right to end the agreement? Could you confirm whether it is ${PROVIDER}, ${CLIENT} or both, and name that party in the clause?`,
+      );
+      // Its own panel, not one of the analysis's draft emails, and only this item's.
+      expect(within(group(region)).getAllByRole("textbox")).toHaveLength(2);
+
+      await user.click(disclosure(region));
+      expect(within(region).queryByText(LABEL)).toBeNull();
+    });
+
+    it("copies the subject and the edited body, and says so", async () => {
+      const user = userEvent.setup();
+      const region = renderCard();
+      await user.click(disclosure(region));
+      const item = exitItem(region);
+      const body = within(item).getByRole("textbox", { name: /^Message of / });
+      await user.clear(body);
+      await user.type(body, "Who can end it?");
+      await user.click(
+        within(item).getByRole("button", {
+          name: `Copy clarification question on Exit right: ${EXIT}`,
+        }),
+      );
+      expect(await navigator.clipboard.readText()).toBe(
+        "Subject: Question before signing: who holds this right to end the agreement\n\nWho can end it?",
+      );
+      expect(
+        await within(item).findByRole("button", {
+          name: `Copied clarification question on Exit right: ${EXIT}`,
+        }),
+      ).toBeInTheDocument();
+      expect(within(item).getByRole("status")).toHaveTextContent("Copied to clipboard");
+      expect(mocks.toastError).not.toHaveBeenCalled();
+    });
+
+    it("shows an error when the clipboard refuses", async () => {
+      const user = userEvent.setup();
+      vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("denied"));
+      mocks.toastError.mockReset();
+      const region = renderCard();
+      await user.click(disclosure(region));
+      await user.click(within(exitItem(region)).getByRole("button", { name: /^Copy / }));
+      await waitFor(() =>
+        expect(mocks.toastError).toHaveBeenCalledWith("Could not copy to the clipboard."),
+      );
+      expect(within(exitItem(region)).queryByRole("button", { name: /^Copied / })).toBeNull();
+    });
+
+    it("is the same whatever decision is recorded on the item", async () => {
+      const user = userEvent.setup();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue(json({ decisions: [stored({ reason: "The Client holds it." })] })),
+      );
+      const region = renderCard({ analysisId: ANALYSIS_ID });
+      expect(await within(exitItem(region)).findByText("The Client holds it.")).toBeInTheDocument();
+      await user.click(disclosure(region));
+      const body = within(exitItem(region)).getByRole("textbox", { name: /^Message of / });
+      expect((body as HTMLTextAreaElement).value).not.toContain("holds it.");
+      expect((body as HTMLTextAreaElement).value).toContain(`"${EXIT_QUOTE}"`);
+    });
+
+    it("offers no draft without a verified quotation", () => {
+      const region = renderCard();
+      // The unquoted Unclear obligation is listed as unverified, with no draft.
+      const unverified = within(region)
+        .getByText("Stated without a verified quotation")
+        .closest("section")!;
+      expect(
+        within(unverified).queryByRole("button", { name: /^Draft a clarification question/ }),
+      ).toBeNull();
+    });
   });
 });

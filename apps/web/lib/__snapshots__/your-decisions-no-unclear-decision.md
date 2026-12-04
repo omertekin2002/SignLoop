@@ -51,11 +51,17 @@ Built from this analysis. Each entry points to the full fact or finding in the s
 ### Unclear who owes, pays or holds this
 
 - **Obligation:** Keep the \*locker\* tidy (Unclear who owes this; quoted under Obligations in the contract)
+  - Question to send (SignLoop's template): Which party is responsible for this?
 - **Payment:** £45, Monthly (Unclear who pays this; quoted under Payments and fees)
+  - Question to send (SignLoop's template): Which party pays this, and to whom?
 - **Fee:** Joining fee of £20 (Unclear who pays this; quoted under Payments and fees)
+  - Question to send (SignLoop's template): Which party pays this fee?
 - **Penalty:** Early exit fee of two months' dues (Unclear who pays this; quoted under Term, renewal and how it ends)
+  - Question to send (SignLoop's template): Which party pays this penalty?
 - **Exit right:** End the membership on one month's notice (Unclear who holds this right; quoted under Term, renewal and how it ends)
+  - Question to send (SignLoop's template): Which party holds this right to end the agreement?
 - **Exit right:** End it early if the club closes (Unclear who holds this right; quoted under Term, renewal and how it ends)
+  - Question to send (SignLoop's template): Which party holds this right to end the agreement?
 
 ### Findings
 
