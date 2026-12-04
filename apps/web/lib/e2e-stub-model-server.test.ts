@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
+import { buildYourSide } from "@/lib/your-side";
 import {
   STUB_ANALYSIS_FLAGS,
   STUB_ANALYSIS_REASONING,
@@ -318,6 +319,17 @@ describe("the end-to-end stub model", () => {
       { obligation: STUB_OBLIGATION, owed_by: STUB_OBLIGATION_OWNER },
       { obligation: STUB_UNQUOTED_OBLIGATION, owed_by: null },
     ]);
+    // "Your side" counts as Unclear only the exit right Before you sign lists as Unclear, and the
+    // unquoted obligation on its own line, for either party.
+    for (const party of [STUB_OBLIGATION_OWNER, STUB_PAYER]) {
+      expect(buildYourSide({ report: stored, contractId, party })).toMatchObject({
+        unclear: 1,
+        unclearLine: "1 item doesn't say clearly who owes, pays or holds it; see the sections below.",
+        unquoted: 1,
+        unquotedLine:
+          "1 item has no verified quotation, so who owes, pays or holds it wasn't checked; see Before you sign.",
+      });
+    }
 
     // And its one key date, keyed by its exact type and date, from a clause no other fact quotes.
     expect(stored.key_dates).toEqual([

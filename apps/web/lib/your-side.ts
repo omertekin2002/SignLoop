@@ -1,5 +1,6 @@
 // Pure: the contract page's "Your side" card and both briefs' "## Your side" section share it.
 import { isPaymentStated } from "@/lib/payment";
+import { unclearAttributions } from "@/lib/analysis-clarify";
 import {
   LISTED_EXIT_RIGHTS,
   LISTED_FEES,
@@ -10,9 +11,8 @@ import {
 } from "@/lib/listed-citations";
 import {
   groupObligationsByParty,
-  obligationOwnerLabel,
+  otherListedParties,
   recordsObligationOwners,
-  storedObligationOwner,
 } from "@/lib/obligation-attribution";
 import {
   FEE_PARTIES,
@@ -92,10 +92,21 @@ export type YourSide = {
   cautions: string[];
   /** The groups that have items, in order. An empty group is left out, never shown as "none". */
   groups: YourSideGroup[];
-  /** How many obligations, payments, fees, penalties and exit rights have an Unclear attribution. */
+  /**
+   * How many obligations, payments, fees, penalties and exit rights have an Unclear attribution and
+   * a verified quotation: exactly the items "Before you sign" lists under "Unclear who owes, pays or
+   * holds this" (`unclearAttributions`).
+   */
   unclear: number;
   /** The line naming `unclear`, or null when it is 0. */
   unclearLine: string | null;
+  /**
+   * How many items record no party and have no verified quotation, so their attribution was never
+   * checked. "Before you sign" lists them as having no verified quotation, not as Unclear.
+   */
+  unquoted: number;
+  /** The line naming `unquoted`, or null when it is 0. */
+  unquotedLine: string | null;
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -113,6 +124,13 @@ const summaryGroup = (report: unknown, group: string): Record<string, unknown> =
   isObject(report) && isObject(report.summary) && isObject(report.summary[group])
     ? report.summary[group]
     : {};
+
+/** "Your side"'s heading for each obligation group the obligations section shows. */
+const YOUR_SIDE_OBLIGATION_HEADINGS = {
+  deliver: "What you deliver",
+  receive: "What you receive",
+  others: "What other parties owe",
+} as const;
 
 /** Whether a stored report records any attribution: who owes, pays or holds anything. */
 export function recordsAttributions(report: unknown): boolean {
@@ -133,6 +151,14 @@ export function yourSideUnclearLine(count: number): string | null {
     : `${count} items don't say clearly who owes, pays or holds them; see the sections below.`;
 }
 
+/** The line counting items with no recorded party and no verified quotation; never calls them Unclear. */
+export function yourSideUnquotedLine(count: number): string | null {
+  if (count <= 0) return null;
+  return count === 1
+    ? "1 item has no verified quotation, so who owes, pays or holds it wasn't checked; see Before you sign."
+    : `${count} items have no verified quotation, so who owes, pays or holds them wasn't checked; see Before you sign.`;
+}
+
 /** The listed, non-blank items of a cited list, with their positions in the stored list. */
 function listed(container: Record<string, unknown>, list: string) {
   const items = container[list];
@@ -145,9 +171,8 @@ function listed(container: Record<string, unknown>, list: string) {
 
 /**
  * A cited "who pays" list's items (each extra fee, each cancellation penalty), split by the
- * confirmed party's role: what it pays, what it is paid, and how many say nothing clear about who
- * pays. A list stored before its parties existed adds nothing; an item without a stored entry (it
- * had no verified quotation) or with no payer is Unclear.
+ * confirmed party's role: what it pays and what it is paid. A list stored before its parties
+ * existed adds nothing; an item with no stored payer is left to `unclearAttributions`.
  */
 function paidListed(
   fact: PaidListedFact,
@@ -158,14 +183,9 @@ function paidListed(
 ) {
   const pay: YourSideItem[] = [];
   const paid: YourSideItem[] = [];
-  let unclear = 0;
   for (const { item, index } of listed(summaryGroup(report, fact.group), fact.list)) {
     const stored = storedListedParties(fact, report, item);
-    if (stored === undefined) continue;
-    if (!stored?.paid_by) {
-      unclear += 1;
-      continue;
-    }
+    if (!stored?.paid_by) continue;
     const entry = (parties: PaymentParties): YourSideItem => ({
       text: item,
       detail: paymentPartiesLabel(parties, party),
@@ -176,26 +196,30 @@ function paidListed(
     if (stored.paid_by === party) pay.push(entry(stored));
     else if (stored.paid_to === party) paid.push(entry(stored));
   }
-  return { pay, paid, unclear };
+  return { pay, paid };
 }
 
 /**
  * The confirmed party's side of a stored report, built only from the attributions the report
  * already records (who owes each obligation, who pays the payment, each fee and each penalty, and who
  * holds each exit right). It adds no inference of its own: a payee is shown only when stored, and an
- * Unclear attribution is counted, never guessed.
+ * item recording no party is counted, never guessed: as Unclear when its quotation verifies, exactly
+ * as "Before you sign" lists it, and otherwise as unchecked for want of a verified quotation.
  *
  * `party` must already be checked against the latest analysis (`listedConfirmedParty`). Returns null
  * when there is nothing to say: no party, a party the report's `parties` does not list, a report
- * stored before attributions, or nothing attributed and nothing Unclear.
+ * stored before attributions, or nothing attributed and nothing counted.
  */
 export function buildYourSide({
   report,
+  contractId,
   party,
   stale = false,
   extractionWarning = null,
 }: {
   report: unknown;
+  /** The contract the report belongs to, which its verified quotations must name. */
+  contractId: string;
   party: string | null | undefined;
   /** The contract or its context changed after this analysis ran. */
   stale?: boolean;
@@ -204,15 +228,15 @@ export function buildYourSide({
 }): YourSide | null {
   if (typeof party !== "string" || !party) return null;
   if (!isObject(report)) return null;
-  const parties = [...new Set(strings(report.parties))];
-  if (!parties.includes(party) || !recordsAttributions(report)) return null;
+  const others = otherListedParties(report, party);
+  if (!others || !recordsAttributions(report)) return null;
   // Exactly one other listed party is "the other side"; otherwise each other party is named.
-  const oneOther = parties.filter((other) => other !== party).length === 1;
+  const oneOther = others.length === 1;
 
   const groups: YourSideGroup[] = [];
-  let unclear = 0;
 
-  // Obligations: what you deliver, what the other side owes, and how many are Unclear.
+  // Obligations: what you deliver and what the other side owes, grouped as the obligations section
+  // groups them; Unclear ones are counted below.
   const obligationItem = ({ item, index }: { item: string; index: number }): YourSideItem => ({
     text: item,
     detail: null,
@@ -220,40 +244,15 @@ export function buildYourSide({
     noun: `obligation ${index + 1}`,
     source: "Obligations in the contract",
   });
-  const owed: { owner: string; items: YourSideItem[] }[] = [];
   for (const group of groupObligationsByParty(report, party) ?? []) {
-    const items = group.lists.flatMap((list) => list.items);
-    if (group.key === "unclear") unclear += items.length;
-    else if (group.key === "deliver") {
-      groups.push({
-        key: "deliver",
-        heading: "What you deliver",
-        ownerLine: null,
-        lists: [{ heading: null, items: items.map(obligationItem) }],
-      });
-    } else {
-      for (const list of group.lists) {
-        const owner = storedObligationOwner(report, list.items[0]?.item);
-        if (owner) owed.push({ owner, items: list.items.map(obligationItem) });
-      }
-    }
-  }
-  if (owed.length === 1 && oneOther) {
-    const [{ owner, items }] = owed as [(typeof owed)[number]];
+    if (group.key === "unclear") continue;
     groups.push({
-      key: "receive",
-      heading: "What you receive",
-      ownerLine: obligationOwnerLabel(owner),
-      lists: [{ heading: null, items }],
-    });
-  } else if (owed.length) {
-    groups.push({
-      key: "others",
-      heading: "What other parties owe",
-      ownerLine: null,
-      lists: owed.map(({ owner, items }) => ({
-        heading: obligationOwnerLabel(owner),
-        items,
+      key: group.key,
+      heading: YOUR_SIDE_OBLIGATION_HEADINGS[group.key],
+      ownerLine: group.ownerLine,
+      lists: group.lists.map((list) => ({
+        heading: list.heading,
+        items: list.items.map(obligationItem),
       })),
     });
   }
@@ -273,8 +272,7 @@ export function buildYourSide({
       noun: "the payment",
       source: "Payments and fees",
     };
-    if (!payment.paid_by) unclear += 1;
-    else if (payment.paid_by === party) pay.push(entry);
+    if (payment.paid_by === party) pay.push(entry);
     else if (payment.paid_to === party) paid.push(entry);
   }
   for (const [fact, noun, source] of [
@@ -284,7 +282,6 @@ export function buildYourSide({
     const split = paidListed(fact, report, party, noun, source);
     pay.push(...split.pay);
     paid.push(...split.paid);
-    unclear += split.unclear;
   }
   if (pay.length) {
     groups.push({
@@ -310,10 +307,7 @@ export function buildYourSide({
     const stored = storedExitRightHolder(report, item);
     if (stored === undefined) continue;
     const holder = stored?.held_by ?? null;
-    if (!holder) {
-      unclear += 1;
-      continue;
-    }
+    if (!holder) continue;
     const entry: YourSideItem = {
       text: item,
       detail: exitRightHolderLabel(holder, party),
@@ -341,7 +335,8 @@ export function buildYourSide({
     });
   }
 
-  if (!groups.length && !unclear) return null;
+  const unclear = unclearAttributions(report, contractId);
+  if (!groups.length && !unclear.quoted.length && !unclear.unquoted) return null;
 
   const coverageGaps =
     Boolean(text(extractionWarning)) || strings(report.coverage_notices).some((notice) => notice.trim());
@@ -349,7 +344,9 @@ export function buildYourSide({
     party,
     cautions: [...(stale ? [YOUR_SIDE_STALE] : []), ...(coverageGaps ? [YOUR_SIDE_PARTIAL] : [])],
     groups,
-    unclear,
-    unclearLine: yourSideUnclearLine(unclear),
+    unclear: unclear.quoted.length,
+    unclearLine: yourSideUnclearLine(unclear.quoted.length),
+    unquoted: unclear.unquoted,
+    unquotedLine: yourSideUnquotedLine(unclear.unquoted),
   };
 }

@@ -200,8 +200,16 @@ async function expectPayeeYourSide(page: Page) {
   await expect(paid.nth(1).getByText(STUB_FEE, { exact: true })).toBeVisible();
   await expect(group("How you can exit").getByText(STUB_EITHER_EXIT_RIGHT, { exact: true })).toBeVisible();
   await expect(group("How the other side can exit").getByText(STUB_CLIENT_EXIT_RIGHT, { exact: true })).toBeVisible();
+  // Unclear counts exactly what Before you sign lists as Unclear (the passive termination right);
+  // the unquoted obligation is counted on its own line, never as Unclear.
   await expect(
-    side.getByText("2 items don't say clearly who owes, pays or holds them; see the sections below.", { exact: true }),
+    side.getByText("1 item doesn't say clearly who owes, pays or holds it; see the sections below.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    side.getByText(
+      "1 item has no verified quotation, so who owes, pays or holds it wasn't checked; see Before you sign.",
+      { exact: true },
+    ),
   ).toBeVisible();
   // It never says you have no obligations, and never repeats a quotation.
   await expect(side.getByText(/no obligations/i)).toHaveCount(0);

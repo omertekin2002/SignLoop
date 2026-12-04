@@ -226,20 +226,35 @@ export function obligationGroupsNote(party: string): string {
 }
 
 /**
- * A report's obligations grouped for the party the person confirmed (`party`, already checked
- * against the latest analysis's parties): "What you deliver" (stored owner exactly `party`), "What
- * you receive" (one other named party) or "What the other parties owe" (one sub-list per party, in
- * the report's `parties` order), then "Unclear who owes this" (stored as Unclear, not attributed,
+ * The parties a report lists besides the confirmed `party`, each once, in `parties` order, or null
+ * when the report's own `parties` does not list `party` exactly (an older analysis may name the
+ * same side differently). A listed name differing from `party` only in spacing counts as another
+ * party here. "What you receive" and "the other side" are used only when this has exactly one
+ * entry; the obligation groups and "Your side" share it, so they always agree.
+ */
+export function otherListedParties(report: unknown, party: string): string[] | null {
+  const parties = [...new Set(strings(isObject(report) ? report.parties : undefined))];
+  return parties.includes(party) ? parties.filter((other) => other !== party) : null;
+}
+
+/**
+ * A report's obligations grouped for the party the person confirmed (`party`): "What you deliver"
+ * (stored owner exactly `party`), "What you receive" (the report lists exactly one party besides
+ * `party`, `otherListedParties`) or "What the other parties owe" (one sub-list per owing party,
+ * in the report's `parties` order), then "Unclear who owes this" (stored as Unclear, not attributed,
  * or naming `party` with different spacing). Each group appears only when it has obligations, and
  * every listed obligation is in exactly one, in list order. Returns null when the page and briefs
- * keep the flat list: no party, a report stored before attributions, or no listed obligations.
- * The page (`ObligationsSource`) and the briefs (`obligationsSection`) share it.
+ * keep the flat list: no party, a report whose own `parties` does not list `party` exactly (an
+ * earlier analysis naming the side differently), a report stored before attributions, or no listed
+ * obligations. The page (`ObligationsSource`) and the briefs (`obligationsSection`) share it.
  */
 export function groupObligationsByParty(
   report: unknown,
   party: string | null | undefined,
 ): ObligationGroup[] | null {
   if (typeof party !== "string" || !party || !recordsObligationOwners(report)) return null;
+  const otherParties = otherListedParties(report, party);
+  if (!otherParties) return null;
   const listed = isObject(report) && Array.isArray(report.obligations) ? report.obligations : [];
   const deliver: ListedObligation[] = [];
   const unclear: ListedObligation[] = [];
@@ -271,7 +286,7 @@ export function groupObligationsByParty(
       lists: [{ heading: null, items: deliver }],
     });
   }
-  if (others.length === 1) {
+  if (others.length === 1 && otherParties.length === 1) {
     const [other] = others as [string];
     groups.push({
       key: "receive",
@@ -279,7 +294,7 @@ export function groupObligationsByParty(
       ownerLine: obligationOwnerLabel(other),
       lists: [{ heading: null, items: owed.get(other)! }],
     });
-  } else if (others.length > 1) {
+  } else if (others.length) {
     groups.push({
       key: "others",
       heading: OBLIGATIONS_OTHERS_HEADING,
