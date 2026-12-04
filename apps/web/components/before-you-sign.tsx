@@ -239,6 +239,13 @@ function ChecklistCard({
                       unclearItemKey(index),
                       `Ask who owes, pays or holds ${kind}: ${item.value}`,
                     )}
+                    {/* Beside the Ask link, as in every other group, so no target crowds the quotation button. */}
+                    {decide({
+                      group: "unclear",
+                      index,
+                      label: `${kind}: ${item.value}`,
+                      name: `${kind}: ${item.value}`,
+                    })}
                     <div>
                       <SourceQuotationLink
                         citationRef={item.ref}
@@ -246,12 +253,6 @@ function ChecklistCard({
                         context="Before you sign"
                       />
                     </div>
-                    {decide({
-                      group: "unclear",
-                      index,
-                      label: `${kind}: ${item.value}`,
-                      name: `${kind}: ${item.value}`,
-                    })}
                   </li>
                 );
               })}
