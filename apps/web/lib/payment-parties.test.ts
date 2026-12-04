@@ -131,6 +131,64 @@ describe("paymentPartiesFrom", () => {
         ),
       ).toEqual({ paid_by: CLIENT, paid_to: null });
     });
+
+    it("when the quotation does not use the claimed payee in a recipient role", () => {
+      expect(
+        decide(
+          claimOf(),
+          "The Client shall pay GBP 100 in monthly expenses without reimbursement from the Provider.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: null });
+      expect(
+        decide(
+          claimOf(),
+          "The Client shall pay GBP 100 without payment to the Provider.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: null });
+      expect(
+        decide(
+          claimOf(),
+          "The Client shall pay a 500 GBP cancellation fee upon written notice to the Provider.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: null });
+      expect(
+        decide(
+          claimOf(),
+          "The Client shall pay expenses subject to the Provider's approval.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: null });
+      expect(
+        decide(
+          claimOf(),
+          "The Client shall pay a 50 GBP late fee for invoices issued by the Provider.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: null });
+      expect(
+        decide(
+          claimOf(),
+          "The Client shall pay GBP 100 in storage costs due to the Provider delaying delivery.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: null });
+      expect(
+        decide(
+          claimOf(),
+          "The Client shall pay GBP 100 to third parties rather than to the Provider.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: null });
+      // Explicit recipient wording after the payer is still kept.
+      expect(
+        decide(
+          claimOf(),
+          "The Client shall pay a monthly fee of 1,200 GBP to the Provider.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: PROVIDER });
+      expect(
+        decide(
+          claimOf(),
+          "The monthly fees are payable by the Client to the Provider.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: PROVIDER });
+    });
   });
 
   describe("leaves the payer unclear", () => {

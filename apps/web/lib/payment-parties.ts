@@ -9,7 +9,6 @@ import {
   otherPartyTerms,
   termOwnersOf,
   wholeWordIndex,
-  wholeWordMatch,
   wholeWordMatches,
   type TermClaim,
 } from "@/lib/party-terms";
@@ -164,6 +163,30 @@ function supportsPayerRole(
   });
 }
 
+const DIRECT_PAYEE_BEFORE =
+  /(?<!\b(?:not|never|without)\s+)\b(?:pay|pays|paying|reimburse|reimburses|reimbursing|remit|remits|remitting|owe|owes|compensate|compensates)\s+(?:(?:also|directly|forthwith|immediately|promptly)\s+)?(?:the\s+)?$/iu;
+
+const RECIPIENT_PAYEE_BEFORE =
+  /(?:^|[\s,(])(?<!\b(?:not|never|no|without)\s+(?:be\s+)?)(?:pay|pays|paid|payable|reimburse|reimburses|reimbursed|reimbursable|remit|remits|remitted|owe|owes|owed|compensate|compensates|payment)\b(?:(?!\b(?:if|unless|when|upon|without|not|never|no|rather\s+than|instead\s+of|except|other\s+than|due\s+to|subject|prior|according|pursuant|compared|relative|related|attributable|notice|deliver|delivers|delivered|delivery|return|returns|returned|send|sends|sent|submit|submits|submitted|report|reports|reported|provide|provides|provided|give|gives|given)\b)[^.;:!?]){0,80}\b(?:to|in\s+favou?r\s+of|for\s+the\s+(?:benefit|account)\s+of)\s+(?:the\s+)?$/iu;
+
+/**
+ * Whether `quote` uses `payeeTerm` after `payerEnd` in a recipient role (direct object of a
+ * payment verb like "pay the Provider", or recipient preposition like "pay 100 GBP to the
+ * Provider"), rather than a non-payee mention ("without reimbursement from the Provider",
+ * "upon written notice to the Provider", or possessive modifiers).
+ */
+function supportsPayeeRole(quote: string, payeeTerm: string, payerEnd: number): boolean {
+  if (STARTS_WITH_PREPOSITION.test(payeeTerm.trim())) return false;
+  return wholeWordMatches(quote, payeeTerm)
+    .filter((match) => match.index >= payerEnd)
+    .some((match) => {
+      const before = quote.slice(0, match.index);
+      const after = quote.slice(match.end);
+      if (FOLLOWED_BY_POSSESSIVE.test(after)) return false;
+      return DIRECT_PAYEE_BEFORE.test(before) || RECIPIENT_PAYEE_BEFORE.test(before);
+    });
+}
+
 /**
  * Decides who pays whom from the model's claim, keeping a party only when the verified quotation
  * of the payment clause supports it. The payer (`paid_by`) is kept only when:
@@ -178,8 +201,9 @@ function supportsPayerRole(
  *    Provider", an invoicer, or a possessive modifier) — `supportsPayerRole`.
  *
  * The payee (`paid_to`) is kept only when the payer is, it is a different `parties` entry, its
- * words appear as whole words after the payer's in the quotation and are claimed for no other
- * party, and no third party (by name or claimed words) is named anywhere in the quotation.
+ * words appear as whole words after the payer's in a recipient role (`supportsPayeeRole`) and are
+ * claimed for no other party, and no third party (by name or claimed words) is named anywhere in
+ * the quotation.
  *
  * Anything else is null. A failed check can only turn a party into null, never into another party.
  */
@@ -226,7 +250,7 @@ export function paymentPartiesFrom({
     wholeWordIndex(payeeTerm, payerTerm) >= 0
   )
     return paidBy;
-  if (!wholeWordMatch(quote.slice(payerMatch.end), payeeTerm)) return paidBy;
+  if (!supportsPayeeRole(quote, payeeTerm, payerMatch.end)) return paidBy;
   // A third party named anywhere in the quotation leaves the payee unclear.
   if (
     otherPartyTerms([payer, payee], parties, termOwners).some(
