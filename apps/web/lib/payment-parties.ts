@@ -10,6 +10,7 @@ import {
   termOwnersOf,
   wholeWordIndex,
   wholeWordMatch,
+  wholeWordMatches,
   type TermClaim,
 } from "@/lib/party-terms";
 
@@ -107,6 +108,62 @@ const summaryGroupOf = (report: unknown, group: string): Record<string, unknown>
 /** A report's `summary.payments` group, or null. */
 const paymentsOf = (report: unknown) => summaryGroupOf(report, "payments");
 
+const PRECEDED_BY_RECIPIENT_PREPOSITION =
+  /\b(?:to|into|toward|towards|in\s+favou?r\s+of|for\s+the\s+(?:benefit|account)\s+of)\s+(?:the\s+)?$/iu;
+
+const PRECEDED_BY_PREPOSITION =
+  /\b(?:to|for|from|of|by|into|onto|toward|towards|under|with|without|against|between|through|via|on|upon|at|in|over|per)\s+(?:the\s+)?$/iu;
+
+const STARTS_WITH_PREPOSITION =
+  /^(?:to|for|from|of|by|into|onto|toward|towards|under|with|without|against|between|through|via|on|upon|at|in|over|per)\b/iu;
+
+const FOLLOWED_BY_POSSESSIVE = /^(?:['’]s(?![\p{L}\p{N}_])|['’](?=\s|$|[,.;:!?]))/u;
+
+const SAFE_PAYER_ADVERBS =
+  "(?:(?:also|directly|forthwith|hereby|immediately|personally|promptly|solely|then|thereafter|timely)\\s+)*";
+
+const PAYMENT_RESPONSIBILITY_AFTER =
+  "(?:to\\s+(?:pay|reimburse|remit)|for\\s+(?:paying|reimbursing|remitting|payment\\s+of|reimbursement\\s+of))(?![\\p{L}\\p{N}_])";
+
+const ACTIVE_PAYER_AFTER = new RegExp(
+  `^(?:\\s*\\([^()]{1,40}\\))?\\s+${SAFE_PAYER_ADVERBS}(?:` +
+    `(?:(?:shall|will|must|may)\\s+${SAFE_PAYER_ADVERBS}` +
+    `|(?:(?:shall|will|must)\\s+${SAFE_PAYER_ADVERBS})?(?:agrees?|undertakes?|promises?|covenants?)\\s+to\\s+${SAFE_PAYER_ADVERBS}` +
+    `|(?:is|are|(?:shall|will|must)\\s+${SAFE_PAYER_ADVERBS}be)\\s+(?:obligated|obliged|required)\\s+to\\s+${SAFE_PAYER_ADVERBS}` +
+    `|(?:has|have|had)\\s+to\\s+${SAFE_PAYER_ADVERBS})?` +
+    `(?:(?:pay|pays|reimburse|reimburses|remit|remits|forfeit|forfeits|incur|incurs)(?![\\p{L}\\p{N}_])` +
+    `|(?:owe|owes)(?![\\p{L}\\p{N}_])(?!\\s+(?:no|nothing|zero)(?![\\p{L}\\p{N}_])))` +
+    `|(?:is|are|becomes?|remains?|(?:shall|will|must|may)\\s+${SAFE_PAYER_ADVERBS}(?:be|become|remain))\\s+${SAFE_PAYER_ADVERBS}` +
+    `(?:(?:fully\\s+|financially\\s+)?(?:liable|responsible)\\s+${PAYMENT_RESPONSIBILITY_AFTER}` +
+    `|(?:charged(?!\\s+with(?![\\p{L}\\p{N}_]))|billed|assessed|invoiced)(?![\\p{L}\\p{N}_]))` +
+    `)`,
+  "iu",
+);
+
+const PASSIVE_PAYER_BEFORE =
+  /(?:^|[\s,(])(?<!\b(?:not|never)\s+(?:be\s+)?)(?:(?:paid|payable|borne|owed|reimbursed|reimbursable|remitted|covered|settled|incurred|funded|forfeited)\b(?:(?!\b(?:and|or|but|if|when|upon|after|before|unless|until|of|from|invoice|invoiced|issued|charged|collected|requested|request|notice|demand|billing|termination|cancellation|breach|default|delivery|approval|receipt|sent|set|determined|calculated|provided|specified|assessed|billed|received)\b)[^.;:!?]){0,60}\bby|(?:due|owed|payable|collectible|recoverable)\b(?:(?!\b(?:and|or|but|if|when|upon|after|before|unless|until|of|from|invoice|invoiced|issued|charged|collected|requested|request|notice|demand|billing|termination|cancellation|breach|default|delivery|approval|receipt|sent|set|determined|calculated|provided|specified|assessed|billed|received)\b)[^.;:!?]){0,60}\b(?:by|from))\s+(?:the\s+)?$/iu;
+
+/**
+ * Whether `quote` uses `payerTerm` in a payer role (active subject of a payment/liability clause or
+ * passive `by`/`from` payer agent), rather than as a recipient ("payable to the Provider"),
+ * invoicer ("the Provider may charge"), or possessive modifier.
+ */
+function supportsPayerRole(
+  quote: string,
+  payerTerm: string,
+  firstMatch: { index: number; end: number },
+): boolean {
+  if (STARTS_WITH_PREPOSITION.test(payerTerm.trim())) return false;
+  if (PRECEDED_BY_RECIPIENT_PREPOSITION.test(quote.slice(0, firstMatch.index))) return false;
+  return wholeWordMatches(quote, payerTerm).some((match) => {
+    const before = quote.slice(0, match.index);
+    const after = quote.slice(match.end);
+    if (FOLLOWED_BY_POSSESSIVE.test(after)) return false;
+    if (PASSIVE_PAYER_BEFORE.test(before)) return true;
+    return !PRECEDED_BY_PREPOSITION.test(before) && ACTIVE_PAYER_AFTER.test(after);
+  });
+}
+
 /**
  * Decides who pays whom from the model's claim, keeping a party only when the verified quotation
  * of the payment clause supports it. The payer (`paid_by`) is kept only when:
@@ -116,7 +173,9 @@ const paymentsOf = (report: unknown) => summaryGroupOf(report, "payments");
  * 3. those words appear in the quotation as whole words, no other party's name or words claimed
  *    for another party come before them, within them, or join them in a compound subject ("The
  *    Client and the Provider shall share…"), and the same words are never claimed for another
- *    party anywhere in the analysis (`otherClaims`, obligations included) — `namedFirst`.
+ *    party anywhere in the analysis (`otherClaims`, obligations included) — `namedFirst`;
+ * 4. the quotation uses those words in a payer role (not as a passive payee like "payable to the
+ *    Provider", an invoicer, or a possessive modifier) — `supportsPayerRole`.
  *
  * The payee (`paid_to`) is kept only when the payer is, it is a different `parties` entry, its
  * words appear as whole words after the payer's in the quotation and are claimed for no other
@@ -155,7 +214,7 @@ export function paymentPartiesFrom({
     parties,
     termOwners,
   });
-  if (!payerMatch) return UNCLEAR;
+  if (!payerMatch || !supportsPayerRole(quote, payerTerm, payerMatch)) return UNCLEAR;
   const paidBy = { paid_by: payer, paid_to: null };
 
   if (!payee || !payeeTerm || payee === payer || !parties.includes(payee)) return paidBy;

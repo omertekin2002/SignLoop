@@ -138,6 +138,78 @@ describe("exitRightHolderFrom", () => {
     expect(holder("Neither party may terminate this agreement early.", { held_by: "either" })).toBeNull();
   });
 
+  it("refuses either when the matched phrase does not name who can exercise the right", () => {
+    expect(
+      holder("Either party’s material breach gives the Customer the right to terminate.", {
+        held_by: "either",
+        held_by_term: null,
+      }),
+    ).toBeNull();
+    expect(
+      holder("Upon breach by either party, the Customer may terminate this agreement.", {
+        held_by: "either",
+      }),
+    ).toBeNull();
+    expect(
+      holder("If either party commits a material breach, the Customer may terminate.", {
+        held_by: "either",
+      }),
+    ).toBeNull();
+    expect(
+      holder("Nothing in this agreement grants either party the right to terminate for convenience.", {
+        held_by: "either",
+      }),
+    ).toBeNull();
+    expect(
+      holder("This agreement does not grant either party a right to cancel.", {
+        held_by: "either",
+      }),
+    ).toBeNull();
+    expect(
+      holder("This agreement doesn’t grant either party a right to cancel.", {
+        held_by: "either",
+      }),
+    ).toBeNull();
+    expect(
+      holder("Nothing in Section 4.2 grants either party a right to cancel.", {
+        held_by: "either",
+      }),
+    ).toBeNull();
+    expect(
+      holder("Nothing in the U.S. Terms grants either party a right to cancel.", {
+        held_by: "either",
+      }),
+    ).toBeNull();
+    expect(
+      holder("Under no circumstances may either party terminate this agreement.", {
+        held_by: "either",
+      }),
+    ).toBeNull();
+    expect(
+      holder("Either party has a right to terminate this agreement on 30 days' written notice.", {
+        held_by: "either",
+      }),
+    ).toBe(EITHER_PARTY);
+    expect(
+      holder("This agreement may be terminated by either party on 30 days' notice.", {
+        held_by: "either",
+      }),
+    ).toBe(EITHER_PARTY);
+    // Possessive or non-exercising named parties are refused too.
+    expect(
+      holder("The Provider's material breach gives the Customer the right to terminate.", {
+        held_by: PROVIDER,
+        held_by_term: "The Provider",
+      }),
+    ).toBeNull();
+    expect(
+      holder("This agreement may be terminated on 30 days' notice to the Provider.", {
+        held_by: PROVIDER,
+        held_by_term: "the Provider",
+      }),
+    ).toBeNull();
+  });
+
   it("refuses either when a party's name or words claimed for a party come before the phrase", () => {
     expect(
       holder("If the Customer moves premises, either party may terminate this agreement.", {

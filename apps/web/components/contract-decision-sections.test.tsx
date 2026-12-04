@@ -1473,11 +1473,11 @@ describe("ContractDecisionSections Your side", () => {
     expect(receive.queryByRole("button")).toBeNull();
   });
 
-  it("opens with caution lines for a stale analysis and one that did not read the whole contract", () => {
+  it("opens with caution lines for a stale analysis and one with coverage or extraction warnings", () => {
     renderSide(attributed(), { stale: true, extractionWarning: "Page 3 could not be read." });
     expect(card(YOUR_SIDE).getAllByRole("status").map((line) => line.textContent)).toEqual([
       "The contract or its context changed after this analysis.",
-      "This analysis didn't read the whole contract; your side may include more.",
+      "This analysis has coverage or extraction warnings for the contract or its context; your side may include more.",
     ]);
   });
 

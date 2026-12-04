@@ -43,9 +43,9 @@ export const YOUR_SIDE_NOTE =
 export const YOUR_SIDE_STALE =
   "The contract or its context changed after this analysis.";
 
-/** The caution line for an analysis that did not read the whole contract. */
+/** The caution line for an analysis with coverage or extraction warnings on the contract or its context. */
 export const YOUR_SIDE_PARTIAL =
-  "This analysis didn't read the whole contract; your side may include more.";
+  "This analysis has coverage or extraction warnings for the contract or its context; your side may include more.";
 
 /** The section of the page and the briefs where an item's own quotation (or its marker) is shown. */
 export type YourSideSource =

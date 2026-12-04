@@ -676,10 +676,45 @@ function storedAttributions(
   }
 }
 
+const stripLeadingThe = (normalized: string) =>
+  normalized.replace(/^the\s+/, "");
+
+const TRAILING_ROLE_RE = /(?:\s*\([^()]*\))+\s*$/;
+
+/** Whole-name forms of a stored party: as written, and with any trailing role annotation "(...)" stripped. */
+function matchesStoredParty(
+  stored: string,
+  party: EvalCaseParty,
+  otherParties: readonly EvalCaseParty[],
+): boolean {
+  const exact = stripLeadingThe(normalizeLabel(stored));
+  const targets = [party.name, ...party.aliases]
+    .map((alias) => stripLeadingThe(normalizeLabel(alias)))
+    .filter(Boolean);
+  if (exact && targets.includes(exact)) return true;
+
+  const withoutRole = stored.replace(TRAILING_ROLE_RE, "");
+  if (withoutRole === stored) return false;
+  const roleNotes = [...stored.slice(withoutRole.length).matchAll(/\(([^()]*)\)/g)]
+    .map((match) => stripLeadingThe(normalizeLabel(match[1] ?? "")))
+    .filter(Boolean);
+  const roleNamesOther = roleNotes.some((note) =>
+    otherParties.some((other) =>
+      [other.name, ...other.aliases]
+        .map((alias) => stripLeadingThe(normalizeLabel(alias)))
+        .includes(note),
+    ),
+  );
+  if (roleNamesOther) return false;
+  const base = stripLeadingThe(normalizeLabel(withoutRole));
+  return Boolean(base) && targets.includes(base);
+}
+
 /**
- * The case party a stored name refers to, matched through the case's aliases like party recall:
- * "either" stays "either", and a name that matches no case party, or more than one, is kept as
- * written so it can never equal a gold party.
+ * The case party a stored name refers to, matched by whole normalized name or explicit alias (with
+ * trailing parenthetical role annotations such as "(Provider)" and leading "the" handled
+ * separately). "either" stays "either", and a name matching no case party, or more than one, is
+ * kept as written so it can never equal a gold party.
  */
 function resolveStoredParty(
   stored: string | null,
@@ -687,8 +722,13 @@ function resolveStoredParty(
 ): string | null {
   if (stored === null) return null;
   if (stored.trim().toLowerCase() === EITHER_PARTY) return EITHER_PARTY;
-  const normalized = ` ${normalizeLabel(stored)} `;
-  const named = parties.filter((party) => namesParty(normalized, party));
+  const named = parties.filter((party) =>
+    matchesStoredParty(
+      stored,
+      party,
+      parties.filter((other) => other !== party),
+    ),
+  );
   return named.length === 1 ? named[0]!.name : stored;
 }
 

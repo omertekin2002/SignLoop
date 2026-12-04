@@ -2845,7 +2845,7 @@ describe("renderAnalysisBriefMarkdown: Your side", () => {
         "",
         "**The contract or its context changed after this analysis.**",
         "",
-        "**This analysis didn't read the whole contract; your side may include more.**",
+        "**This analysis has coverage or extraction warnings for the contract or its context; your side may include more.**",
         "",
         "Who owes",
       ].join("\n"),
@@ -2855,7 +2855,7 @@ describe("renderAnalysisBriefMarkdown: Your side", () => {
       { party: "The Member", latest: true },
     ).markdown;
     expect(section(notices, "Your side")).toContain(
-      "**This analysis didn't read the whole contract; your side may include more.**",
+      "**This analysis has coverage or extraction warnings for the contract or its context; your side may include more.**",
     );
   });
 

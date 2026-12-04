@@ -806,7 +806,23 @@ describe("party attributions", () => {
       ["exit_right", "wrong", undefined],
       ["obligation", "wrong", undefined],
     ]);
+    // A different entity that merely contains an alias as a prefix/substring is wrong, not correct.
+    stored.summary.payments.payment_citation = run.stored!.summary
+      ? (run.stored!.summary as { payments: { payment_citation: unknown } }).payments.payment_citation
+      : null;
+    (stored as unknown as { payment_parties: { paid_by: string | null; paid_to: string | null } }).payment_parties =
+      { paid_by: SUBSCRIBER, paid_to: "Example Plans Services Ltd" };
+    expect(scoreOf(tampered()).attributions[0]).toMatchObject({
+      kind: "payment",
+      outcome: "correct",
+      payee: {
+        gold: "Example Plans LLC",
+        stored: "Example Plans Services Ltd",
+        outcome: "wrong",
+      },
+    });
     // A name that is no case party never equals the gold one.
+    stored.summary.payments.payment_citation = null;
     stored.obligation_attributions[1]!.owed_by = "Someone Else";
     expect(scoreOf(tampered()).attributions[3]).toMatchObject({
       stored: "Someone Else",

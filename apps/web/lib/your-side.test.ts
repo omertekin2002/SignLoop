@@ -326,6 +326,16 @@ describe("buildYourSide", () => {
       })?.cautions,
     ).toEqual([YOUR_SIDE_STALE, YOUR_SIDE_PARTIAL]);
     expect(
+      buildYourSide({
+        report: report({
+          coverage_notices: [
+            "Project context was bounded for analysis; some context text or documents were omitted.",
+          ],
+        }),
+        party: CLIENT,
+      })?.cautions,
+    ).toEqual([YOUR_SIDE_PARTIAL]);
+    expect(
       buildYourSide({ report: report(), party: CLIENT, extractionWarning: "  " })?.cautions,
     ).toEqual([]);
   });

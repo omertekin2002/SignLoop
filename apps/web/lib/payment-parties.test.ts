@@ -139,6 +139,98 @@ describe("paymentPartiesFrom", () => {
       expect(decide(claimOf(null, null), passive)).toEqual(UNCLEAR);
       // Even when the model names a payer the quotation does not.
       expect(decide(claimOf(), passive)).toEqual(UNCLEAR);
+      // Or when the model claims the named payee of a passive clause as the payer.
+      expect(
+        decide(
+          claimOf(PROVIDER, "the Provider", null, null),
+          "The monthly fees are payable to the Provider.",
+        ),
+      ).toEqual(UNCLEAR);
+      expect(decide(claimOf(PROVIDER, "the Provider", null, null), passive)).toEqual(UNCLEAR);
+      expect(
+        decide(
+          claimOf(PROVIDER, "The Provider", null, null),
+          "The Provider may charge a late fee of 50 GBP.",
+        ),
+      ).toEqual(UNCLEAR);
+      expect(
+        decide(
+          claimOf(PROVIDER, "The Provider", null, null),
+          "The Provider's monthly fee is billed on the first of each month.",
+        ),
+      ).toEqual(UNCLEAR);
+      expect(
+        decide(
+          claimOf(PROVIDER, "the Provider", null, null),
+          "All fees are payable within 30 days of invoice by the Provider.",
+        ),
+      ).toEqual(UNCLEAR);
+      expect(
+        decide(
+          claimOf(PROVIDER, "The Provider", null, null),
+          "The Provider is responsible for collecting the monthly fees.",
+        ),
+      ).toEqual(UNCLEAR);
+      expect(
+        decide(
+          claimOf(PROVIDER, "The Provider", null, null),
+          "The Provider is responsible for invoice processing and fee collection.",
+        ),
+      ).toEqual(UNCLEAR);
+      expect(
+        decide(
+          claimOf(CLIENT, "The Client", null, null),
+          "The Client is responsible for paying all monthly fees.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: null });
+      expect(
+        decide(
+          claimOf(CLIENT, "The Client", null, null),
+          "The Client shall be liable for payment of all monthly fees.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: null });
+      // Fees and penalties share the same check.
+      expect(
+        listedPartiesFrom({
+          fact: LISTED_FEES,
+          items: [
+            {
+              item: "Late fee of 50 GBP",
+              quote: "A late fee of 50 GBP is payable to the Provider.",
+              claim: claimOf(PROVIDER, "the Provider", null, null),
+            },
+          ],
+          parties: PARTIES,
+        }),
+      ).toEqual([{ fee: "Late fee of 50 GBP", paid_by: null, paid_to: null }]);
+      expect(
+        listedPartiesFrom({
+          fact: LISTED_PENALTIES,
+          items: [
+            {
+              item: "Early exit fee of 200 GBP",
+              quote: "An early exit fee of 200 GBP is payable to the Provider.",
+              claim: claimOf(PROVIDER, "the Provider", null, null),
+            },
+          ],
+          parties: PARTIES,
+        }),
+      ).toEqual([{ penalty: "Early exit fee of 200 GBP", paid_by: null, paid_to: null }]);
+    });
+
+    it("keeps a payer named in passive by/from wording", () => {
+      expect(
+        decide(
+          claimOf(CLIENT, "the Client", null, null),
+          "The monthly fees are payable in advance by the Client.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: null });
+      expect(
+        decide(
+          claimOf(CLIENT, "the Client", null, null),
+          "A late fee of 50 GBP is due from the Client.",
+        ),
+      ).toEqual({ paid_by: CLIENT, paid_to: null });
     });
 
     it("for a joint subject", () => {

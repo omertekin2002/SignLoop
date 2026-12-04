@@ -8,19 +8,40 @@ export const normalizedTerm = (value: string) =>
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+function wholeWordPattern(words: string, flags: "iu" | "giu"): RegExp | null {
+  const parts = words.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return null;
+  return new RegExp(
+    `(?<![\\p{L}\\p{N}_])${parts.map(escapeRegExp).join("\\s+")}(?![\\p{L}\\p{N}_])`,
+    flags,
+  );
+}
+
 /** Whole-word match bounds in `text` for `words`, ignoring case and whitespace runs. */
 export function wholeWordMatch(
   text: string,
   words: string,
 ): { index: number; end: number } | null {
-  const parts = words.trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return null;
-  const pattern = new RegExp(
-    `(?<![\\p{L}\\p{N}_])${parts.map(escapeRegExp).join("\\s+")}(?![\\p{L}\\p{N}_])`,
-    "iu",
-  );
+  const pattern = wholeWordPattern(words, "iu");
+  if (!pattern) return null;
   const match = pattern.exec(text);
   return match ? { index: match.index, end: match.index + match[0].length } : null;
+}
+
+/** Every whole-word match in `text` for `words`, in document order, ignoring case and whitespace runs. */
+export function wholeWordMatches(
+  text: string,
+  words: string,
+): { index: number; end: number }[] {
+  const pattern = wholeWordPattern(words, "giu");
+  if (!pattern) return [];
+  const matches: { index: number; end: number }[] = [];
+  for (const match of text.matchAll(pattern)) {
+    if (match.index !== undefined) {
+      matches.push({ index: match.index, end: match.index + match[0].length });
+    }
+  }
+  return matches;
 }
 
 /**
