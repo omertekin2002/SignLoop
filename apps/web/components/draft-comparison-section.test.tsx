@@ -15,6 +15,7 @@ import {
   useBriefComparison,
 } from "@/components/draft-comparison-section";
 import type {
+  AttributionMove,
   ComparedDecision,
   DraftComparison,
   DraftComparisonQuestions,
@@ -113,6 +114,7 @@ function emptyComparison(extra: Partial<DraftComparison> = {}): DraftComparison 
     questions,
     questionItems: questionItemsOf(questions),
     unclear: { paired: [], textRemoved: [], noLongerUnclear: [], new: [] },
+    attributionMoves: [],
     ...extra,
   };
 }
@@ -456,6 +458,65 @@ describe("DraftComparisonSection", () => {
     await screen.findByText("Late fees");
     expect(
       within(section()).queryByRole("heading", { name: "Unclear who owes, pays or holds this" }),
+    ).toBeNull();
+  });
+
+  it("lists items whose party moved after the facts, open, with both labels and quotations", async () => {
+    const moves: AttributionMove[] = [
+      {
+        kind: "obligation",
+        move: "toOtherParty",
+        earlier: { text: "Keep the locker tidy", quotation: "The Member keeps lockers tidy.", reading: { owed_by: "The Member" } },
+        later: { text: "Keep the locker tidy", quotation: "The Club keeps lockers tidy.", reading: { owed_by: "The Club" } },
+      },
+      {
+        kind: "exit-right",
+        move: "toUnclear",
+        earlier: { text: "End it on a month's notice", quotation: "Either party may end it.", reading: { held_by: "either" } },
+        later: { text: "End it on a month's notice", quotation: "It may be ended.", reading: { held_by: null } },
+      },
+    ];
+    serve({ comparison: emptyComparison({ attributionMoves: moves }) });
+    renderSection();
+
+    const heading = await within(section()).findByRole("heading", {
+      name: "Who owes, pays or holds this changed",
+    });
+    expect(screen.queryByText("No differences between the two analyses.")).toBeNull();
+    const region = within(section()).getByRole("region", { name: "Who owes, pays or holds this changed" });
+    expect(region).toContainElement(heading);
+    expect(
+      within(region).getByText(
+        "Who owes, pays or holds each item is each analysis's reading of its quoted clause; check both quotations.",
+      ),
+    ).toBeInTheDocument();
+    const items = within(region).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("Obligation: Keep the locker tidy");
+    expect(items[0]).toHaveTextContent("Earlier draftOwed by The Member“The Member keeps lockers tidy.”");
+    expect(items[0]).toHaveTextContent("This draftOwed by The Club“The Club keeps lockers tidy.”");
+    expect(items[1]).toHaveTextContent("Exit right: End it on a month's notice");
+    expect(items[1]).toHaveTextContent("Earlier draftEither party“Either party may end it.”");
+    expect(items[1]).toHaveTextContent("This draftUnclear who holds this right“It may be ended.”");
+    expect(region).not.toHaveTextContent(/\byou\b|resolved|better|worse/i);
+    // After the cited facts, before the questions.
+    const headings = within(section())
+      .getAllByRole("heading", { level: 4 })
+      .map((element) => element.textContent);
+    expect(headings.indexOf("Who owes, pays or holds this changed")).toBe(
+      headings.indexOf("Cited facts") + 1,
+    );
+    expect(headings.indexOf("Questions to ask")).toBe(headings.indexOf("Cited facts") + 2);
+  });
+
+  it("leaves out the moved-party section when nothing moved, or for a response from before it existed", async () => {
+    const { attributionMoves: _moves, ...older } = FULL;
+    serve({ comparison: older as DraftComparison });
+    renderSection();
+
+    await screen.findByText("Late fees");
+    expect(
+      within(section()).queryByRole("heading", { name: "Who owes, pays or holds this changed" }),
     ).toBeNull();
   });
 

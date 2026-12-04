@@ -428,6 +428,7 @@ describe("PrintBrief", () => {
           },
         ],
       },
+      attributionMoves: [],
     };
     const { rerender } = render(
       <PrintBrief

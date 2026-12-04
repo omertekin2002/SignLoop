@@ -17,6 +17,7 @@ import {
   type ClarifyDecisionState,
 } from "@/lib/clarify-decisions";
 import type {
+  AttributionMove,
   ChecklistItemRef,
   ComparedDecision,
   DraftComparison,
@@ -27,6 +28,10 @@ import type {
   UnclearSide,
 } from "@/lib/draft-comparison";
 import {
+  ATTRIBUTION_MOVE_LABELS,
+  ATTRIBUTION_MOVES_HEADING,
+  ATTRIBUTION_MOVES_NOTE,
+  attributionMoveLabel,
   COMPARISON_GROUPS,
   EARLIER_DECISION,
   FACT_LABELS,
@@ -692,10 +697,44 @@ function FactRow({ change }: { change: FactChange }) {
   );
 }
 
+/** A comparison's items whose party moved; a response from before they were compared has none. */
+function attributionMovesOf(comparison: DraftComparison): AttributionMove[] {
+  return comparison.attributionMoves ?? [];
+}
+
+/** A paired item whose party moved: each side's party label and verified quotation. */
+function AttributionMoveRow({ move }: { move: AttributionMove }) {
+  return (
+    <Item>
+      <p className="text-sm text-foreground">
+        <span className="font-medium">{ATTRIBUTION_MOVE_LABELS[move.kind] ?? "Item"}:</span>{" "}
+        {move.later.text || move.earlier.text}
+      </p>
+      <dl className="mt-2 grid gap-3 sm:grid-cols-2">
+        <div>
+          <dt className="text-caption text-muted-foreground">Earlier draft</dt>
+          <dd className="text-sm text-foreground">
+            {attributionMoveLabel(move, "earlier")}
+            <Quotation text={move.earlier.quotation} />
+          </dd>
+        </div>
+        <div>
+          <dt className="text-caption text-muted-foreground">This draft</dt>
+          <dd className="text-sm text-foreground">
+            {attributionMoveLabel(move, "later")}
+            <Quotation text={move.later.quotation} />
+          </dd>
+        </div>
+      </dl>
+    </Item>
+  );
+}
+
 function hasDifferences(comparison: DraftComparison): boolean {
   const { findings, questions, facts } = comparison;
   const unclear = unclearOf(comparison);
   return (
+    attributionMovesOf(comparison).length > 0 ||
     unclear.textRemoved.length > 0 ||
     unclear.noLongerUnclear.length > 0 ||
     unclear.new.length > 0 ||
@@ -788,7 +827,9 @@ function ComparisonBody({
 }) {
   const { findings, facts, questions } = comparison;
   const questionItems = comparison.questionItems;
+  const attributionMovesHeadingId = useId();
   const unclear = unclearOf(comparison);
+  const attributionMoves = attributionMovesOf(comparison);
   const hasUnclear =
     unclear.paired.length > 0 ||
     unclear.textRemoved.length > 0 ||
@@ -1058,6 +1099,25 @@ function ComparisonBody({
         </Group>
         {unchangedFactsToggle}
       </div>
+
+      {attributionMoves.length > 0 ? (
+        <section aria-labelledby={attributionMovesHeadingId} className="space-y-3">
+          <div>
+            <h4
+              id={attributionMovesHeadingId}
+              className="text-base font-semibold text-foreground"
+            >
+              {ATTRIBUTION_MOVES_HEADING}
+            </h4>
+            <p className="mt-1 text-caption text-muted-foreground">{ATTRIBUTION_MOVES_NOTE}</p>
+          </div>
+          <ul className="space-y-3">
+            {attributionMoves.map((move, index) => (
+              <AttributionMoveRow key={`${move.kind}-${index}`} move={move} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <div className="space-y-5">
         <h4 className="text-base font-semibold text-foreground">Questions to ask</h4>

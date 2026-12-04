@@ -9,13 +9,19 @@ import {
 import { clarifyBeforeSigning, UNCLEAR_ATTRIBUTIONS_HEADING } from "@/lib/analysis-clarify";
 import { clarifyChecklistKeys } from "@/lib/clarify-keys";
 import type {
+  AttributionMove,
   ComparedDecision,
   DraftComparison,
   FindingSide,
   QuestionSide,
   UnclearSide,
 } from "@/lib/draft-comparison";
-import { COMPARISON_GROUPS, NOT_A_REDLINE } from "@/lib/draft-comparison-labels";
+import {
+  ATTRIBUTION_MOVES_HEADING,
+  ATTRIBUTION_MOVES_NOTE,
+  COMPARISON_GROUPS,
+  NOT_A_REDLINE,
+} from "@/lib/draft-comparison-labels";
 import type { AnalysisResult } from "@/lib/schemas";
 
 const CONTRACT_ID = "11111111-2222-4333-8444-555555555555";
@@ -2589,6 +2595,7 @@ describe("renderAnalysisBriefMarkdown: Changes from the earlier draft", () => {
       questions: { unchanged: [], new: [], noLongerAsked: [] },
       questionItems: { unchanged: [], new: [], noLongerAsked: [] },
       unclear: { paired: [], textRemoved: [], noLongerUnclear: [], new: [] },
+      attributionMoves: [],
       ...extra,
     };
   }
@@ -3061,6 +3068,78 @@ describe("renderAnalysisBriefMarkdown: Changes from the earlier draft", () => {
       loaded({ ...none, unclear: { paired: [], textRemoved: [], noLongerUnclear: [], new: [item] } }),
     );
     expect(added).not.toContain("The two stored analyses list no differences.");
+  });
+
+  it("leaves a comparison with no moved party byte-for-byte as before", async () => {
+    // The snapshot was rendered by the code before moved parties were compared.
+    const markdown = brief(FULL_RESULT, { comparison: loaded() }).markdown;
+    await expect(markdown).toMatchFileSnapshot("__snapshots__/comparison-no-unclear.md");
+    expect(markdown).not.toContain(ATTRIBUTION_MOVES_HEADING);
+    const { attributionMoves: _moves, ...older } = FULL;
+    expect(brief(FULL_RESULT, { comparison: loaded(older as DraftComparison) }).markdown).toBe(
+      markdown,
+    );
+  });
+
+  it("lists moved parties after Cited facts with both labels and quotations, never as better or worse", () => {
+    const moves: AttributionMove[] = [
+      {
+        kind: "obligation",
+        move: "toOtherParty",
+        earlier: { text: "Keep the *gym* tidy", quotation: "The Member keeps the gym tidy.", reading: { owed_by: "The Member" } },
+        later: { text: "Keep the *gym* tidy", quotation: "The Club keeps the gym tidy.", reading: { owed_by: "The Club" } },
+      },
+      {
+        kind: "payment",
+        move: "toOtherParty",
+        earlier: { text: "£40 · Monthly", quotation: "The Member pays the Club £40 a month.", reading: { paid_by: "The Member", paid_to: "The Club" } },
+        later: { text: "£40 · Monthly", quotation: "The Member pays £40 a month.", reading: { paid_by: "The Member", paid_to: null } },
+      },
+      {
+        kind: "exit-right",
+        move: "toUnclear",
+        earlier: { text: "End it on a month's notice", quotation: "Either party may end it.", reading: { held_by: "either" } },
+        later: { text: "End it on a month's notice", quotation: null, reading: { held_by: null } },
+      },
+    ];
+    const markdown = changes(loaded({ ...emptyComparison(), attributionMoves: moves }));
+    expect(markdown).not.toContain("The two stored analyses list no differences.");
+    const block = markdown.slice(
+      markdown.indexOf(`### ${ATTRIBUTION_MOVES_HEADING}`),
+      markdown.indexOf("### Questions to ask"),
+    );
+    expect(markdown.indexOf("### Cited facts")).toBeLessThan(markdown.indexOf(`### ${ATTRIBUTION_MOVES_HEADING}`));
+    expect(block).toBe(
+      [
+        `### ${ATTRIBUTION_MOVES_HEADING}`,
+        "",
+        ATTRIBUTION_MOVES_NOTE,
+        "",
+        "- **Obligation:** Keep the \\*gym\\* tidy",
+        "  - Earlier draft: Owed by The Member",
+        "    - Verified quotation:",
+        "      > The Member keeps the gym tidy.",
+        "  - This draft: Owed by The Club",
+        "    - Verified quotation:",
+        "      > The Club keeps the gym tidy.",
+        "- **Payment:** £40 · Monthly",
+        "  - Earlier draft: Paid by The Member to The Club",
+        "    - Verified quotation:",
+        "      > The Member pays the Club £40 a month.",
+        "  - This draft: Paid by The Member",
+        "    - Verified quotation:",
+        "      > The Member pays £40 a month.",
+        "- **Exit right:** End it on a month's notice",
+        "  - Earlier draft: Either party",
+        "    - Verified quotation:",
+        "      > Either party may end it.",
+        "  - This draft: Unclear who holds this right",
+        "    - No verified quotation",
+        "",
+        "",
+      ].join("\n"),
+    );
+    expect(block).not.toMatch(/\byou\b|resolved|better|worse/i);
   });
 
   it("does not throw on a comparison with missing parts", () => {

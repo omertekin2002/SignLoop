@@ -377,9 +377,11 @@ function fixtureAnalysis() {
 }
 
 /**
- * The analysis of the revised draft: the payment states the new fee from its new clause, the
- * late-payment interest finding is gone with its clause, and the question changes. Everything else
- * is stubAnalysis()'s, quoting clauses the revised draft keeps word for word.
+ * The analysis of the revised draft: the payment states the new fee from its new clause, without
+ * claiming a payee (so Compare lists the payment under "Who owes, pays or holds this changed": paid
+ * by the Client to the Provider, then by the Client), the late-payment interest finding is gone
+ * with its clause, and the question changes. Everything else is stubAnalysis()'s, quoting clauses
+ * the revised draft keeps word for word.
  */
 export function stubRevisedAnalysis() {
   const analysis = fixtureAnalysis();
@@ -394,6 +396,8 @@ export function stubRevisedAnalysis() {
           quote: STUB_REVISED_PAYMENT_QUOTE,
           segment: "full",
           ...STUB_PAYMENT_CLAIM,
+          paid_to: null,
+          paid_to_term: null,
         },
       },
     },

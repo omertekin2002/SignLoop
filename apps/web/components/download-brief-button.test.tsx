@@ -194,6 +194,7 @@ describe("DownloadBriefButton", () => {
         noLongerAsked: [],
       },
       unclear: { paired: [], textRemoved: [], noLongerUnclear: [], new: [] },
+      attributionMoves: [],
     };
     const { rerender } = render(
       <DownloadBriefButton
