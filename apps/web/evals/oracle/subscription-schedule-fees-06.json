@@ -16,7 +16,44 @@
           "$4,500.00 one-time implementation fee",
           "$650.00 per month for each additional location",
           "5% increase on each anniversary of the Effective Date"
-        ]
+        ],
+        "fee_evidence": [
+          {
+            "fee": "$4,500.00 one-time implementation fee",
+            "quote": "Implementation fee: a one-time fee of $4,500.00, invoiced on the Effective Date and non-refundable once data migration has started.",
+            "segment": "section-2",
+            "paid_by": null,
+            "paid_by_term": null,
+            "paid_to": null,
+            "paid_to_term": null
+          },
+          {
+            "fee": "$650.00 per month for each additional location",
+            "quote": "Additional locations: $650.00 per month for each additional practice location.",
+            "segment": "section-2",
+            "paid_by": null,
+            "paid_by_term": null,
+            "paid_to": null,
+            "paid_to_term": null
+          },
+          {
+            "fee": "5% increase on each anniversary of the Effective Date",
+            "quote": "Annual adjustment: the Subscription Fees increase by five percent (5%) on each anniversary of the Effective Date.",
+            "segment": "section-2",
+            "paid_by": null,
+            "paid_by_term": null,
+            "paid_to": null,
+            "paid_to_term": null
+          }
+        ],
+        "payment_evidence": {
+          "quote": "Subscription Fees: $2,150.00 per month for the practice locations and users in Schedule A, invoiced monthly in advance.",
+          "segment": "section-2",
+          "paid_by": null,
+          "paid_by_term": null,
+          "paid_to": null,
+          "paid_to_term": null
+        }
       },
       "term": {
         "start": "2026-08-01",
@@ -33,6 +70,45 @@
         "notice_period_text": "60 days",
         "penalties": [
           "Early termination fee equal to all Subscription Fees remaining for the then-current term"
+        ],
+        "penalty_evidence": [
+          {
+            "penalty": "Early termination fee equal to all Subscription Fees remaining for the then-current term",
+            "quote": "if Customer terminates this Agreement before the end of the then-current term for any reason other than Provider's uncured material breach, Customer shall pay an early termination fee equal to all Subscription Fees remaining for the then-current term.",
+            "segment": "section-2",
+            "paid_by": "Bluefin Dental Group PLLC (Customer)",
+            "paid_by_term": "Customer",
+            "paid_to": null,
+            "paid_to_term": null
+          }
+        ],
+        "exit_rights": [
+          "Either party may stop the Agreement renewing by written notice of non-renewal at least 60 days before the end of the then-current term",
+          "Either party may terminate for a material breach left uncured thirty days after written notice",
+          "Customer may terminate for any other reason, subject to the early termination fee in Schedule C"
+        ],
+        "exit_right_evidence": [
+          {
+            "exit_right": "Either party may stop the Agreement renewing by written notice of non-renewal at least 60 days before the end of the then-current term",
+            "quote": "This Agreement renews automatically for successive twelve (12) month periods (each a \"Renewal Term\") unless either party gives written notice of non-renewal at least 60 days before the end of the then-current term.",
+            "segment": "section-1",
+            "held_by": "either",
+            "held_by_term": null
+          },
+          {
+            "exit_right": "Either party may terminate for a material breach left uncured thirty days after written notice",
+            "quote": "Either party may terminate this Agreement by written notice if the other party commits a material breach that remains uncured thirty (30) days after written notice of the breach.",
+            "segment": "section-1",
+            "held_by": "either",
+            "held_by_term": null
+          },
+          {
+            "exit_right": "Customer may terminate for any other reason, subject to the early termination fee in Schedule C",
+            "quote": "Termination by Customer for any other reason is subject to Schedule C.",
+            "segment": "section-1",
+            "held_by": "Bluefin Dental Group PLLC (Customer)",
+            "held_by_term": "Customer"
+          }
         ]
       }
     },
@@ -122,6 +198,22 @@
     "obligations": [
       "Customer pays monthly Subscription Fees in advance",
       "Provider provides support, updates, and the service levels in Schedule B"
+    ],
+    "obligation_evidence": [
+      {
+        "obligation": "Customer pays monthly Subscription Fees in advance",
+        "quote": "Customer will pay the fees set out in Schedule C.",
+        "segment": "section-1",
+        "owed_by": "Bluefin Dental Group PLLC (Customer)",
+        "owed_by_term": "Customer"
+      },
+      {
+        "obligation": "Provider provides support, updates, and the service levels in Schedule B",
+        "quote": "Provider will provide support by telephone and through its online portal from 7:00 a.m. to 8:00 p.m. Central Time, Monday through Saturday.",
+        "segment": "section-1",
+        "owed_by": "Kestrel Point Software Ltd. (Provider)",
+        "owed_by_term": "Provider"
+      }
     ],
     "parties": [
       "Kestrel Point Software Ltd. (Provider)",

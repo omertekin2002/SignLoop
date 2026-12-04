@@ -11,9 +11,11 @@ import {
   runReplay,
   type EvalRun,
 } from "./harness";
+import { UNEXCUSABLE_ATTRIBUTION } from "./case-schema";
 import {
   caseMetrics,
   changedMetrics,
+  GOOD_ATTRIBUTION_COUNT,
   imperfections,
   scoreCase,
   summarizeScores,
@@ -258,6 +260,42 @@ describe("oracle responses through the production pipeline", () => {
       null: { true: 0, false: 0, null: 2 },
     });
     expect(summary.parsePaths).toEqual({ strict: 8, normalized: 1 });
+    // Ideal claims through the strict code check: every named party survives, so the Unclear rate
+    // is 0 — a lower bound, since a real model can only add Unclears.
+    const outcomes = (
+      correct: number,
+      correct_unclear: number,
+      unclear = 0,
+    ) => ({
+      correct,
+      unclear,
+      wrong: 0,
+      correct_unclear,
+      fabricated: 0,
+      missing: 0,
+      unclearRate: correct + unclear ? unclear / (correct + unclear) : null,
+    });
+    expect(summary.attributions).toEqual({
+      byKind: {
+        obligation: outcomes(9, 1),
+        payment: outcomes(2, 2),
+        fee: outcomes(2, 6),
+        penalty: outcomes(3, 0),
+        exit_right: outcomes(6, 0),
+      },
+      overall: outcomes(22, 9),
+      payee: outcomes(1, 14),
+    });
+  });
+
+  it("never stores a wrong or fabricated party from an oracle", () => {
+    for (const loaded of cases) {
+      const metrics = caseMetrics(scoreCase(loaded, runs.get(loaded.spec.id)!));
+      for (const [key, value] of Object.entries(metrics)) {
+        if (UNEXCUSABLE_ATTRIBUTION.test(key))
+          expect([key, value]).toEqual([key, 0]);
+      }
+    }
   });
 
   it.each(
@@ -279,8 +317,20 @@ describe("oracle responses through the production pipeline", () => {
     expect(changedMetrics(before, after)).toEqual(
       [...perturbation.targets].sort(),
     );
+    // A count of good attribution outcomes is never imperfect in itself; it must fall instead.
+    const [good, worse] = [
+      perturbation.targets.filter((key) => GOOD_ATTRIBUTION_COUNT.test(key)),
+      perturbation.targets.filter((key) => !GOOD_ATTRIBUTION_COUNT.test(key)),
+    ];
     expect(Object.keys(imperfections(after))).toEqual(
-      expect.arrayContaining(perturbation.targets),
+      expect.arrayContaining(worse),
     );
+    for (const key of good)
+      expect(after[key] as number).toBeLessThan(before[key] as number);
+    // However wrong the claim, the check only ever turns a party into Unclear.
+    for (const [key, value] of Object.entries(after)) {
+      if (UNEXCUSABLE_ATTRIBUTION.test(key))
+        expect([key, value]).toEqual([key, 0]);
+    }
   });
 });

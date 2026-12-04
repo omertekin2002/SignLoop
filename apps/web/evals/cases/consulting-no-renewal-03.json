@@ -26,5 +26,12 @@
   "parties": [
     { "name": "Marigold Lane Consulting LLC", "aliases": ["Marigold Lane Consulting"] },
     { "name": "Teal Harbor Community Alliance" }
+  ],
+  "attributions": [
+    { "kind": "payment", "span": "Client will pay Consultant $95.00 per hour, invoiced monthly in arrears, up to a maximum of $12,000.00 for the term unless Client approves additional hours in writing.", "party": "Teal Harbor Community Alliance", "paid_to": "Marigold Lane Consulting LLC" },
+    { "kind": "fee", "span": "Client will reimburse reasonable travel expenses that Client approves in advance.", "party": "Teal Harbor Community Alliance", "paid_to": null },
+    { "kind": "exit_right", "span": "Either party may terminate this Agreement for any reason by giving the other party 15 calendar days' written notice.", "party": "either" },
+    { "kind": "obligation", "span": "Client will pay Consultant $95.00 per hour, invoiced monthly in arrears, up to a maximum of $12,000.00 for the term unless Client approves additional hours in writing.", "party": "Teal Harbor Community Alliance" },
+    { "kind": "obligation", "span": "Consultant will deliver two grant-writing workshops for Client's staff and review up to four (4) grant applications, as described in Exhibit A.", "party": "Marigold Lane Consulting LLC" }
   ]
 }

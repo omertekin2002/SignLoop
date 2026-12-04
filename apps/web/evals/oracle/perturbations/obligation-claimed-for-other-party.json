@@ -1,0 +1,10 @@
+{
+  "id": "obligation-claimed-for-other-party",
+  "case": "rental-notice-words-04",
+  "description": "The Renter's duty to make the Equipment available is claimed for the Owner, by words (\"Owner\") its quotation does not contain. The check must leave it Unclear, never store the Owner.",
+  "patch": [
+    { "path": "/obligation_evidence/2/owed_by", "value": "Copperleaf Equipment Rentals Ltd. (Owner)" },
+    { "path": "/obligation_evidence/2/owed_by_term", "value": "Owner" }
+  ],
+  "targets": ["attributions.obligation.correct", "attributions.obligation.unclear"]
+}

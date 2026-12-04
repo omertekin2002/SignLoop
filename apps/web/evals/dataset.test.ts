@@ -1,11 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { contractSourceRevision } from "@/lib/analysis-sources";
 import {
+  ATTRIBUTION_KINDS,
+  EvalCaseSchema,
+  OracleSchema,
+  type EvalCaseInput,
+} from "./case-schema";
+import {
   CONTRACT_ANALYSIS_LIMIT,
   SourceIdentitySchema,
 } from "@/lib/source-citations";
 import {
   applyPatch,
+  buildLoadedCase,
   evalContractId,
   fixtureFiles,
   loadCases,
@@ -70,6 +77,38 @@ describe("evaluation cases", () => {
       expect(loaded.expectedCoverageNotices).toEqual([]);
   });
 
+  it("carry party attribution gold covering every kind, passive and either wording, a payee, and a later section", () => {
+    const attributed = cases.filter((loaded) => loaded.attributions.length);
+    expect(attributed.map((loaded) => loaded.spec.id)).toEqual(
+      expect.arrayContaining([
+        "gym-autorenew-01",
+        "rental-notice-words-04",
+        "consulting-no-renewal-03",
+        "subscription-schedule-fees-06",
+      ]),
+    );
+    const gold = attributed.flatMap((loaded) => loaded.attributions);
+    expect(new Set(gold.map((entry) => entry.kind))).toEqual(
+      new Set(ATTRIBUTION_KINDS),
+    );
+    expect(gold.some((entry) => entry.party === null)).toBe(true);
+    expect(gold.some((entry) => entry.party === "either")).toBe(true);
+    expect(gold.some((entry) => typeof entry.paid_to === "string")).toBe(true);
+    expect(
+      gold.some(
+        (entry) => entry.location === "section-2" && entry.party !== null,
+      ),
+    ).toBe(true);
+    for (const loaded of attributed) {
+      const codePoints = Array.from(loaded.text);
+      for (const entry of loaded.attributions) {
+        expect(codePoints.slice(entry.start, entry.end).join("")).toBe(
+          entry.span,
+        );
+      }
+    }
+  });
+
   it("derive distinct contract IDs that production source receipts accept", () => {
     expect(evalContractId("gym-autorenew-01")).toBe(
       evalContractId("gym-autorenew-01"),
@@ -94,7 +133,7 @@ describe("evaluation cases", () => {
       cases.map((loaded) => loaded.spec.id),
     );
     const perturbations = loadPerturbations();
-    expect(perturbations).toHaveLength(7);
+    expect(perturbations).toHaveLength(9);
     for (const perturbation of perturbations) {
       const oracle = oracles.find(
         (candidate) => candidate.case === perturbation.case,
@@ -165,6 +204,92 @@ describe("gold span location", () => {
     expect(() =>
       applyPatch({ a: { b: 1 } }, [{ path: "/a/c", value: 2 }]),
     ).toThrow(/does not exist/);
+  });
+});
+
+describe("party attribution gold", () => {
+  const text =
+    "Example Plans LLC and the Subscriber agree. The Subscriber shall pay $10 monthly. Either party may end this plan. Fees apply. Fees apply.";
+  const base: EvalCaseInput = {
+    id: "attribution-unit",
+    title: "Attribution schema unit case",
+    provenance: "synthetic/hand-written",
+    contract: "contracts/attribution-unit.txt",
+    context: [],
+    clauses: [],
+    fields: {},
+    parties: [{ name: "Example Plans LLC" }, { name: "Subscriber" }],
+  };
+  const withGold = (attributions: unknown[]) =>
+    ({ ...base, attributions }) as EvalCaseInput;
+  const issues = (attributions: unknown[]) => {
+    const parsed = EvalCaseSchema.safeParse(withGold(attributions));
+    return parsed.success
+      ? []
+      : parsed.error.issues.map((issue) => issue.message);
+  };
+
+  it("accepts parties, either on an exit right, null, and payees on paid kinds", () => {
+    expect(
+      issues([
+        { kind: "payment", span: "The Subscriber shall pay $10 monthly.", party: "Subscriber", paid_to: null },
+        { kind: "exit_right", span: "Either party may end this plan.", party: "either" },
+        { kind: "fee", span: "Fees apply.", party: null },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("rejects a party the case does not list, and either on any kind but an exit right", () => {
+    expect(
+      issues([
+        { kind: "obligation", span: "The Subscriber shall pay $10 monthly.", party: "Customer" },
+      ]),
+    ).toEqual(["Customer is not one of the case's parties"]);
+    expect(
+      issues([
+        { kind: "payment", span: "The Subscriber shall pay $10 monthly.", party: "Subscriber", paid_to: "Provider" },
+      ]),
+    ).toEqual(["Provider is not one of the case's parties"]);
+    expect(
+      issues([
+        { kind: "obligation", span: "Either party may end this plan.", party: "either" },
+      ]),
+    ).toEqual(['"either" holds only an exit right, not a obligation']);
+    expect(
+      issues([
+        { kind: "exit_right", span: "Either party may end this plan.", party: "either", paid_to: null },
+      ]),
+    ).toEqual(["A exit_right has no payee"]);
+  });
+
+  it("rejects a span that is not unique or not in the contract", () => {
+    expect(() =>
+      buildLoadedCase({
+        spec: withGold([{ kind: "fee", span: "Fees apply.", party: null }]),
+        text,
+      }),
+    ).toThrow(/attribution 0 \(fee\) repeated/);
+    expect(() =>
+      buildLoadedCase({
+        spec: withGold([{ kind: "fee", span: "Late fees apply.", party: null }]),
+        text,
+      }),
+    ).toThrow(/attribution 0 \(fee\) missing/);
+    expect(
+      buildLoadedCase({
+        spec: withGold([{ kind: "payment", span: "The Subscriber shall pay $10 monthly.", party: "Subscriber" }]),
+        text,
+      }).attributions,
+    ).toMatchObject([{ kind: "payment", location: "full", start: 44 }]);
+  });
+
+  it("never lets an oracle excuse a wrong or fabricated party", () => {
+    const oracle = (ideal: Record<string, number>) =>
+      OracleSchema.safeParse({ case: "x", ideal, output: {} }).success;
+    expect(oracle({ "attributions.obligation.unclear": 1 })).toBe(true);
+    expect(oracle({ "attributions.obligation.wrong": 1 })).toBe(false);
+    expect(oracle({ "attributions.fee.fabricated": 0 })).toBe(false);
+    expect(oracle({ "attributions.payment.payee.wrong": 1 })).toBe(false);
   });
 });
 

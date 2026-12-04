@@ -4,7 +4,7 @@ Measures how well contract analysis finds risky clauses, quotes them verifiably,
 
 ## Tiers
 
-**Deterministic replay (this tier).** Runs with `bun run test`, so it runs in CI. It makes no provider calls and costs nothing. Each case's hand-written ideal model output (`oracle/`) is replayed through the production path: `buildAnalysisPrompt`, the OpenAI SDK client, provider fallback, JSON salvage and validation in `analyzeText`, then `finalizeAnalysisResult`, the same post-processing the analyze route stores. A contract longer than 15,000 code points is analysed per section and merged, so its oracle is replayed as one answer per section, holding the red flags and jurisdiction proposal that cite that section, then a merge answer that keeps every flag by ID (`oracleInteractions` in `harness.ts`). Every oracle must reach its documented ideal. Seven deliberately bad responses (`oracle/perturbations/`) must each move exactly the metrics they declare. This tier tests the pipeline and the scorers, not a model.
+**Deterministic replay (this tier).** Runs with `bun run test`, so it runs in CI. It makes no provider calls and costs nothing. Each case's hand-written ideal model output (`oracle/`) is replayed through the production path: `buildAnalysisPrompt`, the OpenAI SDK client, provider fallback, JSON salvage and validation in `analyzeText`, then `finalizeAnalysisResult`, the same post-processing the analyze route stores. A contract longer than 15,000 code points is analysed per section and merged, so its oracle is replayed as one answer per section, holding the red flags and jurisdiction proposal that cite that section, then a merge answer that keeps every flag by ID (`oracleInteractions` in `harness.ts`). Every oracle must reach its documented ideal. Nine deliberately bad responses (`oracle/perturbations/`) must each move exactly the metrics they declare. This tier tests the pipeline and the scorers, not a model.
 
 **Live recording (later, not built).** It will run only when `SIGNLOOP_EVAL_LIVE=1` is set, with hard caps on calls and cost, from a `workflow_dispatch`-only GitHub workflow. It will record real provider exchanges in the replay format, with `expect.fingerprint` set (see `transport.ts`), so recordings replay deterministically and are rejected once the prompt or request changes.
 
@@ -39,7 +39,24 @@ Each gold span must occur exactly once in the contract, inside one segment produ
 - **Negative controls**: flags naming a category listed in `absent`, high-severity flags (7 or above) or a HIGH badge on `benign` contracts, and regional comparisons the model proposes, since no case confirms a jurisdiction. `comparisons.withheld` separately requires the stored report to keep none of them and to carry the server's `comparisons_withheld` flag.
 - **Jurisdiction proposal**: for cases with `governing_law` gold, the stored `proposed_jurisdiction` is correct when its verified citation lies mostly inside the gold clause and names the gold jurisdiction. `null` gold means the contract has no governing-law clause, so the ideal answer proposes none. `negatives.unverified_jurisdiction` counts proposals production dropped because their quotation did not verify, such as an invented clause.
 - **Key dates and parties**: recall of ISO dates, dates outside the gold list, and alias-matched parties.
+- **Party attributions**: an optional `attributions` list of gold says who each cited obligation, payment, fee, penalty or exit right belongs to, as an ideal reading of the exact clause gives it: a `parties` name, `"either"` (exit rights only), or `null` when the clause names nobody (passive or joint wording). The paid kinds may also give the payee (`paid_to`). A stored item matches a gold entry of its kind when its verified citation lies mostly inside the gold span (the clause-recall rule); if several match, the worst is scored. Parties compare through the case's aliases. Each entry is `correct`, `unclear` (gold names a party or `"either"`, production stored Unclear), `wrong` (another party, or `"either"` against one party, or the reverse), `correct_unclear` (both null), `fabricated` (a party where gold is null) or `missing` (no stored item of that kind cites the span), reported as `attributions.<kind>.<outcome>` and, for the payee, `attributions.<kind>.payee.<outcome>`. `wrong` and `fabricated` must be 0 for every oracle and perturbation, and no oracle's `ideal` may excuse them: the code check may turn a claim into Unclear, never into another party. `summarizeScores` reports the Unclear rate, `unclear / (correct + unclear + wrong)`, per kind, overall and for the payee.
 - **Parse path**: strict, partial, normalized, rejected (validation), or failed (provider), as far as it is observable without production hooks. Output that needed syntax salvage is reported as unobserved.
+
+## Measured Unclear rate
+
+Four cases carry attribution gold: `gym-autorenew-01`, `rental-notice-words-04`, `consulting-no-renewal-03` and `subscription-schedule-fees-06` (fees, the penalty and the payment in section-2). Their oracles make the claims the prompt rules in `lib/analysis.ts` ask for. Replayed through the strict check, they give:
+
+| Kind        | Correct | Unclear | Wrong | Correct Unclear | Unclear rate |
+| ----------- | ------: | ------: | ----: | --------------: | -----------: |
+| Obligation  |       9 |       0 |     0 |               1 |            0 |
+| Payment     |       2 |       0 |     0 |               2 |            0 |
+| Fee         |       2 |       0 |     0 |               6 |            0 |
+| Penalty     |       3 |       0 |     0 |               0 |            0 |
+| Exit right  |       6 |       0 |     0 |               0 |            0 |
+| **Overall** |  **22** |   **0** | **0** |           **9** |        **0** |
+| Payee       |       1 |       0 |     0 |              14 |            0 |
+
+No attribution is wrong or fabricated, and no ideal claim on these clauses is turned into Unclear. **This is a lower bound, not a model's rate.** The oracles are ideal answers, so a real model can only add Unclears, for example by missing a claim or naming a party by words its quotation does not contain (the `no-party-claims` and `obligation-claimed-for-other-party` perturbations show both end Unclear, never wrong). It also covers only these hand-written clauses, where the named party comes first. A real-model rate needs the live recording tier.
 
 ## Adding a case
 
