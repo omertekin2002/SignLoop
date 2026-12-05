@@ -1,0 +1,245 @@
+import { expect, test, type Page, type Request } from "@playwright/test";
+import { THEMES, expectNoA11yViolations, startInTheme, waitForAnimations } from "./axe";
+import { expectNoCspViolations, recordCspViolations } from "./csp";
+import { E2E_ORIGIN } from "./placeholder-env";
+import {
+  STUB_ANALYSIS_FLAGS,
+  STUB_ANALYSIS_SUMMARY,
+  STUB_CLIENT_EXIT_RIGHT,
+  STUB_CLIENT_EXIT_RIGHT_QUOTE,
+  STUB_EITHER_EXIT_RIGHT,
+  STUB_FEE,
+  STUB_KEY_DATE,
+  STUB_OBLIGATION,
+  STUB_PAYEE,
+  STUB_PAYER,
+  STUB_PAYMENT_QUOTE,
+  STUB_UNCLEAR_EXIT_RIGHT,
+  STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
+} from "./stub-model-server";
+
+// The public /sample page (app/sample/page.tsx): a fictional agreement's fixed analysis through the
+// contract page's own sections, with no request to the API and nothing saved.
+
+test.beforeEach(async ({ context }) => {
+  await context.route(
+    (url) => url.origin !== E2E_ORIGIN,
+    (route) => route.abort("blockedbyclient"),
+  );
+});
+
+const BANNER = "This is a fictional sample agreement";
+const UNCLEAR_NAME = `Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`;
+
+/**
+ * Records every request the page makes. The root layout's AuthKitProvider reads the session through
+ * a Next.js server action on every page (a POST to the page's own URL carrying `Next-Action`); that
+ * is the only non-GET request a public page makes, and it writes nothing.
+ */
+function recordRequests(page: Page) {
+  const requests: Request[] = [];
+  page.on("request", (request) => requests.push(request));
+  return {
+    api: () => requests.filter((request) => new URL(request.url()).pathname.startsWith("/api/")).map((r) => r.url()),
+    writes: async () => {
+      const writes: string[] = [];
+      for (const request of requests) {
+        if (["GET", "HEAD"].includes(request.method())) continue;
+        const headers = await request.allHeaders();
+        const url = new URL(request.url());
+        // AuthKit's session read: a server action posted to this page, never to the API.
+        if (request.method() === "POST" && url.pathname === "/sample" && headers["next-action"]) continue;
+        writes.push(`${request.method()} ${request.url()}`);
+      }
+      return writes;
+    },
+  };
+}
+
+async function openSample(page: Page) {
+  const response = await page.goto("/sample");
+  expect(response?.status()).toBe(200);
+  await expect(page.getByRole("heading", { level: 1 })).toContainText("fictional sample");
+  // A first visit opens the privacy notice over the page, as on every public page.
+  const notice = page.getByRole("alertdialog", { name: "SignLoop Privacy Notice" });
+  await notice.getByRole("button", { name: "I Understand and Accept" }).click();
+  await expect(notice).toBeHidden();
+}
+
+const switcher = (page: Page) => page.getByRole("radiogroup", { name: "Which party are you?" });
+const region = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
+const unclearGroup = (page: Page) =>
+  page.locator("section").filter({
+    has: page.getByRole("heading", { name: "Unclear who owes, pays or holds this", exact: true }),
+  });
+
+test("signed out, /sample is public and returns 200", async ({ request }) => {
+  const direct = await request.get("/sample", { maxRedirects: 0 });
+  expect(direct.status()).toBe(200);
+});
+
+test("the sample shows the analysis, opens quotations, switches party and copies a draft with no API request", async ({
+  page,
+  context,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const requests = recordRequests(page);
+  await openSample(page);
+  await expect(page).toHaveTitle("Sample contract · SignLoop");
+
+  // The banner sits above the title, says what the page is, and has no way to close it.
+  const banner = region(page, BANNER);
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText("fictional");
+  await expect(banner).toContainText("nothing is saved");
+  await expect(banner).toContainText("not legal advice");
+  await expect(banner.getByRole("button")).toHaveCount(0);
+  await expect(banner.getByRole("link", { name: "Upload your own" })).toHaveAttribute("href", "/sign-in");
+  const bannerBox = await banner.boundingBox();
+  const titleBox = await page.getByRole("heading", { level: 1 }).boundingBox();
+  expect(bannerBox!.y).toBeLessThan(titleBox!.y);
+
+  // Every section of the contract page, with the stub's facts and verified quotations.
+  for (const name of [
+    "Overview",
+    "Before you sign: what to clarify",
+    "Payments and fees",
+    "Term, renewal and how it ends",
+    "Obligations in the contract",
+    "Key dates",
+    "Findings and draft emails",
+  ])
+    await expect(region(page, name)).toBeVisible();
+  await expect(page.getByText(STUB_ANALYSIS_SUMMARY)).toBeVisible();
+  await expect(region(page, "Payments and fees")).toContainText(STUB_PAYMENT_QUOTE);
+  await expect(region(page, "Payments and fees")).toContainText(STUB_FEE);
+  const term = region(page, "Term, renewal and how it ends");
+  await expect(term.getByText("Ways to end it", { exact: true })).toBeVisible();
+  for (const right of [STUB_EITHER_EXIT_RIGHT, STUB_CLIENT_EXIT_RIGHT, STUB_UNCLEAR_EXIT_RIGHT])
+    await expect(term).toContainText(right);
+  await expect(term).toContainText(STUB_CLIENT_EXIT_RIGHT_QUOTE);
+  await expect(region(page, "Obligations in the contract")).toContainText(STUB_OBLIGATION);
+  await expect(region(page, "Key dates")).toContainText(STUB_KEY_DATE.date);
+  const findings = region(page, "Findings and draft emails");
+  for (const flag of STUB_ANALYSIS_FLAGS) {
+    await expect(findings).toContainText(flag.type);
+    await expect(findings).toContainText(flag.quote);
+  }
+
+  // Nothing that writes, asks, downloads or compares.
+  for (const name of [
+    /Record decision/,
+    /^Ask /,
+    /Re-run/,
+    /Delete/,
+    /Compare/,
+    /Download/,
+    /Print/,
+    /Upload revised/,
+    /Confirm /,
+    /Change jurisdiction/,
+    /Clear party/,
+  ]) {
+    await expect(page.getByRole("button", { name })).toHaveCount(0);
+    await expect(page.getByRole("link", { name })).toHaveCount(0);
+  }
+  await expect(page.getByText("Chats about this contract")).toHaveCount(0);
+  await expect(page.getByText("Your notes")).toHaveCount(0);
+
+  // A finding's quotation opens at its clause in the sample text.
+  const dialog = page.getByRole("dialog", { name: "Extracted contract text" });
+  await page.getByRole("button", { name: "View matched quotation for finding 1" }).click();
+  await expect(dialog.getByText("Quotation matched in the analyzed text. Highlighted below.")).toBeVisible();
+  await expect(dialog.locator("mark")).toHaveText(STUB_ANALYSIS_FLAGS[0].quote);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  // So does an exit right's, from Ways to end it.
+  await term.getByRole("button", { name: "View matched quotation of exit right 2" }).click();
+  await expect(dialog.locator("mark")).toHaveText(STUB_CLIENT_EXIT_RIGHT_QUOTE);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  // And View source text shows the whole agreement.
+  await page.getByRole("button", { name: "View source text" }).click();
+  await expect(dialog.getByRole("region", { name: "Source passage" })).toContainText("WEBSITE SERVICES AGREEMENT");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  // The party switch: as the Provider, then as the Client, then Not set again.
+  await expect(switcher(page).getByRole("radio", { name: "Not set" })).toBeChecked();
+  await expect(region(page, "Your side")).toHaveCount(0);
+  await switcher(page).getByRole("radio", { name: STUB_PAYEE }).check();
+  await expect(region(page, "Your side")).toBeVisible();
+  await expect(region(page, "Payments and fees").getByText(`${STUB_PAYER} pays you`).first()).toBeVisible();
+  await switcher(page).getByRole("radio", { name: STUB_PAYER }).check();
+  await expect(region(page, "Your side")).toBeVisible();
+  await expect(region(page, "Payments and fees").getByText(`You pay ${STUB_PAYEE}`).first()).toBeVisible();
+  await switcher(page).getByRole("radio", { name: "Not set" }).check();
+  await expect(region(page, "Your side")).toHaveCount(0);
+  await expect(
+    region(page, "Payments and fees").getByText(`Paid by ${STUB_PAYER} to ${STUB_PAYEE}`).first(),
+  ).toBeVisible();
+
+  // SignLoop's clarification draft on the Unclear exit right opens and copies, all in the page.
+  const draftToggle = unclearGroup(page).getByRole("button", {
+    name: `Draft a clarification question on ${UNCLEAR_NAME}`,
+    exact: true,
+  });
+  await draftToggle.click();
+  const body = unclearGroup(page).getByRole("textbox", {
+    name: `Message of the clarification question on ${UNCLEAR_NAME}`,
+  });
+  expect(await body.inputValue()).toContain(`"${STUB_UNCLEAR_EXIT_RIGHT_QUOTE}"`);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: E2E_ORIGIN });
+  await unclearGroup(page)
+    .getByRole("button", { name: `Copy clarification question on ${UNCLEAR_NAME}`, exact: true })
+    .click();
+  await expect(
+    unclearGroup(page).getByRole("button", { name: `Copied clarification question on ${UNCLEAR_NAME}`, exact: true }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(STUB_UNCLEAR_EXIT_RIGHT_QUOTE);
+
+  // Nothing persists: a reload starts at Not set with the draft closed.
+  await switcher(page).getByRole("radio", { name: STUB_PAYEE }).check();
+  await expect(region(page, "Your side")).toBeVisible();
+  await page.reload();
+  await expect(region(page, BANNER)).toBeVisible();
+  await expect(switcher(page).getByRole("radio", { name: "Not set" })).toBeChecked();
+  await expect(region(page, "Your side")).toHaveCount(0);
+  await page.waitForLoadState("networkidle");
+
+  expect(requests.api()).toEqual([]);
+  expect(await requests.writes()).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("the sample raises no CSP violations", async ({ page }) => {
+  const violations = await recordCspViolations(page);
+  await openSample(page);
+  await page.getByRole("button", { name: "View matched quotation for finding 1" }).click();
+  await expect(page.getByRole("dialog").locator("mark")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await switcher(page).getByRole("radio", { name: STUB_PAYER }).check();
+  await expect(region(page, "Your side")).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  expectNoCspViolations(violations, "/sample");
+});
+
+for (const theme of THEMES) {
+  test(`the sample has no serious accessibility violations (${theme} theme)`, async ({ page }) => {
+    await startInTheme(page, theme);
+    await openSample(page);
+    await expectNoA11yViolations(page, { theme });
+
+    await switcher(page).getByRole("radio", { name: STUB_PAYEE }).check();
+    await expect(region(page, "Your side")).toBeVisible();
+    await expectNoA11yViolations(page, { theme });
+
+    await page.getByRole("button", { name: "View matched quotation for finding 1" }).click();
+    await expect(page.getByRole("dialog").locator("mark")).toBeVisible();
+    await waitForAnimations(page);
+    await expectNoA11yViolations(page, { theme });
+  });
+}
