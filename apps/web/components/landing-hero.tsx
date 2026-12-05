@@ -511,6 +511,29 @@ export function LandingHero({ backdrop }: { backdrop: HTMLElement | null }) {
                 workflows, model routing, and chat into one legal workspace.
               </p>
             </div>
+
+            {/* Revealed with the paragraph above; `invisible` until then keeps the link out of the
+                tab order while it is still transparent. */}
+            <div
+              className={cn(
+                "mt-6 max-w-[480px] opacity-0",
+                isHeroTitleComplete ? "animate-fade-in-up" : "invisible",
+              )}
+              style={{ animationDelay: "0.3s" }}
+            >
+              <Link
+                href="/sample"
+                prefetch={false}
+                className="inline-flex items-center gap-2 text-sm text-foreground underline decoration-foreground/40 underline-offset-4 transition-colors hover:decoration-foreground"
+              >
+                See a sample contract first
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+              <p className="mt-2 text-sm text-muted-foreground">
+                A fictional agreement and its analysis. No upload or account
+                needed.
+              </p>
+            </div>
           </div>
 
           <div
@@ -552,8 +575,9 @@ export function LandingHero({ backdrop }: { backdrop: HTMLElement | null }) {
           <Reveal delay={80}>
             <p className="app-lede mt-8">
               Drop in a PDF, a Word file, or a phone photo of a signed page.
-              SignLoop extracts document text and uses OCR for image uploads.
-              Scanned PDFs need a usable text layer.
+              SignLoop extracts document text and reads images and scanned PDF
+              pages with OCR. If a page can&apos;t be read, the upload&apos;s
+              warning names it.
             </p>
           </Reveal>
           <Reveal delay={160}>
@@ -634,11 +658,24 @@ export function LandingHero({ backdrop }: { backdrop: HTMLElement | null }) {
               Ask SignLoop to find them.
             </h2>
           </Reveal>
-          <Reveal delay={160} className="mt-10 flex justify-center">
+          <Reveal
+            delay={160}
+            className="mt-10 flex flex-wrap justify-center gap-3"
+          >
             <Button type="button" size="lg" onClick={focusComposer}>
               Start a review
               <ArrowRight className="h-4 w-4" />
             </Button>
+            <Button asChild size="lg" variant="outline">
+              <Link href="/sample" prefetch={false}>
+                See a sample contract
+              </Link>
+            </Button>
+          </Reveal>
+          <Reveal delay={200} className="mt-4">
+            <p className="text-sm text-muted-foreground">
+              The sample is a fictional agreement: no upload or account needed.
+            </p>
           </Reveal>
           <Reveal delay={240} className="mt-12">
             <Link

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   delete: vi.fn(),
   toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
   chatPanel: vi.fn(),
+  auth: { user: { id: "user" } as { id: string } | null },
 }));
 
 vi.mock("@/lib/api-client", async (importOriginal) => ({
@@ -18,12 +19,16 @@ vi.mock("@/lib/api-client", async (importOriginal) => ({
 }));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
 vi.mock("@workos-inc/authkit-nextjs/components", () => ({
-  useAuth: () => ({ user: { id: "user" }, loading: false, signOut: vi.fn() }),
+  useAuth: () => ({ user: mocks.auth.user, loading: false, signOut: vi.fn() }),
 }));
 vi.mock("next/link", () => ({
   default: ({ children, href }: { children: ReactNode; href: string }) => (
     <a href={href}>{children}</a>
   ),
+}));
+// The project dialog needs the app router; only its trigger is rendered here.
+vi.mock("@/components/new-project-dialog", () => ({
+  NewProjectDialog: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 // The chat itself is not under test, and its runtime needs a browser; its props are recorded.
 vi.mock("@/components/chat-panel", () => ({
@@ -110,6 +115,7 @@ async function openDashboard(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.auth.user = { id: "user" };
 });
 
 describe("deleting from the dashboard", () => {
@@ -818,5 +824,58 @@ describe("asking about one Before you sign item", () => {
 
     await waitFor(() => expect(savedPanel()?.focusContract).toBeNull());
     expect(savedPanel()?.focusDraft).toBeUndefined();
+  });
+});
+
+describe("the way into the sample contract", () => {
+  function serveEmpty() {
+    mocks.get.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url, "https://app.test");
+      if (pathname === "/settings")
+        return { data: { primaryModel: "model", availablePrimaryModels: ["model"] } };
+      return page([]);
+    });
+  }
+
+  /** The state's container: the element holding its heading. */
+  const stateOf = (heading: HTMLElement) => heading.parentElement!;
+  const filledButtons = (container: HTMLElement) =>
+    Array.from(container.querySelectorAll<HTMLElement>(".bg-primary"));
+
+  it("links to /sample from the empty dashboard, beside a New Contract that stays the only filled button", async () => {
+    serveEmpty();
+    const user = await openDashboard();
+    await user.click(screen.getByRole("button", { name: "Contracts" }));
+
+    const state = stateOf(await screen.findByRole("heading", { name: "No contracts found" }));
+    expect(
+      within(state).getByRole("link", { name: "See a sample contract first" }),
+    ).toHaveAttribute("href", "/sample");
+    expect(state).toHaveTextContent(
+      "Upload a contract to analyze it, or create a project for context-aware reviews.",
+    );
+    expect(state).not.toHaveTextContent("instantly");
+    expect(state).toHaveTextContent("fictional agreement");
+    expect(filledButtons(state).map((button) => button.textContent)).toEqual(["New Contract"]);
+  });
+
+  it("links to /sample from the signed-out Contracts tab, not from the Projects tab", async () => {
+    mocks.auth.user = null;
+    const user = await openDashboard();
+
+    await user.click(screen.getByRole("button", { name: "Contracts" }));
+    const contracts = stateOf(screen.getByRole("heading", { name: "Log in to use contracts" }));
+    expect(
+      within(contracts).getByRole("link", { name: "See a sample contract" }),
+    ).toHaveAttribute("href", "/sample");
+    expect(contracts).toHaveTextContent("no upload or account needed");
+    expect(filledButtons(contracts).map((button) => button.textContent)).toEqual(["Log in"]);
+
+    await user.click(screen.getByRole("button", { name: "Projects" }));
+    const projects = stateOf(screen.getByRole("heading", { name: "Log in to use projects" }));
+    expect(within(projects).queryByRole("link", { name: /sample contract/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /sample contract/ })).not.toBeInTheDocument();
+    // Signed out, nothing is requested from the account's lists.
+    expect(mocks.get).not.toHaveBeenCalledWith(expect.stringMatching(/^\/contracts/));
   });
 });
