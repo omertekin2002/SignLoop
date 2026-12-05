@@ -66,7 +66,38 @@ async function openSample(page: Page) {
   await expect(notice).toBeHidden();
 }
 
+// `CONTRACT_SECTION_IDS` in `lib/contract-sections.ts`: the ids are fixed by design.
+const SECTION_IDS = [
+  "compare",
+  "overview",
+  "your-party",
+  "jurisdiction",
+  "your-side",
+  "before-you-sign",
+  "payments-and-fees",
+  "term-and-exit",
+  "obligations",
+  "key-dates",
+  "red-flags",
+  "regional-comparisons",
+  "chats",
+  "notes",
+  "history",
+];
 const switcher = (page: Page) => page.getByRole("radiogroup", { name: "Which party are you?" });
+/**
+ * Picks a side through the party switch, reopening it first when a party is already picked. A click,
+ * not `check()`: picking a party turns the card compact, so the radio is gone before `check()` could
+ * see it checked; the card's "You are" line (or the checked Not set) shows the choice instead.
+ */
+async function pickParty(page: Page, name: string) {
+  const card = page.locator("#your-party");
+  const change = card.getByRole("button", { name: "Change party" });
+  if (await change.isVisible()) await change.click();
+  await switcher(page).getByRole("radio", { name }).click();
+  if (name === "Not set") await expect(switcher(page).getByRole("radio", { name })).toBeChecked();
+  else await expect(card.getByRole("status")).toHaveText(`You are ${name}.`);
+}
 const region = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
 const unclearGroup = (page: Page) =>
   page.locator("section").filter({
@@ -167,16 +198,25 @@ test("the sample shows the analysis, opens quotations, switches party and copies
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
 
-  // The party switch: as the Provider, then as the Client, then Not set again.
+  // The party switch: as the Provider, then as the Client, then Not set again. A picked party turns
+  // the card compact, "You are ‹party›" with Change party, which reopens the switch in place.
+  const partyCard = page.locator("#your-party");
   await expect(switcher(page).getByRole("radio", { name: "Not set" })).toBeChecked();
+  await expect(partyCard).not.toHaveAttribute("data-compact");
   await expect(region(page, "Your side")).toHaveCount(0);
-  await switcher(page).getByRole("radio", { name: STUB_PAYEE }).check();
+  await pickParty(page, STUB_PAYEE);
+  await expect(partyCard).toHaveAttribute("data-compact", "");
+  await expect(partyCard.getByRole("status")).toHaveText(`You are ${STUB_PAYEE}.`);
+  await expect(switcher(page)).toHaveCount(0);
+  await expect(partyCard.getByRole("button", { name: "Change party" })).toBeFocused();
   await expect(region(page, "Your side")).toBeVisible();
   await expect(region(page, "Payments and fees").getByText(`${STUB_PAYER} pays you`).first()).toBeVisible();
-  await switcher(page).getByRole("radio", { name: STUB_PAYER }).check();
+  await pickParty(page, STUB_PAYER);
+  await expect(partyCard.getByRole("status")).toHaveText(`You are ${STUB_PAYER}.`);
   await expect(region(page, "Your side")).toBeVisible();
   await expect(region(page, "Payments and fees").getByText(`You pay ${STUB_PAYEE}`).first()).toBeVisible();
-  await switcher(page).getByRole("radio", { name: "Not set" }).check();
+  await pickParty(page, "Not set");
+  await expect(partyCard).not.toHaveAttribute("data-compact");
   await expect(region(page, "Your side")).toHaveCount(0);
   await expect(
     region(page, "Payments and fees").getByText(`Paid by ${STUB_PAYER} to ${STUB_PAYEE}`).first(),
@@ -202,7 +242,7 @@ test("the sample shows the analysis, opens quotations, switches party and copies
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain(STUB_UNCLEAR_EXIT_RIGHT_QUOTE);
 
   // Nothing persists: a reload starts at Not set with the draft closed.
-  await switcher(page).getByRole("radio", { name: STUB_PAYEE }).check();
+  await pickParty(page, STUB_PAYEE);
   await expect(region(page, "Your side")).toBeVisible();
   await page.reload();
   await expect(region(page, BANNER)).toBeVisible();
@@ -236,11 +276,20 @@ test("the Contract sections nav links each rendered section in order and moves f
       );
     }, targets);
 
+  // Every element carrying a section id, in document order: the nav lists exactly these.
+  const rendered = () =>
+    page.evaluate((ids) => {
+      const known = new Set(ids);
+      return Array.from(document.querySelectorAll("[id]"))
+        .filter((element) => known.has(element.id))
+        .map((element) => `#${element.id}`);
+    }, SECTION_IDS);
+
   const withoutParty = await hrefs();
   expect(withoutParty).toEqual([
     "#overview",
-    "#jurisdiction",
     "#your-party",
+    "#jurisdiction",
     "#before-you-sign",
     "#payments-and-fees",
     "#term-and-exit",
@@ -249,13 +298,15 @@ test("the Contract sections nav links each rendered section in order and moves f
     "#red-flags",
   ]);
   expect(await inOrder(withoutParty)).toBe(true);
+  expect(await rendered()).toEqual(withoutParty);
 
-  // Your side appears only once a listed party is chosen, after the party card.
-  await switcher(page).getByRole("radio", { name: STUB_PAYER }).check();
+  // Your side appears only once a listed party is chosen, after the party and Jurisdiction cards.
+  await pickParty(page, STUB_PAYER);
   await expect(region(page, "Your side")).toBeVisible();
   const withParty = await hrefs();
   expect(withParty).toEqual([...withoutParty.slice(0, 3), "#your-side", ...withoutParty.slice(3)]);
   expect(await inOrder(withParty)).toBe(true);
+  expect(await rendered()).toEqual(withParty);
 
   // A click scrolls to the section and moves focus to it.
   await nav.getByRole("link", { name: "Key dates", exact: true }).click();
@@ -290,7 +341,7 @@ test("the sample raises no CSP violations", async ({ page }) => {
   await page.getByRole("button", { name: "View matched quotation for finding 1" }).click();
   await expect(page.getByRole("dialog").locator("mark")).toBeVisible();
   await page.keyboard.press("Escape");
-  await switcher(page).getByRole("radio", { name: STUB_PAYER }).check();
+  await pickParty(page, STUB_PAYER);
   await expect(region(page, "Your side")).toBeVisible();
   await page.waitForLoadState("networkidle");
   expectNoCspViolations(violations, "/sample");
@@ -302,7 +353,7 @@ for (const theme of THEMES) {
     await openSample(page);
     await expectNoA11yViolations(page, { theme, structure: true });
 
-    await switcher(page).getByRole("radio", { name: STUB_PAYEE }).check();
+    await pickParty(page, STUB_PAYEE);
     await expect(region(page, "Your side")).toBeVisible();
     await expectNoA11yViolations(page, { theme, structure: true });
 

@@ -57,7 +57,10 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { ContractSourceProvider, OpenContractSource } from "@/components/contract-source";
-import { ContractDecisionSections } from "@/components/contract-decision-sections";
+import {
+  ContractContextCards,
+  ContractDecisionSections,
+} from "@/components/contract-decision-sections";
 import { ContractSectionsNav } from "@/components/contract-sections-nav";
 import {
   CONTRACT_SECTION_TARGET,
@@ -782,12 +785,8 @@ const ContractDetails = () => {
               stale={stale}
               party={youParty}
               latest={!isViewingHistoricalAnalysis}
-              jurisdiction={
-                <>
-                  {jurisdiction}
-                  {party}
-                </>
-              }
+              partyCard={party}
+              jurisdictionCard={jurisdiction}
             />
           </>
         ) : (
@@ -839,10 +838,9 @@ const ContractDetails = () => {
           </Card>
         )}
 
-        {/* With an analysis, the Jurisdiction and party cards sit in their decision group, after the
-            Overview. */}
-        {!analysis && jurisdiction}
-        {!analysis && party}
+        {/* With an analysis, the party and Jurisdiction cards sit after the Overview, in the decision
+            sections. */}
+        {!analysis && <ContractContextCards party={party} jurisdiction={jurisdiction} />}
 
         {/* After the last decision group: the questions asked about this contract and their
             answers, before the owner's own notes, which stay last. */}

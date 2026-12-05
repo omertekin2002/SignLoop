@@ -44,7 +44,8 @@ function Sections({ result, party }: { result: unknown; party?: string | null })
       analyzedOn="Jan 2, 10:00"
       model={null}
       stale={false}
-      jurisdiction={<h2>Jurisdiction</h2>}
+      partyCard={<h2>Which party are you?</h2>}
+      jurisdictionCard={<h2>Jurisdiction</h2>}
     />
   );
 }
@@ -1062,6 +1063,7 @@ describe("ContractDecisionSections layout", () => {
   };
   const ORDER = [
     "Overview",
+    "Which party are you?",
     "Jurisdiction",
     "Before you sign: what to clarify",
     "Payments and fees",
@@ -1172,7 +1174,8 @@ describe("ContractDecisionSections layout", () => {
             analyzedOn="Jan 2, 10:00"
             model="Primary provider • e2e-stub"
             stale={false}
-            jurisdiction={<h2>Jurisdiction</h2>}
+            partyCard={<h2>Which party are you?</h2>}
+            jurisdictionCard={<h2>Jurisdiction</h2>}
             {...props}
           />
         </ContractSourceProvider>
@@ -1225,7 +1228,7 @@ describe("ContractDecisionSections layout", () => {
     expect(askLinks()).toHaveLength(0);
   });
 
-  it("shows regional comparisons right after the Jurisdiction card", () => {
+  it("shows regional comparisons after Findings and draft emails, as the last detail group", () => {
     renderPage({
       ...report(true),
       comparisons_withheld: false,
@@ -1233,7 +1236,34 @@ describe("ContractDecisionSections layout", () => {
         { topic: "Notice period", jurisdiction: "England and Wales", typical_range: "30–90 days", yours: "60 days", label: "typical" },
       ],
     });
-    expect(cardTitles()).toEqual([...ORDER.slice(0, 2), "Regional comparisons", ...ORDER.slice(2)]);
+    expect(cardTitles()).toEqual([...ORDER, "Regional comparisons"]);
+  });
+
+  it("puts the withheld-comparisons note in the same place, after Findings and draft emails", () => {
+    renderPage({ ...report(true), comparisons_withheld: true });
+    const note = screen.getByText(WITHHELD_TITLE).closest('[role="note"]')!;
+    const findings = screen.getByRole("region", { name: "Findings and draft emails" });
+    expect(
+      findings.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(cardTitles()).toEqual(ORDER);
+  });
+
+  it("lays out the party card, then the Jurisdiction card, in one shared row", () => {
+    renderPage(report(true), {
+      partyCard: <section data-testid="party" />,
+      jurisdictionCard: <section data-testid="jurisdiction" />,
+    });
+    const party = screen.getByTestId("party");
+    const jurisdiction = screen.getByTestId("jurisdiction");
+    expect(party.parentElement).toBe(jurisdiction.parentElement);
+    expect(party.nextElementSibling).toBe(jurisdiction);
+    // Two columns only while every card in the row is compact (`data-compact`).
+    expect(party.parentElement).toHaveClass("md:grid-cols-2", "md:has-[>:not([data-compact])]:grid-cols-1");
+    expect(
+      screen.getByRole("region", { name: "Overview" }).compareDocumentPosition(party) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("shows every cited fact once, in its group, with its own quotation", () => {
@@ -1420,7 +1450,8 @@ describe("ContractDecisionSections Your side", () => {
             analyzedOn="Jan 2, 10:00"
             model={null}
             stale={false}
-            jurisdiction={<h2>Jurisdiction</h2>}
+            partyCard={<h2>Which party are you?</h2>}
+            jurisdictionCard={<h2>Jurisdiction</h2>}
             party={CLIENT}
             latest
             {...props}

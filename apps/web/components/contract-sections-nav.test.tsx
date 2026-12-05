@@ -64,17 +64,17 @@ describe("contractSectionLinks", () => {
   it("lists the sample's sections without Your side while no party is chosen", () => {
     expect(ids(contractSectionLinks({ analysis: sampleAnalysis(null) }))).toEqual([
       "overview",
-      "jurisdiction",
       "your-party",
+      "jurisdiction",
       ...DECISION_SECTIONS,
     ]);
   });
 
-  it("adds Your side after the party card once the sample's party is chosen", () => {
+  it("adds Your side after the party and Jurisdiction cards once the sample's party is chosen", () => {
     expect(ids(contractSectionLinks({ analysis: sampleAnalysis(CLIENT) }))).toEqual([
       "overview",
-      "jurisdiction",
       "your-party",
+      "jurisdiction",
       "your-side",
       ...DECISION_SECTIONS,
     ]);
@@ -83,7 +83,7 @@ describe("contractSectionLinks", () => {
   it("lists only the cards a contract without an analysis has", () => {
     expect(
       ids(contractSectionLinks({ analysis: null, chats: true, notes: true, history: false })),
-    ).toEqual(["jurisdiction", "your-party", "chats", "notes"]);
+    ).toEqual(["your-party", "jurisdiction", "chats", "notes"]);
   });
 
   it("puts a draft comparison first and the chats, notes and history last for a latest analysis", () => {
@@ -100,8 +100,8 @@ describe("contractSectionLinks", () => {
     ).toEqual([
       "compare",
       "overview",
-      "jurisdiction",
       "your-party",
+      "jurisdiction",
       "your-side",
       ...DECISION_SECTIONS,
       "chats",
@@ -121,7 +121,7 @@ describe("contractSectionLinks", () => {
     expect(ids(links)).not.toContain("compare");
   });
 
-  it("links Regional comparisons only when the analysis has a card of them", () => {
+  it("links Regional comparisons, after Findings, only when the analysis has a card of them", () => {
     const withComparisons: Partial<AnalysisResult> = {
       ...SAMPLE_ANALYSIS,
       comparisons_withheld: false,
@@ -137,10 +137,10 @@ describe("contractSectionLinks", () => {
     };
     expect(ids(contractSectionLinks({ analysis: sampleAnalysis(null, withComparisons) }))).toEqual([
       "overview",
-      "jurisdiction",
       "your-party",
-      "regional-comparisons",
+      "jurisdiction",
       ...DECISION_SECTIONS,
+      "regional-comparisons",
     ]);
     // Withheld comparisons are a note inside the page, not a section.
     expect(ids(contractSectionLinks({ analysis: sampleAnalysis(null) }))).not.toContain(
@@ -173,6 +173,12 @@ describe("ContractSectionsNav", () => {
     within(nav())
       .getAllByRole("link")
       .map((link) => link.getAttribute("href"));
+  // Every element on the page carrying a section id, in document order.
+  const SECTION_IDS = new Set<string>(Object.values(CONTRACT_SECTION_IDS));
+  const renderedSections = () =>
+    Array.from(document.querySelectorAll<HTMLElement>("[id]"))
+      .filter((element) => SECTION_IDS.has(element.id))
+      .map((element) => `#${element.id}`);
 
   it("links /sample's rendered sections in page order, each to an element that exists", () => {
     renderSample();
@@ -191,6 +197,18 @@ describe("ContractSectionsNav", () => {
       return target;
     });
     expect(hrefs()).not.toContain("#your-side");
+    expect(hrefs()).toEqual(renderedSections());
+    expect(hrefs()).toEqual([
+      "#overview",
+      "#your-party",
+      "#jurisdiction",
+      "#before-you-sign",
+      "#payments-and-fees",
+      "#term-and-exit",
+      "#obligations",
+      "#key-dates",
+      "#red-flags",
+    ]);
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
@@ -200,6 +218,15 @@ describe("ContractSectionsNav", () => {
     await user.click(screen.getByRole("radio", { name: CLIENT }));
     expect(hrefs()).toContain("#your-side");
     expect(document.getElementById("your-side")).not.toBeNull();
+    // Your side follows the party and Jurisdiction cards, and the nav still matches the page.
+    expect(hrefs().slice(0, 5)).toEqual([
+      "#overview",
+      "#your-party",
+      "#jurisdiction",
+      "#your-side",
+      "#before-you-sign",
+    ]);
+    expect(hrefs()).toEqual(renderedSections());
 
     await user.click(within(nav()).getByRole("link", { name: "Key dates" }));
     expect(document.getElementById("key-dates")).toHaveFocus();

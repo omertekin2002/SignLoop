@@ -82,6 +82,10 @@ const choiceNames = () =>
 
 const patchBodies = () => mocks.patch.mock.calls.map(([url, body]) => ({ url, body }));
 
+const DESCRIPTION = /Pick yourself from the parties the analysis names/;
+const card = () => screen.getByRole("region", { name: "Which party are you?" });
+const isCompact = () => card().hasAttribute("data-compact");
+
 describe("ContractParty", () => {
   beforeEach(() => {
     mocks.patch.mockReset();
@@ -250,5 +254,88 @@ describe("ContractParty", () => {
       expect(client.getQueryState(["contract", REVISION_ID])?.isInvalidated).toBe(true),
     );
     expect(client.getQueryState(["contract", UNRELATED_ID])?.isInvalidated).toBe(false);
+  });
+});
+
+describe("ContractParty compact state", () => {
+  beforeEach(() => {
+    mocks.patch.mockReset();
+    mocks.toastError.mockReset();
+  });
+
+  it("is one line with Change party and Clear party for a listed confirmed party", () => {
+    renderParty({ confirmed: "Client Co" });
+
+    expect(isCompact()).toBe(true);
+    expect(screen.getByRole("heading", { level: 2, name: "Which party are you?" })).toBeInTheDocument();
+    expect(card()).toHaveAttribute("id", "your-party");
+    expect(card()).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByRole("status")).toHaveTextContent("You are Client Co.");
+    expect(screen.queryByText(DESCRIPTION)).not.toBeInTheDocument();
+    expect(screen.queryByRole("group")).not.toBeInTheDocument();
+    expect(within(card()).getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Change party",
+      "Clear party",
+    ]);
+  });
+
+  it("stays full, as before, while no party is confirmed", () => {
+    renderParty();
+
+    expect(isCompact()).toBe(false);
+    expect(screen.getByText(DESCRIPTION)).toBeInTheDocument();
+    expect(choiceNames()).toEqual(PARTIES);
+  });
+
+  it("stays full, with its notice, for a confirmed party the latest analysis doesn't list", () => {
+    renderParty({ confirmed: "Example Studio Limited" });
+
+    expect(isCompact()).toBe(false);
+    expect(screen.getByText(DESCRIPTION)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/doesn't list\. Pick again\./);
+  });
+
+  it("stays full, with the earlier draft's hint, on a revised draft before a party is picked", () => {
+    renderParty({ earlierParty: "Client Co" });
+
+    expect(isCompact()).toBe(false);
+    expect(screen.getByText(/On the earlier draft you confirmed/)).toBeInTheDocument();
+  });
+
+  it("stays full before an analysis names the parties", () => {
+    renderParty({ latestParties: null });
+
+    expect(isCompact()).toBe(false);
+    expect(screen.getByText(DESCRIPTION)).toBeInTheDocument();
+  });
+
+  it("opens the picker in place on Change party, and turns compact again after a save", async () => {
+    mocks.patch.mockReturnValueOnce(
+      ok({ confirmedParty: "Example Studio Ltd", partyConfirmedAt: CONFIRMED_AT }),
+    );
+    const { user } = renderParty({ confirmed: "Client Co" });
+
+    await user.click(screen.getByRole("button", { name: "Change party" }));
+    expect(isCompact()).toBe(false);
+    expect(screen.getByText(DESCRIPTION)).toBeInTheDocument();
+    expect(choiceNames()).toEqual(PARTIES);
+    expect(screen.getByRole("button", { name: "Example Studio Ltd" })).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Example Studio Ltd" }));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("You are Example Studio Ltd."),
+    );
+    expect(isCompact()).toBe(true);
+    expect(screen.getByRole("button", { name: "Change party" })).toHaveFocus();
+  });
+
+  it("goes back to the full picker after Clear party, with focus on the first choice", async () => {
+    mocks.patch.mockReturnValueOnce(ok({ confirmedParty: null, partyConfirmedAt: null }));
+    const { user } = renderParty({ confirmed: "Client Co" });
+
+    await user.click(screen.getByRole("button", { name: "Clear party" }));
+    await waitFor(() => expect(isCompact()).toBe(false));
+    expect(screen.getByText(DESCRIPTION)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Example Studio Ltd" })).toHaveFocus();
   });
 });

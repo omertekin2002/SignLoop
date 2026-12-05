@@ -42,7 +42,7 @@ for (const theme of THEMES) {
     // Before any analysis: the page's outline, and a nav of only the cards it has.
     await expect(
       page.getByRole("navigation", { name: "Contract sections" }).getByRole("link"),
-    ).toHaveText(["Jurisdiction", "Which party are you?", "Chats", "Your notes"]);
+    ).toHaveText(["Which party are you?", "Jurisdiction", "Chats", "Your notes"]);
     await expectNoA11yViolations(page, { theme, structure: true });
 
     // Another tab saves first, so this page's next save conflicts.
