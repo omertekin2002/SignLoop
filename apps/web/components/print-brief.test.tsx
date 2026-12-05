@@ -237,6 +237,44 @@ describe("PrintBrief", () => {
     expect(joining!.querySelector("blockquote")).toBeNull();
   });
 
+  it("prints SignLoop's template question under each Unclear item in Before you sign", () => {
+    const exitRight = "End the membership on one month's notice";
+    const exitClause = "This membership may be ended on one month's notice.";
+    const withUnclear = {
+      ...ANALYSIS,
+      resultJson: {
+        ...RESULT,
+        parties: ["Riverside Club", "The Member"],
+        summary: {
+          ...RESULT.summary!,
+          cancellation: {
+            ...RESULT.summary!.cancellation,
+            exit_rights: [exitRight],
+            exit_right_citations: [
+              {
+                exit_right: exitRight,
+                citation: { ...SOURCE, status: "verified" as const, quote: exitClause, start: 400, end: 451 },
+              },
+            ],
+            exit_right_holders: [{ exit_right: exitRight, held_by: null }],
+          },
+        },
+      } as Partial<AnalysisResult>,
+    };
+    render(<PrintBrief contract={CONTRACT} analysis={withUnclear} />);
+    const heading = Array.from(printedBrief().querySelectorAll("h3")).find(
+      (item) => item.textContent === "Unclear who owes, pays or holds this",
+    );
+    const [item] = Array.from(heading!.nextElementSibling!.querySelectorAll(":scope > li"));
+    expect(item).toHaveTextContent(`Exit right: ${exitRight}`);
+    expect(item!.querySelector(":scope > ul > li")).toHaveTextContent(
+      "Question to send (SignLoop's template): Which party holds this right to end the agreement?",
+    );
+    // Only the question: the template's message never reaches the brief, nor the draft emails.
+    expect(printedBrief()).not.toHaveTextContent("I'm reviewing the draft agreement");
+    expect(printedBrief().querySelector("pre")).toHaveTextContent("Dear club, I wish to cancel.");
+  });
+
   it("prints each obligation with its own quotation, or marks it", () => {
     const payClause = "The Member pays the monthly dues by direct debit.";
     const withObligations = {
@@ -376,6 +414,21 @@ describe("PrintBrief", () => {
       },
       questions: { unchanged: [], new: [], noLongerAsked: [] },
       questionItems: { unchanged: [], new: [], noLongerAsked: [] },
+      unclear: {
+        paired: [],
+        textRemoved: [],
+        noLongerUnclear: [],
+        new: [
+          {
+            kind: "exit-right",
+            value: "Ends if services are suspended",
+            quotation: "This agreement may be terminated if services are suspended.",
+            itemKey: null,
+            decision: null,
+          },
+        ],
+      },
+      attributionMoves: [],
     };
     const { rerender } = render(
       <PrintBrief
@@ -393,6 +446,21 @@ describe("PrintBrief", () => {
       sections.indexOf("h2 Changes from the earlier draft") + 1,
     );
     expect(headings).toContain("h4 New in this draft (1)");
+    // The Unclear items' own section, between the findings and the cited facts.
+    expect(
+      headings
+        .slice(
+          headings.indexOf("h2 Changes from the earlier draft"),
+          headings.indexOf("h2 Payments and fees"),
+        )
+        .filter((heading) => heading.startsWith("h3 ")),
+    ).toEqual([
+      "h3 Findings",
+      "h3 Unclear who owes, pays or holds this",
+      "h3 Cited facts",
+      "h3 Questions to ask",
+    ]);
+    expect(printedBrief()).toHaveTextContent("Exit right: Ends if services are suspended");
     expect(printedBrief()).toHaveTextContent("Changes since Gym membership v1, the earlier draft");
     expect(printedBrief()).toHaveTextContent(`Partial comparison. ${PARTIAL_COMPARISON_DETAIL}`);
     expect(printedBrief()).toHaveTextContent(NOT_A_REDLINE);

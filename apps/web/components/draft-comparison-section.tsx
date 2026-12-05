@@ -11,19 +11,27 @@ import {
 } from "@tanstack/react-query";
 import { apiClient, type ApiError } from "@/lib/api-client";
 import type { BriefComparison } from "@/lib/analysis-brief";
+import { UNCLEAR_ATTRIBUTIONS_HEADING, UNCLEAR_KIND_LABELS } from "@/lib/analysis-clarify";
 import {
   CLARIFY_DECISION_STATE_LABELS,
   type ClarifyDecisionState,
 } from "@/lib/clarify-decisions";
 import type {
+  AttributionMove,
   ChecklistItemRef,
   ComparedDecision,
   DraftComparison,
   DraftComparisonSideSummary,
+  DraftComparisonUnclear,
   FactChange,
   FindingSide,
+  UnclearSide,
 } from "@/lib/draft-comparison";
 import {
+  ATTRIBUTION_MOVE_LABELS,
+  ATTRIBUTION_MOVES_HEADING,
+  ATTRIBUTION_MOVES_NOTE,
+  attributionMoveLabel,
   COMPARISON_GROUPS,
   EARLIER_DECISION,
   FACT_LABELS,
@@ -407,11 +415,14 @@ function Item({ children }: { children: ReactNode }) {
 function UnchangedCount({
   count,
   noun,
+  label,
   defaultOpen = false,
   children,
 }: {
   count: number;
   noun: [string, string];
+  /** The toggle's text in place of "N unchanged ‹noun›". */
+  label?: string;
   /** Open at first, as when an item holds a decision to carry. */
   defaultOpen?: boolean;
   children: ReactNode;
@@ -426,7 +437,7 @@ function UnchangedCount({
             className={cn("mr-1 h-4 w-4 transition-transform", open && "rotate-180")}
             aria-hidden="true"
           />
-          {count} unchanged {count === 1 ? noun[0] : noun[1]}
+          {label ?? `${count} unchanged ${count === 1 ? noun[0] : noun[1]}`}
         </Button>
       </CollapsibleTrigger>
       <CollapsibleContent>
@@ -629,6 +640,37 @@ function findingCarryProps(finding: FindingSide) {
   return { label: `Finding: ${type}`, name: `finding: ${type}` };
 }
 
+/** An Unclear item's checklist label and accessible name, as "Before you sign" words them. */
+function unclearCarryProps(item: UnclearSide) {
+  const label = `${UNCLEAR_KIND_LABELS[item.kind] ?? "Item"}: ${item.value}`;
+  return { label, name: label };
+}
+
+const NO_UNCLEAR: DraftComparisonUnclear = {
+  paired: [],
+  textRemoved: [],
+  noLongerUnclear: [],
+  new: [],
+};
+
+/** A comparison's Unclear items; a response from before they were compared has none. */
+function unclearOf(comparison: DraftComparison): DraftComparisonUnclear {
+  return comparison.unclear ?? NO_UNCLEAR;
+}
+
+/** An Unclear item: its kind, value and verified quotation. */
+function UnclearBody({ item }: { item: UnclearSide }) {
+  return (
+    <div className="space-y-1">
+      <p className="text-sm text-foreground">
+        <span className="font-medium">{UNCLEAR_KIND_LABELS[item.kind] ?? "Item"}:</span>{" "}
+        {item.value}
+      </p>
+      <Quotation text={item.quotation} />
+    </div>
+  );
+}
+
 function FactRow({ change }: { change: FactChange }) {
   const before = factValue(change, "before");
   const after = factValue(change, "after");
@@ -655,9 +697,47 @@ function FactRow({ change }: { change: FactChange }) {
   );
 }
 
+/** A comparison's items whose party moved; a response from before they were compared has none. */
+function attributionMovesOf(comparison: DraftComparison): AttributionMove[] {
+  return comparison.attributionMoves ?? [];
+}
+
+/** A paired item whose party moved: each side's party label and verified quotation. */
+function AttributionMoveRow({ move }: { move: AttributionMove }) {
+  return (
+    <Item>
+      <p className="text-sm text-foreground">
+        <span className="font-medium">{ATTRIBUTION_MOVE_LABELS[move.kind] ?? "Item"}:</span>{" "}
+        {move.later.text || move.earlier.text}
+      </p>
+      <dl className="mt-2 grid gap-3 sm:grid-cols-2">
+        <div>
+          <dt className="text-caption text-muted-foreground">Earlier draft</dt>
+          <dd className="text-sm text-foreground">
+            {attributionMoveLabel(move, "earlier")}
+            <Quotation text={move.earlier.quotation} />
+          </dd>
+        </div>
+        <div>
+          <dt className="text-caption text-muted-foreground">This draft</dt>
+          <dd className="text-sm text-foreground">
+            {attributionMoveLabel(move, "later")}
+            <Quotation text={move.later.quotation} />
+          </dd>
+        </div>
+      </dl>
+    </Item>
+  );
+}
+
 function hasDifferences(comparison: DraftComparison): boolean {
   const { findings, questions, facts } = comparison;
+  const unclear = unclearOf(comparison);
   return (
+    attributionMovesOf(comparison).length > 0 ||
+    unclear.textRemoved.length > 0 ||
+    unclear.noLongerUnclear.length > 0 ||
+    unclear.new.length > 0 ||
     findings.textRemoved.length > 0 ||
     findings.notReflagged.length > 0 ||
     findings.new.length > 0 ||
@@ -747,6 +827,14 @@ function ComparisonBody({
 }) {
   const { findings, facts, questions } = comparison;
   const questionItems = comparison.questionItems;
+  const attributionMovesHeadingId = useId();
+  const unclear = unclearOf(comparison);
+  const attributionMoves = attributionMovesOf(comparison);
+  const hasUnclear =
+    unclear.paired.length > 0 ||
+    unclear.textRemoved.length > 0 ||
+    unclear.noLongerUnclear.length > 0 ||
+    unclear.new.length > 0;
   const target: CarryTarget = {
     contractId,
     earlierId,
@@ -775,6 +863,26 @@ function ComparisonBody({
             earlier={pair.earlier}
             later={pair.later}
             {...findingCarryProps(pair.later)}
+          />
+        </li>
+      ))}
+    </UnchangedCount>
+  );
+  const unchangedUnclearToggle = (
+    <UnchangedCount
+      count={unclear.paired.length}
+      noun={["item", "items"]}
+      label={`${unclear.paired.length} ${unclear.paired.length === 1 ? "item" : "items"} still Unclear on both drafts`}
+      defaultOpen={unclear.paired.some(hasDecision)}
+    >
+      {unclear.paired.map((pair, index) => (
+        <li key={index} className="text-sm text-muted-foreground">
+          {unclearCarryProps(pair.later).label}
+          <CarryDecision
+            target={target}
+            earlier={pair.earlier}
+            later={pair.later}
+            {...unclearCarryProps(pair.later)}
           />
         </li>
       ))}
@@ -818,6 +926,7 @@ function ComparisonBody({
   if (!hasDifferences(comparison)) {
     const hasUnchanged =
       unchangedFindings.length > 0 ||
+      unclear.paired.length > 0 ||
       unchangedFacts.length > 0 ||
       questions.unchanged.length > 0;
     return (
@@ -827,6 +936,7 @@ function ComparisonBody({
         {hasUnchanged ? (
           <div className="space-y-2">
             {unchangedFindingsToggle}
+            {unchangedUnclearToggle}
             {unchangedFactsToggle}
             {unchangedQuestionsToggle}
           </div>
@@ -918,6 +1028,44 @@ function ComparisonBody({
         {unchangedFindingsToggle}
       </div>
 
+      {hasUnclear ? (
+        <div className="space-y-5">
+          <h4 className="text-base font-semibold text-foreground">
+            {UNCLEAR_ATTRIBUTIONS_HEADING}
+          </h4>
+          <Group
+            {...COMPARISON_GROUPS.unclearTextRemoved}
+            count={unclear.textRemoved.length}
+          >
+            {unclear.textRemoved.map((item, index) => (
+              <Item key={index}>
+                <UnclearBody item={item} />
+                <EarlierDecisionNote item={item} />
+              </Item>
+            ))}
+          </Group>
+          <Group
+            {...COMPARISON_GROUPS.unclearNoLongerListed}
+            count={unclear.noLongerUnclear.length}
+          >
+            {unclear.noLongerUnclear.map((item, index) => (
+              <Item key={index}>
+                <UnclearBody item={item} />
+                <EarlierDecisionNote item={item} />
+              </Item>
+            ))}
+          </Group>
+          <Group {...COMPARISON_GROUPS.unclearNew} count={unclear.new.length}>
+            {unclear.new.map((item, index) => (
+              <Item key={index}>
+                <UnclearBody item={item} />
+              </Item>
+            ))}
+          </Group>
+          {unchangedUnclearToggle}
+        </div>
+      ) : null}
+
       <div className="space-y-5">
         <h4 className="text-base font-semibold text-foreground">Cited facts</h4>
         <Group {...COMPARISON_GROUPS.factsChanged} count={factsBy("changed").length}>
@@ -951,6 +1099,25 @@ function ComparisonBody({
         </Group>
         {unchangedFactsToggle}
       </div>
+
+      {attributionMoves.length > 0 ? (
+        <section aria-labelledby={attributionMovesHeadingId} className="space-y-3">
+          <div>
+            <h4
+              id={attributionMovesHeadingId}
+              className="text-base font-semibold text-foreground"
+            >
+              {ATTRIBUTION_MOVES_HEADING}
+            </h4>
+            <p className="mt-1 text-caption text-muted-foreground">{ATTRIBUTION_MOVES_NOTE}</p>
+          </div>
+          <ul className="space-y-3">
+            {attributionMoves.map((move, index) => (
+              <AttributionMoveRow key={`${move.kind}-${index}`} move={move} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <div className="space-y-5">
         <h4 className="text-base font-semibold text-foreground">Questions to ask</h4>

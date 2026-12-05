@@ -6,7 +6,13 @@ import { expectNoCspViolations, recordCspViolations } from "../csp";
 import {
   STUB_ANALYSIS_FLAGS,
   STUB_CONTRACT_FIXTURE,
+  STUB_PAYEE,
+  STUB_PAYER,
+  STUB_PAYMENT_QUOTE,
   STUB_REVISED_CONTRACT_FIXTURE,
+  STUB_REVISED_PAYMENT_QUOTE,
+  STUB_UNCLEAR_EXIT_RIGHT,
+  STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
 } from "../stub-model-server";
 import { uploadThroughDashboard } from "./dashboard";
 import { SIGNED_IN_ORIGIN } from "./env";
@@ -29,6 +35,8 @@ const LATER_TEXT = readFileSync(STUB_REVISED_CONTRACT_FIXTURE, "utf8").trim();
 const NOT_A_REDLINE =
   "Comparison of the two stored analyses, not a line-by-line redline of the text.";
 const LATE_INTEREST = STUB_ANALYSIS_FLAGS[1].type;
+const ATTRIBUTION_MOVES_NOTE =
+  "Who owes, pays or holds each item is each analysis's reading of its quoted clause; check both quotations.";
 
 /** Downloads the page's decision brief and returns its "Changes from the earlier draft" section. */
 async function downloadedChanges(page: Page): Promise<string> {
@@ -136,6 +144,12 @@ test("a revised draft compares with the earlier one picked on its page, and the 
     await expect(changedFacts).toContainText("Payment");
     await expect(changedFacts).toContainText("1,200 GBP · Monthly");
     await expect(changedFacts).toContainText("1,500 GBP · Monthly");
+    // The revised analysis claims no payee for the payment, so its party moved.
+    const moved = section.getByRole("region", { name: "Who owes, pays or holds this changed" });
+    await expect(moved.getByRole("listitem")).toHaveCount(1);
+    await expect(moved).toContainText(`Paid by ${STUB_PAYER} to ${STUB_PAYEE}`);
+    await expect(moved).toContainText(STUB_PAYMENT_QUOTE);
+    await expect(moved).toContainText(STUB_REVISED_PAYMENT_QUOTE);
     // Both analyses read their contracts' current text, and nothing was missed.
     await expect(section.getByText("Partial comparison")).toHaveCount(0);
     await expect(section.getByText(/analysis is out of date/)).toHaveCount(0);
@@ -152,6 +166,7 @@ test("a revised draft compares with the earlier one picked on its page, and the 
     later: { stale: boolean };
     facts: { kind: string; status: string }[];
     findings: { textRemoved: { type: string }[] };
+    attributionMoves: { kind: string; move: string }[];
   };
   expect(comparison).toMatchObject({
     partial: false,
@@ -159,6 +174,9 @@ test("a revised draft compares with the earlier one picked on its page, and the 
     later: { stale: false },
   });
   expect(comparison.findings.textRemoved.map((finding) => finding.type)).toEqual([LATE_INTEREST]);
+  expect(comparison.attributionMoves).toEqual([
+    expect.objectContaining({ kind: "payment", move: "toOtherParty" }),
+  ]);
   expect(comparison.facts.filter((fact) => fact.status !== "unchanged")).toEqual([
     expect.objectContaining({ kind: "payment", status: "changed" }),
   ]);
@@ -276,6 +294,9 @@ test("a revised draft uploaded from the earlier contract links both pages and is
   expect(linkedChanges).toContain(`**${NOT_A_REDLINE}**`);
   expect(linkedChanges).toContain("#### Quotation removed from the text (1)");
   expect(linkedChanges).toContain(LATE_INTEREST);
+  expect(linkedChanges).toContain(
+    `### Who owes, pays or holds this changed\n\n${ATTRIBUTION_MOVES_NOTE}\n\n- **Payment:** 1,500 GBP · Monthly\n  - Earlier draft: Paid by ${STUB_PAYER} to ${STUB_PAYEE}\n`,
+  );
   expect(linkedChanges.indexOf(NOT_A_REDLINE)).toBeLessThan(linkedChanges.indexOf("### Findings"));
   await page.getByRole("button", { name: "Compare with an earlier draft" }).click();
   const picker = page.getByRole("dialog", { name: "Compare with an earlier draft" });
@@ -466,5 +487,168 @@ test("a decision on the earlier draft is carried to the revised draft's matching
   // Neither the comparison nor the carry asked a model anything.
   expect(modelRequests).toEqual([]);
   expectNoCspViolations(violations, "a contract page carrying a decision to a revised draft");
+  expect(pageErrors).toEqual([]);
+});
+
+test("a decision on an Unclear item is carried to the revised draft, whose clause moved", async ({
+  page,
+}) => {
+  const pageErrors = collectPageErrors(page);
+  const violations = await recordCspViolations(page);
+  const modelRequests: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (
+      request.method() !== "GET" &&
+      (pathname.startsWith("/api/chat") || pathname.endsWith("/analyze"))
+    ) {
+      modelRequests.push(`${request.method()} ${pathname}`);
+    }
+  });
+  await startInTheme(page, "dark");
+  const stamp = Date.now();
+  const earlierTitle = `E2E unclear earlier draft ${stamp}`;
+  const laterTitle = `E2E unclear revised draft ${stamp}`;
+  const reason = `Carried Unclear decision ${stamp}: ask who may end it.`;
+  // The stub's passive exit right names no party, so both analyses list it as Unclear. The revised
+  // draft adds a sentence and drops a clause before it, so its quotation's offsets, and its key, move.
+  expect(LATER_TEXT.indexOf(STUB_UNCLEAR_EXIT_RIGHT_QUOTE)).not.toBe(
+    EARLIER_TEXT.indexOf(STUB_UNCLEAR_EXIT_RIGHT_QUOTE),
+  );
+  const name = `Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`;
+  const decisionsOf = async (id: string) => {
+    const response = await page.request.get(`/api/contracts/${id}/decisions`);
+    expect(response.status()).toBe(200);
+    return (
+      (await response.json()) as {
+        decisions: {
+          id: string;
+          itemKey: string;
+          analysisId: string | null;
+          state: string;
+          reason: string;
+          itemLabel: string;
+        }[];
+      }
+    ).decisions;
+  };
+  const latestAnalysis = async (id: string) => {
+    const response = await page.request.get(`/api/contracts/${id}`);
+    expect(response.status()).toBe(200);
+    return ((await response.json()) as { analyses: { id: string }[] }).analyses[0]!.id;
+  };
+  const checklist = page.getByRole("region", { name: "Before you sign: what to clarify" });
+  const unclearItem = () =>
+    checklist
+      .locator("section")
+      .filter({
+        has: page.getByRole("heading", {
+          level: 4,
+          name: "Unclear who owes, pays or holds this",
+          exact: true,
+        }),
+      })
+      .getByRole("listitem");
+
+  const earlierId = await uploadThroughDashboard(
+    page,
+    earlierTitle,
+    `${EARLIER_TEXT}\n\nAgreement reference: E2E-UNCLEAR-${stamp}.\n`,
+  );
+  const laterId = await uploadThroughDashboard(
+    page,
+    laterTitle,
+    `${LATER_TEXT}\n\nAgreement reference: E2E-UNCLEAR-${stamp}.\n`,
+  );
+  await analyse(page, earlierId, earlierTitle);
+
+  // Record a decision on the earlier draft's Unclear exit right.
+  await expect(unclearItem()).toHaveCount(1);
+  await unclearItem().getByRole("button", { name: `Record decision on ${name}`, exact: true }).click();
+  const form = checklist.getByRole("form", { name: `Your decision on ${name}` });
+  await form.getByRole("radio", { name: "Still open" }).check();
+  await form.getByLabel(`Reason for your decision on ${name}`).fill(reason);
+  const recorded = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/contracts/${earlierId}/decisions`,
+  );
+  await form.getByRole("button", { name: `Save decision on ${name}` }).click();
+  expect((await recorded).status()).toBe(200);
+  const [earlierDecision] = await decisionsOf(earlierId);
+  expect(earlierDecision).toMatchObject({
+    itemKey: expect.stringMatching(/^v1:unclear:exit-right:/),
+    state: "open",
+    reason,
+  });
+
+  await analyse(page, laterId, laterTitle);
+  const laterAnalysis = await latestAnalysis(laterId);
+  await expect(unclearItem()).toHaveCount(1);
+  await expect(unclearItem()).not.toContainText(reason);
+  modelRequests.length = 0;
+
+  // Compare: the pair holding the earlier decision is listed open, with one Carry button for it.
+  await page.goto(`/contracts/${laterId}?compare=${earlierId}`);
+  const section = page.getByRole("region", { name: `Changes since ${earlierTitle}` });
+  await expect(section).toBeVisible();
+  await expect(
+    section.getByRole("heading", { level: 4, name: "Unclear who owes, pays or holds this" }),
+  ).toBeVisible();
+  await expect(
+    section.getByRole("button", { name: "1 item still Unclear on both drafts" }),
+  ).toHaveAttribute("aria-expanded", "true");
+  await expect(section.getByText(reason)).toBeVisible();
+  const carry = section.getByRole("button", { name: `Carry to this draft for ${name}` });
+  await expect(carry).toBeVisible();
+  await expect(section.getByRole("button", { name: /^Carry to this draft/ })).toHaveCount(1);
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  const carried = page.waitForResponse(
+    (response) =>
+      response.request().method() === "PUT" &&
+      new URL(response.url()).pathname === `/api/contracts/${laterId}/decisions`,
+  );
+  await carry.click();
+  const save = await carried;
+  expect(save.status()).toBe(200);
+  const body = save.request().postDataJSON() as { itemKey: string };
+  expect(body).toEqual({
+    analysisId: laterAnalysis,
+    itemKey: expect.stringMatching(/^v1:unclear:exit-right:/),
+    state: "open",
+    reason,
+    itemLabel: name,
+    expectedUpdatedAt: null,
+    requireLatestAnalysis: true,
+  });
+  // The moved clause has its own key on the revised draft: the earlier key would not have matched.
+  expect(body.itemKey).not.toBe(earlierDecision!.itemKey);
+
+  await expect(section.getByText("Decided on this draft:")).toBeVisible();
+  await expect(carry).toHaveCount(0);
+  await expect(unclearItem()).toContainText(reason);
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  expect(await decisionsOf(laterId)).toEqual([
+    expect.objectContaining({
+      itemKey: body.itemKey,
+      analysisId: laterAnalysis,
+      state: "open",
+      reason,
+      itemLabel: name,
+    }),
+  ]);
+  expect(await decisionsOf(earlierId)).toEqual([earlierDecision]);
+
+  // After a reload, on the revised draft's own page with no comparison, the decision is on its item.
+  await startInTheme(page, "light");
+  await page.goto(`/contracts/${laterId}`);
+  await expect(unclearItem()).toContainText(reason);
+  await expect(unclearItem()).toContainText("Still open");
+  await expectNoA11yViolations(page, { theme: "light" });
+
+  expect(modelRequests).toEqual([]);
+  expectNoCspViolations(violations, "a contract page carrying an Unclear item's decision");
   expect(pageErrors).toEqual([]);
 });

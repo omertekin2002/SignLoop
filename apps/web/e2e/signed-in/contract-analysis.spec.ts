@@ -29,6 +29,8 @@ import {
   STUB_QUESTION,
   STUB_RENEWAL_QUOTE,
   STUB_TERM_QUOTE,
+  STUB_UNCLEAR_EXIT_RIGHT,
+  STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
   STUB_UNQUOTED_OBLIGATION,
   type StubModelRequest,
 } from "../stub-model-server";
@@ -156,13 +158,15 @@ const EXIT_RIGHTS_NOTE =
 /**
  * Each of the stub's ways to end it says who holds it in exactly these words, under the right's text
  * in its own list item of the Term, renewal and how it ends card's "Ways to end it" box, with the
- * reading note once in that card.
+ * reading note once in that card. The third right's quotation names no party, so it is Unclear
+ * whichever party is confirmed.
  */
 async function expectExitRightHolders(page: Page, either: string, client: string) {
   const card = page.getByRole("region", { name: "Term, renewal and how it ends" });
   for (const [right, line] of [
     [STUB_EITHER_EXIT_RIGHT, either],
     [STUB_CLIENT_EXIT_RIGHT, client],
+    [STUB_UNCLEAR_EXIT_RIGHT, "Unclear who holds this right"],
   ] as const) {
     const item = card.getByRole("listitem").filter({ has: page.getByText(right, { exact: true }) });
     await expect(item.getByText(line, { exact: true })).toBeVisible();
@@ -173,8 +177,8 @@ async function expectExitRightHolders(page: Page, either: string, client: string
 /**
  * The "Your side" card for the stub's first party (the payee, who owes the quoted obligation): what
  * you deliver, what you're paid (the payment and the fee), how you can exit (the either-party right)
- * and how the other side can exit (the Client's early exit), with the unquoted obligation counted as
- * Unclear and each quoted item's quotation one click away.
+ * and how the other side can exit (the Client's early exit), with the unquoted obligation and the
+ * passive exit right counted as Unclear and each quoted item's quotation one click away.
  */
 async function expectPayeeYourSide(page: Page) {
   const side = page.getByRole("region", { name: "Your side" });
@@ -196,8 +200,16 @@ async function expectPayeeYourSide(page: Page) {
   await expect(paid.nth(1).getByText(STUB_FEE, { exact: true })).toBeVisible();
   await expect(group("How you can exit").getByText(STUB_EITHER_EXIT_RIGHT, { exact: true })).toBeVisible();
   await expect(group("How the other side can exit").getByText(STUB_CLIENT_EXIT_RIGHT, { exact: true })).toBeVisible();
+  // Unclear counts exactly what Before you sign lists as Unclear (the passive termination right);
+  // the unquoted obligation is counted on its own line, never as Unclear.
   await expect(
     side.getByText("1 item doesn't say clearly who owes, pays or holds it; see the sections below.", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    side.getByText(
+      "1 item has no verified quotation, so who owes, pays or holds it wasn't checked; see Before you sign.",
+      { exact: true },
+    ),
   ).toBeVisible();
   // It never says you have no obligations, and never repeats a quotation.
   await expect(side.getByText(/no obligations/i)).toHaveCount(0);
@@ -215,6 +227,21 @@ async function expectPayeeYourSide(page: Page) {
     await page.keyboard.press("Escape");
     await expect(source).toBeHidden();
   }
+}
+
+/** The caption labelling an Unclear item's clarification draft as SignLoop's. */
+const CLARIFICATION_LABEL =
+  "Drafted by SignLoop from a fixed template, not by the analysis. Check and edit it before you send it. Edits stay in this browser and aren't saved. Not legal advice.";
+
+/** The "Before you sign" group listing quoted items whose party is Unclear. */
+const UNCLEAR_GROUP = "Unclear who owes, pays or holds this";
+const UNCLEAR_QUOTATION_BUTTON = "View quotation of exit right 3 (Before you sign)";
+
+function unclearGroup(page: Page): Locator {
+  return page
+    .getByRole("region", { name: "Before you sign: what to clarify" })
+    .locator("section")
+    .filter({ has: page.getByRole("heading", { level: 4, name: UNCLEAR_GROUP, exact: true }) });
 }
 
 // The stub's report as the contract page renders it: its summary and key points, the payment, the
@@ -286,8 +313,8 @@ async function expectStubAnalysis(page: Page) {
   // before a party is confirmed.
   await expectPenaltyWhoPays(page, `Paid by ${STUB_PAYER}`);
   await expect(penalty).not.toContainText(/\byou\b/i);
-  // "Ways to end it", under How to cancel, lists both of the stub's exit rights, each with its holder
-  // line and then its own quotation; never "you" before a party is confirmed.
+  // "Ways to end it", under How to cancel, lists all three of the stub's exit rights, each with its
+  // holder line and then its own quotation; never "you" before a party is confirmed.
   const cancellationBox = page
     .getByRole("region", { name: "Term, renewal and how it ends" })
     .locator("section")
@@ -301,6 +328,7 @@ async function expectStubAnalysis(page: Page) {
   for (const [index, right, quote] of [
     [0, STUB_EITHER_EXIT_RIGHT, STUB_EITHER_EXIT_RIGHT_QUOTE],
     [1, STUB_CLIENT_EXIT_RIGHT, STUB_CLIENT_EXIT_RIGHT_QUOTE],
+    [2, STUB_UNCLEAR_EXIT_RIGHT, STUB_UNCLEAR_EXIT_RIGHT_QUOTE],
   ] as const) {
     const item = onScreen(
       cancellationBox.getByRole("listitem").filter({ has: page.getByText(right, { exact: true }) }),
@@ -382,6 +410,36 @@ async function expectStubAnalysis(page: Page) {
     checklist.getByRole("listitem").filter({ hasText: `Obligation: ${STUB_UNQUOTED_OBLIGATION}` }),
   ).toContainText("No verified quotation");
   await expect(checklist.getByText("Every stated fact has a verified quotation", { exact: false })).toHaveCount(0);
+  // The passive exit right is quoted but names no party, so it is listed under its own group, with
+  // its quotation one click away, a decision control and an Ask link holding only ids and its key.
+  // Nothing else is.
+  await expect(checklist.getByRole("heading", { level: 4 })).toHaveText([
+    "Stated without a verified quotation",
+    UNCLEAR_GROUP,
+    "Findings",
+    "Questions to Ask",
+  ]);
+  const unclearItems = unclearGroup(page).getByRole("listitem");
+  await expect(unclearItems).toHaveCount(1);
+  await expect(unclearItems).toContainText(`Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`);
+  await expect(unclearItems.getByText("Unclear who holds this right", { exact: true })).toBeVisible();
+  await expect(unclearItems.getByText("No verified quotation", { exact: true })).toHaveCount(0);
+  await expect(unclearItems.getByRole("button", { name: UNCLEAR_QUOTATION_BUTTON })).toBeVisible();
+  await expect(
+    unclearItems.getByRole("button", {
+      name: `Record decision on Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`,
+      exact: true,
+    }),
+  ).toBeVisible();
+  const unclearAsk = unclearItems.getByRole("link", {
+    name: `Ask who owes, pays or holds Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`,
+    exact: true,
+  });
+  await expect(unclearAsk).toHaveAttribute(
+    "href",
+    new RegExp(`^/dashboard\\?contract=[0-9a-f-]{36}&analysis=[0-9a-f-]{36}&ask=unclear-1$`),
+  );
+  expect(decodeURIComponent((await unclearAsk.getAttribute("href"))!)).not.toContain("terminated");
   // The findings' own links; each item's Ask link (contract-chat.spec.ts) opens a chat instead.
   await expect(checklist.locator('a[href^="#finding-"]')).toHaveText(
     STUB_ANALYSIS_FLAGS.map(({ type }) => type),
@@ -478,13 +536,26 @@ for (const theme of THEMES) {
     await expect(source).toBeHidden();
 
     // So does each exit right's quotation of the clause stating it.
-    for (const [index, quote] of [STUB_EITHER_EXIT_RIGHT_QUOTE, STUB_CLIENT_EXIT_RIGHT_QUOTE].entries()) {
+    for (const [index, quote] of [
+      STUB_EITHER_EXIT_RIGHT_QUOTE,
+      STUB_CLIENT_EXIT_RIGHT_QUOTE,
+      STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
+    ].entries()) {
       await page.getByRole("button", { name: `View matched quotation of exit right ${index + 1}` }).click();
       await expect(source.getByText("Quotation matched in the analyzed text. Highlighted below.")).toBeVisible();
       await expect(source.getByRole("region", { name: "Source passage" }).locator("mark")).toHaveText(quote);
       await page.keyboard.press("Escape");
       await expect(source).toBeHidden();
     }
+
+    // So does the Unclear exit right's button in Before you sign.
+    await unclearGroup(page).getByRole("button", { name: UNCLEAR_QUOTATION_BUTTON }).click();
+    await expect(source.getByText("Quotation matched in the analyzed text. Highlighted below.")).toBeVisible();
+    await expect(source.getByRole("region", { name: "Source passage" }).locator("mark")).toHaveText(
+      STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
+    );
+    await page.keyboard.press("Escape");
+    await expect(source).toBeHidden();
 
     // So does the fee's quotation of the clause stating it.
     await page.getByRole("button", { name: "View matched quotation of fee 1" }).click();
@@ -516,6 +587,48 @@ for (const theme of THEMES) {
     await expect(page.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
     await expectStubAnalysis(page);
     await page.waitForLoadState("networkidle");
+
+    // The Unclear exit right (`unclear-1`) offers SignLoop's own editable clarification draft,
+    // closed by default. Opened, it is labelled as SignLoop's, quotes the clause, names the stub's
+    // parties as the choices, and copies the edited text. The axe scan below runs with it open.
+    const unclearName = `Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`;
+    const draftToggle = unclearGroup(page).getByRole("button", {
+      name: `Draft a clarification question on ${unclearName}`,
+      exact: true,
+    });
+    await expect(draftToggle).toHaveAttribute("aria-expanded", "false");
+    await expect(unclearGroup(page).getByText(CLARIFICATION_LABEL)).toHaveCount(0);
+    await draftToggle.click();
+    await expect(draftToggle).toHaveAttribute("aria-expanded", "true");
+    await expect(unclearGroup(page).getByText(CLARIFICATION_LABEL, { exact: true })).toBeVisible();
+    await expect(
+      unclearGroup(page).getByRole("textbox", { name: `Subject of the clarification question on ${unclearName}` }),
+    ).toHaveValue("Question before signing: who holds this right to end the agreement");
+    const draftBody = unclearGroup(page).getByRole("textbox", {
+      name: `Message of the clarification question on ${unclearName}`,
+    });
+    const prefilled = await draftBody.inputValue();
+    expect(prefilled).toContain(`"${STUB_UNCLEAR_EXIT_RIGHT_QUOTE}"`);
+    expect(prefilled).toContain(
+      `Which party holds this right to end the agreement? Could you confirm whether it is ${STUB_OBLIGATION_OWNER}, ${STUB_PAYER} or both, and name that party in the clause?`,
+    );
+    const edited = `${prefilled}\n\nEdited before sending (${stamp}).`;
+    await draftBody.fill(edited);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: SIGNED_IN_ORIGIN,
+    });
+    await unclearGroup(page)
+      .getByRole("button", { name: `Copy clarification question on ${unclearName}`, exact: true })
+      .click();
+    await expect(
+      unclearGroup(page).getByRole("button", { name: `Copied clarification question on ${unclearName}`, exact: true }),
+    ).toBeVisible();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+      `Subject: Question before signing: who holds this right to end the agreement\n\n${edited}`,
+    );
+    // Kept apart from the analysis's draft emails.
+    await expect(page.locator("#red-flags")).not.toContainText("Question before signing");
+
     await expectNoA11yViolations(page, { theme });
 
     // The downloaded brief carries the same labels and line, built from the page's data.
@@ -555,7 +668,22 @@ for (const theme of THEMES) {
       `  - How to cancel: Written notice before the end of the current term.\n  - Ways to end it: ${EXIT_RIGHTS_NOTE}\n    - ${STUB_EITHER_EXIT_RIGHT}\n      - **Either party**\n`,
     );
     expect(termBrief).toContain(`    - ${STUB_CLIENT_EXIT_RIGHT}\n      - **Held by ${STUB_PAYER}**\n`);
+    expect(termBrief).toContain(`    - ${STUB_UNCLEAR_EXIT_RIGHT}\n      - **Unclear who holds this right**\n`);
     expect(termBrief.split(EXIT_RIGHTS_NOTE)).toHaveLength(2);
+    // Before you sign lists the Unclear exit right under the page's heading, citing its section.
+    const clarifyBrief = brief.slice(
+      brief.indexOf("## Before you sign: what to clarify"),
+      brief.indexOf("## Payments and fees"),
+    );
+    expect(clarifyBrief).toContain(
+      `### ${UNCLEAR_GROUP}\n\n- **Exit right:** ${STUB_UNCLEAR_EXIT_RIGHT} (Unclear who holds this right; quoted under Term, renewal and how it ends)\n  - Question to send (SignLoop's template): Which party holds this right to end the agreement?\n`,
+    );
+    // Only the question: the edited draft and its message never reach the brief.
+    expect(brief).not.toContain("I'm reviewing the draft agreement");
+    expect(brief).not.toContain(`Edited before sending (${stamp}).`);
+    expect(clarifyBrief.indexOf("### Stated without a verified quotation")).toBeLessThan(
+      clarifyBrief.indexOf(`### ${UNCLEAR_GROUP}`),
+    );
 
     // A finding's link in Before you sign goes to that finding in the Findings and draft emails card.
     const second = STUB_ANALYSIS_FLAGS[1];
@@ -636,6 +764,7 @@ for (const theme of THEMES) {
     expect(stored.analyses[0]!.resultJson.summary?.cancellation?.exit_rights).toEqual([
       STUB_EITHER_EXIT_RIGHT,
       STUB_CLIENT_EXIT_RIGHT,
+      STUB_UNCLEAR_EXIT_RIGHT,
     ]);
     expect(stored.analyses[0]!.resultJson.summary?.cancellation?.exit_right_citations).toEqual([
       {
@@ -646,10 +775,15 @@ for (const theme of THEMES) {
         exit_right: STUB_CLIENT_EXIT_RIGHT,
         citation: expect.objectContaining({ status: "verified", quote: STUB_CLIENT_EXIT_RIGHT_QUOTE }),
       },
+      {
+        exit_right: STUB_UNCLEAR_EXIT_RIGHT,
+        citation: expect.objectContaining({ status: "verified", quote: STUB_UNCLEAR_EXIT_RIGHT_QUOTE }),
+      },
     ]);
     expect(stored.analyses[0]!.resultJson.summary?.cancellation?.exit_right_holders).toEqual([
       { exit_right: STUB_EITHER_EXIT_RIGHT, held_by: "either" },
       { exit_right: STUB_CLIENT_EXIT_RIGHT, held_by: STUB_PAYER },
+      { exit_right: STUB_UNCLEAR_EXIT_RIGHT, held_by: null },
     ]);
 
     // The stub received exactly one analysis request for this contract, carrying its text.

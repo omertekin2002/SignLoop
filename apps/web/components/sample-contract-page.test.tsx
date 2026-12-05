@@ -1,0 +1,178 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// Any request the page makes fails the test: it must never reach the API.
+const mocks = vi.hoisted(() => ({
+  request: vi.fn(() => {
+    throw new Error("The sample page made an API request");
+  }),
+  user: null as { id: string } | null,
+}));
+vi.mock("@/lib/api-client", () => ({
+  apiClient: {
+    get: mocks.request,
+    post: mocks.request,
+    put: mocks.request,
+    patch: mocks.request,
+    delete: mocks.request,
+  },
+  getApiErrorMessage: (_error: unknown, fallback: string) => fallback,
+}));
+vi.mock("@workos-inc/authkit-nextjs/components", () => ({
+  useAuth: () => ({ loading: false, user: mocks.user }),
+}));
+
+import { SampleContractPage } from "@/components/sample-contract-page";
+import {
+  SAMPLE_ANALYSIS,
+  SAMPLE_CONTRACT_TEXT,
+} from "@/lib/sample-contract";
+
+const PROVIDER = "Example Studio Ltd";
+const CLIENT = "The Client";
+
+function renderPage() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <SampleContractPage />
+    </QueryClientProvider>,
+  );
+}
+
+const region = (name: string | RegExp) => screen.getByRole("region", { name });
+
+describe("SampleContractPage", () => {
+  beforeEach(() => {
+    mocks.request.mockClear();
+    mocks.user = null;
+  });
+
+  it("shows the fictional agreement's analysis under a banner that cannot be dismissed", () => {
+    renderPage();
+    const banner = region("This is a fictional sample agreement");
+    expect(banner).toHaveTextContent("nothing is saved");
+    expect(banner).toHaveTextContent("SignLoop is not legal advice");
+    expect(within(banner).queryByRole("button", { name: /dismiss|close/i })).toBeNull();
+    // Signed out, the one filled action goes to sign-in, which returns to the dashboard.
+    expect(within(banner).getByRole("link", { name: "Upload your own" })).toHaveAttribute(
+      "href",
+      "/sign-in",
+    );
+
+    for (const name of [
+      "Overview",
+      "Before you sign: what to clarify",
+      "Payments and fees",
+      "Term, renewal and how it ends",
+      "Obligations in the contract",
+      "Key dates",
+      "Findings and draft emails",
+    ])
+      expect(region(name)).toBeInTheDocument();
+    expect(screen.getByText(SAMPLE_ANALYSIS.summary!.what_it_is)).toBeInTheDocument();
+    expect(screen.getByText("Ways to end it")).toBeInTheDocument();
+    expect(screen.getByText(/Sample analysis, fixed for this page/)).toBeInTheDocument();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("links a signed-in visitor straight to the dashboard", () => {
+    mocks.user = { id: "user-1" };
+    renderPage();
+    expect(screen.getByRole("link", { name: "Upload your own" })).toHaveAttribute(
+      "href",
+      "/dashboard",
+    );
+  });
+
+  it("renders no control that writes, asks or downloads", () => {
+    renderPage();
+    for (const name of [
+      /Record decision/,
+      /^Ask /,
+      /Re-run/,
+      /Delete/,
+      /Compare/,
+      /Download/,
+      /Print/,
+      /Upload revised/,
+      /Confirm/,
+      /Change jurisdiction/,
+      /Clear party/,
+      /notes?/i,
+    ]) {
+      expect(screen.queryAllByRole("button", { name })).toEqual([]);
+      expect(screen.queryAllByRole("link", { name })).toEqual([]);
+    }
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByText(/Chats about this contract/)).toBeNull();
+  });
+
+  it("switches party in local state, with Your side and the You pay wording", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const switcher = screen.getByRole("radiogroup", { name: "Which party are you?" });
+    expect(within(switcher).getByRole("radio", { name: "Not set" })).toBeChecked();
+    expect(screen.queryByRole("region", { name: "Your side" })).toBeNull();
+
+    await user.click(within(switcher).getByRole("radio", { name: PROVIDER }));
+    expect(region("Your side")).toBeInTheDocument();
+    expect(screen.getAllByText("The Client pays you").length).toBeGreaterThan(0);
+
+    await user.click(within(switcher).getByRole("radio", { name: CLIENT }));
+    expect(region("Your side")).toBeInTheDocument();
+    expect(screen.getAllByText(`You pay ${PROVIDER}`).length).toBeGreaterThan(0);
+
+    await user.click(within(switcher).getByRole("radio", { name: "Not set" }));
+    expect(screen.queryByRole("region", { name: "Your side" })).toBeNull();
+    expect(screen.getAllByText(`Paid by ${CLIENT} to ${PROVIDER}`).length).toBeGreaterThan(0);
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("opens a finding's and an exit right's quotation in the sample text, with no request", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(screen.getByRole("button", { name: "View matched quotation for finding 1" }));
+    let dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
+    expect(dialog).toHaveTextContent("fictional sample agreement. Nothing was uploaded.");
+    expect(
+      await within(dialog).findByText("Quotation matched in the analyzed text. Highlighted below."),
+    ).toBeInTheDocument();
+    expect(dialog.querySelector("mark")).toHaveTextContent(SAMPLE_ANALYSIS.red_flags![0]!.citation!.quote);
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByRole("button", { name: "View matched quotation of exit right 3" }));
+    dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
+    expect(await within(dialog).findByText(/Highlighted below/)).toBeInTheDocument();
+    expect(dialog.querySelector("mark")).toHaveTextContent(
+      "This agreement may be terminated by written notice if the services are suspended for more than 30 days.",
+    );
+    await user.keyboard("{Escape}");
+
+    await user.click(screen.getByRole("button", { name: "View source text" }));
+    dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
+    const passage = await within(dialog).findByRole("region", { name: "Source passage" });
+    expect(passage.textContent).toBe(SAMPLE_CONTRACT_TEXT);
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("still opens a quotation where the page has no Web Crypto (a non-secure origin)", async () => {
+    vi.stubGlobal("crypto", {});
+    try {
+      const user = userEvent.setup();
+      renderPage();
+      await user.click(screen.getByRole("button", { name: "View matched quotation for finding 2" }));
+      const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
+      expect(await within(dialog).findByText(/Highlighted below/)).toBeInTheDocument();
+      expect(dialog.querySelector("mark")).toHaveTextContent(
+        SAMPLE_ANALYSIS.red_flags![1]!.citation!.quote,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+});

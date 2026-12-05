@@ -43,7 +43,14 @@ import {
   NO_VERIFIED_QUOTATION,
   NOT_SPECIFIED,
   quotationStatusLine,
+  UNCLEAR_ATTRIBUTIONS_HEADING,
+  UNCLEAR_KIND_LABELS,
+  UNCLEAR_KIND_SECTIONS,
 } from "@/lib/analysis-clarify";
+import {
+  UNCLEAR_CLARIFICATION_BRIEF_LABEL,
+  unclearClarificationDraft,
+} from "@/lib/unclear-clarification";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
 import {
   YOUR_SIDE_HEADING,
@@ -73,13 +80,19 @@ import {
   type ClarifyDecisionState,
 } from "@/lib/clarify-decisions";
 import type {
+  AttributionMove,
   ChecklistItemRef,
   DraftComparison,
   DraftComparisonSideSummary,
   FactChange,
   FindingSide,
+  UnclearSide,
 } from "@/lib/draft-comparison";
 import {
+  ATTRIBUTION_MOVE_LABELS,
+  ATTRIBUTION_MOVES_HEADING,
+  ATTRIBUTION_MOVES_NOTE,
+  attributionMoveLabel,
   COMPARISON_GROUPS,
   EARLIER_DECISION,
   FACT_LABELS,
@@ -410,6 +423,7 @@ function yourSideSection(input: AnalysisBriefInput): string[] {
   const result = input.analysis.resultJson ?? {};
   const side = buildYourSide({
     report: result,
+    contractId: input.contract.id,
     party: input.party,
     stale: input.contract.status !== "ANALYZED",
     extractionWarning: input.contract.extractionWarning,
@@ -428,6 +442,7 @@ function yourSideSection(input: AnalysisBriefInput): string[] {
     }
   }
   if (side.unclearLine) lines.push("", inline(side.unclearLine));
+  if (side.unquotedLine) lines.push("", inline(side.unquotedLine));
   return lines;
 }
 
@@ -909,9 +924,14 @@ function findingsSection(
 /**
  * What to clarify before signing (`clarifyBeforeSigning`), as one checklist: templated text and
  * escaped stored values only. It never says there is nothing to clarify, and lists every coverage
- * gap again even though the Coverage section above has them.
+ * gap again even though the Coverage section above has them. Each Unclear item carries the
+ * question of SignLoop's clarification template (`unclearClarificationDraft`), labelled as SignLoop's.
  */
-function clarifySection(checklist: ClarifyChecklist): string[] {
+function clarifySection(
+  checklist: ClarifyChecklist,
+  result: Partial<AnalysisResult>,
+  contractId: string,
+): string[] {
   const lines = [
     "## Before you sign: what to clarify",
     "",
@@ -939,6 +959,26 @@ function clarifySection(checklist: ClarifyChecklist): string[] {
         (fact) =>
           `- **${fact.fact}:** ${inline(fact.value)} (${NO_VERIFIED_QUOTATION})`,
       ),
+    );
+  }
+  if (checklist.unclear.length) {
+    lines.push(
+      "",
+      `### ${UNCLEAR_ATTRIBUTIONS_HEADING}`,
+      "",
+      ...checklist.unclear.flatMap((item) => {
+        // SignLoop's own template question, never the analysis's: only the question, since the
+        // item's section already quotes the clause.
+        const draft = unclearClarificationDraft(item, result, contractId);
+        return [
+          `- **${UNCLEAR_KIND_LABELS[item.kind]}:** ${inline(item.value)} (${inline(
+            item.question,
+          )}; quoted under ${UNCLEAR_KIND_SECTIONS[item.kind]})`,
+          ...(draft
+            ? [`  - ${UNCLEAR_CLARIFICATION_BRIEF_LABEL}: ${inline(draft.question)}`]
+            : []),
+        ];
+      }),
     );
   }
   if (checklist.unstated.length) {
@@ -990,6 +1030,12 @@ function keyedItemLabels(
   };
   checklist.unverified.forEach((fact, index) =>
     add(keys.unverified[index]?.key, `**${inline(fact.fact)}:** ${inline(fact.value)}`),
+  );
+  checklist.unclear.forEach((item, index) =>
+    add(
+      keys.unclear[index]?.key,
+      `**${UNCLEAR_KIND_LABELS[item.kind]}:** ${inline(item.value)}`,
+    ),
   );
   checklist.unstated.forEach((fact, index) =>
     add(keys.unstated[index]?.key, `**${inline(fact.fact)}:** ${NOT_SPECIFIED}`),
@@ -1193,7 +1239,11 @@ function comparisonNotices(
 /** Whether the comparison lists anything other than unchanged items, as the page decides it. */
 function comparisonHasDifferences(comparison: DraftComparison): boolean {
   const findings = comparison.findings;
+  const unclear = comparison.unclear;
   return (
+    list(unclear?.textRemoved).length > 0 ||
+    list(unclear?.noLongerUnclear).length > 0 ||
+    list(unclear?.new).length > 0 ||
     list(findings?.textRemoved).length > 0 ||
     list(findings?.notReflagged).length > 0 ||
     list(findings?.new).length > 0 ||
@@ -1201,7 +1251,8 @@ function comparisonHasDifferences(comparison: DraftComparison): boolean {
     list(findings?.paired).some((pair) => pair.status === "changed") ||
     list(comparison.facts).some((fact) => fact.status !== "unchanged") ||
     list(comparison.questions?.new).length > 0 ||
-    list(comparison.questions?.noLongerAsked).length > 0
+    list(comparison.questions?.noLongerAsked).length > 0 ||
+    list(comparison.attributionMoves).length > 0
   );
 }
 
@@ -1269,6 +1320,59 @@ function comparisonFindingsLines(comparison: DraftComparison): string[] {
   ];
 }
 
+/** A compared Unclear item: its kind and value, and its verified quotation. */
+function comparedUnclearLines(item: UnclearSide, indent: string): string[] {
+  return [
+    `${indent}- **${UNCLEAR_KIND_LABELS[item.kind] ?? "Item"}:** ${inline(text(item.value) ?? "")}`,
+    ...comparedQuotation(item.quotation, `${indent}  `),
+  ];
+}
+
+/**
+ * The Unclear items paired across the drafts, as the page groups them, or nothing at all when
+ * neither side lists one, so such a brief is unchanged.
+ */
+function comparisonUnclearLines(comparison: DraftComparison): string[] {
+  const unclear = comparison.unclear;
+  const paired = list(unclear?.paired);
+  const textRemoved = list(unclear?.textRemoved);
+  const noLongerUnclear = list(unclear?.noLongerUnclear);
+  const added = list(unclear?.new);
+  if (!paired.length && !textRemoved.length && !noLongerUnclear.length && !added.length) {
+    return [];
+  }
+  const earlierOnly = (item: UnclearSide) => [
+    ...comparedUnclearLines(item, ""),
+    ...earlierDecisionLines(item, "  "),
+  ];
+  return [
+    `### ${UNCLEAR_ATTRIBUTIONS_HEADING}`,
+    ...comparisonGroup(
+      COMPARISON_GROUPS.unclearTextRemoved,
+      textRemoved.length,
+      textRemoved.flatMap(earlierOnly),
+    ),
+    ...comparisonGroup(
+      COMPARISON_GROUPS.unclearNoLongerListed,
+      noLongerUnclear.length,
+      noLongerUnclear.flatMap(earlierOnly),
+    ),
+    ...comparisonGroup(
+      COMPARISON_GROUPS.unclearNew,
+      added.length,
+      added.flatMap((item) => comparedUnclearLines(item, "")),
+    ),
+    ...comparisonGroup(
+      { title: "Still Unclear on both drafts" },
+      paired.length,
+      paired.flatMap((pair) => [
+        `- **${UNCLEAR_KIND_LABELS[pair.later.kind] ?? "Item"}:** ${inline(text(pair.later.value) ?? "")}`,
+        ...earlierDecisionLines(pair.earlier, "  "),
+      ]),
+    ),
+  ];
+}
+
 function comparisonFactsLines(comparison: DraftComparison): string[] {
   const facts = list(comparison.facts);
   const by = (status: FactChange["status"]) => facts.filter((fact) => fact.status === status);
@@ -1304,6 +1408,30 @@ function comparisonFactsLines(comparison: DraftComparison): string[] {
   return [
     "### Cited facts",
     ...(groups.length ? groups : ["", "Neither analysis states a cited fact."]),
+  ];
+}
+
+/**
+ * The paired items whose party moved, as the page lists them: each side's party label and verified
+ * quotation, under one reading note. Nothing at all when none moved, so such a brief is unchanged.
+ */
+function comparisonAttributionMovesLines(comparison: DraftComparison): string[] {
+  const moves = list(comparison.attributionMoves);
+  if (!moves.length) return [];
+  const side = (move: AttributionMove, which: "earlier" | "later", label: string) => [
+    `  - ${label}: ${inline(attributionMoveLabel(move, which))}`,
+    ...comparedQuotation(move[which]?.quotation, "    "),
+  ];
+  return [
+    `### ${ATTRIBUTION_MOVES_HEADING}`,
+    "",
+    ATTRIBUTION_MOVES_NOTE,
+    "",
+    ...moves.flatMap((move) => [
+      `- **${ATTRIBUTION_MOVE_LABELS[move.kind] ?? "Item"}:** ${inline(text(move.later?.text) ?? text(move.earlier?.text) ?? "")}`,
+      ...side(move, "earlier", "Earlier draft"),
+      ...side(move, "later", "This draft"),
+    ]),
   ];
 }
 
@@ -1343,8 +1471,8 @@ function comparisonQuestionsLines(comparison: DraftComparison): string[] {
 
 /**
  * What changed since the earlier draft, as "Changes since ‹title›" shows it on the page: coverage,
- * partial and stale notices and the "not a redline" line first, then findings, cited facts and
- * questions in the page's groups and labels. "Quotation removed from the text" and "Not flagged
+ * partial and stale notices and the "not a redline" line first, then findings, Unclear items (only
+ * when either draft has one), cited facts, items whose party moved (only when any did) and questions in the page's groups and labels. "Quotation removed from the text" and "Not flagged
  * this time" stay apart; unchanged facts are only counted. Decisions shown are the person's own on
  * the earlier draft, labelled so. Everything from the contract, the model or the person is escaped.
  */
@@ -1376,11 +1504,15 @@ function comparisonSection(title: string, comparison: BriefComparison): string[]
       "The two stored analyses list no differences. This compares the analyses, not the text, so it does not show that the text is unchanged.",
     );
   }
+  const unclearLines = comparisonUnclearLines(data);
+  const moveLines = comparisonAttributionMovesLines(data);
   lines.push(
     "",
     ...comparisonFindingsLines(data),
+    ...(unclearLines.length ? ["", ...unclearLines] : []),
     "",
     ...comparisonFactsLines(data),
+    ...(moveLines.length ? ["", ...moveLines] : []),
     "",
     ...comparisonQuestionsLines(data),
   );
@@ -1424,7 +1556,7 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     coverageSection(extractionWarning, reportNotices),
     jurisdictionSection(result, contractId),
     ...[yourSideSection(input)].filter((section) => section.length),
-    clarifySection(checklist),
+    clarifySection(checklist, result, contractId),
     ...(input.decisions ? [decisionsSection(checklist, input, input.decisions)] : []),
     ...(input.comparison ? [comparisonSection(title, input.comparison)] : []),
     paymentsSection(result, contractId, input.party ?? null),

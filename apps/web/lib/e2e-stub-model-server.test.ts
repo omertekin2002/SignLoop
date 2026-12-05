@@ -1,11 +1,15 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
+import { buildYourSide } from "@/lib/your-side";
 import {
   STUB_ANALYSIS_FLAGS,
   STUB_ANALYSIS_REASONING,
   STUB_ANALYSIS_SUMMARY,
   STUB_CLIENT_EXIT_RIGHT,
   STUB_CLIENT_EXIT_RIGHT_QUOTE,
+  STUB_UNCLEAR_EXIT_RIGHT,
+  STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
   STUB_CONTRACT_FIXTURE,
   STUB_EITHER_EXIT_RIGHT,
   STUB_EITHER_EXIT_RIGHT_QUOTE,
@@ -247,11 +251,13 @@ describe("the end-to-end stub model", () => {
       { penalty: STUB_PENALTY, paid_by: STUB_PAYER, paid_to: null },
     ]);
 
-    // And its two ways to end the agreement, each with its quotation and the holder its quotation
-    // supports: "either party" for the renewal, and the Client, named first, for ending early.
+    // And its three ways to end the agreement, each with its quotation and the holder its quotation
+    // supports: "either party" for the renewal, the Client, named first, for ending early, and nobody
+    // (Unclear) for the passive termination clause, which names no party.
     expect(stored.summary.cancellation.exit_rights).toEqual([
       STUB_EITHER_EXIT_RIGHT,
       STUB_CLIENT_EXIT_RIGHT,
+      STUB_UNCLEAR_EXIT_RIGHT,
     ]);
     expect(stored.summary.cancellation.exit_right_citations).toEqual([
       {
@@ -262,11 +268,25 @@ describe("the end-to-end stub model", () => {
         exit_right: STUB_CLIENT_EXIT_RIGHT,
         citation: expect.objectContaining({ status: "verified", contract_id: contractId, quote: STUB_CLIENT_EXIT_RIGHT_QUOTE }),
       },
+      {
+        exit_right: STUB_UNCLEAR_EXIT_RIGHT,
+        citation: expect.objectContaining({ status: "verified", contract_id: contractId, quote: STUB_UNCLEAR_EXIT_RIGHT_QUOTE }),
+      },
     ]);
     expect(stored.summary.cancellation).not.toHaveProperty("exit_right_evidence");
     expect(stored.summary.cancellation).toHaveProperty("exit_right_holders", [
       { exit_right: STUB_EITHER_EXIT_RIGHT, held_by: "either" },
       { exit_right: STUB_CLIENT_EXIT_RIGHT, held_by: STUB_PAYER },
+      { exit_right: STUB_UNCLEAR_EXIT_RIGHT, held_by: null },
+    ]);
+    // That right is the one quoted item whose party is Unclear, so Before you sign lists it alone.
+    expect(clarifyBeforeSigning({ contractId, resultJson: stored }).unclear).toEqual([
+      {
+        kind: "exit-right",
+        value: STUB_UNCLEAR_EXIT_RIGHT,
+        ref: "exit-right-2",
+        question: "Unclear who holds this right",
+      },
     ]);
 
     // And its one extra fee, keyed by the fee's exact text, beside the payment's own quotation.
@@ -299,6 +319,17 @@ describe("the end-to-end stub model", () => {
       { obligation: STUB_OBLIGATION, owed_by: STUB_OBLIGATION_OWNER },
       { obligation: STUB_UNQUOTED_OBLIGATION, owed_by: null },
     ]);
+    // "Your side" counts as Unclear only the exit right Before you sign lists as Unclear, and the
+    // unquoted obligation on its own line, for either party.
+    for (const party of [STUB_OBLIGATION_OWNER, STUB_PAYER]) {
+      expect(buildYourSide({ report: stored, contractId, party })).toMatchObject({
+        unclear: 1,
+        unclearLine: "1 item doesn't say clearly who owes, pays or holds it; see the sections below.",
+        unquoted: 1,
+        unquotedLine:
+          "1 item has no verified quotation, so who owes, pays or holds it wasn't checked; see Before you sign.",
+      });
+    }
 
     // And its one key date, keyed by its exact type and date, from a clause no other fact quotes.
     expect(stored.key_dates).toEqual([
@@ -349,13 +380,18 @@ describe("the end-to-end stub model", () => {
     const earlier = await analyse(earlierId, earlierText);
     const later = await analyse(laterId, laterText);
     expect(stub.requests().map((request) => request.kind)).toEqual(["analysis", "analysis"]);
-    // The revised payment clause, and the reworded fee clause, name the same payer and payee; the
-    // unchanged penalty clause names the same payer.
+    // The revised payment clause names the same payer, but its analysis claims no payee; the
+    // reworded fee clause names the same payer and payee, and the unchanged penalty clause the same
+    // payer.
+    expect(earlier.analysis.resultJson).toHaveProperty("payment_parties", {
+      paid_by: STUB_PAYER,
+      paid_to: STUB_PAYEE,
+    });
+    expect(later.analysis.resultJson).toHaveProperty("payment_parties", {
+      paid_by: STUB_PAYER,
+      paid_to: null,
+    });
     for (const draft of [earlier, later]) {
-      expect(draft.analysis.resultJson).toHaveProperty("payment_parties", {
-        paid_by: STUB_PAYER,
-        paid_to: STUB_PAYEE,
-      });
       expect(draft.analysis.resultJson).toHaveProperty("summary.payments.fee_parties", [
         { fee: STUB_FEE, paid_by: STUB_PAYER, paid_to: STUB_PAYEE },
       ]);
@@ -396,6 +432,23 @@ describe("the end-to-end stub model", () => {
       new: [STUB_REVISED_QUESTION],
       noLongerAsked: [STUB_QUESTION],
     });
+    // The payment's payee is the one party that moved: nothing else is listed.
+    expect(comparison.attributionMoves).toEqual([
+      {
+        kind: "payment",
+        move: "toOtherParty",
+        earlier: {
+          text: "1,200 GBP · Monthly",
+          quotation: STUB_PAYMENT_QUOTE,
+          reading: { paid_by: STUB_PAYER, paid_to: STUB_PAYEE },
+        },
+        later: {
+          text: "1,500 GBP · Monthly",
+          quotation: STUB_REVISED_PAYMENT_QUOTE,
+          reading: { paid_by: STUB_PAYER, paid_to: null },
+        },
+      },
+    ]);
   });
 
   it("streams the same analysis with its reasoning summary when the page follows the analysis's activity", async () => {

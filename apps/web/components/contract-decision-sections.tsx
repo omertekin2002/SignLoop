@@ -304,17 +304,19 @@ const YOUR_SIDE_LIST = "list-disc space-y-3 pl-5";
  * confirmed party, a report stored before attributions, or nothing to say.
  */
 function YourSide({
+  contractId,
   result,
   party,
   stale,
   extractionWarning,
 }: {
+  contractId: string;
   result: Partial<AnalysisResult>;
   party: string | null;
   stale: boolean;
   extractionWarning: string | null;
 }) {
-  const side = buildYourSide({ report: result, party, stale, extractionWarning });
+  const side = buildYourSide({ report: result, contractId, party, stale, extractionWarning });
   if (!side) return null;
   return (
     <DecisionCard
@@ -371,6 +373,7 @@ function YourSide({
           </section>
         ))}
         {side.unclearLine ? <p className="text-muted-foreground">{side.unclearLine}</p> : null}
+        {side.unquotedLine ? <p className="text-muted-foreground">{side.unquotedLine}</p> : null}
       </div>
     </DecisionCard>
   );
@@ -563,6 +566,7 @@ export function ContractDecisionSections({
 
       {latest ? (
         <YourSide
+          contractId={contractId}
           result={result}
           party={party}
           stale={stale}

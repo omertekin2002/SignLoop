@@ -8,8 +8,17 @@ import {
   parseClarifyDecisionDelete,
   parseClarifyDecisionSave,
 } from "@/lib/clarify-decisions";
-import { questionDecisionKey, unstatedDecisionKey } from "@/lib/clarify-keys";
-import { CONTRACT_ID, REVISION, storedAnalysis } from "@/lib/fixtures/clarify-analysis";
+import {
+  questionDecisionKey,
+  unclearDecisionKey,
+  unstatedDecisionKey,
+} from "@/lib/clarify-keys";
+import {
+  citation,
+  CONTRACT_ID,
+  REVISION,
+  storedAnalysis,
+} from "@/lib/fixtures/clarify-analysis";
 
 const ANALYSIS_ID = "22222222-3333-4444-8555-666666666666";
 const valid = {
@@ -156,5 +165,103 @@ describe("hasAttachedClarifyDecision", () => {
     const question = "How much is the early exit fee?";
     ambiguous.next_actions = { questions_to_ask: [question, question], email_templates: [] };
     expect(hasAttachedClarifyDecision(CONTRACT_ID, ambiguous, [decision(exitFee)], "open")).toBe(false);
+  });
+});
+
+describe("Unclear attribution keys", () => {
+  function withUnclearObligation() {
+    const result = storedAnalysis();
+    result.parties = ["Example Gym Ltd", "Member"];
+    result.obligations = ["Pay monthly dues"];
+    result.obligation_citations = [
+      { obligation: "Pay monthly dues", citation: citation("The member pays £45 each month.") },
+    ] as unknown as typeof result.obligation_citations;
+    result.obligation_attributions = [{ obligation: "Pay monthly dues", owed_by: null }];
+    return result;
+  }
+  const unclearKey = () =>
+    unclearDecisionKey("obligation", citation("The member pays £45 each month."));
+
+  it("is a key the decisions API's grammar accepts", () => {
+    const itemKey = unclearDecisionKey("exit-right", citation("The member pays £45 each month."));
+    expect(parseClarifyDecisionSave({ ...valid, itemKey })).not.toBeNull();
+  });
+
+  it("is accepted by the decisions API when it names one Unclear item", () => {
+    expect(clarifyItemKeyStatus(CONTRACT_ID, withUnclearObligation(), unclearKey())).toBe("ok");
+  });
+
+  it("is unknown once the item is no longer Unclear, and ambiguous when it names two", () => {
+    const named = withUnclearObligation();
+    named.obligation_attributions = [{ obligation: "Pay monthly dues", owed_by: "Member" }];
+    expect(clarifyItemKeyStatus(CONTRACT_ID, named, unclearKey())).toBe("unknown");
+    // Another kind's key over the same quotation is a different key.
+    expect(
+      clarifyItemKeyStatus(
+        CONTRACT_ID,
+        withUnclearObligation(),
+        unclearDecisionKey("fee", citation("The member pays £45 each month.")),
+      ),
+    ).toBe("unknown");
+
+    const twice = withUnclearObligation();
+    twice.obligations = ["Pay monthly dues", "Pay dues each month"];
+    twice.obligation_citations = [
+      { obligation: "Pay monthly dues", citation: citation("The member pays £45 each month.") },
+      { obligation: "Pay dues each month", citation: citation("The member pays £45 each month.") },
+    ] as unknown as typeof twice.obligation_citations;
+    twice.obligation_attributions = [
+      { obligation: "Pay monthly dues", owed_by: null },
+      { obligation: "Pay dues each month", owed_by: null },
+    ];
+    expect(clarifyItemKeyStatus(CONTRACT_ID, twice, unclearKey())).toBe("ambiguous");
+  });
+
+  it("counts an open decision on an Unclear item as attached, and a resolved one only as resolved", () => {
+    const result = withUnclearObligation();
+    const itemKey = unclearKey();
+    expect(
+      hasAttachedClarifyDecision(
+        CONTRACT_ID,
+        result,
+        [{ itemKey, sourceRevision: REVISION, state: "open" }],
+        "open",
+      ),
+    ).toBe(true);
+    expect(
+      hasAttachedClarifyDecision(
+        CONTRACT_ID,
+        result,
+        [{ itemKey, sourceRevision: REVISION, state: "resolved" }],
+        "open",
+      ),
+    ).toBe(false);
+    expect(
+      hasAttachedClarifyDecision(
+        CONTRACT_ID,
+        result,
+        [{ itemKey, sourceRevision: REVISION, state: "resolved" }],
+        "resolved",
+      ),
+    ).toBe(true);
+    // On another revision, or once a re-analysis names the party, it no longer counts.
+    expect(
+      hasAttachedClarifyDecision(
+        CONTRACT_ID,
+        result,
+        [{ itemKey, sourceRevision: "rev-other", state: "open" }],
+        "open",
+      ),
+    ).toBe(false);
+    const named = withUnclearObligation();
+    named.obligation_attributions = [{ obligation: "Pay monthly dues", owed_by: "Member" }];
+    expect(
+      hasAttachedClarifyDecision(
+        CONTRACT_ID,
+        named,
+        [{ itemKey, sourceRevision: REVISION, state: "open" }],
+        "open",
+      ),
+    ).toBe(false);
   });
 });

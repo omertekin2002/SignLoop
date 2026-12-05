@@ -1,5 +1,6 @@
 import type {
   ClarifyChecklist,
+  ClarifyUnclearKind,
   ClarifyUnstatedFact,
 } from "@/lib/analysis-clarify";
 import type { AnalysisResult } from "@/lib/schemas";
@@ -23,18 +24,19 @@ const UNSTATED_KEYS = {
 type UnstatedKey = (typeof UNSTATED_KEYS)[keyof typeof UNSTATED_KEYS];
 
 /**
- * An item's key: `unverified-<n>` and `question-<n>` by 1-based position in the checklist's list,
- * `unstated-<notice|renewal|payment|term>`, and `finding-<number>` by the finding's 1-based stored
- * position (the number the checklist already links by).
+ * An item's key: `unverified-<n>`, `unclear-<n>` and `question-<n>` by 1-based position in the
+ * checklist's list, `unstated-<notice|renewal|payment|term>`, and `finding-<number>` by the
+ * finding's 1-based stored position (the number the checklist already links by).
  */
 export type ClarifyItemKey =
   | `unverified-${number}`
+  | `unclear-${number}`
   | `unstated-${UnstatedKey}`
   | `finding-${number}`
   | `question-${number}`;
 
 const ITEM_KEY_RE =
-  /^(?:(?:unverified|finding|question)-[1-9]\d{0,3}|unstated-(?:notice|renewal|payment|term))$/;
+  /^(?:(?:unverified|unclear|finding|question)-[1-9]\d{0,3}|unstated-(?:notice|renewal|payment|term))$/;
 
 /** True only for a key in the fixed grammar; anything else is dropped from the URL. */
 export function isClarifyItemKey(value: unknown): value is ClarifyItemKey {
@@ -43,6 +45,10 @@ export function isClarifyItemKey(value: unknown): value is ClarifyItemKey {
 
 export function unverifiedItemKey(index: number): ClarifyItemKey {
   return `unverified-${index + 1}`;
+}
+
+export function unclearItemKey(index: number): ClarifyItemKey {
+  return `unclear-${index + 1}`;
 }
 
 export function unstatedItemKey(fact: ClarifyUnstatedFact["fact"]): ClarifyItemKey {
@@ -85,6 +91,36 @@ const UNSTATED_WORDING: Record<ClarifyUnstatedFact["fact"], string> = {
 };
 
 const QUOTE_OR_NONE = "Quote the clause, or say none was found.";
+
+/**
+ * How the question about an Unclear attribution reads for each kind: what the analysis could not
+ * tell, and what to ask of the clause. Neutral: it names no party, so a confirmed one never leaks.
+ */
+const UNCLEAR_WORDING: Record<
+  ClarifyUnclearKind,
+  { unknown: string; ask: string }
+> = {
+  obligation: {
+    unknown: "who owes this obligation",
+    ask: "Which party does the clause that states it make responsible?",
+  },
+  payment: {
+    unknown: "who makes this payment, and to whom",
+    ask: "Which party does the clause that states it make pay, and which party is paid?",
+  },
+  fee: {
+    unknown: "who pays this fee, and to whom",
+    ask: "Which party does the clause that states it make pay, and which party is paid?",
+  },
+  penalty: {
+    unknown: "who pays this penalty",
+    ask: "Which party does the clause that states it make pay?",
+  },
+  "exit-right": {
+    unknown: "who holds this exit right",
+    ask: "Which party does the clause that states it allow to use it?",
+  },
+};
 
 function lowerFirst(value: string): string {
   return value.charAt(0).toLowerCase() + value.slice(1);
@@ -132,6 +168,16 @@ function itemQuestion(
     return value
       ? `The analysis states this ${fact}: “${value}”, but found no quotation for it. Which clause states it? Quote it, or say none was found.`
       : `The analysis states a ${fact} but found no quotation for it. Which clause states it? Quote it, or say none was found.`;
+  }
+
+  if (kind === "unclear") {
+    const item = checklist.unclear[position - 1];
+    if (!item) return null;
+    const wording = UNCLEAR_WORDING[item.kind];
+    const value = substantive(item.value);
+    return value
+      ? `The analysis could not tell ${wording.unknown}: “${value}”. ${wording.ask} Quote the clause.`
+      : `The analysis could not tell ${wording.unknown}. ${wording.ask} Quote the clause.`;
   }
 
   if (kind === "finding") {

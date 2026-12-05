@@ -3,6 +3,7 @@ import {
   attributeObligations,
   attributeObligationsFrom,
   groupObligationsByParty,
+  otherListedParties,
   obligationGroupsNote,
   obligationOwnerLabel,
   recordsObligationOwners,
@@ -422,21 +423,65 @@ describe("groupObligationsByParty", () => {
         ],
       },
     ]);
-    // With three parties named but only one other owing anything, it is "What you receive".
+    // With three parties listed but only one other owing anything, it is still "What the other
+    // parties owe", with that party's sub-list: "What you receive" needs exactly one other listed party.
+    expect(
+      shape(
+        groupObligationsByParty(
+          report(
+            [
+              { obligation: BUILD, owed_by: PROVIDER },
+              { obligation: HOST, owed_by: AGENCY },
+            ],
+            { parties: [PROVIDER, CLIENT, AGENCY] },
+          ),
+          PROVIDER,
+        ),
+      ),
+    ).toEqual([
+      { heading: "What you deliver", ownerLine: null, lists: [{ heading: null, items: [`0:${BUILD}`] }] },
+      {
+        heading: "What the other parties owe",
+        ownerLine: null,
+        lists: [{ heading: `Owed by ${AGENCY}`, items: [`1:${HOST}`] }],
+      },
+    ]);
+    // Every obligation owed by one of two other listed parties: never "What you receive".
     expect(
       groupObligationsByParty(
         report(
           [
-            { obligation: BUILD, owed_by: PROVIDER },
-            { obligation: HOST, owed_by: AGENCY },
+            { obligation: BUILD, owed_by: CLIENT },
+            { obligation: PAY, owed_by: CLIENT },
           ],
           { parties: [PROVIDER, CLIENT, AGENCY] },
         ),
         PROVIDER,
-      )?.map((group) => [group.heading, group.ownerLine]),
-    ).toEqual([
-      ["What you deliver", null],
-      ["What you receive", `Owed by ${AGENCY}`],
+      )?.map((group) => [group.heading, group.ownerLine, group.lists.map((list) => list.heading)]),
+    ).toEqual([["What the other parties owe", null, [`Owed by ${CLIENT}`]]]);
+  });
+
+  it("keeps the flat list for a report whose parties do not list the confirmed party exactly", () => {
+    // An earlier analysis that named the same side differently.
+    const earlier = {
+      parties: ["Example Studio Limited", CLIENT],
+      obligations: [BUILD, PAY],
+      obligation_attributions: [
+        { obligation: BUILD, owed_by: "Example Studio Limited" },
+        { obligation: PAY, owed_by: CLIENT },
+      ],
+    };
+    expect(groupObligationsByParty(earlier, PROVIDER)).toBeNull();
+    expect(groupObligationsByParty({ ...earlier, parties: undefined }, PROVIDER)).toBeNull();
+    expect(groupObligationsByParty({ ...earlier, parties: [] }, CLIENT)).toBeNull();
+    // Listed with other spacing is not listed exactly.
+    expect(
+      groupObligationsByParty({ ...earlier, parties: [` ${PROVIDER}`, CLIENT] }, PROVIDER),
+    ).toBeNull();
+    // The same report, read as the party it does list, is grouped.
+    expect(groupObligationsByParty(earlier, CLIENT)?.map((group) => group.heading)).toEqual([
+      "What you deliver",
+      "What you receive",
     ]);
   });
 
@@ -513,7 +558,7 @@ describe("groupObligationsByParty", () => {
     const spaced = ` ${PROVIDER}`;
     const groups = groupObligationsByParty(
       {
-        parties: [spaced, CLIENT],
+        parties: [PROVIDER, spaced, CLIENT],
         obligations: [BUILD, PAY],
         obligation_attributions: [
           { obligation: BUILD, owed_by: spaced },
@@ -522,9 +567,10 @@ describe("groupObligationsByParty", () => {
       },
       PROVIDER,
     );
-    expect(groups?.map((group) => [group.heading, group.ownerLine])).toEqual([
-      ["What you receive", `Owed by ${CLIENT}`],
-      ["Unclear who owes this", null],
+    // The spaced entry is listed as another party, so the Client is not "the other side".
+    expect(groups?.map((group) => [group.heading, group.lists.map((list) => list.heading)])).toEqual([
+      ["What the other parties owe", [`Owed by ${CLIENT}`]],
+      ["Unclear who owes this", [null]],
     ]);
   });
 
@@ -572,6 +618,21 @@ describe("groupObligationsByParty", () => {
     expect(groupObligationsByParty({ ...attributed, obligations: [] }, PROVIDER)).toBeNull();
     expect(groupObligationsByParty({ ...attributed, obligations: "x" }, PROVIDER)).toBeNull();
     expect(groupObligationsByParty(null, PROVIDER)).toBeNull();
+  });
+
+  it("shares the one-other-listed-party rule", () => {
+    expect(otherListedParties({ parties: [PROVIDER, CLIENT] }, PROVIDER)).toEqual([CLIENT]);
+    expect(otherListedParties({ parties: [PROVIDER, CLIENT, PROVIDER, CLIENT] }, PROVIDER)).toEqual([
+      CLIENT,
+    ]);
+    expect(otherListedParties({ parties: [CLIENT] }, PROVIDER)).toBeNull();
+    expect(otherListedParties({ parties: [` ${PROVIDER}`, CLIENT] }, PROVIDER)).toBeNull();
+    expect(otherListedParties(null, PROVIDER)).toBeNull();
+    expect(otherListedParties({ parties: [PROVIDER, CLIENT, "Third"] }, PROVIDER)).toEqual([
+      CLIENT,
+      "Third",
+    ]);
+    expect(otherListedParties({ parties: [PROVIDER] }, PROVIDER)).toEqual([]);
   });
 
   it("names the confirmed party in its note", () => {

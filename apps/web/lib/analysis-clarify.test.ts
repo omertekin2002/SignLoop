@@ -117,6 +117,180 @@ function preQuotationResult() {
   return stripped;
 }
 
+/**
+ * `quotedResult()` with every kind of attribution recorded and two exit rights, each item quoted.
+ * `owner`, `payer` and `holder` set what every stored attribution says (null for Unclear).
+ */
+function attributedResult({
+  owner = null,
+  payer = null,
+  holder = null,
+}: {
+  owner?: string | null;
+  payer?: string | null;
+  holder?: string | null;
+} = {}): Partial<AnalysisResult> & Record<string, unknown> {
+  const result = quotedResult();
+  const summary = result.summary as unknown as Record<string, Record<string, unknown>>;
+  const parties = (paid_by: string | null) => ({
+    paid_by,
+    paid_to: paid_by === "Member" ? "Example Gym Ltd" : null,
+  });
+  summary.payments!.fee_parties = [{ fee: "Joining fee of £20", ...parties(payer) }];
+  summary.cancellation!.penalty_parties = [{ penalty: "Early exit fee", ...parties(payer) }];
+  summary.cancellation!.exit_rights = ["Cancel with 30 days' notice", "End it if the club closes"];
+  summary.cancellation!.exit_right_citations = [
+    { exit_right: "Cancel with 30 days' notice", citation: citation("may cancel on notice") },
+    { exit_right: "End it if the club closes", citation: citation("if the club closes") },
+  ];
+  summary.cancellation!.exit_right_holders = [
+    { exit_right: "Cancel with 30 days' notice", held_by: holder },
+    { exit_right: "End it if the club closes", held_by: holder },
+  ];
+  result.obligations = ["Pay monthly dues", "Keep the gym open"];
+  result.obligation_citations = [
+    { obligation: "Pay monthly dues", citation: citation("pay your dues") },
+    { obligation: "Keep the gym open", citation: citation("keep the gym open") },
+  ] as unknown as AnalysisResult["obligation_citations"];
+  result.obligation_attributions = [
+    { obligation: "Pay monthly dues", owed_by: owner },
+    { obligation: "Keep the gym open", owed_by: owner },
+  ];
+  result.payment_parties = parties(payer);
+  return result;
+}
+
+describe("clarifyBeforeSigning: Unclear attributions", () => {
+  it("lists each quoted item whose stored attribution is Unclear, for all five kinds, in order", () => {
+    const checklist = clarify(attributedResult());
+
+    expect(checklist.unclear).toEqual([
+      { kind: "obligation", value: "Pay monthly dues", ref: "obligation-0", question: "Unclear who owes this" },
+      { kind: "obligation", value: "Keep the gym open", ref: "obligation-1", question: "Unclear who owes this" },
+      { kind: "payment", value: "£45, Monthly", ref: "payment", question: "Unclear who pays this" },
+      { kind: "fee", value: "Joining fee of £20", ref: "fee-0", question: "Unclear who pays this" },
+      { kind: "penalty", value: "Early exit fee", ref: "penalty-0", question: "Unclear who pays this" },
+      {
+        kind: "exit-right",
+        value: "Cancel with 30 days' notice",
+        ref: "exit-right-0",
+        question: "Unclear who holds this right",
+      },
+      {
+        kind: "exit-right",
+        value: "End it if the club closes",
+        ref: "exit-right-1",
+        question: "Unclear who holds this right",
+      },
+    ]);
+    // Each is quoted, so none is also unverified, and the quotation line still holds.
+    expect(checklist.unverified).toEqual([]);
+    expect(checklist.everyStatedFactQuoted).toBe(true);
+  });
+
+  it("lists nothing when every attribution names a party, and never an either-party right", () => {
+    const checklist = clarify(
+      attributedResult({ owner: "Member", payer: "Member", holder: "either" }),
+    );
+    expect(checklist.unclear).toEqual([]);
+
+    const named = clarify(attributedResult({ owner: "Example Gym Ltd", holder: "Member" }));
+    // Only the payment, the fee and the penalty are still Unclear.
+    expect(named.unclear.map((item) => item.kind)).toEqual(["payment", "fee", "penalty"]);
+  });
+
+  it("treats a party the report does not list as Unclear, as the page labels it", () => {
+    const checklist = clarify(
+      attributedResult({ owner: "Someone Else", payer: "Someone Else", holder: "Someone Else" }),
+    );
+    expect(checklist.unclear).toHaveLength(7);
+  });
+
+  it("never lists an item without a verified quotation: it stays unverified", () => {
+    const result = attributedResult();
+    result.obligation_citations = [
+      { obligation: "Pay monthly dues", citation: citation("pay your dues") },
+    ] as unknown as AnalysisResult["obligation_citations"];
+    const summary = result.summary as unknown as Record<string, Record<string, unknown>>;
+    summary.cancellation!.exit_right_citations = [
+      { exit_right: "Cancel with 30 days' notice", citation: citation("may cancel on notice") },
+    ];
+    summary.payments!.payment_citation = null;
+    summary.payments!.fee_citations = [];
+    summary.cancellation!.penalty_citations = [];
+
+    const checklist = clarify(result);
+    expect(checklist.unclear.map((item) => item.ref)).toEqual(["obligation-0", "exit-right-0"]);
+    expect(checklist.unverified.map(({ fact, ref }) => [fact, ref])).toEqual([
+      ["Payment", "payment"],
+      ["Fee", "fee-0"],
+      ["Penalty", "penalty-0"],
+      ["Obligation", "obligation-1"],
+      ["Exit right", "exit-right-1"],
+    ]);
+  });
+
+  it("lists nothing for a report stored before attributions", () => {
+    const result = attributedResult();
+    const summary = result.summary as unknown as Record<string, Record<string, unknown>>;
+    delete result.obligation_attributions;
+    delete result.payment_parties;
+    delete summary.payments!.fee_parties;
+    delete summary.cancellation!.penalty_parties;
+    delete summary.cancellation!.exit_right_holders;
+
+    expect(clarify(result).unclear).toEqual([]);
+    expect(clarify(quotedResult()).unclear).toEqual([]);
+    expect(clarify(preQuotationResult()).unclear).toEqual([]);
+  });
+
+  it("is the same whatever party the reader confirmed: it takes none", () => {
+    const result = attributedResult();
+    const withParty = clarifyBeforeSigning({
+      contractId: CONTRACT_ID,
+      resultJson: result,
+      party: "Member",
+    } as ClarifyInput);
+    expect(withParty).toEqual(clarifyBeforeSigning({ contractId: CONTRACT_ID, resultJson: result }));
+  });
+});
+
+describe("clarifyBeforeSigning: exit rights", () => {
+  it("lists a stated exit right without a verified quotation after key dates, keeping earlier positions", () => {
+    const withoutExitRights = clarify(preQuotationResult());
+    const result = preQuotationResult();
+    (result.summary as Record<string, Record<string, unknown>>).cancellation!.exit_rights = [
+      "Cancel with 30 days' notice",
+      "  ",
+      "End it if the club closes",
+    ];
+
+    const checklist = clarify(result);
+    expect(checklist.unverified.slice(0, withoutExitRights.unverified.length)).toEqual(
+      withoutExitRights.unverified,
+    );
+    expect(checklist.unverified.slice(withoutExitRights.unverified.length)).toEqual([
+      { fact: "Exit right", value: "Cancel with 30 days' notice", ref: "exit-right-0" },
+      { fact: "Exit right", value: "End it if the club closes", ref: "exit-right-2" },
+    ]);
+  });
+
+  it("counts an unquoted exit right against every stated fact being quoted", () => {
+    const result = quotedResult();
+    const cancellation = (result.summary as unknown as Record<string, Record<string, unknown>>)
+      .cancellation!;
+    cancellation.exit_rights = ["Cancel with 30 days' notice"];
+    expect(clarify(result).everyStatedFactQuoted).toBe(false);
+    expect(quotationStatusLine(clarify(result))).toBeNull();
+
+    cancellation.exit_right_citations = [
+      { exit_right: "Cancel with 30 days' notice", citation: citation("may cancel on notice") },
+    ];
+    expect(clarify(result).everyStatedFactQuoted).toBe(true);
+    expect(clarify(result).unverified).toEqual([]);
+  });
+});
+
 describe("clarifyBeforeSigning", () => {
   it("says every stated fact is quoted when coverage is full, then lists findings and questions", () => {
     const checklist = clarify(quotedResult());
@@ -124,6 +298,7 @@ describe("clarifyBeforeSigning", () => {
     expect(checklist).toEqual({
       coverageGaps: [],
       unverified: [],
+      unclear: [],
       everyStatedFactQuoted: true,
       unstated: [],
       findings: [

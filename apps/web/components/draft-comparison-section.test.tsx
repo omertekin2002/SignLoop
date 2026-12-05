@@ -15,11 +15,13 @@ import {
   useBriefComparison,
 } from "@/components/draft-comparison-section";
 import type {
+  AttributionMove,
   ComparedDecision,
   DraftComparison,
   DraftComparisonQuestions,
   FindingSide,
   QuestionSide,
+  UnclearSide,
 } from "@/lib/draft-comparison";
 
 const mocks = vi.hoisted(() => ({ get: vi.fn() }));
@@ -77,6 +79,15 @@ function questionItemsOf(questions: DraftComparisonQuestions): DraftComparison["
   };
 }
 
+function unclearItem(
+  kind: UnclearSide["kind"],
+  value: string,
+  quotation: string,
+  extra: Partial<UnclearSide> = {},
+): UnclearSide {
+  return { kind, value, quotation, itemKey: null, decision: null, ...extra };
+}
+
 function side(contractId: string, extra: Partial<DraftComparison["earlier"]> = {}) {
   return {
     contractId,
@@ -102,6 +113,8 @@ function emptyComparison(extra: Partial<DraftComparison> = {}): DraftComparison 
     findings: { paired: [], textRemoved: [], notReflagged: [], new: [], ambiguous: [] },
     questions,
     questionItems: questionItemsOf(questions),
+    unclear: { paired: [], textRemoved: [], noLongerUnclear: [], new: [] },
+    attributionMoves: [],
     ...extra,
   };
 }
@@ -417,6 +430,94 @@ describe("DraftComparisonSection", () => {
     expect(within(section()).getByText("Term: Minimum term 12 months")).toBeInTheDocument();
     await user.click(within(section()).getByRole("button", { name: "1 unchanged question" }));
     expect(within(section()).getByText("Who signs?")).toBeInTheDocument();
+  });
+
+  it("shows Unclear items still Unclear on both drafts as unchanged, behind a toggle", async () => {
+    const item = unclearItem("obligation", "Keep the locker tidy", "Lockers must be kept tidy.");
+    serve({
+      comparison: emptyComparison({
+        unclear: { paired: [{ earlier: item, later: item }], textRemoved: [], noLongerUnclear: [], new: [] },
+      }),
+    });
+    const { user } = renderSection();
+
+    expect(
+      await screen.findByText("No differences between the two analyses."),
+    ).toBeInTheDocument();
+    await user.click(
+      within(section()).getByRole("button", { name: "1 item still Unclear on both drafts" }),
+    );
+    expect(within(section()).getByText("Obligation: Keep the locker tidy")).toBeInTheDocument();
+  });
+
+  it("tolerates a response from before Unclear items were compared", async () => {
+    const { unclear: _unclear, ...withoutUnclear } = FULL;
+    serve({ comparison: withoutUnclear as DraftComparison });
+    renderSection();
+
+    await screen.findByText("Late fees");
+    expect(
+      within(section()).queryByRole("heading", { name: "Unclear who owes, pays or holds this" }),
+    ).toBeNull();
+  });
+
+  it("lists items whose party moved after the facts, open, with both labels and quotations", async () => {
+    const moves: AttributionMove[] = [
+      {
+        kind: "obligation",
+        move: "toOtherParty",
+        earlier: { text: "Keep the locker tidy", quotation: "The Member keeps lockers tidy.", reading: { owed_by: "The Member" } },
+        later: { text: "Keep the locker tidy", quotation: "The Club keeps lockers tidy.", reading: { owed_by: "The Club" } },
+      },
+      {
+        kind: "exit-right",
+        move: "toUnclear",
+        earlier: { text: "End it on a month's notice", quotation: "Either party may end it.", reading: { held_by: "either" } },
+        later: { text: "End it on a month's notice", quotation: "It may be ended.", reading: { held_by: null } },
+      },
+    ];
+    serve({ comparison: emptyComparison({ attributionMoves: moves }) });
+    renderSection();
+
+    const heading = await within(section()).findByRole("heading", {
+      name: "Who owes, pays or holds this changed",
+    });
+    expect(screen.queryByText("No differences between the two analyses.")).toBeNull();
+    const region = within(section()).getByRole("region", { name: "Who owes, pays or holds this changed" });
+    expect(region).toContainElement(heading);
+    expect(
+      within(region).getByText(
+        "Who owes, pays or holds each item is each analysis's reading of its quoted clause; check both quotations.",
+      ),
+    ).toBeInTheDocument();
+    const items = within(region).getAllByRole("listitem");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("Obligation: Keep the locker tidy");
+    expect(items[0]).toHaveTextContent("Earlier draftOwed by The Member“The Member keeps lockers tidy.”");
+    expect(items[0]).toHaveTextContent("This draftOwed by The Club“The Club keeps lockers tidy.”");
+    expect(items[1]).toHaveTextContent("Exit right: End it on a month's notice");
+    expect(items[1]).toHaveTextContent("Earlier draftEither party“Either party may end it.”");
+    expect(items[1]).toHaveTextContent("This draftUnclear who holds this right“It may be ended.”");
+    expect(region).not.toHaveTextContent(/\byou\b|resolved|better|worse/i);
+    // After the cited facts, before the questions.
+    const headings = within(section())
+      .getAllByRole("heading", { level: 4 })
+      .map((element) => element.textContent);
+    expect(headings.indexOf("Who owes, pays or holds this changed")).toBe(
+      headings.indexOf("Cited facts") + 1,
+    );
+    expect(headings.indexOf("Questions to ask")).toBe(headings.indexOf("Cited facts") + 2);
+  });
+
+  it("leaves out the moved-party section when nothing moved, or for a response from before it existed", async () => {
+    const { attributionMoves: _moves, ...older } = FULL;
+    serve({ comparison: older as DraftComparison });
+    renderSection();
+
+    await screen.findByText("Late fees");
+    expect(
+      within(section()).queryByRole("heading", { name: "Who owes, pays or holds this changed" }),
+    ).toBeNull();
   });
 
   it("reports an earlier draft that is gone (404) and asks for another", async () => {
@@ -749,6 +850,117 @@ describe("DraftComparisonSection decisions", () => {
       expectedUpdatedAt: null,
       requireLatestAnalysis: true,
     });
+  });
+
+  const UNCLEAR_KEY = "v1:unclear:exit-right:00000000000000c9";
+  function withUnclear(laterKey: string | null = UNCLEAR_KEY): DraftComparison {
+    return {
+      ...decided(),
+      unclear: {
+        paired: [
+          {
+            earlier: unclearItem("exit-right", "Ends on transfer", "This agreement ends on transfer.", {
+              itemKey: "v1:unclear:exit-right:00000000000000c8",
+              decision: decision("open", "Who can end it on transfer?"),
+            }),
+            later: unclearItem("exit-right", "Ends on transfer", "This agreement ends on transfer.", {
+              itemKey: laterKey,
+            }),
+          },
+        ],
+        textRemoved: [
+          unclearItem("fee", "Locker fee of £5", "A locker fee of £5 is payable.", {
+            decision: decision("accepted", "Paid at the desk, fine."),
+          }),
+        ],
+        noLongerUnclear: [
+          unclearItem("obligation", "Keep the locker tidy", "Lockers must be kept tidy.", {
+            decision: decision("resolved", "The member keeps it tidy."),
+          }),
+        ],
+        new: [unclearItem("penalty", "Late return fee", "A late return fee applies.")],
+      },
+    };
+  }
+  const unclearSection = () =>
+    within(section()).getByRole("heading", { name: "Unclear who owes, pays or holds this" })
+      .parentElement!;
+
+  it("lists Unclear items after Findings, earlier decisions read-only, never as resolved or attributed", async () => {
+    serve({ comparison: withUnclear() });
+    renderWithClient();
+    await screen.findByText("Late fees");
+
+    const headings = within(section())
+      .getAllByRole("heading", { level: 4 })
+      .map((heading) => heading.textContent);
+    expect(headings).toEqual([
+      "Findings",
+      "Unclear who owes, pays or holds this",
+      "Cited facts",
+      "Questions to ask",
+    ]);
+    const unclear = unclearSection();
+    const removed = within(unclear).getByRole("region", { name: /^Quotation removed from the text \(1\)/ });
+    expect(removed).toHaveTextContent("Fee: Locker fee of £5");
+    expect(removed).toHaveTextContent("“A locker fee of £5 is payable.”");
+    expect(within(removed).getByText("Paid at the desk, fine.")).toBeInTheDocument();
+    expect(within(removed).queryByRole("button")).toBeNull();
+    const notListed = within(unclear).getByRole("region", { name: /^Not listed as Unclear this time \(1\)/ });
+    expect(notListed).toHaveTextContent("Obligation: Keep the locker tidy");
+    expect(within(notListed).getByText("The member keeps it tidy.")).toBeInTheDocument();
+    expect(within(notListed).queryByRole("button")).toBeNull();
+    const added = within(unclear).getByRole("region", { name: /^New in this draft \(1\)/ });
+    expect(added).toHaveTextContent("Penalty: Late return fee");
+    expect(added).toHaveTextContent("“A late return fee applies.”");
+    // Group copy never claims the item was settled or now names a party.
+    for (const region of [removed, notListed, added]) {
+      expect(region.querySelector("p.text-caption")?.textContent ?? "").not.toMatch(
+        /resolved|attributed|now (owed|paid|held)|fixed/i,
+      );
+    }
+    // The pair holding a decision is listed without opening its toggle.
+    expect(
+      within(unclear).getByRole("button", { name: "1 item still Unclear on both drafts" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    expect(within(unclear).getByText("Who can end it on transfer?")).toBeInTheDocument();
+    expect(
+      within(unclear).getByRole("button", { name: /^Carry to this draft/ }).textContent,
+    ).toBe("Carry to this draft for Exit right: Ends on transfer");
+  });
+
+  it("carries an Unclear item's decision to this draft's item with the checklist's label", async () => {
+    serve({ comparison: withUnclear() });
+    const { user } = renderWithClient();
+    await screen.findByText("Late fees");
+    fetchMock.mockResolvedValueOnce(json({ id: "saved" }));
+
+    await user.click(
+      within(unclearSection()).getByRole("button", { name: /^Carry to this draft/ }),
+    );
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe(DECISIONS_URL);
+    expect(JSON.parse(init.body)).toEqual({
+      analysisId: ANALYSIS_LATER,
+      itemKey: UNCLEAR_KEY,
+      state: "open",
+      reason: "Who can end it on transfer?",
+      itemLabel: "Exit right: Ends on transfer",
+      expectedUpdatedAt: null,
+      requireLatestAnalysis: true,
+    });
+  });
+
+  it("offers no carry onto an Unclear item this draft lists more than once", async () => {
+    serve({ comparison: withUnclear(null) });
+    renderWithClient();
+    await screen.findByText("Late fees");
+
+    const unclear = unclearSection();
+    expect(within(unclear).queryByRole("button", { name: /^Carry to this draft/ })).toBeNull();
+    expect(within(unclear).getByText(CARRY_AMBIGUOUS)).toBeInTheDocument();
   });
 
   it("shows a conflict when the item was already decided here, and refetches", async () => {

@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { contractSourceRevision } from "@/lib/analysis-sources";
-import { findingDecisionKey, questionDecisionKey } from "@/lib/clarify-keys";
+import {
+  findingDecisionKey,
+  questionDecisionKey,
+  unclearDecisionKey,
+} from "@/lib/clarify-keys";
 import {
   compareDrafts,
   type DraftComparison,
   type DraftComparisonDecision,
+  type DraftComparisonDecisions,
   type DraftComparisonSide,
   type FactChange,
 } from "@/lib/draft-comparison";
@@ -37,7 +42,16 @@ type DraftSpec = {
   coverage?: string[];
   /** Leave out `source`, as an analysis from before quotations existed. */
   noSource?: boolean;
+  /**
+   * Who owes each obligation (`obligation_attributions`), by its position in `obligations`: a
+   * party's name, or null for Unclear. Left out, the analysis records no owners at all.
+   */
+  owedBy?: (string | null)[];
+  /** Record every fee's payer as Unclear (`fee_parties`). */
+  unclearFees?: boolean;
 };
+
+const PARTIES = ["The Client", "The Supplier"];
 
 /** A verified citation at the quotation's real offsets in `text`, as the analysis stores it. */
 function cite(contractId: string, text: string, quote: string) {
@@ -80,6 +94,15 @@ function analysisJson(contractId: string, text: string, spec: DraftSpec) {
         frequency: spec.payment?.frequency ?? null,
         fees: (spec.fees ?? []).map((fee) => fee.text),
         fee_citations: listed("fee", spec.fees),
+        ...(spec.unclearFees
+          ? {
+              fee_parties: (spec.fees ?? []).map((fee) => ({
+                fee: fee.text,
+                paid_by: null,
+                paid_to: null,
+              })),
+            }
+          : {}),
         payment_citation: quoted(spec.payment),
       },
       term: {
@@ -120,6 +143,15 @@ function analysisJson(contractId: string, text: string, spec: DraftSpec) {
       .map((keyDate) => ({ type: keyDate.type, date: keyDate.date, citation: quoted(keyDate) })),
     obligations: (spec.obligations ?? []).map((obligation) => obligation.text),
     obligation_citations: listed("obligation", spec.obligations),
+    ...(spec.owedBy || spec.unclearFees ? { parties: PARTIES } : {}),
+    ...(spec.owedBy
+      ? {
+          obligation_attributions: (spec.obligations ?? []).map((obligation, index) => ({
+            obligation: obligation.text,
+            owed_by: spec.owedBy![index] ?? null,
+          })),
+        }
+      : {}),
     next_actions: { questions_to_ask: spec.questions ?? [], email_templates: [] },
   };
 }
@@ -948,5 +980,571 @@ describe("compareDrafts decisions", () => {
         }),
       ),
     ).toEqual(strip(compare()));
+  });
+});
+
+describe("compareDrafts Unclear items", () => {
+  const SHIFTED = `0. Definitions. Words in this agreement mean what they usually mean.\n${EARLIER_TEXT}`;
+  const unclearObligation = (text: string, quote: string): DraftSpec => ({
+    obligations: [{ text, quote }],
+    owedBy: [null],
+  });
+  const decision = (
+    itemKey: string,
+    text: string,
+    extra: Partial<DraftComparisonDecision> = {},
+  ): DraftComparisonDecision => ({
+    id: "decision-unclear",
+    itemKey,
+    sourceRevision: contractSourceRevision(text),
+    state: "open",
+    reason: "Ask who uses which supplier.",
+    updatedAt: "2026-11-21T10:00:00.000Z",
+    ...extra,
+  });
+
+  it("lists nothing when neither side has an Unclear item", () => {
+    expect(compareDrafts(earlierDraft(FULL_SPEC), laterDraft(FULL_SPEC)).unclear).toEqual({
+      paired: [],
+      textRemoved: [],
+      noLongerUnclear: [],
+      new: [],
+    });
+  });
+
+  it("pairs an Unclear item whose clause moved, keyed on each side by its own offsets, with the earlier decision attached", () => {
+    const earlierKey = unclearDecisionKey(
+      "obligation",
+      cite(EARLIER_ID, EARLIER_TEXT, EXCLUSIVITY),
+    );
+    const laterKey = unclearDecisionKey("obligation", cite(LATER_ID, SHIFTED, EXCLUSIVITY));
+    expect(laterKey).not.toBe(earlierKey);
+
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      // Reworded by the later analysis: pairing reads the quotation, never the item's wording.
+      laterDraft(unclearObligation("Engage no other supplier", EXCLUSIVITY), SHIFTED),
+      { earlier: [decision(earlierKey, EARLIER_TEXT)], later: [] },
+    );
+
+    expect(comparison.unclear).toEqual({
+      paired: [
+        {
+          earlier: {
+            kind: "obligation",
+            value: "Use no other supplier",
+            quotation: EXCLUSIVITY,
+            itemKey: earlierKey,
+            decision: {
+              id: "decision-unclear",
+              state: "open",
+              reason: "Ask who uses which supplier.",
+              updatedAt: "2026-11-21T10:00:00.000Z",
+            },
+          },
+          later: {
+            kind: "obligation",
+            value: "Engage no other supplier",
+            quotation: EXCLUSIVITY,
+            itemKey: laterKey,
+            decision: null,
+          },
+        },
+      ],
+      textRemoved: [],
+      noLongerUnclear: [],
+      new: [],
+    });
+    expect(comparison.later.canCarryDecisions).toBe(true);
+  });
+
+  it("shows a decision already recorded on the later item", () => {
+    const laterKey = unclearDecisionKey("obligation", cite(LATER_ID, SHIFTED, EXCLUSIVITY));
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft(unclearObligation("Use no other supplier", EXCLUSIVITY), SHIFTED),
+      { earlier: [], later: [decision(laterKey, SHIFTED, { state: "resolved" })] },
+    );
+    expect(comparison.unclear.paired[0]!.later.decision).toMatchObject({ state: "resolved" });
+    expect(comparison.unclear.paired[0]!.earlier.decision).toBeNull();
+  });
+
+  it("never pairs a different kind with the same quotation", () => {
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Pay late fees", LATE_FEE)),
+      laterDraft({ fees: [{ text: "Late fee of £50", quote: LATE_FEE }], unclearFees: true }),
+    );
+    expect(comparison.unclear.paired).toEqual([]);
+    expect(comparison.unclear.noLongerUnclear).toEqual([
+      expect.objectContaining({ kind: "obligation", quotation: LATE_FEE }),
+    ]);
+    expect(comparison.unclear.new).toEqual([
+      expect.objectContaining({ kind: "fee", value: "Late fee of £50", quotation: LATE_FEE }),
+    ]);
+  });
+
+  it("never pairs the same kind with a different quotation, or by kind alone", () => {
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft(unclearObligation("Use no other supplier", LIABILITY)),
+    );
+    expect(comparison.unclear.paired).toEqual([]);
+    expect(comparison.unclear.noLongerUnclear).toEqual([
+      expect.objectContaining({ quotation: EXCLUSIVITY }),
+    ]);
+    expect(comparison.unclear.new).toEqual([expect.objectContaining({ quotation: LIABILITY })]);
+  });
+
+  it("pairs on quotation text as the verifier normalises it, whitespace aside", () => {
+    const spaced = SHIFTED.replace(EXCLUSIVITY, "The Client  may not engage any other supplier.");
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft(
+        unclearObligation("Use no other supplier", "The Client  may not engage any other supplier."),
+        spaced,
+      ),
+    );
+    expect(comparison.unclear.paired).toHaveLength(1);
+  });
+
+  it("gives no key, so no carry, to identical (kind, quotation) items on one side, but still pairs them", () => {
+    const twice: DraftSpec = {
+      obligations: [
+        { text: "Use no other supplier", quote: EXCLUSIVITY },
+        { text: "Engage no other supplier", quote: EXCLUSIVITY },
+      ],
+      owedBy: [null, null],
+    };
+    const earlierKey = unclearDecisionKey(
+      "obligation",
+      cite(EARLIER_ID, EARLIER_TEXT, EXCLUSIVITY),
+    );
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft(twice, SHIFTED),
+      { earlier: [decision(earlierKey, EARLIER_TEXT)], later: [] },
+    );
+    expect(comparison.unclear.paired).toHaveLength(1);
+    expect(comparison.unclear.paired[0]!.earlier.decision).not.toBeNull();
+    expect(comparison.unclear.paired[0]!.later.itemKey).toBeNull();
+    expect(comparison.unclear.new).toEqual([
+      expect.objectContaining({ value: "Engage no other supplier", itemKey: null }),
+    ]);
+
+    // The same on the earlier side: neither item's key, and so no decision, is attached.
+    const reverse = compareDrafts(earlierDraft(twice), laterDraft(twice, SHIFTED), {
+      earlier: [decision(earlierKey, EARLIER_TEXT)],
+      later: [],
+    });
+    expect(reverse.unclear.paired).toHaveLength(2);
+    for (const pair of reverse.unclear.paired) {
+      expect(pair.earlier).toMatchObject({ itemKey: null, decision: null });
+      expect(pair.later.itemKey).toBeNull();
+    }
+  });
+
+  it("puts an earlier item whose quotation left the later text under text removed", () => {
+    const laterText = EARLIER_TEXT.replace(EXCLUSIVITY, "The Client may use any supplier.");
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft({}, laterText),
+    );
+    expect(comparison.unclear.textRemoved).toEqual([
+      expect.objectContaining({ kind: "obligation", quotation: EXCLUSIVITY }),
+    ]);
+    expect(comparison.unclear.noLongerUnclear).toEqual([]);
+  });
+
+  it("puts an earlier item whose quotation is still there, but isn't Unclear in the later analysis, under no longer Unclear", () => {
+    const comparison = compareDrafts(
+      earlierDraft(unclearObligation("Use no other supplier", EXCLUSIVITY)),
+      laterDraft({
+        obligations: [{ text: "Use no other supplier", quote: EXCLUSIVITY }],
+        owedBy: ["The Client"],
+      }),
+    );
+    expect(comparison.unclear.paired).toEqual([]);
+    expect(comparison.unclear.textRemoved).toEqual([]);
+    expect(comparison.unclear.noLongerUnclear).toEqual([
+      expect.objectContaining({ kind: "obligation", quotation: EXCLUSIVITY }),
+    ]);
+    expect(comparison.unclear.new).toEqual([]);
+  });
+
+  it("leaves every other field exactly as without the Unclear items", () => {
+    const plain = (spec: DraftSpec): DraftSpec => ({ ...spec, owedBy: undefined, unclearFees: false });
+    const earlierSpec: DraftSpec = {
+      ...FULL_SPEC,
+      obligations: [{ text: "Use no other supplier", quote: EXCLUSIVITY }],
+      owedBy: [null],
+      unclearFees: true,
+    };
+    const laterSpec: DraftSpec = { ...earlierSpec, owedBy: ["The Client"] };
+    const withUnclear = compareDrafts(earlierDraft(earlierSpec), laterDraft(laterSpec, SHIFTED));
+    const without = compareDrafts(
+      earlierDraft(plain(earlierSpec)),
+      laterDraft(plain(laterSpec), SHIFTED),
+    );
+    expect(withUnclear.unclear.paired).toHaveLength(1);
+    expect(withUnclear.unclear.noLongerUnclear).toHaveLength(1);
+    const { unclear: _withUnclear, ...rest } = withUnclear;
+    const { unclear: _without, ...restWithout } = without;
+    expect(rest).toEqual(restWithout);
+  });
+});
+
+describe("compareDrafts attribution moves", () => {
+  type Parties = { paid_by: string | null; paid_to: string | null };
+  /**
+   * The attributions an analysis stores, each left out (a report from before it existed) unless
+   * given. For fees, penalties and exit rights, `undefined` at an index stores no entry for that item
+   * (it had no verified quotation); null is Unclear.
+   */
+  type Attributions = {
+    owedBy?: (string | null)[];
+    payment?: Parties;
+    fees?: (Parties | undefined)[];
+    penalties?: (Parties | undefined)[];
+    heldBy?: (string | null | undefined)[];
+  };
+  const CLIENT = "The Client";
+  const SUPPLIER = "The Supplier";
+  const EXIT_QUOTE = "Either party may terminate on 30 days' written notice.";
+  const RENEWAL_QUOTE = "This agreement renews automatically for 12 months.";
+  const EXIT_RIGHTS = [
+    { text: "End it on 30 days' notice", quote: EXIT_QUOTE },
+    { text: "Stop the renewal", quote: RENEWAL_QUOTE },
+  ];
+  const SPEC: DraftSpec = {
+    ...FULL_SPEC,
+    penalties: [{ text: "Exit charge", quote: LIABILITY }],
+    obligations: [
+      { text: "Use no other supplier", quote: EXCLUSIVITY },
+      { text: "Send invoices monthly", quote: "The Client shall pay £2,000 per month." },
+    ],
+  };
+  const NAMED: Attributions = {
+    owedBy: [CLIENT, SUPPLIER],
+    payment: { paid_by: CLIENT, paid_to: SUPPLIER },
+    fees: [{ paid_by: CLIENT, paid_to: null }],
+    penalties: [{ paid_by: CLIENT, paid_to: SUPPLIER }],
+    heldBy: [CLIENT, "either"],
+  };
+
+  /** A draft of `SPEC` (or `spec`), its exit rights quoted, storing `attributions`. */
+  function attributed(
+    make: typeof earlierDraft,
+    attributions: Attributions,
+    spec: DraftSpec = SPEC,
+    text = EARLIER_TEXT,
+  ): DraftComparisonSide {
+    const side = make(spec, text);
+    const result = structuredClone(side.analysis.resultJson) as ReturnType<typeof analysisJson> &
+      Record<string, unknown>;
+    const { payments, cancellation } = result.summary as typeof result.summary &
+      Record<string, Record<string, unknown>>;
+    result.parties = PARTIES;
+    if (attributions.owedBy) {
+      result.obligation_attributions = result.obligations.map((obligation, index) => ({
+        obligation,
+        owed_by: attributions.owedBy![index] ?? null,
+      }));
+    }
+    if (attributions.payment) result.payment_parties = attributions.payment;
+    const entries = <K extends string>(key: K, items: string[], parties?: (Parties | undefined)[]) =>
+      parties?.flatMap((entry, index) => (entry ? [{ [key]: items[index], ...entry }] : []));
+    if (attributions.fees) {
+      (payments as Record<string, unknown>).fee_parties = entries("fee", payments.fees, attributions.fees);
+    }
+    if (attributions.penalties) {
+      (cancellation as Record<string, unknown>).penalty_parties = entries(
+        "penalty",
+        cancellation.penalties,
+        attributions.penalties,
+      );
+    }
+    const rights = cancellation as Record<string, unknown>;
+    rights.exit_rights = EXIT_RIGHTS.map((right) => right.text);
+    rights.exit_right_citations = EXIT_RIGHTS.filter((right) => text.includes(right.quote)).map(
+      (right) => ({ exit_right: right.text, citation: cite(side.contractId, text, right.quote) }),
+    );
+    if (attributions.heldBy) {
+      rights.exit_right_holders = attributions.heldBy.flatMap((held_by, index) =>
+        held_by === undefined ? [] : [{ exit_right: EXIT_RIGHTS[index]!.text, held_by }],
+      );
+    }
+    return { ...side, analysis: { ...side.analysis, resultJson: result } };
+  }
+
+  const moves = (earlier: Attributions, later: Attributions, laterSpec: DraftSpec = SPEC) =>
+    compareDrafts(attributed(earlierDraft, earlier), attributed(laterDraft, later, laterSpec))
+      .attributionMoves;
+
+  it("lists nothing when both analyses read every party the same", () => {
+    expect(moves(NAMED, NAMED)).toEqual([]);
+    expect(compareDrafts(earlierDraft(FULL_SPEC), laterDraft(FULL_SPEC)).attributionMoves).toEqual([]);
+  });
+
+  it("lists an obligation moved to another party, or to Unclear, with both texts, quotations and readings", () => {
+    expect(moves(NAMED, { ...NAMED, owedBy: [SUPPLIER, SUPPLIER] })).toEqual([
+      {
+        kind: "obligation",
+        move: "toOtherParty",
+        earlier: { text: "Use no other supplier", quotation: EXCLUSIVITY, reading: { owed_by: CLIENT } },
+        later: { text: "Use no other supplier", quotation: EXCLUSIVITY, reading: { owed_by: SUPPLIER } },
+      },
+    ]);
+    expect(moves(NAMED, { ...NAMED, owedBy: [null, SUPPLIER] })).toEqual([
+      expect.objectContaining({
+        kind: "obligation",
+        move: "toUnclear",
+        later: expect.objectContaining({ reading: { owed_by: null } }),
+      }),
+    ]);
+  });
+
+  it("lists a payment whose payer changes, or whose payee alone changes, even with the same amount", () => {
+    const payer = moves(NAMED, { ...NAMED, payment: { paid_by: SUPPLIER, paid_to: CLIENT } });
+    expect(payer).toEqual([
+      {
+        kind: "payment",
+        move: "toOtherParty",
+        earlier: {
+          text: "£2,000 · Monthly",
+          quotation: "shall pay £2,000 per month",
+          reading: { paid_by: CLIENT, paid_to: SUPPLIER },
+        },
+        later: {
+          text: "£2,000 · Monthly",
+          quotation: "shall pay £2,000 per month",
+          reading: { paid_by: SUPPLIER, paid_to: CLIENT },
+        },
+      },
+    ]);
+    const payee = moves(NAMED, { ...NAMED, payment: { paid_by: CLIENT, paid_to: null } });
+    expect(payee).toEqual([expect.objectContaining({ kind: "payment", move: "toOtherParty" })]);
+    const unclear = moves(NAMED, { ...NAMED, payment: { paid_by: null, paid_to: null } });
+    expect(unclear).toEqual([expect.objectContaining({ kind: "payment", move: "toUnclear" })]);
+    // The payment's value changed too: it still pairs, whatever the amount.
+    const repriced = moves(
+      NAMED,
+      { ...NAMED, payment: { paid_by: SUPPLIER, paid_to: CLIENT } },
+      { ...SPEC, payment: { amount: "£2,500", frequency: "Monthly", quote: "shall pay £2,000 per month" } },
+    );
+    expect(repriced).toEqual([
+      expect.objectContaining({
+        kind: "payment",
+        earlier: expect.objectContaining({ text: "£2,000 · Monthly" }),
+        later: expect.objectContaining({ text: "£2,500 · Monthly" }),
+      }),
+    ]);
+  });
+
+  it("lists a fee or penalty whose payer changes while the fact itself is unchanged", () => {
+    const comparison = compareDrafts(
+      attributed(earlierDraft, NAMED),
+      attributed(laterDraft, {
+        ...NAMED,
+        fees: [{ paid_by: SUPPLIER, paid_to: null }],
+        penalties: [{ paid_by: null, paid_to: null }],
+      }),
+    );
+    expect(fact(comparison, "fee")).toEqual([expect.objectContaining({ status: "unchanged" })]);
+    expect(fact(comparison, "penalty")).toEqual([expect.objectContaining({ status: "unchanged" })]);
+    expect(comparison.attributionMoves).toEqual([
+      {
+        kind: "fee",
+        move: "toOtherParty",
+        earlier: { text: "Late fee of £50", quotation: LATE_FEE, reading: { paid_by: CLIENT, paid_to: null } },
+        later: { text: "Late fee of £50", quotation: LATE_FEE, reading: { paid_by: SUPPLIER, paid_to: null } },
+      },
+      {
+        kind: "penalty",
+        move: "toUnclear",
+        earlier: { text: "Exit charge", quotation: LIABILITY, reading: { paid_by: CLIENT, paid_to: SUPPLIER } },
+        later: { text: "Exit charge", quotation: LIABILITY, reading: { paid_by: null, paid_to: null } },
+      },
+    ]);
+  });
+
+  it("lists an exit right moved from a named party to either, and from either to Unclear", () => {
+    expect(moves(NAMED, { ...NAMED, heldBy: ["either", null] })).toEqual([
+      {
+        kind: "exit-right",
+        move: "toOtherParty",
+        earlier: { text: "End it on 30 days' notice", quotation: EXIT_QUOTE, reading: { held_by: CLIENT } },
+        later: { text: "End it on 30 days' notice", quotation: EXIT_QUOTE, reading: { held_by: "either" } },
+      },
+      {
+        kind: "exit-right",
+        move: "toUnclear",
+        earlier: { text: "Stop the renewal", quotation: RENEWAL_QUOTE, reading: { held_by: "either" } },
+        later: { text: "Stop the renewal", quotation: RENEWAL_QUOTE, reading: { held_by: null } },
+      },
+    ]);
+  });
+
+  it("lists moves in kind order, then the earlier draft's order within each kind", () => {
+    const listed = moves(NAMED, {
+      owedBy: [SUPPLIER, CLIENT],
+      payment: { paid_by: SUPPLIER, paid_to: null },
+      fees: [{ paid_by: null, paid_to: null }],
+      penalties: [{ paid_by: SUPPLIER, paid_to: CLIENT }],
+      heldBy: [SUPPLIER, CLIENT],
+    });
+    expect(listed.map((move) => [move.kind, move.earlier.text])).toEqual([
+      ["obligation", "Use no other supplier"],
+      ["obligation", "Send invoices monthly"],
+      ["payment", "£2,000 · Monthly"],
+      ["fee", "Late fee of £50"],
+      ["penalty", "Exit charge"],
+      ["exit-right", "End it on 30 days' notice"],
+      ["exit-right", "Stop the renewal"],
+    ]);
+    // The later draft's own order doesn't change it.
+    const reordered: DraftSpec = { ...SPEC, obligations: [...SPEC.obligations!].reverse() };
+    const swapped = moves(NAMED, { ...NAMED, owedBy: [CLIENT, SUPPLIER] }, reordered);
+    expect(swapped.map((move) => [move.earlier.text, move.later.reading])).toEqual([
+      ["Use no other supplier", { owed_by: SUPPLIER }],
+      ["Send invoices monthly", { owed_by: CLIENT }],
+    ]);
+  });
+
+  it("pairs listed items in order by normalised text, as the facts do", () => {
+    const respelled: DraftSpec = {
+      ...SPEC,
+      fees: [{ text: "  LATE FEE OF £50 ", quote: LATE_FEE }],
+    };
+    const listed = moves(NAMED, { ...NAMED, fees: [{ paid_by: SUPPLIER, paid_to: null }] }, respelled);
+    expect(listed).toEqual([
+      expect.objectContaining({
+        kind: "fee",
+        later: expect.objectContaining({ text: "LATE FEE OF £50" }),
+      }),
+    ]);
+  });
+
+  it("does not list Unclear on the earlier draft and named on the later one", () => {
+    const unclear: Attributions = {
+      owedBy: [null, null],
+      payment: { paid_by: null, paid_to: null },
+      fees: [{ paid_by: null, paid_to: null }],
+      penalties: [{ paid_by: null, paid_to: null }],
+      heldBy: [null, null],
+    };
+    expect(moves(unclear, NAMED)).toEqual([]);
+  });
+
+  it("lists nothing for a kind either analysis records no attributions for", () => {
+    const moved: Attributions = {
+      owedBy: [SUPPLIER, CLIENT],
+      payment: { paid_by: SUPPLIER, paid_to: null },
+      fees: [{ paid_by: SUPPLIER, paid_to: null }],
+      penalties: [{ paid_by: SUPPLIER, paid_to: null }],
+      heldBy: [SUPPLIER, CLIENT],
+    };
+    expect(moves({}, moved)).toEqual([]);
+    expect(moves(NAMED, {})).toEqual([]);
+    for (const key of ["owedBy", "payment", "fees", "penalties", "heldBy"] as const) {
+      const { [key]: _left, ...rest } = moved;
+      expect(moves(NAMED, rest).length, key).toBe(moves(NAMED, moved).length - (key === "owedBy" || key === "heldBy" ? 2 : 1));
+      const { [key]: _gone, ...earlier } = NAMED;
+      expect(moves(earlier, moved).length, key).toBe(moves(NAMED, moved).length - (key === "owedBy" || key === "heldBy" ? 2 : 1));
+    }
+  });
+
+  it("lists nothing for an item either side has no entry for, or no verified quotation", () => {
+    const noEntry: Attributions = {
+      ...NAMED,
+      fees: [undefined],
+      penalties: [undefined],
+      heldBy: [undefined, undefined],
+    };
+    const moved: Attributions = {
+      ...NAMED,
+      fees: [{ paid_by: SUPPLIER, paid_to: null }],
+      penalties: [{ paid_by: SUPPLIER, paid_to: null }],
+      heldBy: [SUPPLIER, CLIENT],
+    };
+    expect(moves(noEntry, moved)).toEqual([]);
+    expect(moves(moved, noEntry)).toEqual([]);
+    // An obligation's entry and the payment's exist without a quotation: neither counts without one.
+    const unquoted: DraftSpec = {
+      ...SPEC,
+      payment: { ...SPEC.payment!, quote: undefined },
+      obligations: SPEC.obligations!.map((obligation) => ({ ...obligation, quote: undefined })),
+    };
+    expect(
+      moves(NAMED, { ...NAMED, owedBy: [null, null], payment: { paid_by: null, paid_to: null } }, unquoted),
+    ).toEqual([]);
+  });
+
+  it("lists nothing for an item added or removed rather than paired", () => {
+    const fewer: DraftSpec = {
+      ...SPEC,
+      fees: [{ text: "Admin fee of £10", quote: LATE_FEE }],
+      obligations: [{ text: "Use one supplier only", quote: EXCLUSIVITY }],
+      payment: undefined,
+    };
+    expect(
+      moves(NAMED, {
+        ...NAMED,
+        owedBy: [SUPPLIER],
+        fees: [{ paid_by: SUPPLIER, paid_to: null }],
+        payment: { paid_by: SUPPLIER, paid_to: null },
+      }, fewer),
+    ).toEqual([]);
+  });
+
+  it("compares readings after trimming", () => {
+    const spaced = attributed(laterDraft, NAMED);
+    const result = spaced.analysis.resultJson as Record<string, unknown>;
+    result.parties = [...PARTIES, ` ${CLIENT} `];
+    result.obligation_attributions = [
+      { obligation: "Use no other supplier", owed_by: ` ${CLIENT} ` },
+      { obligation: "Send invoices monthly", owed_by: SUPPLIER },
+    ];
+    expect(compareDrafts(attributed(earlierDraft, NAMED), spaced).attributionMoves).toEqual([]);
+  });
+
+  it("is deterministic and reads nothing but the analyses", () => {
+    const later = attributed(laterDraft, { ...NAMED, owedBy: [SUPPLIER, null] });
+    const decisions: DraftComparisonDecisions = {
+      earlier: [],
+      later: [
+        {
+          id: "d",
+          itemKey: "v1:unclear:obligation:0000000000000000",
+          sourceRevision: contractSourceRevision(EARLIER_TEXT),
+          state: "resolved",
+          reason: "Agreed",
+          updatedAt: "2026-11-21T10:00:00.000Z",
+        },
+      ],
+    };
+    const first = compareDrafts(attributed(earlierDraft, NAMED), later);
+    expect(compareDrafts(attributed(earlierDraft, NAMED), later, decisions).attributionMoves).toEqual(
+      first.attributionMoves,
+    );
+    expect(JSON.stringify(compareDrafts(attributed(earlierDraft, NAMED), later))).toBe(
+      JSON.stringify(first),
+    );
+  });
+
+  it("leaves every other part of the comparison as it was", () => {
+    const withMoves = compareDrafts(
+      attributed(earlierDraft, NAMED),
+      attributed(laterDraft, { ...NAMED, owedBy: [null, CLIENT], heldBy: [null, null] }),
+    );
+    const without = compareDrafts(attributed(earlierDraft, NAMED), attributed(laterDraft, NAMED));
+    expect(withMoves.attributionMoves).toHaveLength(4);
+    const strip = ({ attributionMoves: _moves, unclear: _unclear, ...rest }: DraftComparison) => rest;
+    expect(strip(withMoves)).toEqual(strip(without));
+    // The later draft's new Unclear items are still slice 3b's to list, as before.
+    expect(withMoves.unclear.new.map((item) => item.kind)).toEqual([
+      "obligation",
+      "exit-right",
+      "exit-right",
+    ]);
   });
 });

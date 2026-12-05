@@ -6,15 +6,22 @@ import {
   type BriefComparison,
   type BriefDecision,
 } from "@/lib/analysis-brief";
-import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
+import { clarifyBeforeSigning, UNCLEAR_ATTRIBUTIONS_HEADING } from "@/lib/analysis-clarify";
 import { clarifyChecklistKeys } from "@/lib/clarify-keys";
 import type {
+  AttributionMove,
   ComparedDecision,
   DraftComparison,
   FindingSide,
   QuestionSide,
+  UnclearSide,
 } from "@/lib/draft-comparison";
-import { COMPARISON_GROUPS, NOT_A_REDLINE } from "@/lib/draft-comparison-labels";
+import {
+  ATTRIBUTION_MOVES_HEADING,
+  ATTRIBUTION_MOVES_NOTE,
+  COMPARISON_GROUPS,
+  NOT_A_REDLINE,
+} from "@/lib/draft-comparison-labels";
 import type { AnalysisResult } from "@/lib/schemas";
 
 const CONTRACT_ID = "11111111-2222-4333-8444-555555555555";
@@ -936,6 +943,67 @@ describe("renderAnalysisBriefMarkdown", () => {
     expect(marked).toContain("**Owed by \\*Club\\***");
   });
 
+  it("says what other parties owe, never what you receive, when three parties are listed", () => {
+    const pay = "Pay monthly dues";
+    const open = "Open the gym every day";
+    const kit = "Lend club kit";
+    const three = {
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "The Member", "Towel Co"],
+      obligations: [open, pay, kit],
+      obligation_attributions: [
+        { obligation: open, owed_by: "Riverside Club" },
+        { obligation: pay, owed_by: "Riverside Club" },
+        { obligation: kit, owed_by: "Riverside Club" },
+      ],
+    };
+    const { markdown } = brief(three, { party: "The Member", latest: true });
+    const obligations = section(markdown, "Obligations in the contract");
+    expect(obligations).toContain(
+      ["### What the other parties owe", "", "#### Owed by Riverside Club", ""].join("\n"),
+    );
+    expect(obligations).not.toMatch(/What you (deliver|receive)/);
+    // Your side agrees.
+    const side = section(markdown, "Your side");
+    expect(side).toContain(["### What other parties owe", "", "#### Owed by Riverside Club"].join("\n"));
+    expect(side).not.toContain("What you receive");
+    // With the third party gone, the same obligations are what you receive.
+    expect(
+      section(
+        brief({ ...three, parties: ["Riverside Club", "The Member"] }, { party: "The Member" }).markdown,
+        "Obligations in the contract",
+      ),
+    ).toContain(["### What you receive", "", "**Owed by Riverside Club**"].join("\n"));
+  });
+
+  it("keeps the flat list for an earlier analysis that does not list the confirmed party", () => {
+    const pay = "Pay monthly dues";
+    const open = "Open the gym every day";
+    // The latest analysis lists "The Member"; this earlier one named the same side "Member".
+    const earlier = {
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "Member"],
+      obligations: [open, pay],
+      obligation_attributions: [
+        { obligation: open, owed_by: "Riverside Club" },
+        { obligation: pay, owed_by: "Member" },
+      ],
+    };
+    for (const options of [{ historical: true, latest: false }, { latest: true }]) {
+      const { markdown } = brief(earlier, { party: "The Member", ...options });
+      const obligations = section(markdown, "Obligations in the contract");
+      expect(obligations).not.toMatch(/Grouped by|What you (deliver|receive)|What the other parties owe/);
+      expect(obligations).toContain(`- ${open}`);
+      expect(obligations).toContain("Owed by Riverside Club");
+      expect(obligations).toContain("Owed by Member");
+      // The flat list is the same as with no confirmed party.
+      expect(obligations).toBe(
+        section(brief(earlier, { ...options, party: null }).markdown, "Obligations in the contract"),
+      );
+      expect(markdown).not.toContain("## Your side");
+    }
+  });
+
   it("is unchanged without a confirmed party, and keeps the flat list for a legacy analysis", () => {
     const attributed = {
       ...FULL_RESULT,
@@ -1849,6 +1917,235 @@ describe("renderAnalysisBriefMarkdown: Before you sign", () => {
   });
 });
 
+describe("renderAnalysisBriefMarkdown: Unclear attributions in Before you sign", () => {
+  const CLARIFY = "Before you sign: what to clarify";
+  const UNCLEAR = "### Unclear who owes, pays or holds this";
+  const tidy = "Keep the *locker* tidy";
+  const dues = "Pay monthly dues";
+  const exit = "End the membership on one month's notice";
+  const early = "End it early if the club closes";
+  /**
+   * Every attribution recorded and every item quoted except the obligation `dues`; `who` sets what
+   * the stored attributions say (null for Unclear). `dues` is always Unclear and unquoted, so it
+   * stays under "Stated without a verified quotation".
+   */
+  const attributed = (who: string | null, holder: string | null = who) => ({
+    ...FULL_RESULT,
+    coverage_notices: [],
+    parties: ["Riverside Club", "The Member"],
+    obligations: [tidy, dues],
+    obligation_citations: [{ obligation: tidy, citation: citation("lockers are kept tidy", 200) }],
+    obligation_attributions: [
+      { obligation: tidy, owed_by: who },
+      { obligation: dues, owed_by: null },
+    ],
+    payment_parties: { paid_by: who, paid_to: null },
+    summary: {
+      ...FULL_RESULT.summary,
+      payments: {
+        amount: "£45",
+        frequency: "Monthly",
+        fees: ["Joining fee of £20"],
+        payment_citation: citation("£45 each month", 300),
+        fee_citations: [{ fee: "Joining fee of £20", citation: citation("a joining fee", 320) }],
+        fee_parties: [{ fee: "Joining fee of £20", paid_by: who, paid_to: null }],
+      },
+      cancellation: {
+        ...FULL_RESULT.summary.cancellation,
+        penalty_citations: [
+          { penalty: "Early exit fee of two months' dues", citation: citation("an exit fee", 340) },
+        ],
+        penalty_parties: [
+          { penalty: "Early exit fee of two months' dues", paid_by: who, paid_to: null },
+        ],
+        exit_rights: [exit, early],
+        exit_right_citations: [
+          { exit_right: exit, citation: citation("on one month's notice", 400) },
+          { exit_right: early, citation: citation("if the club closes", 440) },
+        ],
+        exit_right_holders: [
+          { exit_right: exit, held_by: holder === null ? null : "either" },
+          { exit_right: early, held_by: holder },
+        ],
+      },
+    },
+  });
+
+  it("lists each quoted Unclear item after the unverified list, with its kind, label and section", () => {
+    const clarify = section(brief(attributed(null)).markdown, CLARIFY);
+    const lines = clarify.trim().split("\n");
+    const start = lines.indexOf(UNCLEAR);
+    expect(start).toBeGreaterThan(lines.indexOf("### Stated without a verified quotation"));
+    // Each item carries the question of SignLoop's own template, labelled as SignLoop's.
+    const question = (text: string) => `  - Question to send (SignLoop's template): ${text}`;
+    expect(lines.slice(start, start + 16)).toEqual([
+      UNCLEAR,
+      "",
+      "- **Obligation:** Keep the \\*locker\\* tidy (Unclear who owes this; quoted under Obligations in the contract)",
+      question("Which party is responsible for this?"),
+      "- **Payment:** £45, Monthly (Unclear who pays this; quoted under Payments and fees)",
+      question("Which party pays this, and to whom?"),
+      "- **Fee:** Joining fee of £20 (Unclear who pays this; quoted under Payments and fees)",
+      question("Which party pays this fee?"),
+      "- **Penalty:** Early exit fee of two months' dues (Unclear who pays this; quoted under Term, renewal and how it ends)",
+      question("Which party pays this penalty?"),
+      `- **Exit right:** ${exit} (Unclear who holds this right; quoted under Term, renewal and how it ends)`,
+      question("Which party holds this right to end the agreement?"),
+      `- **Exit right:** ${early} (Unclear who holds this right; quoted under Term, renewal and how it ends)`,
+      question("Which party holds this right to end the agreement?"),
+      "",
+      "### Findings",
+    ]);
+    // The unquoted Unclear obligation is listed once, as unverified.
+    expect(clarify).toContain(`- **Obligation:** ${dues} (No verified quotation)`);
+    expect(clarify.split(dues)).toHaveLength(2);
+  });
+
+  it("keeps SignLoop's template out of the analysis's draft emails", () => {
+    const { markdown } = brief(attributed(null));
+    const draftEmails = markdown.slice(markdown.indexOf("### Draft emails"));
+    expect(draftEmails).not.toContain("SignLoop's template");
+    expect(draftEmails).not.toContain("Which party");
+    expect(draftEmails).not.toContain("Question before signing");
+    // Only the question reaches the brief, never the template's message or subject.
+    expect(markdown).not.toContain("I'm reviewing the draft agreement before signing");
+    expect(markdown).not.toContain("Question before signing");
+  });
+
+  it("lists the group even when every stated fact is quoted", () => {
+    const result = attributed(null);
+    result.obligations = [tidy];
+    result.key_dates = [];
+    result.summary.cancellation = {
+      ...result.summary.cancellation,
+      notice_citation: citation("one calendar month", 500),
+    } as typeof result.summary.cancellation;
+    result.summary.renewal = { ...result.summary.renewal, renewal_citation: citation("renews", 520) };
+    result.summary.term = { ...result.summary.term, term_citation: citation("twelve months", 540) };
+    const clarify = section(brief(result).markdown, CLARIFY);
+    expect(clarify).not.toContain("### Stated without a verified quotation");
+    const lines = clarify.trim().split("\n");
+    expect(lines.indexOf(UNCLEAR)).toBe(
+      lines.indexOf("Every stated fact has a verified quotation.") + 2,
+    );
+  });
+
+  it("is the same with or without a confirmed party", () => {
+    const without = section(brief(attributed(null)).markdown, CLARIFY);
+    const withParty = section(
+      brief(attributed(null), { party: "The Member", latest: true }).markdown,
+      CLARIFY,
+    );
+    expect(withParty).toBe(without);
+    expect(withParty).not.toContain("The Member");
+  });
+
+  it("lists a stated exit right without a verified quotation as unverified, after key dates", () => {
+    const result = attributed("The Member");
+    result.summary.cancellation.exit_right_citations = [];
+    result.summary.cancellation.exit_right_holders = [];
+    const clarify = section(brief(result).markdown, CLARIFY);
+    expect(clarify).not.toContain(UNCLEAR);
+    const lines = clarify.trim().split("\n");
+    const keyDate = lines.indexOf("- **Key date:** Notice cutoff: 2026-11-30 (No verified quotation)");
+    expect(lines.slice(keyDate + 1, keyDate + 3)).toEqual([
+      `- **Exit right:** ${exit} (No verified quotation)`,
+      `- **Exit right:** ${early} (No verified quotation)`,
+    ]);
+  });
+
+  it("renders a brief with no Unclear items byte-for-byte as before", async () => {
+    // Every attribution names a party; the snapshot was rendered by the code before this group.
+    const { markdown } = brief(attributed("The Member", "The Member"));
+    expect(markdown).not.toContain(UNCLEAR);
+    await expect(markdown).toMatchFileSnapshot("__snapshots__/before-you-sign-no-unclear.md");
+  });
+
+  describe("Your decisions", () => {
+    function keysOf(result: Partial<AnalysisResult>) {
+      const checklist = clarifyBeforeSigning({ contractId: CONTRACT_ID, resultJson: result });
+      return clarifyChecklistKeys(checklist, { contractId: CONTRACT_ID, resultJson: result });
+    }
+    function decision(itemKey: string, overrides: Partial<BriefDecision> = {}): BriefDecision {
+      return {
+        itemKey,
+        sourceRevision: REVISION,
+        state: "open",
+        reason: "Asked the club.",
+        itemLabel: "Saved label",
+        updatedAt: "2026-12-04T09:30:00.000Z",
+        ...overrides,
+      };
+    }
+    const decisionsOf = (result: Partial<AnalysisResult>, decisions: BriefDecision[]) =>
+      section(
+        brief(result, { decisions: { status: "loaded", decisions } }).markdown,
+        "Your decisions",
+      );
+
+    it("lists a decision under its Unclear item, after unverified items and before findings", () => {
+      const result = attributed(null);
+      const keys = keysOf(result);
+      expect(keys.unclear).toHaveLength(6);
+      const lines = decisionsOf(result, [
+        decision(keys.findings[0]!.key, { reason: "Finding reason." }),
+        decision(keys.unclear[5]!.key, { reason: "Who holds the early exit?" }),
+        decision(keys.unverified[0]!.key, { reason: "Unverified reason." }),
+      ])
+        .trim()
+        .split("\n")
+        .filter((line) => line.startsWith("- **"));
+      expect(lines).toHaveLength(3);
+      expect(lines[1]).toBe(`- **Exit right:** ${early}`);
+      expect(lines[2]).toMatch(/^- \*\*Finding \d+:\*\* /);
+      const markdown = decisionsOf(result, [
+        decision(keys.unclear[0]!.key, { reason: "Who keeps it tidy?" }),
+      ]);
+      expect(markdown.trim().split("\n").slice(4)).toEqual([
+        "- **Obligation:** Keep the \\*locker\\* tidy",
+        "  - Your decision: Still open",
+        "  - Last updated: Dec 4, 2026",
+        "  - Your reason:",
+        "    > Who keeps it tidy?",
+      ]);
+      expect(markdown).not.toContain("From earlier analyses");
+    });
+
+    it("lists an Unclear item's decision under From earlier analyses once its party is named", () => {
+      const key = keysOf(attributed(null)).unclear[0]!.key;
+      const markdown = decisionsOf(attributed("The Member"), [
+        decision(key, { itemLabel: `Obligation: ${tidy}` }),
+      ]);
+      expect(markdown).toContain("### From earlier analyses");
+      expect(markdown).toContain(`- **Item when saved:** Obligation: Keep the \\*locker\\* tidy`);
+    });
+
+    it("renders a brief whose decisions touch no Unclear item byte-for-byte as before", async () => {
+      // The snapshot was rendered by the code before Unclear items took decisions.
+      const result = attributed(null);
+      const keys = keysOf(result);
+      const { markdown } = brief(result, {
+        decisions: {
+          status: "loaded",
+          decisions: [
+            decision(keys.questions[0]!.key, { state: "resolved", reason: "They said no." }),
+            decision(keys.findings[1]!.key, { state: "accepted", reason: "" }),
+            decision(keys.unverified[0]!.key),
+            decision(keys.findings[0]!.key, {
+              sourceRevision: `sha256:${"b".repeat(64)}`,
+              itemLabel: "Finding: an older one",
+            }),
+          ],
+        },
+      });
+      expect(markdown).toContain(UNCLEAR);
+      await expect(markdown).toMatchFileSnapshot(
+        "__snapshots__/your-decisions-no-unclear-decision.md",
+      );
+    });
+  });
+});
+
 describe("renderAnalysisBriefMarkdown: decision order", () => {
   const VALUE_CAVEAT =
     "matched in the extracted contract text; it shows where this value comes from, not that this reading is correct";
@@ -2358,6 +2655,8 @@ describe("renderAnalysisBriefMarkdown: Changes from the earlier draft", () => {
       findings: { paired: [], textRemoved: [], notReflagged: [], new: [], ambiguous: [] },
       questions: { unchanged: [], new: [], noLongerAsked: [] },
       questionItems: { unchanged: [], new: [], noLongerAsked: [] },
+      unclear: { paired: [], textRemoved: [], noLongerUnclear: [], new: [] },
+      attributionMoves: [],
       ...extra,
     };
   }
@@ -2733,6 +3032,177 @@ describe("renderAnalysisBriefMarkdown: Changes from the earlier draft", () => {
     expect(markdown).toContain("Changes since \\# Heading \\#\\# Payments and fees");
   });
 
+  it("leaves a comparison with no Unclear item on either side byte-for-byte as before", async () => {
+    // The snapshot was rendered by the code before Unclear items were compared.
+    const markdown = brief(FULL_RESULT, { comparison: loaded() }).markdown;
+    await expect(markdown).toMatchFileSnapshot("__snapshots__/comparison-no-unclear.md");
+    const empty = { paired: [], textRemoved: [], noLongerUnclear: [], new: [] };
+    expect(brief(FULL_RESULT, { comparison: loaded({ ...FULL, unclear: empty }) }).markdown).toBe(
+      markdown,
+    );
+    const none = emptyComparison();
+    expect(changes(loaded({ ...none, unclear: empty }))).toBe(
+      changes(loaded({ ...none, unclear: undefined } as unknown as DraftComparison)),
+    );
+  });
+
+  it("lists Unclear items after Findings in the page's groups, with earlier decisions, never as resolved", () => {
+    const item = (kind: UnclearSide["kind"], value: string, quotation: string, extra: Partial<UnclearSide> = {}): UnclearSide => ({
+      kind,
+      value,
+      quotation,
+      itemKey: null,
+      decision: null,
+      ...extra,
+    });
+    const markdown = changes(
+      loaded({
+        ...FULL,
+        unclear: {
+          paired: [
+            {
+              earlier: item("exit-right", "Ends on transfer", "This membership ends on transfer.", {
+                decision: earlierDecision({ id: "d-u1", state: "open", reason: "Who ends it?" }),
+              }),
+              later: item("exit-right", "Ends on transfer", "This membership ends on transfer."),
+            },
+          ],
+          textRemoved: [
+            item("fee", "Locker fee of £5", "A locker fee of £5 is payable.", {
+              decision: earlierDecision({ id: "d-u2", reason: "Paid at the desk." }),
+            }),
+          ],
+          noLongerUnclear: [
+            item("obligation", "Keep the *locker* tidy", "Lockers must be kept tidy.", {
+              decision: earlierDecision({ id: "d-u3", state: "resolved", reason: "" }),
+            }),
+          ],
+          new: [item("penalty", "Late return fee", "A late return fee applies.")],
+        },
+      }),
+    );
+    const order = [
+      "### Findings",
+      "#### Unchanged findings (1)",
+      `### ${UNCLEAR_ATTRIBUTIONS_HEADING}`,
+      `#### ${COMPARISON_GROUPS.unclearTextRemoved.title} (1)`,
+      COMPARISON_GROUPS.unclearTextRemoved.description,
+      "- **Fee:** Locker fee of £5\n  - Verified quotation:\n    > A locker fee of £5 is payable.\n  - Your decision on the earlier draft: Accepted\n    - Your reason:\n      > Paid at the desk.",
+      `#### ${COMPARISON_GROUPS.unclearNoLongerListed.title} (1)`,
+      COMPARISON_GROUPS.unclearNoLongerListed.description,
+      "- **Obligation:** Keep the \\*locker\\* tidy\n  - Verified quotation:\n    > Lockers must be kept tidy.\n  - Your decision on the earlier draft: Resolved\n    - Your reason: None given.",
+      `#### ${COMPARISON_GROUPS.unclearNew.title} (1)`,
+      "- **Penalty:** Late return fee\n  - Verified quotation:\n    > A late return fee applies.",
+      "#### Still Unclear on both drafts (1)",
+      "- **Exit right:** Ends on transfer\n  - Your decision on the earlier draft: Still open\n    - Your reason:\n      > Who ends it?",
+      "### Cited facts",
+    ];
+    // Each in turn after the last: the group titles repeat the findings' own.
+    let from = 0;
+    for (const needle of order) {
+      const at = markdown.indexOf(needle, from);
+      expect(at, needle).toBeGreaterThanOrEqual(from);
+      from = at + needle.length;
+    }
+    const unclear = markdown.slice(
+      markdown.indexOf(`### ${UNCLEAR_ATTRIBUTIONS_HEADING}`),
+      markdown.indexOf("### Cited facts"),
+    );
+    expect(unclear).not.toMatch(/resolved by|now attributed|is resolved/i);
+  });
+
+  it("counts Unclear items that moved as differences, but not those still Unclear on both drafts", () => {
+    const item: UnclearSide = {
+      kind: "obligation",
+      value: "Keep it tidy",
+      quotation: "Keep it tidy.",
+      itemKey: null,
+      decision: null,
+    };
+    const none = emptyComparison();
+    const paired = changes(
+      loaded({ ...none, unclear: { paired: [{ earlier: item, later: item }], textRemoved: [], noLongerUnclear: [], new: [] } }),
+    );
+    expect(paired).toContain("The two stored analyses list no differences.");
+    expect(paired).toContain("#### Still Unclear on both drafts (1)");
+    const added = changes(
+      loaded({ ...none, unclear: { paired: [], textRemoved: [], noLongerUnclear: [], new: [item] } }),
+    );
+    expect(added).not.toContain("The two stored analyses list no differences.");
+  });
+
+  it("leaves a comparison with no moved party byte-for-byte as before", async () => {
+    // The snapshot was rendered by the code before moved parties were compared.
+    const markdown = brief(FULL_RESULT, { comparison: loaded() }).markdown;
+    await expect(markdown).toMatchFileSnapshot("__snapshots__/comparison-no-unclear.md");
+    expect(markdown).not.toContain(ATTRIBUTION_MOVES_HEADING);
+    const { attributionMoves: _moves, ...older } = FULL;
+    expect(brief(FULL_RESULT, { comparison: loaded(older as DraftComparison) }).markdown).toBe(
+      markdown,
+    );
+  });
+
+  it("lists moved parties after Cited facts with both labels and quotations, never as better or worse", () => {
+    const moves: AttributionMove[] = [
+      {
+        kind: "obligation",
+        move: "toOtherParty",
+        earlier: { text: "Keep the *gym* tidy", quotation: "The Member keeps the gym tidy.", reading: { owed_by: "The Member" } },
+        later: { text: "Keep the *gym* tidy", quotation: "The Club keeps the gym tidy.", reading: { owed_by: "The Club" } },
+      },
+      {
+        kind: "payment",
+        move: "toOtherParty",
+        earlier: { text: "£40 · Monthly", quotation: "The Member pays the Club £40 a month.", reading: { paid_by: "The Member", paid_to: "The Club" } },
+        later: { text: "£40 · Monthly", quotation: "The Member pays £40 a month.", reading: { paid_by: "The Member", paid_to: null } },
+      },
+      {
+        kind: "exit-right",
+        move: "toUnclear",
+        earlier: { text: "End it on a month's notice", quotation: "Either party may end it.", reading: { held_by: "either" } },
+        later: { text: "End it on a month's notice", quotation: null, reading: { held_by: null } },
+      },
+    ];
+    const markdown = changes(loaded({ ...emptyComparison(), attributionMoves: moves }));
+    expect(markdown).not.toContain("The two stored analyses list no differences.");
+    const block = markdown.slice(
+      markdown.indexOf(`### ${ATTRIBUTION_MOVES_HEADING}`),
+      markdown.indexOf("### Questions to ask"),
+    );
+    expect(markdown.indexOf("### Cited facts")).toBeLessThan(markdown.indexOf(`### ${ATTRIBUTION_MOVES_HEADING}`));
+    expect(block).toBe(
+      [
+        `### ${ATTRIBUTION_MOVES_HEADING}`,
+        "",
+        ATTRIBUTION_MOVES_NOTE,
+        "",
+        "- **Obligation:** Keep the \\*gym\\* tidy",
+        "  - Earlier draft: Owed by The Member",
+        "    - Verified quotation:",
+        "      > The Member keeps the gym tidy.",
+        "  - This draft: Owed by The Club",
+        "    - Verified quotation:",
+        "      > The Club keeps the gym tidy.",
+        "- **Payment:** £40 · Monthly",
+        "  - Earlier draft: Paid by The Member to The Club",
+        "    - Verified quotation:",
+        "      > The Member pays the Club £40 a month.",
+        "  - This draft: Paid by The Member",
+        "    - Verified quotation:",
+        "      > The Member pays £40 a month.",
+        "- **Exit right:** End it on a month's notice",
+        "  - Earlier draft: Either party",
+        "    - Verified quotation:",
+        "      > Either party may end it.",
+        "  - This draft: Unclear who holds this right",
+        "    - No verified quotation",
+        "",
+        "",
+      ].join("\n"),
+    );
+    expect(block).not.toMatch(/\byou\b|resolved|better|worse/i);
+  });
+
   it("does not throw on a comparison with missing parts", () => {
     const broken = {
       earlier: side(EARLIER_ID),
@@ -2818,7 +3288,8 @@ describe("renderAnalysisBriefMarkdown: Your side", () => {
         `- ${exit} (quoted under Term, renewal and how it ends)`,
         "  - **Either party, including you**",
         "",
-        "1 item doesn't say clearly who owes, pays or holds it; see the sections below.",
+        // The Unclear obligation (kit) has no verified quotation, so it is not called Unclear.
+        "1 item has no verified quotation, so who owes, pays or holds it wasn't checked; see Before you sign.",
         "",
       ].join("\n"),
     );

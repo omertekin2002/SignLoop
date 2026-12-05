@@ -579,6 +579,47 @@ describe("ContractDecisionSections obligations", () => {
       expect(card(OBLIGATIONS).getAllByRole("listitem")).toHaveLength(4);
     });
 
+    it("says what the other parties owe, never what you receive, when three parties are listed", () => {
+      renderObligations(
+        {
+          ...ATTRIBUTED,
+          parties: ["Provider", "Client", "Agency"],
+          obligation_attributions: [
+            { obligation: ACCESS, owed_by: "Client" },
+            { obligation: BUILD, owed_by: "Client" },
+          ],
+        },
+        "Provider",
+      );
+      expect(headings()).toEqual([
+        `H3:${OBLIGATIONS}`,
+        "H4:What the other parties owe",
+        "H5:Owed by Client",
+      ]);
+      expect(group("Owed by Client").getAllByRole("listitem")).toHaveLength(2);
+      expect(card(OBLIGATIONS).queryByText(/What you (deliver|receive)/)).toBeNull();
+    });
+
+    it("keeps the flat list for an analysis whose parties do not list the confirmed party", () => {
+      // An earlier analysis that named the confirmed party "Provider" as "Provider Ltd".
+      renderObligations(
+        {
+          ...ATTRIBUTED,
+          parties: ["Provider Ltd", "Client"],
+          obligation_attributions: [
+            { obligation: ACCESS, owed_by: "Client" },
+            { obligation: BUILD, owed_by: "Provider Ltd" },
+          ],
+        },
+        "Provider",
+      );
+      expect(headings()).toEqual([`H3:${OBLIGATIONS}`]);
+      expect(card(OBLIGATIONS).queryByText(/Grouped by|What you (deliver|receive)|What the other/)).toBeNull();
+      const [first, second] = card(OBLIGATIONS).getAllByRole("listitem");
+      expect(within(first!).getByText("Owed by Client")).toBeInTheDocument();
+      expect(within(second!).getByText("Owed by Provider Ltd")).toBeInTheDocument();
+    });
+
     it("regroups when the party changes, and keeps the flat list when it is cleared", () => {
       const { setParty } = renderObligations(ATTRIBUTED, "Provider");
       expect(group("What you deliver").getByText(BUILD)).toBeInTheDocument();
@@ -1421,13 +1462,49 @@ describe("ContractDecisionSections Your side", () => {
     expect(side.getByText("Payment: 1,200 GBP, monthly")).toBeInTheDocument();
     expect(side.getByText(`You pay ${PROVIDER}`)).toBeInTheDocument();
     expect(side.getByText("Either party, including you")).toBeInTheDocument();
+    // The Unclear obligation has no verified quotation, so it is counted as unchecked, not Unclear,
+    // as "Before you sign" lists it.
     expect(
-      side.getByText("1 item doesn't say clearly who owes, pays or holds it; see the sections below."),
+      side.getByText(
+        "1 item has no verified quotation, so who owes, pays or holds it wasn't checked; see Before you sign.",
+      ),
     ).toBeInTheDocument();
+    expect(side.queryByText(/say clearly who owes/)).toBeNull();
     // It links to the quotations the sections below show, without repeating them.
     expect(side.queryByText(`“${BUILD_QUOTE}”`)).toBeNull();
     expect(screen.getAllByText(`“${BUILD_QUOTE}”`)).toHaveLength(1);
     expect(side.queryByRole("status")).toBeNull();
+  });
+
+  it("counts as Unclear exactly the items Before you sign lists as Unclear", () => {
+    // A quoted exit right with no holder is Unclear; the unquoted obligation (KEEP) is not.
+    renderSide(
+      attributed({
+        summary: {
+          ...attributed().summary,
+          cancellation: {
+            exit_rights: [EXIT],
+            exit_right_citations: [{ exit_right: EXIT, citation: citation(EXIT_QUOTE) }],
+            exit_right_holders: [{ exit_right: EXIT, held_by: null }],
+          },
+        },
+      }),
+    );
+    const side = card(YOUR_SIDE);
+    expect(
+      side.getByText("1 item doesn't say clearly who owes, pays or holds it; see the sections below."),
+    ).toBeInTheDocument();
+    expect(
+      side.getByText(
+        "1 item has no verified quotation, so who owes, pays or holds it wasn't checked; see Before you sign.",
+      ),
+    ).toBeInTheDocument();
+    const unclearGroup = card("Before you sign: what to clarify")
+      .getByRole("heading", { level: 4, name: "Unclear who owes, pays or holds this" })
+      .closest("section") as HTMLElement;
+    const listed = within(unclearGroup).getAllByRole("listitem");
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toHaveTextContent(`Exit right: ${EXIT}`);
   });
 
   it("opens each item's quotation in the source text", async () => {

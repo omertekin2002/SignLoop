@@ -6,12 +6,16 @@ import {
   NO_VERIFIED_QUOTATION,
   NOT_SPECIFIED,
   quotationStatusLine,
+  UNCLEAR_ATTRIBUTIONS_HEADING,
+  UNCLEAR_KIND_LABELS,
   type ClarifyChecklist,
+  type ClarifyUnclearAttribution,
 } from "@/lib/analysis-clarify";
 import {
   askAboutItemHref,
   findingItemKey,
   questionItemKey,
+  unclearItemKey,
   unstatedItemKey,
   unverifiedItemKey,
   type ClarifyItemKey,
@@ -22,6 +26,9 @@ import {
   type ClarifyDecisionItem,
   type ClarifyDecisionsView,
 } from "@/components/clarify-decisions";
+import { SourceQuotationLink } from "@/components/contract-source";
+import { UnclearClarificationDraft } from "@/components/unclear-clarification-draft";
+import { unclearClarificationDraft } from "@/lib/unclear-clarification";
 import {
   Card,
   CardContent,
@@ -46,6 +53,17 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 
 const MARKER =
   "ml-2 inline-block rounded border border-border px-2 py-0.5 text-xs text-muted-foreground";
+
+/**
+ * How an Unclear item is named on its quotation button: its kind, numbered by its position in its
+ * stored list as its own section numbers it ("obligation 2"), or "the payment".
+ */
+function unclearNoun(item: ClarifyUnclearAttribution): string {
+  const noun = UNCLEAR_KIND_LABELS[item.kind].toLowerCase();
+  const index =
+    typeof item.ref === "string" ? /-(\d+)$/.exec(item.ref)?.[1] : undefined;
+  return index === undefined ? `the ${noun}` : `${noun} ${Number(index) + 1}`;
+}
 
 /**
  * Opens a new saved chat about this item with an editable question drafted from it. The link holds
@@ -77,12 +95,16 @@ function AskLink({
 /**
  * What to clarify before signing, from the same checklist as the brief's "Before you sign: what to
  * clarify" section (`clarifyBeforeSigning`): coverage gaps, stated facts without a verified
- * quotation, facts not stated, findings (each linking to its entry in the Findings and draft emails
- * card) and the analysis's questions. Built from the stored analysis the page already holds; it never says there is nothing to clarify.
+ * quotation, quoted items whose party is Unclear (each opening its quotation in the source text),
+ * facts not stated, findings (each linking to its entry in the Findings and draft emails card) and
+ * the analysis's questions. Built from the stored analysis the page already holds; it never says there is nothing to clarify.
  *
  * With `askAnalysisId` (the analysis shown, given only when the contract has text a chat can read),
  * every item except coverage gaps gets an Ask link. Coverage gaps get none: a chat reads the same
  * extracted text, so it cannot see what the analysis did not.
+ *
+ * Each Unclear item also offers SignLoop's own editable clarification draft
+ * (`unclearClarificationDraft`), closed by default and kept apart from the analysis's draft emails.
  *
  * With `analysisId` (the analysis shown, whether or not a chat can read the contract), every keyed
  * item also takes the owner's own decision (`ClarifyDecisions`), and decisions that no longer attach
@@ -111,6 +133,7 @@ export function BeforeYouSign({
     <ChecklistCard
       contractId={contractId}
       checklist={checklist}
+      result={result}
       askAnalysisId={askAnalysisId}
       decisions={decisions}
     />
@@ -132,16 +155,26 @@ export function BeforeYouSign({
 function ChecklistCard({
   contractId,
   checklist,
+  result,
   askAnalysisId,
   decisions,
 }: {
   contractId: string;
   checklist: ClarifyChecklist;
+  result: Partial<AnalysisResult> | null;
   askAnalysisId: string | null;
   decisions: ClarifyDecisionsView | null;
 }) {
   const status = quotationStatusLine(checklist);
   const titleId = useId();
+  // SignLoop's template, from the stored report alone: no confirmed party, decision or note.
+  const drafts = useMemo(
+    () =>
+      checklist.unclear.map((item) =>
+        unclearClarificationDraft(item, result, contractId),
+      ),
+    [checklist, result, contractId],
+  );
   const decide = (item: ClarifyDecisionItem) => decisions?.control(item) ?? null;
   const ask = (itemKey: ClarifyItemKey, label: string) =>
     askAnalysisId ? (
@@ -207,6 +240,48 @@ function ChecklistCard({
               </ul>
             </Group>
           )
+        )}
+
+        {checklist.unclear.length > 0 && (
+          <Group title={UNCLEAR_ATTRIBUTIONS_HEADING}>
+            <ul className="list-disc space-y-2 pl-5">
+              {checklist.unclear.map((item, index) => {
+                const kind = UNCLEAR_KIND_LABELS[item.kind];
+                return (
+                  <li key={index}>
+                    <span className="font-medium">{kind}:</span> {item.value}
+                    <span className={MARKER}>{item.question}</span>
+                    {ask(
+                      unclearItemKey(index),
+                      `Ask who owes, pays or holds ${kind}: ${item.value}`,
+                    )}
+                    {/* Beside the Ask link, as in every other group, so no target crowds the quotation button. */}
+                    {decide({
+                      group: "unclear",
+                      index,
+                      label: `${kind}: ${item.value}`,
+                      name: `${kind}: ${item.value}`,
+                    })}
+                    <div>
+                      <SourceQuotationLink
+                        citationRef={item.ref}
+                        noun={unclearNoun(item)}
+                        context="Before you sign"
+                      />
+                    </div>
+                    {/* After the Ask link, the decision and the quotation, on its own row, so it never crowds them. */}
+                    {drafts[index] ? (
+                      <UnclearClarificationDraft
+                        key={`${drafts[index].subject}\n${drafts[index].body}`}
+                        draft={drafts[index]}
+                        name={`${kind}: ${item.value}`}
+                      />
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          </Group>
         )}
 
         {checklist.unstated.length > 0 && (
