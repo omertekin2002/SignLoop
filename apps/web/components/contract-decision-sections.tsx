@@ -249,7 +249,10 @@ function Overview({
   );
 }
 
-/** The regional comparisons that go with the Jurisdiction card, or why they are not shown. */
+/**
+ * The regional comparisons the analysis made against the confirmed jurisdiction, or why they are not
+ * shown: regional context, so the last detail group, after Findings and draft emails.
+ */
 function RegionalComparisons({ result }: { result: Partial<AnalysisResult> }) {
   const comparisons = regionalComparisonsView(result);
   if (!comparisons) return null;
@@ -505,12 +508,35 @@ function DraftEmails({ result }: { result: Partial<AnalysisResult> }) {
 }
 
 /**
- * An analysed contract's report, grouped and ordered like the decision brief's level-2 sections:
- * Overview, Jurisdiction (the page's own card, passed in, then the regional comparisons), Your side
- * (latest analysis with a confirmed party only), Before you sign: what to clarify, Payments and fees, Term, renewal and how it ends, Obligations in the
- * contract, Key dates, and Findings and draft emails, then the disclaimer. Every fact appears once,
- * in its group, with the same quotation or marker as its `*Source` component gives it, and every
- * group shows an empty state instead of disappearing. It needs a `ContractSourceProvider` above it.
+ * The party and Jurisdiction cards, in that order. A card that is settled and carries no caution
+ * renders compact and marks itself `data-compact`; when both are compact they share one row on wide
+ * screens, and otherwise each takes the full width, as before.
+ */
+export function ContractContextCards({
+  party,
+  jurisdiction,
+}: {
+  party: ReactNode;
+  jurisdiction: ReactNode;
+}) {
+  return (
+    <div className="grid gap-6 md:grid-cols-2 md:has-[>:not([data-compact])]:grid-cols-1">
+      {party}
+      {jurisdiction}
+    </div>
+  );
+}
+
+/**
+ * An analysed contract's report, in reading order: Overview; the person's own context (the page's
+ * party and Jurisdiction cards, passed in, compact once settled); Your side (latest analysis with a
+ * confirmed party only) and Before you sign: what to clarify, the two sections that say what the
+ * person commits to and what to ask; then the detail groups: Payments and fees, Term, renewal and how
+ * it ends, Obligations in the contract, Key dates, Findings and draft emails, and Regional
+ * comparisons; then the disclaimer. The page order differs from the decision brief's, which keeps its
+ * own. Every fact appears once, in its group, with the same quotation or marker as its `*Source`
+ * component gives it, and every group shows an empty state instead of disappearing. It needs a
+ * `ContractSourceProvider` above it.
  */
 export function ContractDecisionSections({
   contractId,
@@ -522,7 +548,8 @@ export function ContractDecisionSections({
   analyzedOn,
   model,
   stale,
-  jurisdiction,
+  partyCard,
+  jurisdictionCard,
   party = null,
   latest = false,
 }: {
@@ -539,7 +566,10 @@ export function ContractDecisionSections({
   model: string | null;
   /** The contract or its context changed after this analysis ran. */
   stale: boolean;
-  jurisdiction: ReactNode;
+  /** The page's "Which party are you?" card. */
+  partyCard: ReactNode;
+  /** The page's Jurisdiction card. */
+  jurisdictionCard: ReactNode;
   /**
    * The party the person confirmed, when the latest analysis still lists it (`listedConfirmedParty`):
    * the obligations are grouped by what it delivers and receives, the payment, each fee and each
@@ -573,8 +603,7 @@ export function ContractDecisionSections({
         stale={stale}
       />
 
-      {jurisdiction}
-      <RegionalComparisons result={result} />
+      <ContractContextCards party={partyCard} jurisdiction={jurisdictionCard} />
 
       {latest ? (
         <YourSide
@@ -758,6 +787,8 @@ export function ContractDecisionSections({
           </Group>
         </div>
       </DecisionCard>
+
+      <RegionalComparisons result={result} />
 
       {disclaimer && (
         <p className="text-sm text-muted-foreground">{disclaimer}</p>

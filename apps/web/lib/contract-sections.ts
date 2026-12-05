@@ -11,9 +11,8 @@ import { buildYourSide } from "@/lib/your-side";
 export const CONTRACT_SECTION_IDS = {
   compare: "compare",
   overview: "overview",
-  jurisdiction: "jurisdiction",
   party: "your-party",
-  regionalComparisons: "regional-comparisons",
+  jurisdiction: "jurisdiction",
   yourSide: "your-side",
   beforeYouSign: "before-you-sign",
   payments: "payments-and-fees",
@@ -21,6 +20,7 @@ export const CONTRACT_SECTION_IDS = {
   obligations: "obligations",
   keyDates: "key-dates",
   findings: "red-flags",
+  regionalComparisons: "regional-comparisons",
   chats: "chats",
   notes: "notes",
   history: "history",
@@ -33,9 +33,8 @@ export type ContractSectionId = (typeof CONTRACT_SECTION_IDS)[ContractSectionKey
 export const CONTRACT_SECTION_LABELS: Record<ContractSectionKey, string> = {
   compare: "Changes since the earlier draft",
   overview: "Overview",
-  jurisdiction: "Jurisdiction",
   party: "Which party are you?",
-  regionalComparisons: "Regional comparisons",
+  jurisdiction: "Jurisdiction",
   yourSide: "Your side",
   beforeYouSign: "Before you sign",
   payments: "Payments and fees",
@@ -43,6 +42,7 @@ export const CONTRACT_SECTION_LABELS: Record<ContractSectionKey, string> = {
   obligations: "Obligations",
   keyDates: "Key dates",
   findings: "Findings and draft emails",
+  regionalComparisons: "Regional comparisons",
   chats: "Chats",
   notes: "Your notes",
   history: "Analysis history",
@@ -64,12 +64,15 @@ export function contractSectionTarget(key: ContractSectionKey) {
 export type ContractSectionLink = { key: ContractSectionKey; id: ContractSectionId; label: string };
 
 /**
- * The sections a contract page renders, in page order, as the nav lists them. It mirrors the pages'
- * own conditions: the draft comparison only when one is on screen, the decision groups only with an
- * analysis (Regional comparisons only when that analysis has a card of them, Your side only when
- * `buildYourSide` has something to say for the latest analysis's listed confirmed party), the
- * Jurisdiction and party cards always, and the chats, notes and history only where the page has
- * them. `/sample` has no comparison, chats, notes or history.
+ * The sections a contract page renders, in page order, as the nav lists them: the draft comparison,
+ * Overview, the party and Jurisdiction cards, Your side, Before you sign, the detail groups (Payments
+ * and fees, Term, Obligations, Key dates, Findings and draft emails, then Regional comparisons), and
+ * the chats, notes and history. It mirrors the pages' own conditions: the draft comparison only when
+ * one is on screen, the decision groups only with an analysis (Regional comparisons only when that
+ * analysis has a card of them, Your side only when `buildYourSide` has something to say for the
+ * latest analysis's listed confirmed party), the party and Jurisdiction cards always, and the chats,
+ * notes and history only where the page has them. `/sample` has no comparison, chats, notes or
+ * history.
  */
 export function contractSectionLinks({
   compare = false,
@@ -95,15 +98,15 @@ export function contractSectionLinks({
   const keys: ContractSectionKey[] = [];
   if (compare) keys.push("compare");
   if (analysis) keys.push("overview");
-  keys.push("jurisdiction", "party");
+  keys.push("party", "jurisdiction");
   if (analysis) {
     const { contractId, result, party, latest, stale, extractionWarning } = analysis;
-    const comparisons = regionalComparisonsView(result);
-    if (comparisons && comparisons.status !== "withheld") keys.push("regionalComparisons");
     if (latest && buildYourSide({ report: result, contractId, party, stale, extractionWarning })) {
       keys.push("yourSide");
     }
     keys.push("beforeYouSign", "payments", "term", "obligations", "keyDates", "findings");
+    const comparisons = regionalComparisonsView(result);
+    if (comparisons && comparisons.status !== "withheld") keys.push("regionalComparisons");
   }
   if (chats) keys.push("chats");
   if (notes) keys.push("notes");

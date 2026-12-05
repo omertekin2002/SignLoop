@@ -252,12 +252,13 @@ async function expectStubAnalysis(page: Page) {
   await expect(
     onScreen(page.getByText("Stub key point: the agreement renews automatically each year.", { exact: true })),
   ).toBeVisible();
-  // The cards follow the brief's sections, in the same order, then the contract's chats and notes.
-  // "Which party are you?" sits beside Jurisdiction and has no brief section of its own.
+  // The cards in reading order: Overview, the person's party and Jurisdiction, Before you sign, then
+  // the detail groups, then the contract's chats and notes. "Which party are you?" has no brief
+  // section of its own, and the brief keeps its own order.
   await expect(onScreen(page.getByRole("heading", { level: 2 }))).toHaveText([
     "Overview",
-    "Jurisdiction",
     "Which party are you?",
+    "Jurisdiction",
     "Before you sign: what to clarify",
     "Payments and fees",
     "Term, renewal and how it ends",
@@ -272,8 +273,8 @@ async function expectStubAnalysis(page: Page) {
     page.getByRole("navigation", { name: "Contract sections" }).getByRole("link"),
   ).toHaveText([
     "Overview",
-    "Jurisdiction",
     "Which party are you?",
+    "Jurisdiction",
     "Before you sign",
     "Payments and fees",
     "Term, renewal and how it ends",
@@ -866,6 +867,17 @@ for (const theme of THEMES) {
     expect((await saving).postDataJSON()).toEqual({ party: STUB_OBLIGATION_OWNER });
     await expect(card.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
     await expect(choices).toHaveCount(0);
+    // Settled, the card is compact: the saved line, Change party and Clear party. Change party opens
+    // the picker in place, and Cancel closes it again with nothing saved.
+    await expect(card).toHaveAttribute("data-compact", "");
+    await expect(card.getByRole("button")).toHaveText(["Change party", "Clear party"]);
+    await expect(card.getByRole("button", { name: "Change party" })).toBeFocused();
+    await card.getByRole("button", { name: "Change party" }).click();
+    await expect(card).not.toHaveAttribute("data-compact");
+    await expect(choices).toHaveText([STUB_OBLIGATION_OWNER, "The Client"]);
+    await card.getByRole("button", { name: "Cancel" }).click();
+    await expect(card).toHaveAttribute("data-compact", "");
+    await expect(card.getByRole("button", { name: "Change party" })).toBeFocused();
     // The stub's first party is the payee, so the payment and the fee say the payer pays you. The
     // penalty's quotation names no payee, so it still names its payer.
     await expectWhoPays(page, `${STUB_PAYER} pays you`);
@@ -953,6 +965,7 @@ for (const theme of THEMES) {
     // Clear removes it, the choice is offered again, and the flat list is back without a reload.
     await card.getByRole("button", { name: "Clear party" }).click();
     await expect(choices).toHaveText([STUB_OBLIGATION_OWNER, "The Client"]);
+    await expect(card).not.toHaveAttribute("data-compact");
     await expect(card.getByText(/You are/)).toHaveCount(0);
     await expect(groupHeadings).toHaveCount(0);
     await expect(obligations.getByText(/Grouped by/)).toHaveCount(0);
@@ -1011,3 +1024,76 @@ for (const theme of THEMES) {
     expect(pageErrors).toEqual([]);
   });
 }
+
+test("a confirmed jurisdiction keeps its card full with the re-run notice until the analysis re-runs with it, then both settled cards share one compact row", async ({
+  page,
+}) => {
+  const pageErrors = collectPageErrors(page);
+  const violations = await recordCspViolations(page);
+  await startInTheme(page, "light");
+  const stamp = `jurisdiction-${Date.now()}`;
+  const title = `E2E jurisdiction contract ${stamp}`;
+  const id = await uploadThroughDashboard(
+    page,
+    title,
+    `${FIXTURE_TEXT}\n\nAgreement reference: E2E-${stamp}.\n`,
+  );
+  await page.goto(`/contracts/${id}`);
+  const analyse = async (button: string) => {
+    const analysed = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/contracts/${id}/analyze`,
+    );
+    await page.getByRole("button", { name: button }).click();
+    expect((await analysed).status()).toBe(200);
+  };
+  await analyse("Start Analysis");
+  await expect(page.getByText("Analysis complete", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+  const party = page.getByRole("region", { name: "Which party are you?" });
+  const jurisdiction = page.locator("#jurisdiction");
+  // The stub proposes no jurisdiction: the card is full, offering to set one.
+  await expect(jurisdiction).not.toHaveAttribute("data-compact");
+  await expect(jurisdiction.getByRole("button", { name: "Set jurisdiction" })).toBeVisible();
+
+  await party.getByRole("group", { name: "Which party are you?" }).getByRole("button", { name: STUB_PAYER }).click();
+  await expect(party).toHaveAttribute("data-compact", "");
+
+  // Confirmed, but the analysis ran without it: the re-run notice keeps the card full.
+  await jurisdiction.getByRole("button", { name: "Set jurisdiction" }).click();
+  await jurisdiction.getByLabel("Jurisdiction").fill("England and Wales");
+  await jurisdiction.getByRole("button", { name: "Save jurisdiction" }).click();
+  await expect(jurisdiction.getByText("Confirmed jurisdiction:")).toBeVisible();
+  await expect(jurisdiction).not.toHaveAttribute("data-compact");
+  await expect(jurisdiction.getByRole("status")).toContainText(
+    "Re-run it to compare terms with typical practice in England and Wales.",
+  );
+  await expect(jurisdiction.getByRole("button", { name: "Change jurisdiction" })).toBeFocused();
+  // A compact party card beside a full one does not share its row.
+  const partyBox = (await party.boundingBox())!;
+  const fullBox = (await jurisdiction.boundingBox())!;
+  expect(fullBox.y).toBeGreaterThan(partyBox.y + partyBox.height);
+
+  // Re-run with it: the notice goes, and the card is one line beside the party card.
+  await analyse("Re-run analysis with England and Wales");
+  await expect(jurisdiction).toHaveAttribute("data-compact", "", { timeout: 30_000 });
+  await expect(jurisdiction.getByRole("status")).toHaveCount(0);
+  await expect(jurisdiction).toContainText("Confirmed jurisdiction: England and Wales");
+  await expect(jurisdiction.getByRole("button")).toHaveText(["Change jurisdiction"]);
+  const [compactParty, compactJurisdiction] = [(await party.boundingBox())!, (await jurisdiction.boundingBox())!];
+  expect(compactJurisdiction.y).toBe(compactParty.y);
+  expect(compactJurisdiction.x).toBeGreaterThan(compactParty.x);
+
+  // The nav and the page still agree, with party before Jurisdiction.
+  await expect(
+    page.getByRole("navigation", { name: "Contract sections" }).getByRole("link"),
+  ).toContainText(["Overview", "Which party are you?", "Jurisdiction", "Your side", "Before you sign"]);
+  await page.reload();
+  await expect(jurisdiction).toHaveAttribute("data-compact", "");
+  await expect(party).toHaveAttribute("data-compact", "");
+  await page.waitForLoadState("networkidle");
+  await expectNoA11yViolations(page, { theme: "light", structure: true });
+  expectNoCspViolations(violations, "the compact party and Jurisdiction cards");
+  expect(pageErrors).toEqual([]);
+});
