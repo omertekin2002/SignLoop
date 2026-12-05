@@ -46,11 +46,15 @@ function Emphasis({ text }: { text: string }) {
 export function AnalysisActivityPanel({
   calls,
   className,
+  headingLevel = 3,
 }: {
   calls: readonly AnalysisActivityCall[];
   className?: string;
+  /** 2 where the panel is a top-level section of the page; 3 inside a card titled by an `<h2>`. */
+  headingLevel?: 2 | 3;
 }) {
   const headingId = useId();
+  const Heading = headingLevel === 2 ? "h2" : "h3";
   if (!calls.length) return null;
   return (
     <section
@@ -58,9 +62,9 @@ export function AnalysisActivityPanel({
       className={cn("rounded-card border bg-card text-left", className)}
     >
       <div className="border-b px-4 py-3">
-        <h3 id={headingId} className="text-sm font-medium">
+        <Heading id={headingId} className="text-sm font-medium">
           What the model is doing
-        </h3>
+        </Heading>
         <p className="text-caption text-muted-foreground">
           Its calls, and summaries of its reasoning as it works. They aren’t saved.
         </p>

@@ -1,0 +1,116 @@
+import type { AnalysisResult } from "@/lib/schemas";
+import { regionalComparisonsView } from "@/lib/regional-comparisons";
+import { buildYourSide } from "@/lib/your-side";
+
+/**
+ * The fixed ids of the contract page's and `/sample`'s top-level sections, in page order. The
+ * "Contract sections" nav links to them, and later work (reading order, header actions) shares
+ * them, so they never change with a heading's wording. `red-flags` is older than the nav: Before
+ * you sign's finding links sit inside it.
+ */
+export const CONTRACT_SECTION_IDS = {
+  compare: "compare",
+  overview: "overview",
+  jurisdiction: "jurisdiction",
+  party: "your-party",
+  regionalComparisons: "regional-comparisons",
+  yourSide: "your-side",
+  beforeYouSign: "before-you-sign",
+  payments: "payments-and-fees",
+  term: "term-and-exit",
+  obligations: "obligations",
+  keyDates: "key-dates",
+  findings: "red-flags",
+  chats: "chats",
+  notes: "notes",
+  history: "history",
+} as const;
+
+export type ContractSectionKey = keyof typeof CONTRACT_SECTION_IDS;
+export type ContractSectionId = (typeof CONTRACT_SECTION_IDS)[ContractSectionKey];
+
+/** Each section's name in the nav: short, and the same wording as its heading where it can be. */
+export const CONTRACT_SECTION_LABELS: Record<ContractSectionKey, string> = {
+  compare: "Changes since the earlier draft",
+  overview: "Overview",
+  jurisdiction: "Jurisdiction",
+  party: "Which party are you?",
+  regionalComparisons: "Regional comparisons",
+  yourSide: "Your side",
+  beforeYouSign: "Before you sign",
+  payments: "Payments and fees",
+  term: "Term, renewal and how it ends",
+  obligations: "Obligations",
+  keyDates: "Key dates",
+  findings: "Findings and draft emails",
+  chats: "Chats",
+  notes: "Your notes",
+  history: "Analysis history",
+};
+
+/**
+ * The classes and focus target every section card carries: a jump stops a little below the
+ * viewport's top edge, and the nav can move focus to the card itself (`tabIndex={-1}`), whose ring
+ * shows only for keyboard users.
+ */
+export const CONTRACT_SECTION_TARGET =
+  "scroll-mt-6 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background";
+
+/** The props that make an element the target of the nav's link to `key`. */
+export function contractSectionTarget(key: ContractSectionKey) {
+  return { id: CONTRACT_SECTION_IDS[key], tabIndex: -1 } as const;
+}
+
+export type ContractSectionLink = { key: ContractSectionKey; id: ContractSectionId; label: string };
+
+/**
+ * The sections a contract page renders, in page order, as the nav lists them. It mirrors the pages'
+ * own conditions: the draft comparison only when one is on screen, the decision groups only with an
+ * analysis (Regional comparisons only when that analysis has a card of them, Your side only when
+ * `buildYourSide` has something to say for the latest analysis's listed confirmed party), the
+ * Jurisdiction and party cards always, and the chats, notes and history only where the page has
+ * them. `/sample` has no comparison, chats, notes or history.
+ */
+export function contractSectionLinks({
+  compare = false,
+  analysis,
+  chats = false,
+  notes = false,
+  history = false,
+}: {
+  compare?: boolean;
+  analysis: {
+    contractId: string;
+    result: Partial<AnalysisResult>;
+    party: string | null;
+    /** The analysis shown is the latest, the only one Your side sums up. */
+    latest: boolean;
+    stale: boolean;
+    extractionWarning: string | null;
+  } | null;
+  chats?: boolean;
+  notes?: boolean;
+  history?: boolean;
+}): ContractSectionLink[] {
+  const keys: ContractSectionKey[] = [];
+  if (compare) keys.push("compare");
+  if (analysis) keys.push("overview");
+  keys.push("jurisdiction", "party");
+  if (analysis) {
+    const { contractId, result, party, latest, stale, extractionWarning } = analysis;
+    const comparisons = regionalComparisonsView(result);
+    if (comparisons && comparisons.status !== "withheld") keys.push("regionalComparisons");
+    if (latest && buildYourSide({ report: result, contractId, party, stale, extractionWarning })) {
+      keys.push("yourSide");
+    }
+    keys.push("beforeYouSign", "payments", "term", "obligations", "keyDates", "findings");
+  }
+  if (chats) keys.push("chats");
+  if (notes) keys.push("notes");
+  if (history) keys.push("history");
+  return keys.map((key) => ({
+    key,
+    id: CONTRACT_SECTION_IDS[key],
+    label: CONTRACT_SECTION_LABELS[key],
+  }));
+}

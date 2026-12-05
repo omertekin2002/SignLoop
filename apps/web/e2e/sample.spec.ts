@@ -215,6 +215,75 @@ test("the sample shows the analysis, opens quotations, switches party and copies
   expect(pageErrors).toEqual([]);
 });
 
+test("the Contract sections nav links each rendered section in order and moves focus to it", async ({
+  page,
+}) => {
+  const requests = recordRequests(page);
+  await openSample(page);
+  const nav = page.getByRole("navigation", { name: "Contract sections" });
+  const hrefs = () =>
+    nav.getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href") ?? ""));
+  // Every link names an element on the page, and the targets follow the nav in its order.
+  const inOrder = (targets: string[]) =>
+    page.evaluate((targets) => {
+      const elements = targets.map((href) => document.getElementById(href.slice(1)));
+      if (elements.some((element) => !element)) return `missing: ${targets.join(" ")}`;
+      const nav = document.querySelector('nav[aria-label="Contract sections"]')!;
+      return [nav, ...elements].every(
+        (element, index, all) =>
+          index === 0 ||
+          Boolean(all[index - 1]!.compareDocumentPosition(element!) & Node.DOCUMENT_POSITION_FOLLOWING),
+      );
+    }, targets);
+
+  const withoutParty = await hrefs();
+  expect(withoutParty).toEqual([
+    "#overview",
+    "#jurisdiction",
+    "#your-party",
+    "#before-you-sign",
+    "#payments-and-fees",
+    "#term-and-exit",
+    "#obligations",
+    "#key-dates",
+    "#red-flags",
+  ]);
+  expect(await inOrder(withoutParty)).toBe(true);
+
+  // Your side appears only once a listed party is chosen, after the party card.
+  await switcher(page).getByRole("radio", { name: STUB_PAYER }).check();
+  await expect(region(page, "Your side")).toBeVisible();
+  const withParty = await hrefs();
+  expect(withParty).toEqual([...withoutParty.slice(0, 3), "#your-side", ...withoutParty.slice(3)]);
+  expect(await inOrder(withParty)).toBe(true);
+
+  // A click scrolls to the section and moves focus to it.
+  await nav.getByRole("link", { name: "Key dates", exact: true }).click();
+  const keyDates = region(page, "Key dates");
+  await expect(keyDates).toBeFocused();
+  await expect(keyDates).toBeInViewport();
+  expect(new URL(page.url()).hash).toBe("#key-dates");
+
+  // So does Enter on a focused link.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await nav.getByRole("link", { name: "Findings and draft emails", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  const findings = region(page, "Findings and draft emails");
+  await expect(findings).toBeFocused();
+  await expect(findings).toBeInViewport();
+
+  // Before you sign's links to each finding still land on it.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await region(page, "Before you sign: what to clarify")
+    .locator('a[href="#finding-1"]')
+    .click();
+  await expect(page.locator("#finding-1")).toBeInViewport();
+  expect(new URL(page.url()).hash).toBe("#finding-1");
+
+  await page.waitForLoadState("networkidle");
+  expect(requests.api()).toEqual([]);
+});
+
 test("the sample raises no CSP violations", async ({ page }) => {
   const violations = await recordCspViolations(page);
   await openSample(page);
@@ -231,11 +300,11 @@ for (const theme of THEMES) {
   test(`the sample has no serious accessibility violations (${theme} theme)`, async ({ page }) => {
     await startInTheme(page, theme);
     await openSample(page);
-    await expectNoA11yViolations(page, { theme });
+    await expectNoA11yViolations(page, { theme, structure: true });
 
     await switcher(page).getByRole("radio", { name: STUB_PAYEE }).check();
     await expect(region(page, "Your side")).toBeVisible();
-    await expectNoA11yViolations(page, { theme });
+    await expectNoA11yViolations(page, { theme, structure: true });
 
     await page.getByRole("button", { name: "View matched quotation for finding 1" }).click();
     await expect(page.getByRole("dialog").locator("mark")).toBeVisible();

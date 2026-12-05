@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useAuth } from "@workos-inc/authkit-nextjs/components";
 import { ArrowLeft, FlaskConical, Upload } from "lucide-react";
 import { ContractDecisionSections } from "@/components/contract-decision-sections";
+import { ContractSectionsNav } from "@/components/contract-sections-nav";
 import {
   ContractSourceProvider,
   JurisdictionSource,
@@ -19,6 +20,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { listedConfirmedParty, partyChoices } from "@/lib/contract-party";
+import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionLinks,
+  contractSectionTarget,
+} from "@/lib/contract-sections";
 import {
   SAMPLE_ANALYSIS,
   SAMPLE_ANALYZED_ON,
@@ -71,9 +77,9 @@ function SampleBanner() {
 function SampleJurisdiction() {
   const proposed = SAMPLE_ANALYSIS.proposed_jurisdiction?.jurisdiction ?? null;
   return (
-    <Card>
+    <Card {...contractSectionTarget("jurisdiction")} className={CONTRACT_SECTION_TARGET}>
       <CardHeader>
-        <CardTitle>Jurisdiction</CardTitle>
+        <CardTitle as="h2">Jurisdiction</CardTitle>
         <CardDescription>
           On your own contracts you confirm a jurisdiction, and later analyses
           compare terms with common practice there. The sample keeps the
@@ -122,9 +128,11 @@ function SamplePartySwitch({
     { value: NOT_SET, label: "Not set" },
   ];
   return (
-    <Card>
+    <Card {...contractSectionTarget("party")} className={CONTRACT_SECTION_TARGET}>
       <CardHeader>
-        <CardTitle id={legendId}>Which party are you?</CardTitle>
+        <CardTitle as="h2" id={legendId}>
+          Which party are you?
+        </CardTitle>
         <CardDescription>
           Try the sample from either side. On your own contracts this choice is
           saved with the contract; here it stays on this page.
@@ -172,6 +180,16 @@ export function SampleContractPage() {
   const [party, setParty] = useState<string | null>(null);
   const parties = partyChoices(SAMPLE_ANALYSIS.parties);
   const youParty = listedConfirmedParty(party, SAMPLE_ANALYSIS.parties);
+  const sections = contractSectionLinks({
+    analysis: {
+      contractId: SAMPLE_CONTRACT_ID,
+      result: SAMPLE_ANALYSIS,
+      party: youParty,
+      latest: true,
+      stale: false,
+      extractionWarning: null,
+    },
+  });
 
   return (
     <ContractSourceProvider
@@ -179,7 +197,7 @@ export function SampleContractPage() {
       result={SAMPLE_ANALYSIS}
       localText={SAMPLE_CONTRACT_TEXT}
     >
-      <div className="app-page pb-12">
+      <main className="app-page pb-12">
         <div className="app-header">
           <div className="mx-auto max-w-7xl space-y-8 px-4 pb-6 pt-10 sm:px-6 lg:px-8">
             <SampleBanner />
@@ -209,6 +227,7 @@ export function SampleContractPage() {
         </div>
 
         <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
+          <ContractSectionsNav links={sections} />
           <ContractDecisionSections
             contractId={SAMPLE_CONTRACT_ID}
             analysisId={null}
@@ -229,7 +248,7 @@ export function SampleContractPage() {
             }
           />
         </div>
-      </div>
+      </main>
     </ContractSourceProvider>
   );
 }

@@ -153,7 +153,7 @@ describe("BeforeYouSign Unclear attributions", () => {
     const region = renderCard();
     expect(
       within(region)
-        .getAllByRole("heading", { level: 4 })
+        .getAllByRole("heading", { level: 3 })
         .map((heading) => heading.textContent),
     ).toEqual([
       "Stated without a verified quotation",

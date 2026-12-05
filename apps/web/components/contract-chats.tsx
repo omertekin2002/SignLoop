@@ -5,6 +5,10 @@ import Link from "next/link";
 import { MessagesSquare } from "lucide-react";
 import { useWorkspaceList } from "@/lib/use-workspace-list";
 import { formatDate } from "@/lib/utils";
+import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionTarget,
+} from "@/lib/contract-sections";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -57,9 +61,14 @@ export function ContractChats({
   const chats = list.data;
 
   return (
-    <Card aria-labelledby={titleId} role="region">
+    <Card
+      {...contractSectionTarget("chats")}
+      aria-labelledby={titleId}
+      role="region"
+      className={CONTRACT_SECTION_TARGET}
+    >
       <CardHeader>
-        <CardTitle id={titleId} className="flex items-center gap-2">
+        <CardTitle as="h2" id={titleId} className="flex items-center gap-2">
           <MessagesSquare className="h-5 w-5" aria-hidden="true" />
           Chats about this contract
         </CardTitle>

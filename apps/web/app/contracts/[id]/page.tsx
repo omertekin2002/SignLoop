@@ -58,6 +58,12 @@ import {
 import { toast } from "sonner";
 import { ContractSourceProvider, OpenContractSource } from "@/components/contract-source";
 import { ContractDecisionSections } from "@/components/contract-decision-sections";
+import { ContractSectionsNav } from "@/components/contract-sections-nav";
+import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionLinks,
+  contractSectionTarget,
+} from "@/lib/contract-sections";
 import { DownloadBriefButton } from "@/components/download-brief-button";
 import { PrintBrief } from "@/components/print-brief";
 import { useBriefDecisions } from "@/components/clarify-decisions";
@@ -526,9 +532,29 @@ const ContractDetails = () => {
     />
   );
 
+  const stale = contract.status !== "ANALYZED";
+  const showHistory = olderAnalyses.length > 0 || Boolean(contract.analysesHasMore);
+  // The "Contract sections" nav: exactly the sections rendered below, in their order.
+  const sections = contractSectionLinks({
+    compare: Boolean(analysis && !isViewingHistoricalAnalysis && compareId),
+    analysis: analysis
+      ? {
+          contractId: id,
+          result: resultJson ?? {},
+          party: youParty,
+          latest: !isViewingHistoricalAnalysis,
+          stale,
+          extractionWarning,
+        }
+      : null,
+    chats: true,
+    notes: true,
+    history: showHistory,
+  });
+
   return (
     <ContractSourceProvider key={`${id}:${analysis?.id ?? "none"}:${contract.updatedAt ?? ""}`} contractId={id} analysisId={analysis?.id} result={resultJson}>
-    <div className="app-page pb-12">
+    <main className="app-page pb-12">
       <div className="app-header">
         <OperationStatus stage={analysisOperation.stage} className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:px-8" />
         <div className="mx-auto max-w-7xl px-4 pb-6 pt-10 sm:px-6 lg:px-8">
@@ -668,6 +694,8 @@ const ContractDetails = () => {
       </div>
 
       <div className="mx-auto max-w-7xl px-4 py-8 space-y-6 sm:px-6 lg:px-8">
+        <ContractSectionsNav links={sections} />
+
         {/* Shown before and after analysis: it describes the text the next analysis will read. */}
         {extractionWarning && (
           <div
@@ -686,7 +714,7 @@ const ContractDetails = () => {
 
         {/* A re-run keeps the current analysis on screen; its activity shows above it. */}
         {analysis && analyzeMutation.isPending ? (
-          <AnalysisActivityPanel calls={analysisOperation.activity} />
+          <AnalysisActivityPanel calls={analysisOperation.activity} headingLevel={2} />
         ) : null}
 
         {/* Analysis Result Section */}
@@ -751,7 +779,7 @@ const ContractDetails = () => {
                   ? `${llmProviderLabel ? `${llmProviderLabel} • ` : ""}${llmModel}`
                   : null
               }
-              stale={contract.status !== "ANALYZED"}
+              stale={stale}
               party={youParty}
               latest={!isViewingHistoricalAnalysis}
               jurisdiction={
@@ -770,7 +798,7 @@ const ContractDetails = () => {
                   <div className="mb-4 rounded-full border p-4">
                     <Loader2 className="h-8 w-8 text-primary animate-spin" />
                   </div>
-                  <h3 className="text-heading-2xs">Analysis in progress</h3>
+                  <h2 className="text-heading-2xs">Analysis in progress</h2>
                   <p className="text-sm text-muted-foreground max-w-sm mt-2">
                     This can take a few minutes. We’ll refresh automatically
                     when it’s ready.
@@ -785,7 +813,7 @@ const ContractDetails = () => {
                   <div className="mb-4 rounded-full border p-4">
                     <Play className="h-8 w-8 text-primary" />
                   </div>
-                  <h3 className="text-heading-2xs">No Analysis Yet</h3>
+                  <h2 className="text-heading-2xs">No Analysis Yet</h2>
                   <p className="text-sm text-muted-foreground max-w-sm mt-2 mb-6">
                     Run our AI analysis to identify risks, missing clauses, and
                     key obligations in this contract.
@@ -824,11 +852,11 @@ const ContractDetails = () => {
         <ContractNotes contractId={id} />
 
         {/* Analysis History */}
-        {(olderAnalyses.length > 0 || contract.analysesHasMore) && (
-          <Card>
+        {showHistory && (
+          <Card {...contractSectionTarget("history")} className={CONTRACT_SECTION_TARGET}>
             <CardHeader className="flex flex-row items-center justify-between space-y-0">
               <div>
-                <CardTitle>Analysis History</CardTitle>
+                <CardTitle as="h2">Analysis History</CardTitle>
                 <CardDescription>
                   Manage older analyses for this contract
                 </CardDescription>
@@ -913,7 +941,7 @@ const ContractDetails = () => {
           }}
         />
       ) : null}
-    </div>
+    </main>
     </ContractSourceProvider>
   );
 };
