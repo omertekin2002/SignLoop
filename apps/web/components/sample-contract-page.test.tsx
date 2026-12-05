@@ -149,12 +149,12 @@ describe("SampleContractPage", () => {
     expect(screen.getByRole("heading", { level: 2, name: "Which party are you?" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Change party" })).toHaveFocus();
 
-    // Change reopens the group on the chosen party; Cancel keeps it.
+    // Change reopens the group on the chosen party; Done keeps it.
     await user.click(screen.getByRole("button", { name: "Change party" }));
     expect(card()).not.toHaveAttribute("data-compact");
     expect(screen.getByRole("radio", { name: CLIENT })).toBeChecked();
     expect(screen.getByRole("radio", { name: CLIENT })).toHaveFocus();
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Done" }));
     expect(card()).toHaveAttribute("data-compact");
     expect(screen.getByRole("button", { name: "Change party" })).toHaveFocus();
 
@@ -163,8 +163,32 @@ describe("SampleContractPage", () => {
     await user.click(screen.getByRole("radio", { name: "Not set" }));
     expect(card()).not.toHaveAttribute("data-compact");
     expect(screen.getByRole("radio", { name: "Not set" })).toBeChecked();
-    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Done" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Your side" })).toBeNull();
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("lets arrow keys browse the parties without closing the switch, and Done close it", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const card = () => document.getElementById("your-party")!;
+
+    // Tab lands on the checked radio, Not set; an arrow key moves the choice, as in any radio group.
+    screen.getByRole("radio", { name: "Not set" }).focus();
+    await user.keyboard("{ArrowLeft}");
+    const picked = screen.getByRole("radio", { checked: true });
+    expect(picked).not.toHaveAccessibleName("Not set");
+    expect(picked).toHaveFocus();
+    expect(card()).not.toHaveAttribute("data-compact");
+    expect(region("Your side")).toBeInTheDocument();
+
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.getByRole("radiogroup", { name: "Which party are you?" })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { checked: true })).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(card()).toHaveAttribute("data-compact");
+    expect(screen.getByRole("button", { name: "Change party" })).toHaveFocus();
     expect(mocks.request).not.toHaveBeenCalled();
   });
 

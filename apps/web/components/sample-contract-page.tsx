@@ -110,8 +110,10 @@ const NOT_SET = "";
 
 /**
  * A stand-in for "Which party are you?" that saves nothing: a plain radio group whose choice lives in
- * this page's state, so a reload starts at "Not set" again. Once a party is picked it turns compact,
- * like the contract page's card: "You are ‹party›" and a Change party that reopens the group.
+ * this page's state, so a reload starts at "Not set" again. A party picked by click (or Space) turns
+ * it compact, like the contract page's card: "You are ‹party›" and a Change party that reopens the
+ * group. Arrow keys move the choice as in any radio group and leave it open, so the options can be
+ * browsed; Done closes it on the party chosen.
  */
 function SamplePartySwitch({
   parties,
@@ -124,9 +126,11 @@ function SamplePartySwitch({
 }) {
   const legendId = useId();
   const name = useId();
-  const [changing, setChanging] = useState(false);
+  const [open, setOpen] = useState(true);
   // Where focus goes once the control the person used disappears.
   const focusNext = useRef<"change" | "choice" | null>(null);
+  // An arrow key is down: the change it makes moves the choice without closing the group.
+  const arrowKey = useRef(false);
   const focusWhen =
     (target: "change" | "choice") => (element: HTMLElement | null) => {
       if (element && focusNext.current === target) {
@@ -134,7 +138,11 @@ function SamplePartySwitch({
         element.focus();
       }
     };
-  const compact = party !== null && !changing;
+  const compact = party !== null && !open;
+  const close = () => {
+    focusNext.current = "change";
+    setOpen(false);
+  };
   const choices = [
     ...parties.map((value) => ({ value, label: value })),
     { value: NOT_SET, label: "Not set" },
@@ -177,7 +185,7 @@ function SamplePartySwitch({
             variant="outline"
             onClick={() => {
               focusNext.current = "choice";
-              setChanging(true);
+              setOpen(true);
             }}
           >
             Change party
@@ -203,10 +211,15 @@ function SamplePartySwitch({
                       name={name}
                       value={choice.value}
                       checked={checked}
+                      onKeyDown={(event) => {
+                        if (event.key.startsWith("Arrow")) arrowKey.current = true;
+                      }}
+                      onKeyUp={() => {
+                        arrowKey.current = false;
+                      }}
                       onChange={() => {
                         const next = choice.value === NOT_SET ? null : choice.value;
-                        if (next !== null) focusNext.current = "change";
-                        setChanging(false);
+                        if (next !== null && !arrowKey.current) close();
                         onChange(next);
                       }}
                       className="h-4 w-4 accent-primary focus-visible:outline-none"
@@ -216,15 +229,9 @@ function SamplePartySwitch({
                 );
               })}
             </div>
-            {changing && party !== null ? (
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  focusNext.current = "change";
-                  setChanging(false);
-                }}
-              >
-                Cancel
+            {party !== null ? (
+              <Button variant="ghost" onClick={close}>
+                Done
               </Button>
             ) : null}
           </div>

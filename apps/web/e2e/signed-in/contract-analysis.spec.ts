@@ -911,6 +911,8 @@ for (const theme of THEMES) {
       jurisdiction.getByRole("button", { name: "Re-run analysis with Scotland" }),
     ).toBeVisible();
     expect((await box(jurisdiction)).y).toBeGreaterThan((await box(card)).y + (await box(card)).height);
+    await page.waitForLoadState("networkidle");
+    await expectNoA11yViolations(page, { theme });
     await setJurisdiction("England and Wales", "Change jurisdiction");
     await expect(jurisdiction).toHaveAttribute("data-compact", "");
     await expect(jurisdiction.getByRole("status")).toHaveCount(0);
@@ -944,7 +946,8 @@ for (const theme of THEMES) {
       await expect(obligations.getByRole("listitem")).toHaveCount(2);
     };
     await expectGrouped();
-    // "Your side" puts the party's side together at the top, between the party card and Before you sign.
+    // "Your side" puts the party's side together near the top: after the party and Jurisdiction cards,
+    // before Before you sign.
     await expect(onScreen(page.getByRole("heading", { level: 2 }))).toContainText([
       "Which party are you?",
       "Your side",
