@@ -16,6 +16,7 @@ import {
   ChevronUp,
   Clock,
   FileText,
+  FlaskConical,
   FolderOpen,
   Loader2,
   LogIn,
@@ -146,6 +147,27 @@ type ModelSelectorProps = {
   onSelect: (model: string) => void;
   showBrand?: boolean;
 };
+
+// A way into the public /sample page, kept a hairline pill so the view's filled primary stays the only one.
+function SampleContractLink({ label }: { label: string }) {
+  return (
+    <Button asChild variant="outline">
+      <Link href="/sample" prefetch={false}>
+        <FlaskConical className="mr-2 h-4 w-4" aria-hidden="true" />
+        {label}
+      </Link>
+    </Button>
+  );
+}
+
+function SampleContractNote() {
+  return (
+    <p className="mt-3 text-sm text-muted-foreground">
+      The sample is a fictional agreement and its analysis: no upload or account
+      needed.
+    </p>
+  );
+}
 
 // Dala logo lockup: a sharp Electric Iris fragment fading to Deep Verdant, then a white wordmark.
 // The logo is the one UI element allowed a gradient. Same mark as app/icon.svg (the favicon).
@@ -596,13 +618,17 @@ const Dashboard = ({
           {isContracts ? "contract analysis" : "project workspaces"} require
           login.
         </p>
-        {/* Auth endpoints set PKCE cookies and redirect across origins; use document navigation. */}
-        <Button asChild className="mt-8">
-          <a href="/sign-in">
-            <LogIn className="mr-2 h-4 w-4" />
-            Log in
-          </a>
-        </Button>
+        <div className="mt-8 flex flex-wrap gap-3">
+          {/* Auth endpoints set PKCE cookies and redirect across origins; use document navigation. */}
+          <Button asChild>
+            <a href="/sign-in">
+              <LogIn className="mr-2 h-4 w-4" />
+              Log in
+            </a>
+          </Button>
+          {isContracts ? <SampleContractLink label="See a sample contract" /> : null}
+        </div>
+        {isContracts ? <SampleContractNote /> : null}
       </div>
     );
   };
@@ -1469,8 +1495,8 @@ const Dashboard = ({
                   No contracts found
                 </h3>
                 <p className="app-lede mt-4 max-w-md">
-                  Upload a contract to begin analyzing it instantly, or create a
-                  project for context-aware reviews.
+                  Upload a contract to analyze it, or create a project for
+                  context-aware reviews.
                 </p>
                 <div className="mt-8 flex flex-wrap gap-3">
                   <UploadDialog>
@@ -1485,7 +1511,9 @@ const Dashboard = ({
                       New Project
                     </Button>
                   </NewProjectDialog>
+                  <SampleContractLink label="See a sample contract first" />
                 </div>
+                <SampleContractNote />
               </div>
             ) : (
               renderContractGrid(standaloneContracts)

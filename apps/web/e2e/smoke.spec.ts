@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { expectNoA11yViolations } from "./axe";
 import { expectNoCspViolations, recordCspViolations } from "./csp";
 import { E2E_ORIGIN, E2E_REDIRECT_URI, E2E_WORKOS_CLIENT_ID } from "./placeholder-env";
 
@@ -23,6 +24,89 @@ test("the landing page renders and runs its client bundle without errors", async
   // the full text only in an sr-only span), so seeing all of it proves hydration ran.
   await expect(page.locator('h1 span[aria-hidden="true"]').first()).toContainText("Not guesswork.");
   expect(pageErrors).toEqual([]);
+});
+
+const SAMPLE_BANNER = "This is a fictional sample agreement";
+
+async function acceptPrivacyNotice(page: Page) {
+  const notice = page.getByRole("alertdialog", { name: "SignLoop Privacy Notice" });
+  await notice.getByRole("button", { name: "I Understand and Accept" }).click();
+  await expect(notice).toBeHidden();
+}
+
+// Lands on /sample from a landing link, with the sample's banner and its way back to uploading.
+async function expectSamplePage(page: Page) {
+  await expect(page).toHaveURL(`${E2E_ORIGIN}/sample`);
+  const banner = page.getByRole("region", { name: SAMPLE_BANNER });
+  await expect(banner).toBeVisible();
+  await expect(banner.getByRole("link", { name: "Upload your own" })).toHaveAttribute("href", "/sign-in");
+}
+
+test("the hero's sample link is revealed with the hero copy and leads to /sample", async ({ page }) => {
+  // Hold the page's timers so the heading is not typed out yet: the copy under it is still hidden.
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1_000));
+  await page.goto("/");
+  await expect(page.locator('textarea[aria-label="Chat message"]')).toBeVisible();
+  const heroLink = page.locator('section[data-stage="0"] a[href="/sample"]');
+  await expect(heroLink).toHaveCount(1);
+  // Transparent and `visibility: hidden`, so it is neither seen nor reachable with Tab.
+  await expect(heroLink).toBeHidden();
+  await expect(heroLink).toHaveCSS("visibility", "hidden");
+
+  await page.clock.resume();
+  await expect(page.locator('h1 span[aria-hidden="true"]').first()).toContainText("Not guesswork.");
+  await acceptPrivacyNotice(page);
+  const link = page.getByRole("link", { name: "See a sample contract first" });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute("href", "/sample");
+  // The hero has no filled button of its own.
+  await expect(page.locator('section[data-stage="0"] .bg-primary')).toHaveCount(0);
+  await link.click();
+  await expectSamplePage(page);
+});
+
+test("the final landing section links to /sample beside its one filled button", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator('h1 span[aria-hidden="true"]').first()).toContainText("Not guesswork.");
+  await acceptPrivacyNotice(page);
+
+  const finalSection = page.locator('section[data-stage="5"]');
+  const link = finalSection.getByRole("link", { name: "See a sample contract", exact: true });
+  await link.scrollIntoViewIfNeeded();
+  await expect(link).toBeInViewport();
+  await expect(finalSection.getByRole("button", { name: "Start a review" })).toBeVisible();
+  // "Start a review" stays the section's only filled primary.
+  await expect(finalSection.locator(".bg-primary")).toHaveCount(1);
+  await expect(finalSection.locator(".bg-primary")).toHaveText("Start a review");
+  await link.click();
+  await expectSamplePage(page);
+});
+
+test("signed out, the Contracts tab links to /sample and the Projects tab doesn't", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator('h1 span[aria-hidden="true"]').first()).toContainText("Not guesswork.");
+  await acceptPrivacyNotice(page);
+  await page.getByRole("button", { name: "Open sidebar" }).click();
+
+  await page.getByRole("button", { name: "Contracts", exact: true }).click();
+  const heading = page.getByRole("heading", { name: "Log in to use contracts" });
+  await expect(heading).toBeVisible();
+  const loginState = heading.locator("..");
+  const link = loginState.getByRole("link", { name: "See a sample contract" });
+  await expect(link).toHaveAttribute("href", "/sample");
+  // "Log in" stays the state's only filled primary.
+  await expect(loginState.locator(".bg-primary")).toHaveCount(1);
+  await expect(loginState.locator(".bg-primary")).toHaveText("Log in");
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Log in to use projects" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "See a sample contract" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Contracts", exact: true }).click();
+  await link.click();
+  await expectSamplePage(page);
 });
 
 test("the privacy policy is public", async ({ page, request }) => {
