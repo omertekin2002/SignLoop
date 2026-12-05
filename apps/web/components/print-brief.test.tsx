@@ -2,7 +2,8 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { marked, type Tokens } from "marked";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { PrintBrief } from "@/components/print-brief";
+import type { BriefSource } from "@/components/download-brief";
+import { usePrintBrief } from "@/components/print-brief";
 import { renderAnalysisBriefMarkdown } from "@/lib/analysis-brief";
 import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
 import { clarifyChecklistKeys } from "@/lib/clarify-keys";
@@ -80,6 +81,22 @@ const ANALYSIS = {
 
 const BUTTON = { name: "Print brief" };
 
+// The page puts `print` on a menu item and renders `brief` outside the menu; a plain button
+// exercises the same handler.
+function PrintBrief(props: BriefSource) {
+  const { print, brief } = usePrintBrief(props);
+  return (
+    <>
+      {print ? (
+        <button type="button" onClick={print}>
+          Print brief
+        </button>
+      ) : null}
+      {brief}
+    </>
+  );
+}
+
 // The brief gives the analysis time in the viewer's local zone, so these tests set the zone instead
 // of inheriting the host's. Kiritimati (UTC+14) puts ANALYSIS.createdAt on the next calendar day,
 // which a run in UTC could not tell apart from formatting in UTC. Setting TZ changes the zone in
@@ -98,7 +115,7 @@ function headingsOf(element: HTMLElement): string[] {
   );
 }
 
-describe("PrintBrief", () => {
+describe("usePrintBrief", () => {
   const fetchMock = vi.fn();
   const printMock = vi.fn();
 

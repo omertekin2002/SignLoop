@@ -51,6 +51,10 @@ import {
   type ContractRevisionLink,
 } from "@/lib/workspace-query-options";
 import { cn, formatDate, getRiskColor } from "@/lib/utils";
+import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionTarget,
+} from "@/lib/contract-sections";
 import { useWorkspaceSearch, WorkspaceSearchField } from "@/components/contract-search";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -395,9 +399,9 @@ function Group({
   return (
     <section aria-labelledby={headingId} className="space-y-3">
       <div>
-        <h5 id={headingId} className="text-sm font-semibold text-foreground">
+        <h4 id={headingId} className="text-sm font-semibold text-foreground">
           {title} <span className="font-normal text-muted-foreground">({count})</span>
-        </h5>
+        </h4>
         {description ? (
           <p className="mt-1 text-caption text-muted-foreground">{description}</p>
         ) : null}
@@ -951,7 +955,7 @@ function ComparisonBody({
       <CoverageNotes comparison={comparison} titles={titles} />
 
       <div className="space-y-5">
-        <h4 className="text-base font-semibold text-foreground">Findings</h4>
+        <h3 className="text-base font-semibold text-foreground">Findings</h3>
         <Group
           {...COMPARISON_GROUPS.findingsTextRemoved}
           count={findings.textRemoved.length}
@@ -1030,9 +1034,9 @@ function ComparisonBody({
 
       {hasUnclear ? (
         <div className="space-y-5">
-          <h4 className="text-base font-semibold text-foreground">
+          <h3 className="text-base font-semibold text-foreground">
             {UNCLEAR_ATTRIBUTIONS_HEADING}
-          </h4>
+          </h3>
           <Group
             {...COMPARISON_GROUPS.unclearTextRemoved}
             count={unclear.textRemoved.length}
@@ -1067,7 +1071,7 @@ function ComparisonBody({
       ) : null}
 
       <div className="space-y-5">
-        <h4 className="text-base font-semibold text-foreground">Cited facts</h4>
+        <h3 className="text-base font-semibold text-foreground">Cited facts</h3>
         <Group {...COMPARISON_GROUPS.factsChanged} count={factsBy("changed").length}>
           {factsBy("changed").map((change, index) => (
             <FactRow key={`changed-${index}`} change={change} />
@@ -1103,12 +1107,12 @@ function ComparisonBody({
       {attributionMoves.length > 0 ? (
         <section aria-labelledby={attributionMovesHeadingId} className="space-y-3">
           <div>
-            <h4
+            <h3
               id={attributionMovesHeadingId}
               className="text-base font-semibold text-foreground"
             >
               {ATTRIBUTION_MOVES_HEADING}
-            </h4>
+            </h3>
             <p className="mt-1 text-caption text-muted-foreground">{ATTRIBUTION_MOVES_NOTE}</p>
           </div>
           <ul className="space-y-3">
@@ -1120,7 +1124,7 @@ function ComparisonBody({
       ) : null}
 
       <div className="space-y-5">
-        <h4 className="text-base font-semibold text-foreground">Questions to ask</h4>
+        <h3 className="text-base font-semibold text-foreground">Questions to ask</h3>
         <Group {...COMPARISON_GROUPS.questionsNew} count={questions.new.length}>
           {questions.new.map((question, index) => (
             <Item key={index}>
@@ -1179,10 +1183,15 @@ export function DraftComparisonSection({
   const titles = { earlier: earlier.data ? earlierTitle : "The earlier draft", later: contractTitle };
 
   return (
-    <Card role="region" aria-labelledby={headingId}>
+    <Card
+      {...contractSectionTarget("compare")}
+      role="region"
+      aria-labelledby={headingId}
+      className={CONTRACT_SECTION_TARGET}
+    >
       <CardHeader className="flex flex-col gap-3 space-y-0 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1.5">
-          <CardTitle id={headingId} className="flex items-center gap-2">
+          <CardTitle as="h2" id={headingId} className="flex items-center gap-2">
             <GitCompareArrows className="h-5 w-5 shrink-0" aria-hidden="true" />
             Changes since {earlierTitle}
           </CardTitle>

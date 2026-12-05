@@ -1,10 +1,11 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@workos-inc/authkit-nextjs/components";
 import { ArrowLeft, FlaskConical, Upload } from "lucide-react";
 import { ContractDecisionSections } from "@/components/contract-decision-sections";
+import { ContractSectionsNav } from "@/components/contract-sections-nav";
 import {
   ContractSourceProvider,
   JurisdictionSource,
@@ -19,6 +20,11 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { listedConfirmedParty, partyChoices } from "@/lib/contract-party";
+import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionLinks,
+  contractSectionTarget,
+} from "@/lib/contract-sections";
 import {
   SAMPLE_ANALYSIS,
   SAMPLE_ANALYZED_ON,
@@ -71,9 +77,9 @@ function SampleBanner() {
 function SampleJurisdiction() {
   const proposed = SAMPLE_ANALYSIS.proposed_jurisdiction?.jurisdiction ?? null;
   return (
-    <Card>
+    <Card {...contractSectionTarget("jurisdiction")} className={CONTRACT_SECTION_TARGET}>
       <CardHeader>
-        <CardTitle>Jurisdiction</CardTitle>
+        <CardTitle as="h2">Jurisdiction</CardTitle>
         <CardDescription>
           On your own contracts you confirm a jurisdiction, and later analyses
           compare terms with common practice there. The sample keeps the
@@ -104,7 +110,10 @@ const NOT_SET = "";
 
 /**
  * A stand-in for "Which party are you?" that saves nothing: a plain radio group whose choice lives in
- * this page's state, so a reload starts at "Not set" again.
+ * this page's state, so a reload starts at "Not set" again. A party picked by click (or Space) turns
+ * it compact, like the contract page's card: "You are ‹party›" and a Change party that reopens the
+ * group. Arrow keys move the choice as in any radio group and leave it open, so the options can be
+ * browsed; Done closes it on the party chosen.
  */
 function SamplePartySwitch({
   parties,
@@ -117,46 +126,116 @@ function SamplePartySwitch({
 }) {
   const legendId = useId();
   const name = useId();
+  const [open, setOpen] = useState(true);
+  // Where focus goes once the control the person used disappears.
+  const focusNext = useRef<"change" | "choice" | null>(null);
+  // An arrow key is down: the change it makes moves the choice without closing the group.
+  const arrowKey = useRef(false);
+  const focusWhen =
+    (target: "change" | "choice") => (element: HTMLElement | null) => {
+      if (element && focusNext.current === target) {
+        focusNext.current = null;
+        element.focus();
+      }
+    };
+  const compact = party !== null && !open;
+  const close = () => {
+    focusNext.current = "change";
+    setOpen(false);
+  };
   const choices = [
     ...parties.map((value) => ({ value, label: value })),
     { value: NOT_SET, label: "Not set" },
   ];
   return (
-    <Card>
+    <Card
+      {...contractSectionTarget("party")}
+      data-compact={compact ? "" : undefined}
+      className={CONTRACT_SECTION_TARGET}
+    >
       <CardHeader>
-        <CardTitle id={legendId}>Which party are you?</CardTitle>
-        <CardDescription>
-          Try the sample from either side. On your own contracts this choice is
-          saved with the contract; here it stays on this page.
-        </CardDescription>
+        <CardTitle as="h2" id={legendId}>
+          Which party are you?
+        </CardTitle>
+        {compact ? null : (
+          <CardDescription>
+            Try the sample from either side. On your own contracts this choice is
+            saved with the contract; here it stays on this page.
+          </CardDescription>
+        )}
       </CardHeader>
-      <CardContent className="text-sm">
-        <div role="radiogroup" aria-labelledby={legendId} className="flex flex-wrap gap-2">
-          {choices.map((choice) => {
-            const checked = (party ?? NOT_SET) === choice.value;
-            return (
-              <label
-                key={choice.value || "not-set"}
-                className={cn(
-                  "inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-button border px-4 py-2 transition-colors focus-within:ring-2 focus-within:ring-ring",
-                  checked
-                    ? "border-primary bg-primary/10 text-foreground"
-                    : "border-input text-muted-foreground hover:border-foreground/40 hover:text-foreground",
-                )}
-              >
-                <input
-                  type="radio"
-                  name={name}
-                  value={choice.value}
-                  checked={checked}
-                  onChange={() => onChange(choice.value === NOT_SET ? null : choice.value)}
-                  className="h-4 w-4 accent-primary focus-visible:outline-none"
-                />
-                {choice.label}
-              </label>
-            );
-          })}
+      <CardContent
+        className={
+          compact
+            ? "flex flex-wrap items-center justify-between gap-x-4 gap-y-3 text-sm"
+            : "text-sm"
+        }
+      >
+        {/* The chosen side, announced when it changes. */}
+        <div role="status" aria-live="polite">
+          {compact ? (
+            <p>
+              You are <span className="font-medium">{party}</span>.
+            </p>
+          ) : null}
         </div>
+        {compact ? (
+          <Button
+            ref={focusWhen("change")}
+            variant="outline"
+            onClick={() => {
+              focusNext.current = "choice";
+              setOpen(true);
+            }}
+          >
+            Change party
+          </Button>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <div role="radiogroup" aria-labelledby={legendId} className="flex flex-wrap gap-2">
+              {choices.map((choice) => {
+                const checked = (party ?? NOT_SET) === choice.value;
+                return (
+                  <label
+                    key={choice.value || "not-set"}
+                    className={cn(
+                      "inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-button border px-4 py-2 transition-colors focus-within:ring-2 focus-within:ring-ring",
+                      checked
+                        ? "border-primary bg-primary/10 text-foreground"
+                        : "border-input text-muted-foreground hover:border-foreground/40 hover:text-foreground",
+                    )}
+                  >
+                    <input
+                      ref={checked ? focusWhen("choice") : undefined}
+                      type="radio"
+                      name={name}
+                      value={choice.value}
+                      checked={checked}
+                      onKeyDown={(event) => {
+                        if (event.key.startsWith("Arrow")) arrowKey.current = true;
+                      }}
+                      onKeyUp={() => {
+                        arrowKey.current = false;
+                      }}
+                      onChange={() => {
+                        const next = choice.value === NOT_SET ? null : choice.value;
+                        if (next !== null && !arrowKey.current) close();
+                        onChange(next);
+                      }}
+                      className="h-4 w-4 accent-primary focus-visible:outline-none"
+                    />
+                    {choice.label}
+                  </label>
+                );
+              })}
+            </div>
+            {party !== null ? (
+              <Button variant="ghost" onClick={close}>
+                Done
+              </Button>
+            ) : null}
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -172,6 +251,16 @@ export function SampleContractPage() {
   const [party, setParty] = useState<string | null>(null);
   const parties = partyChoices(SAMPLE_ANALYSIS.parties);
   const youParty = listedConfirmedParty(party, SAMPLE_ANALYSIS.parties);
+  const sections = contractSectionLinks({
+    analysis: {
+      contractId: SAMPLE_CONTRACT_ID,
+      result: SAMPLE_ANALYSIS,
+      party: youParty,
+      latest: true,
+      stale: false,
+      extractionWarning: null,
+    },
+  });
 
   return (
     <ContractSourceProvider
@@ -179,7 +268,7 @@ export function SampleContractPage() {
       result={SAMPLE_ANALYSIS}
       localText={SAMPLE_CONTRACT_TEXT}
     >
-      <div className="app-page pb-12">
+      <main className="app-page pb-12">
         <div className="app-header">
           <div className="mx-auto max-w-7xl space-y-8 px-4 pb-6 pt-10 sm:px-6 lg:px-8">
             <SampleBanner />
@@ -209,6 +298,7 @@ export function SampleContractPage() {
         </div>
 
         <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
+          <ContractSectionsNav links={sections} />
           <ContractDecisionSections
             contractId={SAMPLE_CONTRACT_ID}
             analysisId={null}
@@ -221,15 +311,13 @@ export function SampleContractPage() {
             stale={false}
             party={youParty}
             latest
-            jurisdiction={
-              <>
-                <SampleJurisdiction />
-                <SamplePartySwitch parties={parties} party={youParty} onChange={setParty} />
-              </>
+            partyCard={
+              <SamplePartySwitch parties={parties} party={youParty} onChange={setParty} />
             }
+            jurisdictionCard={<SampleJurisdiction />}
           />
         </div>
-      </div>
+      </main>
     </ContractSourceProvider>
   );
 }

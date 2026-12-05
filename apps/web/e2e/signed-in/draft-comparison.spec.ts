@@ -15,6 +15,7 @@ import {
   STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
 } from "../stub-model-server";
 import { uploadThroughDashboard } from "./dashboard";
+import { downloadBrief } from "./contract-header";
 import { SIGNED_IN_ORIGIN } from "./env";
 
 // Its own project, after the workspace project, because it adds two analysed contracts. The stub
@@ -41,7 +42,7 @@ const ATTRIBUTION_MOVES_NOTE =
 /** Downloads the page's decision brief and returns its "Changes from the earlier draft" section. */
 async function downloadedChanges(page: Page): Promise<string> {
   const downloading = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download brief" }).click();
+  await downloadBrief(page);
   const download = await downloading;
   expect(await download.failure()).toBeNull();
   const markdown = await readFile((await download.path())!, "utf8");
@@ -543,7 +544,7 @@ test("a decision on an Unclear item is carried to the revised draft, whose claus
       .locator("section")
       .filter({
         has: page.getByRole("heading", {
-          level: 4,
+          level: 3,
           name: "Unclear who owes, pays or holds this",
           exact: true,
         }),
@@ -593,7 +594,7 @@ test("a decision on an Unclear item is carried to the revised draft, whose claus
   const section = page.getByRole("region", { name: `Changes since ${earlierTitle}` });
   await expect(section).toBeVisible();
   await expect(
-    section.getByRole("heading", { level: 4, name: "Unclear who owes, pays or holds this" }),
+    section.getByRole("heading", { level: 3, name: "Unclear who owes, pays or holds this" }),
   ).toBeVisible();
   await expect(
     section.getByRole("button", { name: "1 item still Unclear on both drafts" }),

@@ -44,7 +44,8 @@ function Sections({ result, party }: { result: unknown; party?: string | null })
       analyzedOn="Jan 2, 10:00"
       model={null}
       stale={false}
-      jurisdiction={<h3>Jurisdiction</h3>}
+      partyCard={<h2>Which party are you?</h2>}
+      jurisdictionCard={<h2>Jurisdiction</h2>}
     />
   );
 }
@@ -521,9 +522,9 @@ describe("ContractDecisionSections obligations", () => {
       ).toBeInTheDocument();
       expect(obligations.getByText("Grouped by the party you confirmed: Provider.")).toBeInTheDocument();
       expect(headings()).toEqual([
-        `H3:${OBLIGATIONS}`,
-        "H4:What you deliver",
-        "H4:What you receive",
+        `H2:${OBLIGATIONS}`,
+        "H3:What you deliver",
+        "H3:What you receive",
       ]);
 
       const deliver = group("What you deliver");
@@ -562,12 +563,12 @@ describe("ContractDecisionSections obligations", () => {
         "Provider",
       );
       expect(headings()).toEqual([
-        `H3:${OBLIGATIONS}`,
-        "H4:What you deliver",
-        "H4:What the other parties owe",
-        "H5:Owed by Client",
-        "H5:Owed by Agency",
-        "H4:Unclear who owes this",
+        `H2:${OBLIGATIONS}`,
+        "H3:What you deliver",
+        "H3:What the other parties owe",
+        "H4:Owed by Client",
+        "H4:Owed by Agency",
+        "H3:Unclear who owes this",
       ]);
       expect(group("Owed by Client").getByText(ACCESS)).toBeInTheDocument();
       expect(group("Owed by Agency").getByText(HOST)).toBeInTheDocument();
@@ -592,9 +593,9 @@ describe("ContractDecisionSections obligations", () => {
         "Provider",
       );
       expect(headings()).toEqual([
-        `H3:${OBLIGATIONS}`,
-        "H4:What the other parties owe",
-        "H5:Owed by Client",
+        `H2:${OBLIGATIONS}`,
+        "H3:What the other parties owe",
+        "H4:Owed by Client",
       ]);
       expect(group("Owed by Client").getAllByRole("listitem")).toHaveLength(2);
       expect(card(OBLIGATIONS).queryByText(/What you (deliver|receive)/)).toBeNull();
@@ -613,7 +614,7 @@ describe("ContractDecisionSections obligations", () => {
         },
         "Provider",
       );
-      expect(headings()).toEqual([`H3:${OBLIGATIONS}`]);
+      expect(headings()).toEqual([`H2:${OBLIGATIONS}`]);
       expect(card(OBLIGATIONS).queryByText(/Grouped by|What you (deliver|receive)|What the other/)).toBeNull();
       const [first, second] = card(OBLIGATIONS).getAllByRole("listitem");
       expect(within(first!).getByText("Owed by Client")).toBeInTheDocument();
@@ -628,7 +629,7 @@ describe("ContractDecisionSections obligations", () => {
       expect(group("What you deliver").getByText(ACCESS)).toBeInTheDocument();
       expect(group("What you receive").getByText("Owed by Provider")).toBeInTheDocument();
       setParty(null);
-      expect(headings()).toEqual([`H3:${OBLIGATIONS}`]);
+      expect(headings()).toEqual([`H2:${OBLIGATIONS}`]);
       expect(card(OBLIGATIONS).queryByText(/Grouped by/)).toBeNull();
       const [first, second] = card(OBLIGATIONS).getAllByRole("listitem");
       expect(within(first!).getByText("Owed by Client")).toBeInTheDocument();
@@ -640,7 +641,7 @@ describe("ContractDecisionSections obligations", () => {
         { parties: ["Provider", "Client"], obligations: [BUILD] },
         "Provider",
       );
-      expect(headings()).toEqual([`H3:${OBLIGATIONS}`]);
+      expect(headings()).toEqual([`H2:${OBLIGATIONS}`]);
       expect(
         card(OBLIGATIONS).getByText("This analysis does not record which party owes each obligation."),
       ).toBeInTheDocument();
@@ -987,7 +988,7 @@ describe("ContractDecisionSections ways to end it", () => {
     within(waysBox().getByText(right, { exact: true }).closest("li")!);
   const cancellationHeadings = () =>
     within(screen.getByRole("heading", { name: "Cancellation" }).parentElement!.parentElement!)
-      .getAllByRole("heading", { level: 5 })
+      .getAllByRole("heading", { level: 4 })
       .map((heading) => heading.textContent);
 
   it("lists each right under How to cancel, with its holder line before its quotation and the note once", () => {
@@ -1062,6 +1063,7 @@ describe("ContractDecisionSections layout", () => {
   };
   const ORDER = [
     "Overview",
+    "Which party are you?",
     "Jurisdiction",
     "Before you sign: what to clarify",
     "Payments and fees",
@@ -1172,7 +1174,8 @@ describe("ContractDecisionSections layout", () => {
             analyzedOn="Jan 2, 10:00"
             model="Primary provider • e2e-stub"
             stale={false}
-            jurisdiction={<h3>Jurisdiction</h3>}
+            partyCard={<h2>Which party are you?</h2>}
+            jurisdictionCard={<h2>Jurisdiction</h2>}
             {...props}
           />
         </ContractSourceProvider>
@@ -1181,7 +1184,7 @@ describe("ContractDecisionSections layout", () => {
   }
 
   const cardTitles = () =>
-    screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+    screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
 
   const quoteIn = (scope: ReturnType<typeof within>, quote: string) =>
     scope.getByText(`“${quote}”`, { exact: true });
@@ -1225,7 +1228,7 @@ describe("ContractDecisionSections layout", () => {
     expect(askLinks()).toHaveLength(0);
   });
 
-  it("shows regional comparisons right after the Jurisdiction card", () => {
+  it("shows regional comparisons after Findings and draft emails, as the last detail group", () => {
     renderPage({
       ...report(true),
       comparisons_withheld: false,
@@ -1233,7 +1236,34 @@ describe("ContractDecisionSections layout", () => {
         { topic: "Notice period", jurisdiction: "England and Wales", typical_range: "30–90 days", yours: "60 days", label: "typical" },
       ],
     });
-    expect(cardTitles()).toEqual([...ORDER.slice(0, 2), "Regional comparisons", ...ORDER.slice(2)]);
+    expect(cardTitles()).toEqual([...ORDER, "Regional comparisons"]);
+  });
+
+  it("puts the withheld-comparisons note in the same place, after Findings and draft emails", () => {
+    renderPage({ ...report(true), comparisons_withheld: true });
+    const note = screen.getByText(WITHHELD_TITLE).closest('[role="note"]')!;
+    const findings = screen.getByRole("region", { name: "Findings and draft emails" });
+    expect(
+      findings.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(cardTitles()).toEqual(ORDER);
+  });
+
+  it("lays out the party card, then the Jurisdiction card, in one shared row", () => {
+    renderPage(report(true), {
+      partyCard: <section data-testid="party" />,
+      jurisdictionCard: <section data-testid="jurisdiction" />,
+    });
+    const party = screen.getByTestId("party");
+    const jurisdiction = screen.getByTestId("jurisdiction");
+    expect(party.parentElement).toBe(jurisdiction.parentElement);
+    expect(party.nextElementSibling).toBe(jurisdiction);
+    // Two columns only while every card in the row is compact (`data-compact`).
+    expect(party.parentElement).toHaveClass("md:grid-cols-2", "md:has-[>:not([data-compact])]:grid-cols-1");
+    expect(
+      screen.getByRole("region", { name: "Overview" }).compareDocumentPosition(party) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   it("shows every cited fact once, in its group, with its own quotation", () => {
@@ -1420,7 +1450,8 @@ describe("ContractDecisionSections Your side", () => {
             analyzedOn="Jan 2, 10:00"
             model={null}
             stale={false}
-            jurisdiction={<h3>Jurisdiction</h3>}
+            partyCard={<h2>Which party are you?</h2>}
+            jurisdictionCard={<h2>Jurisdiction</h2>}
             party={CLIENT}
             latest
             {...props}
@@ -1431,7 +1462,7 @@ describe("ContractDecisionSections Your side", () => {
   }
 
   const titles = () =>
-    screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+    screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
 
   beforeEach(() => {
     mocks.get.mockReset();
@@ -1450,7 +1481,7 @@ describe("ContractDecisionSections Your side", () => {
         "Who owes, pays or holds each item is this analysis's reading of the quoted clause; check it against the quotation.",
       ),
     ).toBeInTheDocument();
-    expect(side.getAllByRole("heading", { level: 4 }).map((h) => h.textContent)).toEqual([
+    expect(side.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
       "What you receive",
       "What you pay",
       "How you can exit",
@@ -1500,7 +1531,7 @@ describe("ContractDecisionSections Your side", () => {
       ),
     ).toBeInTheDocument();
     const unclearGroup = card("Before you sign: what to clarify")
-      .getByRole("heading", { level: 4, name: "Unclear who owes, pays or holds this" })
+      .getByRole("heading", { level: 3, name: "Unclear who owes, pays or holds this" })
       .closest("section") as HTMLElement;
     const listed = within(unclearGroup).getAllByRole("listitem");
     expect(listed).toHaveLength(1);

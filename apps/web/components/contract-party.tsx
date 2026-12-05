@@ -6,6 +6,10 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, getApiErrorMessage, type ApiError } from "@/lib/api-client";
 import { orderPartyChoices, partyChoices } from "@/lib/contract-party";
+import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionTarget,
+} from "@/lib/contract-sections";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
 import type { ContractDetail } from "@/lib/workspace-query-options";
 import { Button } from "@/components/ui/button";
@@ -23,7 +27,8 @@ type PartyUpdate = Pick<ContractDetail, "confirmedParty" | "partyConfirmedAt">;
  * "Which party are you?": the person picks one of the parties the latest analysis names, in one
  * click. The analysis proposes the names; only the person's click confirms one, and a revised
  * draft asks again (the earlier draft's choice is a hint, listed first). "You are" appears only
- * while the confirmed party is still one the latest analysis lists.
+ * while the confirmed party is still one the latest analysis lists, and only then, while the person
+ * is not changing it, is the card compact: one line with Change party and Clear party.
  */
 export function ContractParty({
   contractId,
@@ -102,17 +107,35 @@ export function ContractParty({
   };
 
   const showPicker = choices.length > 0 && (!listed || changing);
+  // Settled, with nothing to warn about: the saved line and its controls only.
+  const compact = listed && !changing;
 
   return (
-    <Card role="region" aria-labelledby={questionId}>
+    <Card
+      {...contractSectionTarget("party")}
+      role="region"
+      aria-labelledby={questionId}
+      data-compact={compact ? "" : undefined}
+      className={CONTRACT_SECTION_TARGET}
+    >
       <CardHeader>
-        <CardTitle id={questionId}>Which party are you?</CardTitle>
-        <CardDescription>
-          Pick yourself from the parties the analysis names. It stays with this
-          contract and is not sent to the chat or the analysis.
-        </CardDescription>
+        <CardTitle as="h2" id={questionId}>
+          Which party are you?
+        </CardTitle>
+        {compact ? null : (
+          <CardDescription>
+            Pick yourself from the parties the analysis names. It stays with this
+            contract and is not sent to the chat or the analysis.
+          </CardDescription>
+        )}
       </CardHeader>
-      <CardContent className="space-y-4 text-sm">
+      <CardContent
+        className={
+          compact
+            ? "flex flex-wrap items-center justify-between gap-x-4 gap-y-3 text-sm"
+            : "space-y-4 text-sm"
+        }
+      >
         {/* The saved state, announced when it changes. */}
         <div role="status" aria-live="polite">
           {confirmed !== null ? (

@@ -10,6 +10,10 @@ import {
   MAX_JURISDICTION_LENGTH,
 } from "@/lib/regional-comparisons";
 import type { ContractDetail } from "@/lib/workspace-query-options";
+import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionTarget,
+} from "@/lib/contract-sections";
 import { JurisdictionSource } from "@/components/contract-source";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,7 +34,9 @@ type JurisdictionUpdate = Pick<
 /**
  * The contract's jurisdiction: the one the analysis proposes from the governing-law clause, with
  * its verified quotation, and the one the owner confirmed. Comparisons need a confirmation, and
- * only analyses run after it include them, so a report run without it offers a re-run.
+ * only analyses run after it include them, so a report run without it offers a re-run. Once a
+ * jurisdiction is confirmed and no re-run is needed, the card is compact: the confirmed line and
+ * Change jurisdiction.
  */
 export function ContractJurisdiction({
   contractId,
@@ -111,17 +117,31 @@ export function ContractJurisdiction({
 
   const needsRerun =
     confirmed !== null && report?.isLatest === true && report.ranWith !== confirmed;
+  // Settled, with no re-run to offer: the confirmed line and its control only.
+  const compact = confirmed !== null && !editing && !needsRerun;
 
   return (
-    <Card>
+    <Card
+      {...contractSectionTarget("jurisdiction")}
+      data-compact={compact ? "" : undefined}
+      className={CONTRACT_SECTION_TARGET}
+    >
       <CardHeader>
-        <CardTitle>Jurisdiction</CardTitle>
-        <CardDescription>
-          Regional comparisons need a jurisdiction you confirm. They describe
-          common practice there, not legal advice.
-        </CardDescription>
+        <CardTitle as="h2">Jurisdiction</CardTitle>
+        {compact ? null : (
+          <CardDescription>
+            Regional comparisons need a jurisdiction you confirm. They describe
+            common practice there, not legal advice.
+          </CardDescription>
+        )}
       </CardHeader>
-      <CardContent className="space-y-4 text-sm">
+      <CardContent
+        className={
+          compact
+            ? "flex flex-wrap items-center justify-between gap-x-4 gap-y-3 text-sm"
+            : "space-y-4 text-sm"
+        }
+      >
         {editing ? (
           <form onSubmit={submit} className="space-y-3">
             <div className="space-y-2">
@@ -172,8 +192,22 @@ export function ContractJurisdiction({
             </div>
           </form>
         ) : (
+          // One tree for the compact and full states, so Change jurisdiction stays the same element
+          // (and keeps its focus) when a save turns the card compact a render after the form closes.
           <>
-            {confirmed !== null ? (
+            {compact ? (
+              <div className="space-y-1">
+                <p>
+                  Confirmed jurisdiction:{" "}
+                  <span className="font-medium">{confirmed}</span>
+                </p>
+                {proposed !== null && proposed !== confirmed && (
+                  <p className="text-muted-foreground">
+                    The governing-law clause names {proposed}.
+                  </p>
+                )}
+              </div>
+            ) : confirmed !== null ? (
               <p>
                 Confirmed jurisdiction:{" "}
                 <span className="font-medium">{confirmed}</span>
@@ -195,7 +229,7 @@ export function ContractJurisdiction({
                 You can set one yourself.
               </p>
             )}
-            {confirmed !== null && proposed !== null && proposed !== confirmed && (
+            {!compact && confirmed !== null && proposed !== null && proposed !== confirmed && (
               <p className="text-muted-foreground">
                 The governing-law clause names {proposed}.
               </p>

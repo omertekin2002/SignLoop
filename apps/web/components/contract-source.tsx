@@ -807,7 +807,7 @@ export function ObligationsSource({
       <div className="space-y-5">
         {groups.map((group) => (
           <section key={group.key}>
-            <h4 className="text-sm font-medium text-foreground">{group.heading}</h4>
+            <h3 className="text-sm font-medium text-foreground">{group.heading}</h3>
             {group.ownerLine ? (
               <p className="mt-1 text-xs text-muted-foreground">{group.ownerLine}</p>
             ) : null}
@@ -815,9 +815,9 @@ export function ObligationsSource({
               {group.lists.map((list) =>
                 list.heading ? (
                   <section key={list.heading}>
-                    <h5 className="text-xs font-medium text-muted-foreground">
+                    <h4 className="text-xs font-medium text-muted-foreground">
                       {list.heading}
-                    </h5>
+                    </h4>
                     <ListedItems
                       fact={LISTED_OBLIGATIONS}
                       listed={list.items}

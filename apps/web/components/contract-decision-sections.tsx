@@ -24,6 +24,11 @@ import {
   recordsObligationOwners,
 } from "@/lib/obligation-attribution";
 import { YOUR_SIDE_HEADING, YOUR_SIDE_NOTE, buildYourSide } from "@/lib/your-side";
+import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionTarget,
+  type ContractSectionKey,
+} from "@/lib/contract-sections";
 import { cn, getRiskColor } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -81,30 +86,33 @@ function TextList({ values }: { values: unknown }) {
   );
 }
 
-/** One of the brief's level-2 sections, as a region named by its card title, the section's heading. */
+/**
+ * One of the brief's level-2 sections, as a region named by its card title, the section's `<h2>`,
+ * and the target of the "Contract sections" nav's link to `section`.
+ */
 function DecisionCard({
+  section,
   title,
   icon,
   description,
-  id,
   children,
 }: {
+  section: ContractSectionKey;
   title: string;
   icon: ReactNode;
   description?: string;
-  id?: string;
   children: ReactNode;
 }) {
   const titleId = useId();
   return (
     <Card
-      id={id}
+      {...contractSectionTarget(section)}
       role="region"
       aria-labelledby={titleId}
-      className={cn(id && "scroll-mt-6")}
+      className={CONTRACT_SECTION_TARGET}
     >
       <CardHeader>
-        <CardTitle id={titleId} className="flex items-center gap-2">
+        <CardTitle as="h2" id={titleId} className="flex items-center gap-2">
           {icon}
           {title}
         </CardTitle>
@@ -115,7 +123,7 @@ function DecisionCard({
   );
 }
 
-/** A labelled group inside a card. */
+/** A labelled group inside a section card, under its `<h2>`. */
 function Group({
   title,
   icon,
@@ -129,10 +137,10 @@ function Group({
 }) {
   return (
     <section className={className}>
-      <h4 className={LABEL}>
+      <h3 className={LABEL}>
         {icon}
         {title}
-      </h4>
+      </h3>
       {children}
     </section>
   );
@@ -172,7 +180,7 @@ function Overview({
   );
 
   return (
-    <DecisionCard title="Overview" icon={<FileText className={ICON} aria-hidden="true" />}>
+    <DecisionCard section="overview" title="Overview" icon={<FileText className={ICON} aria-hidden="true" />}>
       <div className="space-y-6">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <Badge
@@ -241,7 +249,10 @@ function Overview({
   );
 }
 
-/** The regional comparisons that go with the Jurisdiction card, or why they are not shown. */
+/**
+ * The regional comparisons the analysis made against the confirmed jurisdiction, or why they are not
+ * shown: regional context, so the last detail group, after Findings and draft emails.
+ */
 function RegionalComparisons({ result }: { result: Partial<AnalysisResult> }) {
   const comparisons = regionalComparisonsView(result);
   if (!comparisons) return null;
@@ -259,9 +270,12 @@ function RegionalComparisons({ result }: { result: Partial<AnalysisResult> }) {
     );
   }
   return (
-    <Card>
+    <Card
+      {...contractSectionTarget("regionalComparisons")}
+      className={CONTRACT_SECTION_TARGET}
+    >
       <CardHeader>
-        <CardTitle>Regional comparisons</CardTitle>
+        <CardTitle as="h2">Regional comparisons</CardTitle>
         {/* Reports saved before withholding carry no flag; their comparisons
             were generated against "Region: Unknown". */}
         <CardDescription
@@ -278,10 +292,10 @@ function RegionalComparisons({ result }: { result: Partial<AnalysisResult> }) {
             key={index}
             className="border-b border-border pb-4 last:border-0 last:pb-0"
           >
-            <h4 className="font-medium">
+            <h3 className="font-medium">
               {item.topic}{" "}
               <span className="text-muted-foreground">({item.label})</span>
-            </h4>
+            </h3>
             {item.jurisdiction && (
               <p className="mt-1 text-muted-foreground">
                 Jurisdiction: {item.jurisdiction}
@@ -320,6 +334,7 @@ function YourSide({
   if (!side) return null;
   return (
     <DecisionCard
+      section="yourSide"
       title={YOUR_SIDE_HEADING}
       icon={<UserRound className={ICON} aria-hidden="true" />}
       description={`As ${side.party}, the party you confirmed.`}
@@ -337,7 +352,7 @@ function YourSide({
         <p className="text-muted-foreground">{YOUR_SIDE_NOTE}</p>
         {side.groups.map((group) => (
           <section key={group.key}>
-            <h4 className="text-sm font-medium text-foreground">{group.heading}</h4>
+            <h3 className="text-sm font-medium text-foreground">{group.heading}</h3>
             {group.ownerLine ? (
               <p className="mt-1 text-xs text-muted-foreground">{group.ownerLine}</p>
             ) : null}
@@ -362,7 +377,7 @@ function YourSide({
                 );
                 return list.heading ? (
                   <section key={list.heading}>
-                    <h5 className="text-xs font-medium text-muted-foreground">{list.heading}</h5>
+                    <h4 className="text-xs font-medium text-muted-foreground">{list.heading}</h4>
                     {items}
                   </section>
                 ) : (
@@ -493,12 +508,35 @@ function DraftEmails({ result }: { result: Partial<AnalysisResult> }) {
 }
 
 /**
- * An analysed contract's report, grouped and ordered like the decision brief's level-2 sections:
- * Overview, Jurisdiction (the page's own card, passed in, then the regional comparisons), Your side
- * (latest analysis with a confirmed party only), Before you sign: what to clarify, Payments and fees, Term, renewal and how it ends, Obligations in the
- * contract, Key dates, and Findings and draft emails, then the disclaimer. Every fact appears once,
- * in its group, with the same quotation or marker as its `*Source` component gives it, and every
- * group shows an empty state instead of disappearing. It needs a `ContractSourceProvider` above it.
+ * The party and Jurisdiction cards, in that order. A card that is settled and carries no caution
+ * renders compact and marks itself `data-compact`; when both are compact they share one row on wide
+ * screens, and otherwise each takes the full width, as before.
+ */
+export function ContractContextCards({
+  party,
+  jurisdiction,
+}: {
+  party: ReactNode;
+  jurisdiction: ReactNode;
+}) {
+  return (
+    <div className="grid gap-6 md:grid-cols-2 md:has-[>:not([data-compact])]:grid-cols-1">
+      {party}
+      {jurisdiction}
+    </div>
+  );
+}
+
+/**
+ * An analysed contract's report, in reading order: Overview; the person's own context (the page's
+ * party and Jurisdiction cards, passed in, compact once settled); Your side (latest analysis with a
+ * confirmed party only) and Before you sign: what to clarify, the two sections that say what the
+ * person commits to and what to ask; then the detail groups: Payments and fees, Term, renewal and how
+ * it ends, Obligations in the contract, Key dates, Findings and draft emails, and Regional
+ * comparisons; then the disclaimer. The page order differs from the decision brief's, which keeps its
+ * own. Every fact appears once, in its group, with the same quotation or marker as its `*Source`
+ * component gives it, and every group shows an empty state instead of disappearing. It needs a
+ * `ContractSourceProvider` above it.
  */
 export function ContractDecisionSections({
   contractId,
@@ -510,7 +548,8 @@ export function ContractDecisionSections({
   analyzedOn,
   model,
   stale,
-  jurisdiction,
+  partyCard,
+  jurisdictionCard,
   party = null,
   latest = false,
 }: {
@@ -527,7 +566,10 @@ export function ContractDecisionSections({
   model: string | null;
   /** The contract or its context changed after this analysis ran. */
   stale: boolean;
-  jurisdiction: ReactNode;
+  /** The page's "Which party are you?" card. */
+  partyCard: ReactNode;
+  /** The page's Jurisdiction card. */
+  jurisdictionCard: ReactNode;
   /**
    * The party the person confirmed, when the latest analysis still lists it (`listedConfirmedParty`):
    * the obligations are grouped by what it delivers and receives, the payment, each fee and each
@@ -561,8 +603,7 @@ export function ContractDecisionSections({
         stale={stale}
       />
 
-      {jurisdiction}
-      <RegionalComparisons result={result} />
+      <ContractContextCards party={partyCard} jurisdiction={jurisdictionCard} />
 
       {latest ? (
         <YourSide
@@ -584,6 +625,7 @@ export function ContractDecisionSections({
       />
 
       <DecisionCard
+        section="payments"
         title="Payments and fees"
         icon={<DollarSign className={ICON} aria-hidden="true" />}
       >
@@ -603,6 +645,7 @@ export function ContractDecisionSections({
       </DecisionCard>
 
       <DecisionCard
+        section="term"
         title="Term, renewal and how it ends"
         icon={<Clock className={ICON} aria-hidden="true" />}
       >
@@ -627,9 +670,9 @@ export function ContractDecisionSections({
             className={cn(BOX, "space-y-3")}
           >
             <section>
-              <h5 className="text-xs font-medium text-muted-foreground">
+              <h4 className="text-xs font-medium text-muted-foreground">
                 How to cancel
-              </h5>
+              </h4>
               <p>
                 {typeof cancellation.how === "string" && cancellation.how
                   ? cancellation.how
@@ -638,22 +681,22 @@ export function ContractDecisionSections({
             </section>
             {listedExitRights(result).length > 0 && (
               <section>
-                <h5 className="text-xs font-medium text-muted-foreground">
+                <h4 className="text-xs font-medium text-muted-foreground">
                   {EXIT_RIGHTS_HEADING}
-                </h5>
+                </h4>
                 <ExitRightsSource report={result} party={party} />
               </section>
             )}
             <section>
-              <h5 className="text-xs font-medium text-muted-foreground">
+              <h4 className="text-xs font-medium text-muted-foreground">
                 Notice period
-              </h5>
+              </h4>
               <NoticePeriodSource cancellation={cancellation} />
             </section>
             <section>
-              <h5 className="text-xs font-medium text-muted-foreground">
+              <h4 className="text-xs font-medium text-muted-foreground">
                 Penalties
-              </h5>
+              </h4>
               <PenaltiesSource
                 penalties={cancellation.penalties}
                 report={result}
@@ -665,6 +708,7 @@ export function ContractDecisionSections({
       </DecisionCard>
 
       <DecisionCard
+        section="obligations"
         title="Obligations in the contract"
         icon={<ClipboardList className={ICON} aria-hidden="true" />}
       >
@@ -680,6 +724,7 @@ export function ContractDecisionSections({
       </DecisionCard>
 
       <DecisionCard
+        section="keyDates"
         title="Key dates"
         icon={<Calendar className={ICON} aria-hidden="true" />}
       >
@@ -723,7 +768,7 @@ export function ContractDecisionSections({
 
       {/* Before you sign links each finding here by its anchor. Questions are only there. */}
       <DecisionCard
-        id="red-flags"
+        section="findings"
         title="Findings and draft emails"
         icon={<Shield className={ICON} aria-hidden="true" />}
       >
@@ -742,6 +787,8 @@ export function ContractDecisionSections({
           </Group>
         </div>
       </DecisionCard>
+
+      <RegionalComparisons result={result} />
 
       {disclaimer && (
         <p className="text-sm text-muted-foreground">{disclaimer}</p>

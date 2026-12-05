@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { THEMES, expectNoA11yViolations, startInTheme } from "../axe";
+import { THEMES, expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
 import {
   STUB_ANALYSIS_FLAGS,
@@ -35,6 +35,7 @@ import {
   type StubModelRequest,
 } from "../stub-model-server";
 import { uploadThroughDashboard } from "./dashboard";
+import { closeHeaderMenu, downloadBrief, expectHeaderActions, openHeaderMenu } from "./contract-header";
 import { E2E_MODEL_STUB_URL, SIGNED_IN_ORIGIN } from "./env";
 
 // Its own project, after the workspace project, because it adds analysed contracts. The app's model
@@ -117,7 +118,7 @@ function paymentBox(page: Page): Locator {
   return page
     .getByRole("region", { name: "Payments and fees" })
     .locator("section")
-    .filter({ has: page.getByRole("heading", { level: 4, name: "Payment", exact: true }) });
+    .filter({ has: page.getByRole("heading", { level: 3, name: "Payment", exact: true }) });
 }
 
 /** The Payment box says who pays whom in exactly these words, with the reading note once. */
@@ -183,14 +184,14 @@ async function expectExitRightHolders(page: Page, either: string, client: string
 async function expectPayeeYourSide(page: Page) {
   const side = page.getByRole("region", { name: "Your side" });
   await expect(side.getByText(`As ${STUB_OBLIGATION_OWNER}, the party you confirmed.`, { exact: true })).toBeVisible();
-  await expect(side.getByRole("heading", { level: 4 })).toHaveText([
+  await expect(side.getByRole("heading", { level: 3 })).toHaveText([
     "What you deliver",
     "What you're paid",
     "How you can exit",
     "How the other side can exit",
   ]);
   const group = (heading: string) =>
-    side.locator("section").filter({ has: page.getByRole("heading", { level: 4, name: heading, exact: true }) });
+    side.locator("section").filter({ has: page.getByRole("heading", { level: 3, name: heading, exact: true }) });
   await expect(group("What you deliver").getByRole("listitem")).toHaveText([
     `${STUB_OBLIGATION}View quotation`,
   ]);
@@ -241,7 +242,7 @@ function unclearGroup(page: Page): Locator {
   return page
     .getByRole("region", { name: "Before you sign: what to clarify" })
     .locator("section")
-    .filter({ has: page.getByRole("heading", { level: 4, name: UNCLEAR_GROUP, exact: true }) });
+    .filter({ has: page.getByRole("heading", { level: 3, name: UNCLEAR_GROUP, exact: true }) });
 }
 
 // The stub's report as the contract page renders it: its summary and key points, the payment, the
@@ -252,12 +253,13 @@ async function expectStubAnalysis(page: Page) {
   await expect(
     onScreen(page.getByText("Stub key point: the agreement renews automatically each year.", { exact: true })),
   ).toBeVisible();
-  // The cards follow the brief's sections, in the same order, then the contract's chats and notes.
-  // "Which party are you?" sits beside Jurisdiction and has no brief section of its own.
-  await expect(onScreen(page.getByRole("heading", { level: 3 }))).toHaveText([
+  // The cards in reading order: Overview, the person's party and Jurisdiction, Before you sign, then
+  // the detail groups, then the contract's chats and notes. "Which party are you?" has no brief
+  // section of its own, and the brief keeps its own order.
+  await expect(onScreen(page.getByRole("heading", { level: 2 }))).toHaveText([
     "Overview",
-    "Jurisdiction",
     "Which party are you?",
+    "Jurisdiction",
     "Before you sign: what to clarify",
     "Payments and fees",
     "Term, renewal and how it ends",
@@ -265,6 +267,22 @@ async function expectStubAnalysis(page: Page) {
     "Key dates",
     "Findings and draft emails",
     "Chats about this contract",
+    "Your notes",
+  ]);
+  // The "Contract sections" nav lists the same cards, in the same order.
+  await expect(
+    page.getByRole("navigation", { name: "Contract sections" }).getByRole("link"),
+  ).toHaveText([
+    "Overview",
+    "Which party are you?",
+    "Jurisdiction",
+    "Before you sign",
+    "Payments and fees",
+    "Term, renewal and how it ends",
+    "Obligations",
+    "Key dates",
+    "Findings and draft emails",
+    "Chats",
     "Your notes",
   ]);
   await expect(page.locator("#red-flags [id^='finding-']")).toHaveCount(STUB_ANALYSIS_FLAGS.length);
@@ -318,8 +336,8 @@ async function expectStubAnalysis(page: Page) {
   const cancellationBox = page
     .getByRole("region", { name: "Term, renewal and how it ends" })
     .locator("section")
-    .filter({ has: page.getByRole("heading", { level: 4, name: "Cancellation", exact: true }) });
-  await expect(cancellationBox.getByRole("heading", { level: 5 })).toHaveText([
+    .filter({ has: page.getByRole("heading", { level: 3, name: "Cancellation", exact: true }) });
+  await expect(cancellationBox.getByRole("heading", { level: 4 })).toHaveText([
     "How to cancel",
     "Ways to end it",
     "Notice period",
@@ -344,7 +362,7 @@ async function expectStubAnalysis(page: Page) {
   // So is the fee, in the Fees group. Its clause sits right after the payment clause and
   // the late-interest finding's line, so match the list item holding exactly the fee's text and the
   // quotation's own element.
-  const fees = page.getByRole("heading", { level: 4, name: "Fees", exact: true }).locator("xpath=..");
+  const fees = page.getByRole("heading", { level: 3, name: "Fees", exact: true }).locator("xpath=..");
   const fee = onScreen(fees.getByRole("listitem").filter({ has: page.getByText(STUB_FEE, { exact: true }) }));
   await expect(fee).toHaveCount(1);
   await expect(
@@ -413,7 +431,7 @@ async function expectStubAnalysis(page: Page) {
   // The passive exit right is quoted but names no party, so it is listed under its own group, with
   // its quotation one click away, a decision control and an Ask link holding only ids and its key.
   // Nothing else is.
-  await expect(checklist.getByRole("heading", { level: 4 })).toHaveText([
+  await expect(checklist.getByRole("heading", { level: 3 })).toHaveText([
     "Stated without a verified quotation",
     UNCLEAR_GROUP,
     "Findings",
@@ -455,7 +473,9 @@ async function expectStubAnalysis(page: Page) {
   await expect(onScreen(page.getByRole("heading", { name: "Questions to Ask" }))).toHaveCount(1);
   await expect(onScreen(page.getByText("No verified quotation", { exact: true }))).toHaveCount(2);
   await expect(onScreen(page.getByText(`LLM: Primary provider • ${STUB_MODEL}`, { exact: true }))).toBeVisible();
-  await expect(page.getByRole("button", { name: "Re-run Analysis" })).toBeEnabled();
+  const more = await openHeaderMenu(page, "More actions");
+  await expect(more.getByRole("menuitem", { name: "Re-run Analysis" })).toBeEnabled();
+  await closeHeaderMenu(page, "More actions");
 }
 
 for (const theme of THEMES) {
@@ -477,7 +497,7 @@ for (const theme of THEMES) {
     await card.click();
     await page.waitForURL(`${SIGNED_IN_ORIGIN}/contracts/${id}`);
     await expect(page.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
-    await expect(page.getByRole("heading", { level: 3, name: "No Analysis Yet" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 2, name: "No Analysis Yet" })).toBeVisible();
 
     // Start Analysis runs the real route against the stub; the page refreshes itself when it ends.
     const analysed = page.waitForResponse(
@@ -629,11 +649,13 @@ for (const theme of THEMES) {
     // Kept apart from the analysis's draft emails.
     await expect(page.locator("#red-flags")).not.toContainText("Question before signing");
 
-    await expectNoA11yViolations(page, { theme });
+    await expectNoA11yViolations(page, { theme, structure: true });
+    // One filled primary in the header; the Export and More menus pass axe while open.
+    await expectHeaderActions(page, theme);
 
     // The downloaded brief carries the same labels and line, built from the page's data.
     const downloading = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Download brief" }).click();
+    await downloadBrief(page);
     const download = await downloading;
     expect(await download.failure()).toBeNull();
     const brief = await readFile((await download.path())!, "utf8");
@@ -816,6 +838,20 @@ for (const theme of THEMES) {
     await expect(card.getByText(/appears once an analysis names the parties/)).toBeVisible();
     await expect(choices).toHaveCount(0);
 
+    // A jurisdiction confirmed before the analysis: the analysis runs with it, so no re-run is
+    // needed and the Jurisdiction card is compact from the start, below the full party card.
+    const jurisdiction = page.locator("#jurisdiction");
+    const setJurisdiction = async (region: string, button: string) => {
+      await jurisdiction.getByRole("button", { name: button }).click();
+      await jurisdiction.getByLabel("Jurisdiction").fill(region);
+      await jurisdiction.getByRole("button", { name: "Save jurisdiction" }).click();
+      await expect(jurisdiction).toContainText(`Confirmed jurisdiction: ${region}`);
+      await expect(jurisdiction.getByRole("button", { name: "Change jurisdiction" })).toBeFocused();
+    };
+    await setJurisdiction("England and Wales", "Set jurisdiction");
+    await expect(jurisdiction).toHaveAttribute("data-compact", "");
+    await expect(card).not.toHaveAttribute("data-compact");
+
     const analysed = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -829,6 +865,8 @@ for (const theme of THEMES) {
     await expect(choices).toHaveText([STUB_OBLIGATION_OWNER, "The Client"]);
     await expect(card.getByText(/You are/)).toHaveCount(0);
     await page.waitForLoadState("networkidle");
+    // The "Analysis complete" toast, stacked over the jurisdiction's, is measured once it has faded in.
+    await waitForAnimations(page);
     await expectNoA11yViolations(page, { theme });
 
     // One click confirms it.
@@ -838,11 +876,11 @@ for (const theme of THEMES) {
     );
     // Until then, "Obligations in the contract" is the flat list with a label on each obligation.
     const obligations = page.getByRole("region", { name: "Obligations in the contract" });
-    const groupHeadings = obligations.getByRole("heading", { level: 4 });
+    const groupHeadings = obligations.getByRole("heading", { level: 3 });
     const obligationGroup = (heading: string) =>
       obligations
         .locator("section")
-        .filter({ has: page.getByRole("heading", { level: 4, name: heading, exact: true }) });
+        .filter({ has: page.getByRole("heading", { level: 3, name: heading, exact: true }) });
     await expect(groupHeadings).toHaveCount(0);
     await expect(obligations.getByText(`Owed by ${STUB_OBLIGATION_OWNER}`, { exact: true })).toBeVisible();
 
@@ -850,6 +888,43 @@ for (const theme of THEMES) {
     expect((await saving).postDataJSON()).toEqual({ party: STUB_OBLIGATION_OWNER });
     await expect(card.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
     await expect(choices).toHaveCount(0);
+    // Settled, the card is compact: the saved line, Change party and Clear party. Change party opens
+    // the picker in place, and Cancel closes it again with nothing saved.
+    await expect(card).toHaveAttribute("data-compact", "");
+    await expect(card.getByRole("button")).toHaveText(["Change party", "Clear party"]);
+    await expect(card.getByRole("button", { name: "Change party" })).toBeFocused();
+    await card.getByRole("button", { name: "Change party" }).click();
+    await expect(card).not.toHaveAttribute("data-compact");
+    await expect(choices).toHaveText([STUB_OBLIGATION_OWNER, "The Client"]);
+    await card.getByRole("button", { name: "Cancel" }).click();
+    await expect(card).toHaveAttribute("data-compact", "");
+    await expect(card.getByRole("button", { name: "Change party" })).toBeFocused();
+
+    // The analysis ran with the confirmed jurisdiction, so that card is compact too: one line and
+    // Change jurisdiction, sharing the party card's row.
+    const box = async (locator: typeof card) => (await locator.boundingBox())!;
+    await expect(jurisdiction).toHaveAttribute("data-compact", "");
+    await expect(jurisdiction.getByRole("button")).toHaveText(["Change jurisdiction"]);
+    expect((await box(jurisdiction)).y).toBe((await box(card)).y);
+    expect((await box(jurisdiction)).x).toBeGreaterThan((await box(card)).x);
+    // Another jurisdiction than the analysis ran with: the re-run notice keeps that card full, on
+    // its own row below the compact party card. Confirming the first one again settles it.
+    await setJurisdiction("Scotland", "Change jurisdiction");
+    await expect(jurisdiction).not.toHaveAttribute("data-compact");
+    await expect(jurisdiction.getByRole("status")).toContainText(
+      "This analysis compared terms with England and Wales. Re-run it to compare terms with typical practice in Scotland.",
+    );
+    await expect(
+      jurisdiction.getByRole("button", { name: "Re-run analysis with Scotland" }),
+    ).toBeVisible();
+    expect((await box(jurisdiction)).y).toBeGreaterThan((await box(card)).y + (await box(card)).height);
+    await page.waitForLoadState("networkidle");
+    // The "Jurisdiction confirmed" toast is measured once it has faded in.
+    await waitForAnimations(page);
+    await expectNoA11yViolations(page, { theme });
+    await setJurisdiction("England and Wales", "Change jurisdiction");
+    await expect(jurisdiction).toHaveAttribute("data-compact", "");
+    await expect(jurisdiction.getByRole("status")).toHaveCount(0);
     // The stub's first party is the payee, so the payment and the fee say the payer pays you. The
     // penalty's quotation names no payee, so it still names its payer.
     await expectWhoPays(page, `${STUB_PAYER} pays you`);
@@ -880,8 +955,9 @@ for (const theme of THEMES) {
       await expect(obligations.getByRole("listitem")).toHaveCount(2);
     };
     await expectGrouped();
-    // "Your side" puts the party's side together at the top, between the party card and Before you sign.
-    await expect(onScreen(page.getByRole("heading", { level: 3 }))).toContainText([
+    // "Your side" puts the party's side together near the top: after the party and Jurisdiction cards,
+    // before Before you sign.
+    await expect(onScreen(page.getByRole("heading", { level: 2 }))).toContainText([
       "Which party are you?",
       "Your side",
       "Before you sign: what to clarify",
@@ -896,11 +972,11 @@ for (const theme of THEMES) {
     await expectGrouped();
     await expectPayeeYourSide(page);
     await page.waitForLoadState("networkidle");
-    await expectNoA11yViolations(page, { theme });
+    await expectNoA11yViolations(page, { theme, structure: true });
 
     // The downloaded brief names the party and has the same groups, in the same order.
     const downloading = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Download brief" }).click();
+    await downloadBrief(page);
     const download = await downloading;
     expect(await download.failure()).toBeNull();
     const brief = await readFile((await download.path())!, "utf8");
@@ -937,6 +1013,7 @@ for (const theme of THEMES) {
     // Clear removes it, the choice is offered again, and the flat list is back without a reload.
     await card.getByRole("button", { name: "Clear party" }).click();
     await expect(choices).toHaveText([STUB_OBLIGATION_OWNER, "The Client"]);
+    await expect(card).not.toHaveAttribute("data-compact");
     await expect(card.getByText(/You are/)).toHaveCount(0);
     await expect(groupHeadings).toHaveCount(0);
     await expect(obligations.getByText(/Grouped by/)).toHaveCount(0);
@@ -968,7 +1045,7 @@ for (const theme of THEMES) {
     await expectExitRightHolders(page, "Either party, including you", "You hold this right");
     // The payer's side: what you pay, and both exit rights are yours.
     const payerSide = page.getByRole("region", { name: "Your side" });
-    await expect(payerSide.getByRole("heading", { level: 4 })).toHaveText([
+    await expect(payerSide.getByRole("heading", { level: 3 })).toHaveText([
       "What you receive",
       "What you pay",
       "How you can exit",
@@ -976,7 +1053,7 @@ for (const theme of THEMES) {
     await expect(payerSide.getByText(`You pay ${STUB_PAYEE}`, { exact: true })).toHaveCount(2);
     await expect(payerSide.getByText("You pay this", { exact: true })).toBeVisible();
     const payerDownloading = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Download brief" }).click();
+    await downloadBrief(page);
     const payerDownload = await payerDownloading;
     expect(await payerDownload.failure()).toBeNull();
     const payerBrief = await readFile((await payerDownload.path())!, "utf8");

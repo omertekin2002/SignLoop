@@ -7,6 +7,10 @@ const WCAG_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 // Serious and critical violations fail a scan. Minor and moderate ones are left for later work.
 const FAILING_IMPACTS = new Set(["serious", "critical"]);
 
+// axe's best-practice checks of a page's outline, which the WCAG tags leave out: one <main>, an <h1>,
+// and no skipped heading level. They report as moderate, so an opted-in scan fails on any of them.
+const STRUCTURE_RULES = ["landmark-one-main", "page-has-heading-one", "heading-order"];
+
 export const THEMES = ["dark", "light"] as const;
 export type Theme = (typeof THEMES)[number];
 
@@ -37,11 +41,18 @@ type ScanOptions = {
   // Selectors of elements the app cannot fix (third-party widgets). Each needs a comment at the
   // call site saying why. Never disable a rule instead.
   exclude?: string[];
+  // Also check the page's outline (STRUCTURE_RULES), failing on any violation of them. Only for a
+  // page with no modal open: a modal hides the rest of the page, <main> included, from axe.
+  structure?: boolean;
 };
 
-// Scans the page for WCAG 2.x A/AA violations and fails on any serious or critical one, listing
-// each with its rule, impact, help text and failing elements so a CI log is readable on its own.
-export async function expectNoA11yViolations(page: Page, { theme, exclude = [] }: ScanOptions) {
+// Scans the page for WCAG 2.x A/AA violations and fails on any serious or critical one (and, with
+// `structure`, on any outline violation), listing each with its rule, impact, help text and failing
+// elements so a CI log is readable on its own.
+export async function expectNoA11yViolations(
+  page: Page,
+  { theme, exclude = [], structure = false }: ScanOptions,
+) {
   const html = page.locator("html");
   for (const name of THEMES) {
     const hasClass = new RegExp(`(^|\\s)${name}(\\s|$)`);
@@ -54,6 +65,11 @@ export async function expectNoA11yViolations(page: Page, { theme, exclude = [] }
   const { violations } = await builder.analyze();
 
   const failing = violations.filter((violation) => FAILING_IMPACTS.has(violation.impact ?? ""));
+  if (structure) {
+    let outline = new AxeBuilder({ page }).withRules(STRUCTURE_RULES);
+    for (const selector of exclude) outline = outline.exclude(selector);
+    failing.push(...(await outline.analyze()).violations);
+  }
   // Soft, so a test that scans several states reports every one of them in a single run.
   expect.soft(
     failing.map(formatViolation).join("\n\n"),

@@ -2,18 +2,12 @@
 
 import { useMemo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Printer } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
 import { useIsClient } from "@/components/theme-toggle";
-import {
-  renderAnalysisBriefMarkdown,
-  type AnalysisBriefInput,
-  type BriefComparison,
-  type BriefDecisions,
-} from "@/lib/analysis-brief";
+import { hasBriefAnalysis, type BriefSource } from "@/components/download-brief";
+import { renderAnalysisBriefMarkdown } from "@/lib/analysis-brief";
 
 function PlainText({ children }: { children?: ReactNode }) {
   return <span>{children}</span>;
@@ -29,10 +23,14 @@ const COMPONENTS: Components = { a: PlainText };
  * The brief's content is the Markdown download's (`renderAnalysisBriefMarkdown`), rendered without
  * raw HTML or images into a print-only <article> directly under <body>. The print styles in
  * `app/globals.css` show only that article in print media, so Ctrl/Cmd+P prints the same brief as
- * the button. Built in the browser from data the page already holds: it calls no API. Renders
- * nothing without an analysis.
+ * the page's "Print brief" control. Built in the browser from data the page already holds: it calls
+ * no API.
+ *
+ * Returns `print`, the handler for that control (null without an analysis, when the page offers
+ * none), and `brief`, the portalled article. Render `brief` where it stays mounted (not inside a
+ * menu that unmounts when closed), so Ctrl/Cmd+P finds it whether or not the control is on screen.
  */
-export function PrintBrief({
+export function usePrintBrief({
   contract,
   analysis,
   historical,
@@ -40,24 +38,10 @@ export function PrintBrief({
   comparison,
   party = null,
   latest = false,
-}: {
-  contract: AnalysisBriefInput["contract"];
-  analysis: AnalysisBriefInput["analysis"] | null;
-  historical?: boolean;
-  /** The person's own decisions (`useBriefDecisions`), listed under "Your decisions". */
-  decisions?: BriefDecisions;
-  /** What changed since an earlier draft (`useBriefComparison`), under "Changes from the earlier draft". */
-  comparison?: BriefComparison;
-  /** The confirmed party the latest analysis still lists (`listedConfirmedParty`), or null. */
-  party?: string | null;
-  /** The analysis is the contract's latest, so the brief may add "Your side" for `party`. */
-  latest?: boolean;
-}) {
+}: BriefSource): { print: (() => void) | null; brief: ReactNode } {
   // The brief is portalled into <body>, which only exists on the client.
   const isClient = useIsClient();
-  const hasAnalysis = Boolean(
-    analysis?.resultJson && typeof analysis.resultJson === "object",
-  );
+  const hasAnalysis = hasBriefAnalysis(analysis);
   const { id, title, status, extractionWarning } = contract;
 
   const markdown = useMemo(() => {
@@ -110,7 +94,7 @@ export function PrintBrief({
     [markdown],
   );
 
-  if (!hasAnalysis) return null;
+  if (!hasAnalysis) return { print: null, brief: null };
 
   const print = () => {
     if (markdown === null) {
@@ -120,13 +104,8 @@ export function PrintBrief({
     window.print();
   };
 
-  return (
-    <>
-      <Button variant="outline" onClick={print}>
-        <Printer className="mr-2 h-4 w-4" aria-hidden />
-        Print brief
-      </Button>
-      {isClient && brief ? createPortal(brief, document.body) : null}
-    </>
-  );
+  return {
+    print,
+    brief: isClient && brief ? createPortal(brief, document.body) : null,
+  };
 }

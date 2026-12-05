@@ -42,7 +42,21 @@ test("a new account's workspace starts without contracts", async ({ page }) => {
   const pageErrors = collectPageErrors(page);
   await openDashboard(page);
   await openSidebarSection(page, "Contracts");
-  await expect(page.getByRole("heading", { name: "No contracts found" })).toBeVisible();
+  const heading = page.getByRole("heading", { name: "No contracts found" });
+  await expect(heading).toBeVisible();
+  const emptyState = heading.locator("..");
+  await expect(emptyState).not.toContainText("instantly");
+  // The sample is a hairline link; "New Contract" stays the empty state's only filled button.
+  await expect(emptyState.locator(".bg-primary")).toHaveCount(1);
+  await expect(emptyState.locator(".bg-primary")).toHaveText("New Contract");
+  const sample = emptyState.getByRole("link", { name: "See a sample contract first" });
+  await expect(sample).toHaveAttribute("href", "/sample");
+  await sample.click();
+  await expect(page).toHaveURL(`${SIGNED_IN_ORIGIN}/sample`);
+  const banner = page.getByRole("region", { name: "This is a fictional sample agreement" });
+  await expect(banner).toBeVisible();
+  // Signed in, its way back leads to the dashboard, where uploads start.
+  await expect(banner.getByRole("link", { name: "Upload your own" })).toHaveAttribute("href", "/dashboard");
 
   const contracts = await page.request.get("/api/contracts");
   expect(contracts.status()).toBe(200);
