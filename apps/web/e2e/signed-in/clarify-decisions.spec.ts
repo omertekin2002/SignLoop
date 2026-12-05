@@ -581,7 +581,7 @@ test("a decision on an Unclear attribution survives a reload, counts as still op
   const item = checklist
     .locator("section")
     .filter({
-      has: page.getByRole("heading", { level: 4, name: "Unclear who owes, pays or holds this", exact: true }),
+      has: page.getByRole("heading", { level: 3, name: "Unclear who owes, pays or holds this", exact: true }),
     })
     .getByRole("listitem");
   await expect(item).toHaveCount(1);

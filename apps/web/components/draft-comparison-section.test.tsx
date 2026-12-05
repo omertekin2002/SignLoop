@@ -501,7 +501,7 @@ describe("DraftComparisonSection", () => {
     expect(region).not.toHaveTextContent(/\byou\b|resolved|better|worse/i);
     // After the cited facts, before the questions.
     const headings = within(section())
-      .getAllByRole("heading", { level: 4 })
+      .getAllByRole("heading", { level: 3 })
       .map((element) => element.textContent);
     expect(headings.indexOf("Who owes, pays or holds this changed")).toBe(
       headings.indexOf("Cited facts") + 1,
@@ -892,7 +892,7 @@ describe("DraftComparisonSection decisions", () => {
     await screen.findByText("Late fees");
 
     const headings = within(section())
-      .getAllByRole("heading", { level: 4 })
+      .getAllByRole("heading", { level: 3 })
       .map((heading) => heading.textContent);
     expect(headings).toEqual([
       "Findings",

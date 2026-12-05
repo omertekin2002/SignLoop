@@ -22,6 +22,10 @@ import {
 } from "@/lib/clarify-ask";
 import type { AnalysisResult } from "@/lib/schemas";
 import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionTarget,
+} from "@/lib/contract-sections";
+import {
   ClarifyDecisions,
   type ClarifyDecisionItem,
   type ClarifyDecisionsView,
@@ -45,7 +49,7 @@ export function findingAnchor(number: number): string {
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section>
-      <h4 className="mb-2 text-sm font-medium text-muted-foreground">{title}</h4>
+      <h3 className="mb-2 text-sm font-medium text-muted-foreground">{title}</h3>
       {children}
     </section>
   );
@@ -187,9 +191,14 @@ function ChecklistCard({
     ) : null;
 
   return (
-    <Card role="region" aria-labelledby={titleId}>
+    <Card
+      {...contractSectionTarget("beforeYouSign")}
+      role="region"
+      aria-labelledby={titleId}
+      className={CONTRACT_SECTION_TARGET}
+    >
       <CardHeader>
-        <CardTitle id={titleId} className="flex items-center gap-2">
+        <CardTitle as="h2" id={titleId} className="flex items-center gap-2">
           <ClipboardCheck className="h-5 w-5" aria-hidden="true" />
           Before you sign: what to clarify
         </CardTitle>

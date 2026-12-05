@@ -56,7 +56,7 @@ describe("BeforeYouSign", () => {
 
     expect(
       within(region)
-        .getAllByRole("heading", { level: 4 })
+        .getAllByRole("heading", { level: 3 })
         .map((heading) => heading.textContent),
     ).toEqual(["Coverage gaps", "Stated without a verified quotation", "Not stated", "Findings", "Questions to Ask"]);
     expect(region).toHaveTextContent("Text extraction: Scanned pages were read with OCR.");

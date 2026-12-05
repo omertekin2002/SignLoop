@@ -6,6 +6,10 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, getApiErrorMessage, type ApiError } from "@/lib/api-client";
 import { orderPartyChoices, partyChoices } from "@/lib/contract-party";
+import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionTarget,
+} from "@/lib/contract-sections";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
 import type { ContractDetail } from "@/lib/workspace-query-options";
 import { Button } from "@/components/ui/button";
@@ -104,9 +108,16 @@ export function ContractParty({
   const showPicker = choices.length > 0 && (!listed || changing);
 
   return (
-    <Card role="region" aria-labelledby={questionId}>
+    <Card
+      {...contractSectionTarget("party")}
+      role="region"
+      aria-labelledby={questionId}
+      className={CONTRACT_SECTION_TARGET}
+    >
       <CardHeader>
-        <CardTitle id={questionId}>Which party are you?</CardTitle>
+        <CardTitle as="h2" id={questionId}>
+          Which party are you?
+        </CardTitle>
         <CardDescription>
           Pick yourself from the parties the analysis names. It stays with this
           contract and is not sent to the chat or the analysis.

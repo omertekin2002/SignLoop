@@ -543,7 +543,7 @@ test("a decision on an Unclear item is carried to the revised draft, whose claus
       .locator("section")
       .filter({
         has: page.getByRole("heading", {
-          level: 4,
+          level: 3,
           name: "Unclear who owes, pays or holds this",
           exact: true,
         }),
@@ -593,7 +593,7 @@ test("a decision on an Unclear item is carried to the revised draft, whose claus
   const section = page.getByRole("region", { name: `Changes since ${earlierTitle}` });
   await expect(section).toBeVisible();
   await expect(
-    section.getByRole("heading", { level: 4, name: "Unclear who owes, pays or holds this" }),
+    section.getByRole("heading", { level: 3, name: "Unclear who owes, pays or holds this" }),
   ).toBeVisible();
   await expect(
     section.getByRole("button", { name: "1 item still Unclear on both drafts" }),

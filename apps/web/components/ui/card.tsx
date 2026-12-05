@@ -31,17 +31,21 @@ const CardHeader = React.forwardRef<
 ));
 CardHeader.displayName = "CardHeader";
 
+/**
+ * A card's heading: `<h3>` by default. A card that is a top-level section of its page, directly
+ * under the page's `<h1>`, passes `as="h2"` so the outline skips no level.
+ */
 const CardTitle = React.forwardRef<
-  HTMLParagraphElement,
-  React.HTMLAttributes<HTMLHeadingElement>
->(({ className, children, ...props }, ref) => (
-  <h3
+  HTMLHeadingElement,
+  React.HTMLAttributes<HTMLHeadingElement> & { as?: "h2" | "h3" }
+>(({ className, children, as: Heading = "h3", ...props }, ref) => (
+  <Heading
     ref={ref}
     className={cn("text-heading-2xs font-normal text-foreground", className)}
     {...props}
   >
     {children}
-  </h3>
+  </Heading>
 ));
 CardTitle.displayName = "CardTitle";
 

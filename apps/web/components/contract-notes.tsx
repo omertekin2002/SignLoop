@@ -11,6 +11,10 @@ import {
   type ContractNotes as ContractNotesText,
 } from "@/lib/contract-notes";
 import { cn, formatDate } from "@/lib/utils";
+import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionTarget,
+} from "@/lib/contract-sections";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -239,9 +243,14 @@ export function ContractNotes({ contractId }: { contractId: string }) {
   }
 
   return (
-    <Card role="region" aria-labelledby={titleId} className="bg-secondary/40">
+    <Card
+      {...contractSectionTarget("notes")}
+      role="region"
+      aria-labelledby={titleId}
+      className={cn("bg-secondary/40", CONTRACT_SECTION_TARGET)}
+    >
       <CardHeader>
-        <CardTitle id={titleId} className="flex items-center gap-2">
+        <CardTitle as="h2" id={titleId} className="flex items-center gap-2">
           <NotebookPen className="h-5 w-5 text-muted-foreground" aria-hidden />
           Your notes
         </CardTitle>

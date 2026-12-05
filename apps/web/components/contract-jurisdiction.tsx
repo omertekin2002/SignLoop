@@ -10,6 +10,10 @@ import {
   MAX_JURISDICTION_LENGTH,
 } from "@/lib/regional-comparisons";
 import type { ContractDetail } from "@/lib/workspace-query-options";
+import {
+  CONTRACT_SECTION_TARGET,
+  contractSectionTarget,
+} from "@/lib/contract-sections";
 import { JurisdictionSource } from "@/components/contract-source";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -113,9 +117,9 @@ export function ContractJurisdiction({
     confirmed !== null && report?.isLatest === true && report.ranWith !== confirmed;
 
   return (
-    <Card>
+    <Card {...contractSectionTarget("jurisdiction")} className={CONTRACT_SECTION_TARGET}>
       <CardHeader>
-        <CardTitle>Jurisdiction</CardTitle>
+        <CardTitle as="h2">Jurisdiction</CardTitle>
         <CardDescription>
           Regional comparisons need a jurisdiction you confirm. They describe
           common practice there, not legal advice.

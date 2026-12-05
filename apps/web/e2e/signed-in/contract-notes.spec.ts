@@ -39,7 +39,11 @@ for (const theme of THEMES) {
     await notes.getByLabel("Why I'd accept").fill("The monthly price is fair.");
     await notes.getByRole("button", { name: "Save notes" }).click();
     await expect(notes.getByRole("status")).toContainText("Saved");
-    await expectNoA11yViolations(page, { theme });
+    // Before any analysis: the page's outline, and a nav of only the cards it has.
+    await expect(
+      page.getByRole("navigation", { name: "Contract sections" }).getByRole("link"),
+    ).toHaveText(["Jurisdiction", "Which party are you?", "Chats", "Your notes"]);
+    await expectNoA11yViolations(page, { theme, structure: true });
 
     // Another tab saves first, so this page's next save conflicts.
     const current = await page.request.get(`/api/contracts/${id}/notes`);
