@@ -90,7 +90,7 @@ export function unclearClarificationDraft(
   const body = [
     "Hello,",
     "",
-    "I'm reviewing the draft agreement before signing. This clause doesn't say which party it applies to:",
+    "I'm reviewing the draft agreement before signing, and I couldn't tell from this clause which party it applies to:",
     "",
     `"${quote}"`,
     "",
