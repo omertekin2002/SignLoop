@@ -35,6 +35,7 @@ import {
   type StubModelRequest,
 } from "../stub-model-server";
 import { uploadThroughDashboard } from "./dashboard";
+import { closeHeaderMenu, downloadBrief, expectHeaderActions, openHeaderMenu } from "./contract-header";
 import { E2E_MODEL_STUB_URL, SIGNED_IN_ORIGIN } from "./env";
 
 // Its own project, after the workspace project, because it adds analysed contracts. The app's model
@@ -472,7 +473,9 @@ async function expectStubAnalysis(page: Page) {
   await expect(onScreen(page.getByRole("heading", { name: "Questions to Ask" }))).toHaveCount(1);
   await expect(onScreen(page.getByText("No verified quotation", { exact: true }))).toHaveCount(2);
   await expect(onScreen(page.getByText(`LLM: Primary provider • ${STUB_MODEL}`, { exact: true }))).toBeVisible();
-  await expect(page.getByRole("button", { name: "Re-run Analysis" })).toBeEnabled();
+  const more = await openHeaderMenu(page, "More actions");
+  await expect(more.getByRole("menuitem", { name: "Re-run Analysis" })).toBeEnabled();
+  await closeHeaderMenu(page, "More actions");
 }
 
 for (const theme of THEMES) {
@@ -647,10 +650,12 @@ for (const theme of THEMES) {
     await expect(page.locator("#red-flags")).not.toContainText("Question before signing");
 
     await expectNoA11yViolations(page, { theme, structure: true });
+    // One filled primary in the header; the Export and More menus pass axe while open.
+    await expectHeaderActions(page, theme);
 
     // The downloaded brief carries the same labels and line, built from the page's data.
     const downloading = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Download brief" }).click();
+    await downloadBrief(page);
     const download = await downloading;
     expect(await download.failure()).toBeNull();
     const brief = await readFile((await download.path())!, "utf8");
@@ -971,7 +976,7 @@ for (const theme of THEMES) {
 
     // The downloaded brief names the party and has the same groups, in the same order.
     const downloading = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Download brief" }).click();
+    await downloadBrief(page);
     const download = await downloading;
     expect(await download.failure()).toBeNull();
     const brief = await readFile((await download.path())!, "utf8");
@@ -1048,7 +1053,7 @@ for (const theme of THEMES) {
     await expect(payerSide.getByText(`You pay ${STUB_PAYEE}`, { exact: true })).toHaveCount(2);
     await expect(payerSide.getByText("You pay this", { exact: true })).toBeVisible();
     const payerDownloading = page.waitForEvent("download");
-    await page.getByRole("button", { name: "Download brief" }).click();
+    await downloadBrief(page);
     const payerDownload = await payerDownloading;
     expect(await payerDownload.failure()).toBeNull();
     const payerBrief = await readFile((await payerDownload.path())!, "utf8");

@@ -15,6 +15,7 @@ import {
   STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
 } from "../stub-model-server";
 import { uploadThroughDashboard } from "./dashboard";
+import { downloadBrief } from "./contract-header";
 import { SIGNED_IN_ORIGIN } from "./env";
 
 // Its own project, after the workspace project, because it adds two analysed contracts. The stub
@@ -41,7 +42,7 @@ const ATTRIBUTION_MOVES_NOTE =
 /** Downloads the page's decision brief and returns its "Changes from the earlier draft" section. */
 async function downloadedChanges(page: Page): Promise<string> {
   const downloading = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download brief" }).click();
+  await downloadBrief(page);
   const download = await downloading;
   expect(await download.failure()).toBeNull();
   const markdown = await readFile((await download.path())!, "utf8");

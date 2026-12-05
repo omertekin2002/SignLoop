@@ -34,27 +34,7 @@ import {
   CardDescription,
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
-import {
-  ArrowLeft,
-  FilePlus2,
-  GitCompareArrows,
-  MessagesSquare,
-  Play,
-  Loader2,
-  Trash2,
-  XCircle,
-} from "lucide-react";
+import { ArrowLeft, FilePlus2, Play, Loader2, XCircle } from "lucide-react";
 import { toast } from "sonner";
 import { ContractSourceProvider, OpenContractSource } from "@/components/contract-source";
 import {
@@ -67,8 +47,7 @@ import {
   contractSectionLinks,
   contractSectionTarget,
 } from "@/lib/contract-sections";
-import { DownloadBriefButton } from "@/components/download-brief-button";
-import { PrintBrief } from "@/components/print-brief";
+import { ContractHeaderActions } from "@/components/contract-header-actions";
 import { useBriefDecisions } from "@/components/clarify-decisions";
 import { ContractNotes } from "@/components/contract-notes";
 import { ContractChats } from "@/components/contract-chats";
@@ -294,7 +273,7 @@ const ContractDetails = () => {
     ? (historicalAnalysisQuery.data ?? null)
     : latestAnalysisRecord;
   const olderAnalyses = sortedAnalyses.slice(1);
-  // The checklist's own cache entry, so the brief buttons add no request once it has loaded.
+  // The checklist's own cache entry, so the brief actions add no request once it has loaded.
   const briefDecisions = useBriefDecisions(id, Boolean(analysis?.resultJson));
   const isViewingHistoricalAnalysis = Boolean(
     analysis?.id &&
@@ -583,115 +562,44 @@ const ContractDetails = () => {
               />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Only the id travels in the URL; the chat loads the title itself. */}
-              {chatAvailable ? (
-                <Button variant="outline" asChild>
-                  <Link href={`/dashboard?contract=${encodeURIComponent(id)}`}>
-                    <MessagesSquare className="mr-2 h-4 w-4" aria-hidden="true" />
-                    Ask about this contract
-                  </Link>
-                </Button>
-              ) : null}
-              <OpenContractSource />
-              <UploadDialog
-                key={id}
-                revisionOf={{ id, title: contractTitle }}
-                projectId={contract.projectId}
-                onUploaded={(newId) => router.push(`/contracts/${encodeURIComponent(newId)}`)}
-              >
-                <Button variant="outline">
-                  <FilePlus2 className="mr-2 h-4 w-4" aria-hidden="true" />
-                  Upload revised draft
-                </Button>
-              </UploadDialog>
-              <DownloadBriefButton
-                contract={{ ...contract, id }}
-                analysis={analysis}
-                historical={isViewingHistoricalAnalysis}
-                decisions={briefDecisions}
-                comparison={briefComparison}
-                party={youParty}
-                latest={!isViewingHistoricalAnalysis}
-              />
-              <PrintBrief
-                contract={{ ...contract, id }}
-                analysis={analysis}
-                historical={isViewingHistoricalAnalysis}
-                decisions={briefDecisions}
-                comparison={briefComparison}
-                party={youParty}
-                latest={!isViewingHistoricalAnalysis}
-              />
-              {analysis && !isViewingHistoricalAnalysis ? (
-                <Button
-                  variant="outline"
-                  onClick={() => setComparePickerOpen(true)}
+            <ContractHeaderActions
+              contractId={id}
+              chatAvailable={chatAvailable}
+              hasAnalysis={Boolean(analysis)}
+              brief={{
+                contract: { ...contract, id },
+                analysis,
+                historical: isViewingHistoricalAnalysis,
+                decisions: briefDecisions,
+                comparison: briefComparison,
+                party: youParty,
+                latest: !isViewingHistoricalAnalysis,
+              }}
+              source={<OpenContractSource />}
+              upload={
+                <UploadDialog
+                  key={id}
+                  revisionOf={{ id, title: contractTitle }}
+                  projectId={contract.projectId}
+                  onUploaded={(newId) => router.push(`/contracts/${encodeURIComponent(newId)}`)}
                 >
-                  <GitCompareArrows className="mr-2 h-4 w-4" aria-hidden="true" />
-                  Compare with an earlier draft
-                </Button>
-              ) : null}
-              {analysis && (
-                <Button
-                  onClick={() => analyzeMutation.mutate({ force: true })}
-                  disabled={analyzeMutation.isPending}
-                >
-                  {analyzeMutation.isPending ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Working…
-                    </>
-                  ) : (
-                    <>
-                      <Play className="mr-2 h-4 w-4" /> Re-run Analysis
-                    </>
-                  )}
-                </Button>
-              )}
-
-              <AlertDialog>
-                <AlertDialogTrigger asChild>
-                  <Button variant="destructive">
-                    <Trash2 className="mr-2 h-4 w-4" />
-                    Delete Contract
+                  <Button variant="outline">
+                    <FilePlus2 className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Upload revised draft
                   </Button>
-                </AlertDialogTrigger>
-                <AlertDialogContent>
-                  <AlertDialogHeader>
-                    <AlertDialogTitle>Delete this contract?</AlertDialogTitle>
-                    <AlertDialogDescription>
-                      This will permanently delete the contract and all
-                      associated analyses, and remove the contract text the
-                      assistant read in saved chats. Assistant replies that
-                      quoted it stay until you delete those chats. This cannot
-                      be undone.
-                    </AlertDialogDescription>
-                  </AlertDialogHeader>
-                  <AlertDialogFooter>
-                    <AlertDialogCancel
-                      disabled={deleteContractMutation.isPending}
-                    >
-                      Cancel
-                    </AlertDialogCancel>
-                    <AlertDialogAction
-                      variant="destructive"
-                      disabled={deleteContractMutation.isPending}
-                      onClick={() => deleteContractMutation.mutate()}
-                    >
-                      {deleteContractMutation.isPending
-                        ? "Deleting..."
-                        : "Delete"}
-                    </AlertDialogAction>
-                  </AlertDialogFooter>
-                </AlertDialogContent>
-              </AlertDialog>
-              {analysis && analysisUsage ? (
-                <p className="basis-full text-caption text-muted-foreground md:text-right">
-                  {analysisUsage}
-                </p>
-              ) : null}
-            </div>
+                </UploadDialog>
+              }
+              onCompare={
+                analysis && !isViewingHistoricalAnalysis
+                  ? () => setComparePickerOpen(true)
+                  : undefined
+              }
+              onRerun={() => analyzeMutation.mutate({ force: true })}
+              rerunPending={analyzeMutation.isPending}
+              onDelete={() => deleteContractMutation.mutate()}
+              deletePending={deleteContractMutation.isPending}
+              usage={analysisUsage}
+            />
           </div>
         </div>
       </div>
@@ -710,7 +618,8 @@ const ContractDetails = () => {
           </div>
         )}
 
-        {/* Next to Re-run Analysis; before the first run it sits by Start Analysis instead. */}
+        {/* Under the header, whose More actions menu holds Re-run Analysis; before the first run it sits
+            by Start Analysis instead. */}
         {analysis && (
           <AnalysisCoverageNotice coverage={contract.analysisCoverage} rerun />
         )}
