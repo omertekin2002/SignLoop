@@ -833,6 +833,20 @@ for (const theme of THEMES) {
     await expect(card.getByText(/appears once an analysis names the parties/)).toBeVisible();
     await expect(choices).toHaveCount(0);
 
+    // A jurisdiction confirmed before the analysis: the analysis runs with it, so no re-run is
+    // needed and the Jurisdiction card is compact from the start, below the full party card.
+    const jurisdiction = page.locator("#jurisdiction");
+    const setJurisdiction = async (region: string, button: string) => {
+      await jurisdiction.getByRole("button", { name: button }).click();
+      await jurisdiction.getByLabel("Jurisdiction").fill(region);
+      await jurisdiction.getByRole("button", { name: "Save jurisdiction" }).click();
+      await expect(jurisdiction).toContainText(`Confirmed jurisdiction: ${region}`);
+      await expect(jurisdiction.getByRole("button", { name: "Change jurisdiction" })).toBeFocused();
+    };
+    await setJurisdiction("England and Wales", "Set jurisdiction");
+    await expect(jurisdiction).toHaveAttribute("data-compact", "");
+    await expect(card).not.toHaveAttribute("data-compact");
+
     const analysed = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -878,6 +892,28 @@ for (const theme of THEMES) {
     await card.getByRole("button", { name: "Cancel" }).click();
     await expect(card).toHaveAttribute("data-compact", "");
     await expect(card.getByRole("button", { name: "Change party" })).toBeFocused();
+
+    // The analysis ran with the confirmed jurisdiction, so that card is compact too: one line and
+    // Change jurisdiction, sharing the party card's row.
+    const box = async (locator: typeof card) => (await locator.boundingBox())!;
+    await expect(jurisdiction).toHaveAttribute("data-compact", "");
+    await expect(jurisdiction.getByRole("button")).toHaveText(["Change jurisdiction"]);
+    expect((await box(jurisdiction)).y).toBe((await box(card)).y);
+    expect((await box(jurisdiction)).x).toBeGreaterThan((await box(card)).x);
+    // Another jurisdiction than the analysis ran with: the re-run notice keeps that card full, on
+    // its own row below the compact party card. Confirming the first one again settles it.
+    await setJurisdiction("Scotland", "Change jurisdiction");
+    await expect(jurisdiction).not.toHaveAttribute("data-compact");
+    await expect(jurisdiction.getByRole("status")).toContainText(
+      "This analysis compared terms with England and Wales. Re-run it to compare terms with typical practice in Scotland.",
+    );
+    await expect(
+      jurisdiction.getByRole("button", { name: "Re-run analysis with Scotland" }),
+    ).toBeVisible();
+    expect((await box(jurisdiction)).y).toBeGreaterThan((await box(card)).y + (await box(card)).height);
+    await setJurisdiction("England and Wales", "Change jurisdiction");
+    await expect(jurisdiction).toHaveAttribute("data-compact", "");
+    await expect(jurisdiction.getByRole("status")).toHaveCount(0);
     // The stub's first party is the payee, so the payment and the fee say the payer pays you. The
     // penalty's quotation names no payee, so it still names its payer.
     await expectWhoPays(page, `${STUB_PAYER} pays you`);
@@ -1024,76 +1060,3 @@ for (const theme of THEMES) {
     expect(pageErrors).toEqual([]);
   });
 }
-
-test("a confirmed jurisdiction keeps its card full with the re-run notice until the analysis re-runs with it, then both settled cards share one compact row", async ({
-  page,
-}) => {
-  const pageErrors = collectPageErrors(page);
-  const violations = await recordCspViolations(page);
-  await startInTheme(page, "light");
-  const stamp = `jurisdiction-${Date.now()}`;
-  const title = `E2E jurisdiction contract ${stamp}`;
-  const id = await uploadThroughDashboard(
-    page,
-    title,
-    `${FIXTURE_TEXT}\n\nAgreement reference: E2E-${stamp}.\n`,
-  );
-  await page.goto(`/contracts/${id}`);
-  const analyse = async (button: string) => {
-    const analysed = page.waitForResponse(
-      (response) =>
-        response.request().method() === "POST" &&
-        new URL(response.url()).pathname === `/api/contracts/${id}/analyze`,
-    );
-    await page.getByRole("button", { name: button }).click();
-    expect((await analysed).status()).toBe(200);
-  };
-  await analyse("Start Analysis");
-  await expect(page.getByText("Analysis complete", { exact: true })).toBeVisible({ timeout: 30_000 });
-
-  const party = page.getByRole("region", { name: "Which party are you?" });
-  const jurisdiction = page.locator("#jurisdiction");
-  // The stub proposes no jurisdiction: the card is full, offering to set one.
-  await expect(jurisdiction).not.toHaveAttribute("data-compact");
-  await expect(jurisdiction.getByRole("button", { name: "Set jurisdiction" })).toBeVisible();
-
-  await party.getByRole("group", { name: "Which party are you?" }).getByRole("button", { name: STUB_PAYER }).click();
-  await expect(party).toHaveAttribute("data-compact", "");
-
-  // Confirmed, but the analysis ran without it: the re-run notice keeps the card full.
-  await jurisdiction.getByRole("button", { name: "Set jurisdiction" }).click();
-  await jurisdiction.getByLabel("Jurisdiction").fill("England and Wales");
-  await jurisdiction.getByRole("button", { name: "Save jurisdiction" }).click();
-  await expect(jurisdiction.getByText("Confirmed jurisdiction:")).toBeVisible();
-  await expect(jurisdiction).not.toHaveAttribute("data-compact");
-  await expect(jurisdiction.getByRole("status")).toContainText(
-    "Re-run it to compare terms with typical practice in England and Wales.",
-  );
-  await expect(jurisdiction.getByRole("button", { name: "Change jurisdiction" })).toBeFocused();
-  // A compact party card beside a full one does not share its row.
-  const partyBox = (await party.boundingBox())!;
-  const fullBox = (await jurisdiction.boundingBox())!;
-  expect(fullBox.y).toBeGreaterThan(partyBox.y + partyBox.height);
-
-  // Re-run with it: the notice goes, and the card is one line beside the party card.
-  await analyse("Re-run analysis with England and Wales");
-  await expect(jurisdiction).toHaveAttribute("data-compact", "", { timeout: 30_000 });
-  await expect(jurisdiction.getByRole("status")).toHaveCount(0);
-  await expect(jurisdiction).toContainText("Confirmed jurisdiction: England and Wales");
-  await expect(jurisdiction.getByRole("button")).toHaveText(["Change jurisdiction"]);
-  const [compactParty, compactJurisdiction] = [(await party.boundingBox())!, (await jurisdiction.boundingBox())!];
-  expect(compactJurisdiction.y).toBe(compactParty.y);
-  expect(compactJurisdiction.x).toBeGreaterThan(compactParty.x);
-
-  // The nav and the page still agree, with party before Jurisdiction.
-  await expect(
-    page.getByRole("navigation", { name: "Contract sections" }).getByRole("link"),
-  ).toContainText(["Overview", "Which party are you?", "Jurisdiction", "Your side", "Before you sign"]);
-  await page.reload();
-  await expect(jurisdiction).toHaveAttribute("data-compact", "");
-  await expect(party).toHaveAttribute("data-compact", "");
-  await page.waitForLoadState("networkidle");
-  await expectNoA11yViolations(page, { theme: "light", structure: true });
-  expectNoCspViolations(violations, "the compact party and Jurisdiction cards");
-  expect(pageErrors).toEqual([]);
-});
