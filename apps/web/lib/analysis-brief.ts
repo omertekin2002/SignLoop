@@ -423,6 +423,7 @@ function yourSideSection(input: AnalysisBriefInput): string[] {
   const result = input.analysis.resultJson ?? {};
   const side = buildYourSide({
     report: result,
+    contractId: input.contract.id,
     party: input.party,
     stale: input.contract.status !== "ANALYZED",
     extractionWarning: input.contract.extractionWarning,
@@ -441,6 +442,7 @@ function yourSideSection(input: AnalysisBriefInput): string[] {
     }
   }
   if (side.unclearLine) lines.push("", inline(side.unclearLine));
+  if (side.unquotedLine) lines.push("", inline(side.unquotedLine));
   return lines;
 }
 

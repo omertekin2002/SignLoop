@@ -943,6 +943,67 @@ describe("renderAnalysisBriefMarkdown", () => {
     expect(marked).toContain("**Owed by \\*Club\\***");
   });
 
+  it("says what other parties owe, never what you receive, when three parties are listed", () => {
+    const pay = "Pay monthly dues";
+    const open = "Open the gym every day";
+    const kit = "Lend club kit";
+    const three = {
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "The Member", "Towel Co"],
+      obligations: [open, pay, kit],
+      obligation_attributions: [
+        { obligation: open, owed_by: "Riverside Club" },
+        { obligation: pay, owed_by: "Riverside Club" },
+        { obligation: kit, owed_by: "Riverside Club" },
+      ],
+    };
+    const { markdown } = brief(three, { party: "The Member", latest: true });
+    const obligations = section(markdown, "Obligations in the contract");
+    expect(obligations).toContain(
+      ["### What the other parties owe", "", "#### Owed by Riverside Club", ""].join("\n"),
+    );
+    expect(obligations).not.toMatch(/What you (deliver|receive)/);
+    // Your side agrees.
+    const side = section(markdown, "Your side");
+    expect(side).toContain(["### What other parties owe", "", "#### Owed by Riverside Club"].join("\n"));
+    expect(side).not.toContain("What you receive");
+    // With the third party gone, the same obligations are what you receive.
+    expect(
+      section(
+        brief({ ...three, parties: ["Riverside Club", "The Member"] }, { party: "The Member" }).markdown,
+        "Obligations in the contract",
+      ),
+    ).toContain(["### What you receive", "", "**Owed by Riverside Club**"].join("\n"));
+  });
+
+  it("keeps the flat list for an earlier analysis that does not list the confirmed party", () => {
+    const pay = "Pay monthly dues";
+    const open = "Open the gym every day";
+    // The latest analysis lists "The Member"; this earlier one named the same side "Member".
+    const earlier = {
+      ...FULL_RESULT,
+      parties: ["Riverside Club", "Member"],
+      obligations: [open, pay],
+      obligation_attributions: [
+        { obligation: open, owed_by: "Riverside Club" },
+        { obligation: pay, owed_by: "Member" },
+      ],
+    };
+    for (const options of [{ historical: true, latest: false }, { latest: true }]) {
+      const { markdown } = brief(earlier, { party: "The Member", ...options });
+      const obligations = section(markdown, "Obligations in the contract");
+      expect(obligations).not.toMatch(/Grouped by|What you (deliver|receive)|What the other parties owe/);
+      expect(obligations).toContain(`- ${open}`);
+      expect(obligations).toContain("Owed by Riverside Club");
+      expect(obligations).toContain("Owed by Member");
+      // The flat list is the same as with no confirmed party.
+      expect(obligations).toBe(
+        section(brief(earlier, { ...options, party: null }).markdown, "Obligations in the contract"),
+      );
+      expect(markdown).not.toContain("## Your side");
+    }
+  });
+
   it("is unchanged without a confirmed party, and keeps the flat list for a legacy analysis", () => {
     const attributed = {
       ...FULL_RESULT,
@@ -3227,7 +3288,8 @@ describe("renderAnalysisBriefMarkdown: Your side", () => {
         `- ${exit} (quoted under Term, renewal and how it ends)`,
         "  - **Either party, including you**",
         "",
-        "1 item doesn't say clearly who owes, pays or holds it; see the sections below.",
+        // The Unclear obligation (kit) has no verified quotation, so it is not called Unclear.
+        "1 item has no verified quotation, so who owes, pays or holds it wasn't checked; see Before you sign.",
         "",
       ].join("\n"),
     );

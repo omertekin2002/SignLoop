@@ -310,14 +310,69 @@ export function clarifyBeforeSigning(input: ClarifyInput): ClarifyChecklist {
   }
 
   // Quoted items whose stored attribution names no party. An unquoted one is already unverified.
-  const unclear: ClarifyUnclearAttribution[] = [];
+  const unclear = unclearAttributions(result, contractId).quoted;
+
+  // Highest severity first; findings without one last; ties keep their stored order.
+  const findings = (Array.isArray(result.red_flags) ? result.red_flags : [])
+    .map((value: unknown, index): ClarifyFinding => {
+      const flag = record(value);
+      return {
+        number: index + 1,
+        type: text(flag.type) ?? "Risk",
+        severity:
+          typeof flag.severity === "number" && Number.isFinite(flag.severity)
+            ? Math.max(0, Math.min(10, flag.severity))
+            : null,
+      };
+    })
+    .sort(
+      (a, b) =>
+        (b.severity ?? -1) - (a.severity ?? -1) || a.number - b.number,
+    );
+
+  return {
+    coverageGaps,
+    unverified,
+    unclear,
+    everyStatedFactQuoted: quoted > 0 && unverified.length === 0,
+    unstated,
+    findings,
+    questions: texts(record(result.next_actions).questions_to_ask),
+  };
+}
+
+/**
+ * Every item whose stored attribution names no party: an obligation nobody is recorded as owing, a
+ * stated payment, fee or penalty with no payer, or an exit right with no holder. `quoted` holds
+ * those whose quotation verifies, in the order obligations, payment, fees, penalties, exit rights
+ * (each in stored-list order), exactly as "Before you sign" lists them under
+ * `UNCLEAR_ATTRIBUTIONS_HEADING`; `unquoted` counts the rest, which it lists only as having no
+ * verified quotation. Reads only the attributions the report already stores
+ * (`storedObligationOwner`, `storedPaymentParties`, `storedListedParties`,
+ * `storedExitRightHolder`) and adds no inference; a kind whose attributions are not recorded adds
+ * nothing. "Your side" counts both from here, so its counts never drift from "Before you sign".
+ */
+export function unclearAttributions(
+  resultJson: unknown,
+  contractId: string,
+): { quoted: ClarifyUnclearAttribution[]; unquoted: number } {
+  const result: Partial<AnalysisResult> = isRecord(resultJson) ? resultJson : {};
+  const summary = record(result.summary);
+  const payments = record(summary.payments);
+  const amount = text(payments.amount);
+  const frequency = text(payments.frequency);
+
+  const quoted: ClarifyUnclearAttribution[] = [];
+  let unquoted = 0;
   const unclearItem = (
     kind: ClarifyUnclearKind,
     value: string,
     ref: CitationRef,
     question: string,
   ) => {
-    if (verified(ref)) unclear.push({ kind, value, ref, question });
+    if (citationForReport(result, contractId, ref) !== null) {
+      quoted.push({ kind, value, ref, question });
+    } else unquoted += 1;
   };
   const listedItems = (fact: KnownListedFact) => {
     const items = listedContainer(fact, result)?.[fact.list];
@@ -365,7 +420,7 @@ export function clarifyBeforeSigning(input: ClarifyInput): ClarifyChecklist {
     }
   }
 
-  for (const { item, index } of exitRights) {
+  for (const { item, index } of listedExitRights(result)) {
     const value = text(item);
     const stored = storedExitRightHolder(result, item);
     if (value && stored !== undefined && !stored?.held_by) {
@@ -378,33 +433,7 @@ export function clarifyBeforeSigning(input: ClarifyInput): ClarifyChecklist {
     }
   }
 
-  // Highest severity first; findings without one last; ties keep their stored order.
-  const findings = (Array.isArray(result.red_flags) ? result.red_flags : [])
-    .map((value: unknown, index): ClarifyFinding => {
-      const flag = record(value);
-      return {
-        number: index + 1,
-        type: text(flag.type) ?? "Risk",
-        severity:
-          typeof flag.severity === "number" && Number.isFinite(flag.severity)
-            ? Math.max(0, Math.min(10, flag.severity))
-            : null,
-      };
-    })
-    .sort(
-      (a, b) =>
-        (b.severity ?? -1) - (a.severity ?? -1) || a.number - b.number,
-    );
-
-  return {
-    coverageGaps,
-    unverified,
-    unclear,
-    everyStatedFactQuoted: quoted > 0 && unverified.length === 0,
-    unstated,
-    findings,
-    questions: texts(record(result.next_actions).questions_to_ask),
-  };
+  return { quoted, unquoted };
 }
 
 /**
