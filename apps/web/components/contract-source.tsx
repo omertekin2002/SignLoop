@@ -15,11 +15,13 @@ import {
   NOTICE_CITATION,
   PAYMENT_CITATION,
   RENEWAL_CITATION,
+  SourceIdentitySchema,
   SourcePageSchema,
   TERM_CITATION,
   type CitationRef,
   type SourceCitation,
 } from "@/lib/source-citations";
+import { localSourcePage, sourceTextRevision } from "@/lib/local-source-page";
 import { formatNoticePeriod, isNoticePeriodStated } from "@/lib/notice-period";
 import { formatAutoRenew, isRenewalStated } from "@/lib/renewal";
 import { isPaymentStated } from "@/lib/payment";
@@ -70,16 +72,24 @@ const SourceContext = createContext<{
 
 type SourceRequest = { offset: number; revision?: string; flag?: CitationRef };
 
-/** The caller keys this workspace by contract/report/revision, retiring old requests on a switch. */
+/**
+ * The caller keys this workspace by contract/report/revision, retiring old requests on a switch.
+ * With `localText`, the contract's whole text is already in the browser (the public `/sample`
+ * page): each page of it is built here in the source route's shape, with the route's checks
+ * (`localSourcePage`), and no request is made.
+ */
 export function ContractSourceProvider({
   contractId,
   analysisId,
   result,
+  localText,
   children,
 }: {
   contractId: string;
   analysisId?: string;
   result: unknown;
+  /** The contract's text, served from memory instead of `GET /contracts/<id>/source`. */
+  localText?: string;
   children: ReactNode;
 }) {
   const [request, setRequest] = useState<SourceRequest | null>(null);
@@ -104,13 +114,36 @@ export function ContractSourceProvider({
         : { offset: 0 },
     );
   };
+  const local = localText !== undefined;
   const sourceQuery = useQuery({
-    queryKey: ["contract-source", contractId, analysisId, request],
+    queryKey: ["contract-source", contractId, analysisId, request, ...(local ? ["local"] : [])],
     enabled: request !== null,
     staleTime: 0,
     gcTime: 0,
     retry: false,
     queryFn: async ({ signal }) => {
+      if (localText !== undefined) {
+        const flagged = request!.flag !== undefined ? citation(request!.flag) : null;
+        if (request!.flag !== undefined && !flagged)
+          throw new Error("Verified source quotation unavailable for this finding");
+        // The text's own revision, so a report about other text fails the citation check. Where
+        // the page has no Web Crypto (a non-secure origin), the report's: the check still compares
+        // each quotation with the text between its offsets.
+        const revision =
+          typeof crypto !== "undefined" && crypto.subtle
+            ? await sourceTextRevision(localText)
+            : SourceIdentitySchema.safeParse(isRecord(result) ? result.source : null).data
+                ?.revision;
+        if (!revision) throw new Error("Could not load source text. Please try again.");
+        return localSourcePage({
+          contractId,
+          text: localText,
+          revision,
+          offset: request!.offset,
+          requestedRevision: request!.revision,
+          citation: flagged,
+        });
+      }
       const response = await apiClient.get(`/contracts/${contractId}/source`, {
         signal,
         params: {
@@ -174,8 +207,9 @@ export function ContractSourceProvider({
           <DialogHeader className="pr-6">
             <DialogTitle>Extracted contract text</DialogTitle>
             <DialogDescription>
-              Text extracted from your upload. Formatting, tables, or scanned
-              content may be missing.
+              {local
+                ? "The text of the fictional sample agreement. Nothing was uploaded."
+                : "Text extracted from your upload. Formatting, tables, or scanned content may be missing."}
               {request?.flag !== undefined &&
                 " A matched quotation confirms text provenance, not the analysis’s interpretation."}
             </DialogDescription>
