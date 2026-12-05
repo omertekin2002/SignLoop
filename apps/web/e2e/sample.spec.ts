@@ -85,11 +85,18 @@ const SECTION_IDS = [
   "history",
 ];
 const switcher = (page: Page) => page.getByRole("radiogroup", { name: "Which party are you?" });
-/** Picks a side through the party switch, reopening it first when a party is already picked. */
+/**
+ * Picks a side through the party switch, reopening it first when a party is already picked. A click,
+ * not `check()`: picking a party turns the card compact, so the radio is gone before `check()` could
+ * see it checked; the card's "You are" line (or the checked Not set) shows the choice instead.
+ */
 async function pickParty(page: Page, name: string) {
-  const change = page.locator("#your-party").getByRole("button", { name: "Change party" });
+  const card = page.locator("#your-party");
+  const change = card.getByRole("button", { name: "Change party" });
   if (await change.isVisible()) await change.click();
-  await switcher(page).getByRole("radio", { name }).check();
+  await switcher(page).getByRole("radio", { name }).click();
+  if (name === "Not set") await expect(switcher(page).getByRole("radio", { name })).toBeChecked();
+  else await expect(card.getByRole("status")).toHaveText(`You are ${name}.`);
 }
 const region = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
 const unclearGroup = (page: Page) =>
