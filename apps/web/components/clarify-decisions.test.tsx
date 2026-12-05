@@ -8,7 +8,7 @@ import {
   useBriefDecisions,
   type StoredClarifyDecision,
 } from "@/components/clarify-decisions";
-import { DownloadBriefButton } from "@/components/download-brief-button";
+import { useDownloadBrief } from "@/components/download-brief";
 import { CLARIFY_DECISION_LABEL_MAX_CHARACTERS } from "@/lib/clarify-decisions";
 import {
   findingDecisionKey,
@@ -910,14 +910,17 @@ describe("useBriefDecisions", () => {
 
   function BriefButton({ enabled = true }: { enabled?: boolean }) {
     const decisions = useBriefDecisions(CONTRACT_ID, enabled);
+    const download = useDownloadBrief({
+      contract: { id: CONTRACT_ID, title: "Gym membership", status: "ANALYZED" },
+      analysis: { createdAt: FIRST_SAVE, riskBadge: "LOW", resultJson: RESULT },
+      decisions,
+    });
     return (
       <>
         <p data-testid="status">{decisions.status}</p>
-        <DownloadBriefButton
-          contract={{ id: CONTRACT_ID, title: "Gym membership", status: "ANALYZED" }}
-          analysis={{ createdAt: FIRST_SAVE, riskBadge: "LOW", resultJson: RESULT }}
-          decisions={decisions}
-        />
+        <button type="button" onClick={download ?? undefined}>
+          Download brief
+        </button>
       </>
     );
   }

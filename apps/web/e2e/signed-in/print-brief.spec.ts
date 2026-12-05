@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { THEMES, expectNoA11yViolations, startInTheme } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
+import { chooseHeaderAction, closeHeaderMenu, headerMenuTrigger, openHeaderMenu } from "./contract-header";
 import { SIGNED_IN_ORIGIN } from "./env";
 
 // Its own project, after the workspace project, because it adds contracts the empty-account checks
@@ -111,9 +112,14 @@ for (const theme of THEMES) {
     await expect(page.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible();
     const notes = page.getByRole("region", { name: "Your notes" });
     await expect(notes.getByLabel("Why I'd accept")).toBeEnabled();
-    const printButton = page.getByRole("button", { name: "Print brief" });
-    await expect(printButton).toBeVisible();
-    await expect(page.getByRole("button", { name: "Download brief" })).toBeVisible();
+    // Both brief actions sit in the header's Export menu, next to More actions.
+    const exportMenu = headerMenuTrigger(page, "Export");
+    const moreMenu = headerMenuTrigger(page, "More actions");
+    await expect(exportMenu).toBeVisible();
+    await expect(moreMenu).toBeVisible();
+    const menu = await openHeaderMenu(page, "Export");
+    await expect(menu.getByRole("menuitem")).toHaveText(["Download brief", "Print brief"]);
+    await closeHeaderMenu(page, "Export");
 
     // On screen the brief stays out of sight, and the page meets the accessibility bar.
     const brief = page.locator("body > [data-print-brief]");
@@ -132,7 +138,7 @@ for (const theme of THEMES) {
         printed.__printed += 1;
       };
     });
-    await printButton.click();
+    await chooseHeaderAction(page, "Export", "Print brief");
     expect(await page.evaluate(() => (window as unknown as { __printed: number }).__printed)).toBe(1);
 
     await page.emulateMedia({ media: "print" });
@@ -193,8 +199,8 @@ for (const theme of THEMES) {
 
     // The interactive page is not printed.
     await expect(page.getByRole("heading", { level: 1, name: title, exact: true })).toBeHidden();
-    await expect(printButton).toBeHidden();
-    await expect(page.getByRole("button", { name: "Delete Contract" })).toBeHidden();
+    await expect(exportMenu).toBeHidden();
+    await expect(moreMenu).toBeHidden();
     await expect(page.getByRole("link", { name: "Back to Dashboard" })).toBeHidden();
     await expect(notes).toBeHidden();
 

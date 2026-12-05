@@ -11,6 +11,7 @@ import {
   STUB_UNCLEAR_EXIT_RIGHT,
 } from "../stub-model-server";
 import { openDashboard, openSidebar, uploadThroughDashboard } from "./dashboard";
+import { downloadBrief, rerunAnalysis } from "./contract-header";
 import { SIGNED_IN_ORIGIN } from "./env";
 
 // Its own project, after the workspace project, because it adds an analysed contract with a
@@ -130,7 +131,7 @@ test("a decision on a Before you sign item survives a reload and a re-analysis, 
   // Re-run the analysis on the same text: the new analysis lists the same item, and the decision
   // stays on it rather than moving to the earlier group.
   const rerun = analyzeResponse(page, id);
-  await page.getByRole("button", { name: "Re-run Analysis" }).click();
+  await rerunAnalysis(page);
   expect((await rerun).status()).toBe(200);
   await expect.poll(async () => (await analysisIds(page, id)).length).toBe(2);
   await page.reload();
@@ -153,7 +154,7 @@ test("a decision on a Before you sign item survives a reload and a re-analysis, 
   const recordRequest = (request: { url(): string }) => requested.push(request.url());
   page.on("request", recordRequest);
   const downloading = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download brief" }).click();
+  await downloadBrief(page);
   const download = await downloading;
   expect(await download.failure()).toBeNull();
   const markdown = await readFile((await download.path())!, "utf8");
@@ -179,7 +180,7 @@ test("a decision on a Before you sign item survives a reload and a re-analysis, 
   // Delete analyses from the Analysis History card through the app's own dialogs. A third
   // analysis lets one row go on its own, then the rest at once. The decision outlives both.
   const third = analyzeResponse(page, id);
-  await page.getByRole("button", { name: "Re-run Analysis" }).click();
+  await rerunAnalysis(page);
   expect((await third).status()).toBe(200);
   await expect.poll(async () => (await analysisIds(page, id)).length).toBe(3);
   const [latestAnalysis, secondAnalysis] = await analysisIds(page, id);
@@ -616,7 +617,7 @@ test("a decision on an Unclear attribution survives a reload, counts as still op
 
   // The downloaded brief lists it under its Unclear item in Your decisions.
   const downloading = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download brief" }).click();
+  await downloadBrief(page);
   const download = await downloading;
   expect(await download.failure()).toBeNull();
   const markdown = await readFile((await download.path())!, "utf8");

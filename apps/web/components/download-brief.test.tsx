@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DownloadBriefButton } from "@/components/download-brief-button";
+import { useDownloadBrief, type BriefSource } from "@/components/download-brief";
 import { questionDecisionKey } from "@/lib/clarify-keys";
 import type { DraftComparison } from "@/lib/draft-comparison";
 import type { AnalysisResult } from "@/lib/schemas";
@@ -40,7 +40,17 @@ const ANALYSIS = {
 
 const BUTTON = { name: "Download brief" };
 
-describe("DownloadBriefButton", () => {
+// The page puts the handler on a menu item; a plain button exercises the same handler.
+function DownloadBriefButton(props: BriefSource) {
+  const download = useDownloadBrief(props);
+  return download ? (
+    <button type="button" onClick={download}>
+      Download brief
+    </button>
+  ) : null;
+}
+
+describe("useDownloadBrief", () => {
   const fetchMock = vi.fn();
   const createObjectURL = vi.fn((_: Blob) => "blob:brief");
   const revokeObjectURL = vi.fn();

@@ -1,21 +1,33 @@
 "use client";
 
-import { Download } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
 import {
   renderAnalysisBriefMarkdown,
   type AnalysisBriefInput,
-  type BriefComparison,
-  type BriefDecisions,
 } from "@/lib/analysis-brief";
+
+/**
+ * What the contract page holds for its decision brief: the Markdown download and the printed brief
+ * are built from the same input. `analysis` is null before the first analysis.
+ */
+export type BriefSource = Omit<AnalysisBriefInput, "analysis" | "timeZone"> & {
+  analysis: AnalysisBriefInput["analysis"] | null;
+};
+
+/** The analysis has a result a brief can be built from. */
+export function hasBriefAnalysis(
+  analysis: BriefSource["analysis"],
+): analysis is AnalysisBriefInput["analysis"] {
+  return Boolean(analysis?.resultJson && typeof analysis.resultJson === "object");
+}
 
 /**
  * Downloads the analysis on screen as a Markdown decision brief. The file is built in the browser
  * from data the page already holds, so it calls no API: the decisions come from the checklist's
- * cached list. Renders nothing without an analysis.
+ * cached list. Returns the handler for the page's "Download brief" control, or null without an
+ * analysis, when the page offers none.
  */
-export function DownloadBriefButton({
+export function useDownloadBrief({
   contract,
   analysis,
   historical,
@@ -23,24 +35,10 @@ export function DownloadBriefButton({
   comparison,
   party = null,
   latest = false,
-}: {
-  contract: AnalysisBriefInput["contract"];
-  analysis: AnalysisBriefInput["analysis"] | null;
-  historical?: boolean;
-  /** The person's own decisions (`useBriefDecisions`), listed under "Your decisions". */
-  decisions?: BriefDecisions;
-  /** What changed since an earlier draft (`useBriefComparison`), under "Changes from the earlier draft". */
-  comparison?: BriefComparison;
-  /** The confirmed party the latest analysis still lists (`listedConfirmedParty`), or null. */
-  party?: string | null;
-  /** The analysis is the contract's latest, so the brief may add "Your side" for `party`. */
-  latest?: boolean;
-}) {
-  if (!analysis?.resultJson || typeof analysis.resultJson !== "object") {
-    return null;
-  }
+}: BriefSource): (() => void) | null {
+  if (!hasBriefAnalysis(analysis)) return null;
 
-  const download = () => {
+  return () => {
     let url: string;
     let filename: string;
     try {
@@ -70,11 +68,4 @@ export function DownloadBriefButton({
     // Give the browser time to start saving before releasing the file.
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
-
-  return (
-    <Button variant="outline" onClick={download}>
-      <Download className="mr-2 h-4 w-4" aria-hidden />
-      Download brief
-    </Button>
-  );
 }

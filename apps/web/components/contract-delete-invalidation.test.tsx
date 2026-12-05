@@ -82,7 +82,10 @@ describe("ContractDetails deletion cache invalidation", () => {
     expect(await screen.findByRole("heading", { name: "Lease v2" })).toBeInTheDocument();
     expect(mocks.get).toHaveBeenCalledTimes(1);
 
-    await user.click(screen.getByRole("button", { name: "Delete Contract" }));
+    // Delete sits in the header's More actions menu, out of the main row.
+    expect(screen.queryByRole("button", { name: "Delete Contract" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "More actions" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete Contract" }));
     await user.click(
       within(await screen.findByRole("alertdialog")).getByRole("button", {
         name: "Delete",
