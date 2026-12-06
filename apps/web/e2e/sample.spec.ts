@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { THEMES, expectNoA11yViolations, startInTheme, waitForAnimations } from "./axe";
 import { expectNoCspViolations, recordCspViolations } from "./csp";
 import { E2E_ORIGIN } from "./placeholder-env";
+import { blockOtherOrigins, recordRequests } from "./sample-requests";
 import {
   STUB_ANALYSIS_FLAGS,
   STUB_ANALYSIS_SUMMARY,
@@ -26,39 +27,11 @@ import {
 // contract page's own sections, with no request to the API and nothing saved.
 
 test.beforeEach(async ({ context }) => {
-  await context.route(
-    (url) => url.origin !== E2E_ORIGIN,
-    (route) => route.abort("blockedbyclient"),
-  );
+  await blockOtherOrigins(context);
 });
 
 const BANNER = "This is a fictional sample agreement";
 const UNCLEAR_NAME = `Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`;
-
-/**
- * Records every request the page makes. The root layout's AuthKitProvider reads the session through
- * a Next.js server action on every page (a POST to the page's own URL carrying `Next-Action`); that
- * is the only non-GET request a public page makes, and it writes nothing.
- */
-function recordRequests(page: Page) {
-  const requests: Request[] = [];
-  page.on("request", (request) => requests.push(request));
-  return {
-    api: () => requests.filter((request) => new URL(request.url()).pathname.startsWith("/api/")).map((r) => r.url()),
-    writes: async () => {
-      const writes: string[] = [];
-      for (const request of requests) {
-        if (["GET", "HEAD"].includes(request.method())) continue;
-        const headers = await request.allHeaders();
-        const url = new URL(request.url());
-        // AuthKit's session read: a server action posted to this page, never to the API.
-        if (request.method() === "POST" && url.pathname === "/sample" && headers["next-action"]) continue;
-        writes.push(`${request.method()} ${request.url()}`);
-      }
-      return writes;
-    },
-  };
-}
 
 async function openSample(page: Page) {
   const response = await page.goto("/sample");
