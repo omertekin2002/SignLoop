@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useAuth } from "@workos-inc/authkit-nextjs/components";
 import { ArrowLeft, FlaskConical, Upload } from "lucide-react";
 import { ContractDecisionSections } from "@/components/contract-decision-sections";
+import { ContractSectionDisclosureProvider } from "@/components/contract-section-disclosure";
 import { ContractSectionsNav } from "@/components/contract-sections-nav";
 import {
   ContractSourceProvider,
@@ -298,6 +299,8 @@ export function SampleContractPage() {
         </div>
 
         <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
+          {/* Which reference cards are open: the nav, the cards and Before you sign share it. */}
+          <ContractSectionDisclosureProvider>
           <ContractSectionsNav links={sections} />
           <ContractDecisionSections
             contractId={SAMPLE_CONTRACT_ID}
@@ -316,6 +319,7 @@ export function SampleContractPage() {
             }
             jurisdictionCard={<SampleJurisdiction />}
           />
+          </ContractSectionDisclosureProvider>
         </div>
       </main>
     </ContractSourceProvider>

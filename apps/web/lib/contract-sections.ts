@@ -49,6 +49,28 @@ export const CONTRACT_SECTION_LABELS: Record<ContractSectionKey, string> = {
 };
 
 /**
+ * The reference cards a person can collapse, and whether each starts open. Payments and fees and
+ * Term hold the core commercial terms, so they start open; the long reference lists start closed
+ * behind a count, since Before you sign already links every finding and Unclear item. Nothing else
+ * collapses: the notices, Overview, the party and Jurisdiction cards, Your side, Before you sign, the
+ * draft comparison, chats, notes and history always show.
+ */
+export const COLLAPSIBLE_SECTION_DEFAULTS = {
+  payments: true,
+  term: true,
+  obligations: false,
+  keyDates: false,
+  findings: false,
+  regionalComparisons: false,
+} as const satisfies Partial<Record<ContractSectionKey, boolean>>;
+
+export type CollapsibleSectionKey = keyof typeof COLLAPSIBLE_SECTION_DEFAULTS;
+
+export function isCollapsibleSection(key: ContractSectionKey): key is CollapsibleSectionKey {
+  return Object.hasOwn(COLLAPSIBLE_SECTION_DEFAULTS, key);
+}
+
+/**
  * The classes and focus target every section card carries: a jump stops a little below the
  * viewport's top edge, and the nav can move focus to the card itself (`tabIndex={-1}`), whose ring
  * shows only for keyboard users.
