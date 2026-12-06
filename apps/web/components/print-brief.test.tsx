@@ -502,6 +502,31 @@ describe("usePrintBrief", () => {
     );
   });
 
+  it("marks a sample brief as a fictional sample, with the party as chosen on the sample page", () => {
+    const { rerender } = render(
+      <PrintBrief contract={CONTRACT} analysis={ANALYSIS} party="The Member" latest sample />,
+    );
+    const brief = printedBrief();
+    expect(brief).toHaveTextContent(
+      "Fictional sample. Every name and clause is invented. This brief was built in your browser from SignLoop's fixed sample analysis; nothing was uploaded or saved, and no model ran. It is not legal advice.",
+    );
+    expect(brief).toHaveTextContent("Your party: The Member (chosen on the sample page)");
+    expect(brief).toHaveTextContent(
+      "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief.",
+    );
+    expect(brief).toHaveTextContent("Disclaimer: This is an AI analysis, not legal advice.");
+    expect(brief).not.toHaveTextContent("confirmed by you");
+    expect(brief).not.toHaveTextContent("stored analysis");
+
+    // The printed brief follows the party, and the sample flag.
+    rerender(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} party={null} latest sample />);
+    expect(printedBrief()).not.toHaveTextContent("Your party");
+    expect(printedBrief()).toHaveTextContent("Fictional sample.");
+    rerender(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} party="The Member" latest />);
+    expect(printedBrief()).not.toHaveTextContent("Fictional sample.");
+    expect(printedBrief()).toHaveTextContent("Your party: The Member (confirmed by you)");
+  });
+
   it("renders contract and model text as text, never as HTML, links or images", () => {
     const hostileImage = "<img src=x onerror=alert(1)>";
     const hostileLink = "[click me](javascript:alert(1))";

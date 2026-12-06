@@ -238,16 +238,18 @@ describe("ContractSectionsNav", () => {
   it("keeps one h1 on /sample, with section cards as h2 and no skipped level", () => {
     renderSample();
     expect(screen.getAllByRole("main")).toHaveLength(1);
-    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    // The page's outline; the printed brief, hidden on screen, is a separate document under <body>.
+    const main = screen.getByRole("main");
+    expect(within(main).getAllByRole("heading", { level: 1 })).toHaveLength(1);
     const levels = Array.from(
-      document.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
+      main.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
     ).map((heading) => Number(heading.tagName.slice(1)));
     levels.reduce((previous, level) => {
       expect(level - previous).toBeLessThanOrEqual(1);
       return level;
     });
     for (const name of ["Overview", "Jurisdiction", "Which party are you?", "Key dates"]) {
-      expect(screen.getByRole("heading", { level: 2, name })).toBeInTheDocument();
+      expect(within(main).getByRole("heading", { level: 2, name })).toBeInTheDocument();
     }
   });
 });

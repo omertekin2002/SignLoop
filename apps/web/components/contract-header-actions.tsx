@@ -4,12 +4,10 @@ import { useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   ChevronDown,
-  Download,
   GitCompareArrows,
   MessagesSquare,
   MoreHorizontal,
   Play,
-  Printer,
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -30,8 +28,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { useDownloadBrief, type BriefSource } from "@/components/download-brief";
-import { usePrintBrief } from "@/components/print-brief";
+import { BriefExportMenu } from "@/components/brief-export-menu";
+import type { BriefSource } from "@/components/download-brief";
 
 /**
  * The contract page's header actions: one filled primary ("Ask about this contract" once an
@@ -39,8 +37,7 @@ import { usePrintBrief } from "@/components/print-brief";
  * maintenance and destructive actions under **More actions**, so Delete never sits in the main row.
  *
  * With no analysis the page body's "Start Analysis" is the only filled button, so Ask stays outline.
- * The printed brief is portalled from here, outside the Export menu, so it is mounted for Ctrl/Cmd+P
- * whether or not the menu is open.
+ * Export is `BriefExportMenu`, which `/sample` shares; it also portals the printed brief.
  */
 export function ContractHeaderActions({
   contractId,
@@ -76,8 +73,6 @@ export function ContractHeaderActions({
   /** The analysis allowance caption, shown under the row once an analysis exists. */
   usage?: string | null;
 }) {
-  const download = useDownloadBrief(brief);
-  const { print, brief: printedBrief } = usePrintBrief(brief);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const moreTrigger = useRef<HTMLButtonElement>(null);
 
@@ -101,30 +96,10 @@ export function ContractHeaderActions({
         </Button>
       ) : null}
 
-      {/* The menus are not modal: a modal menu hides the page from assistive technology
-          (aria-hidden) while its controls stay focusable, which axe reports. */}
-      {download && print ? (
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <Button variant="outline">
-              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
-              Export
-              <ChevronDown className="ml-2 h-4 w-4" aria-hidden="true" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" collisionPadding={16} className="w-48">
-            <DropdownMenuItem onSelect={download}>
-              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
-              Download brief
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={print}>
-              <Printer className="mr-2 h-4 w-4" aria-hidden="true" />
-              Print brief
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
+      <BriefExportMenu brief={brief} />
 
+      {/* Not modal, like Export: a modal menu hides the page from assistive technology
+          (aria-hidden) while its controls stay focusable, which axe reports. */}
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           {/* The visible "More" starts its accessible name, as WCAG's label-in-name asks. */}
@@ -190,7 +165,6 @@ export function ContractHeaderActions({
       {hasAnalysis && usage ? (
         <p className="basis-full text-caption text-muted-foreground md:text-right">{usage}</p>
       ) : null}
-      {printedBrief}
     </div>
   );
 }
