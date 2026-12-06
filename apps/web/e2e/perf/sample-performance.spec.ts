@@ -34,6 +34,8 @@ const SCRIPT_BYTES_BUDGET = Math.round(SCRIPT_BYTES_BASELINE * 1.2);
 const EVENT_DURATION_THRESHOLD_MS = 16;
 /** How long an interaction's Event Timing entries may take to arrive after its effect shows. */
 const EVENT_ENTRY_TIMEOUT_MS = 10_000;
+/** How long a counted interaction may still deliver its entries before it counts as under 16 ms. */
+const BELOW_THRESHOLD_GRACE_MS = 1_000;
 
 type PerfWindow = Window & {
   __signloopPerf: {
@@ -183,33 +185,53 @@ test(`/sample loads and responds within budget with the CPU throttled ${CPU_THRO
       fcpMs: number | null;
       ttfbMs: number;
     };
-    interactions: Record<string, { durationMs: number | null; events: string[]; interactions: number }>;
+    interactions: Record<
+      string,
+      { durationMs: number | null; belowThreshold: boolean; events: string[]; interactions: number }
+    >;
     throttle?: Awaited<ReturnType<typeof expectThrottled>>;
   } = { cpuThrottleRate: CPU_THROTTLE_RATE, interactions: {} };
 
   /**
    * Performs one interaction and records its longest Event Timing duration. `act` must wait for the
-   * interaction's visible effect; an interaction that produced no entry fails the test.
+   * interaction's visible effect. Event Timing never reports an event under 16 ms, so an interaction
+   * with no entry passes only when `performance.interactionCount` shows the browser counted it (it
+   * was then faster than the threshold); one the browser never counted fails the test, since that
+   * is a measurement that silently recorded nothing.
    */
   async function measure(name: string, act: () => Promise<void>) {
     await test.step(name, async () => {
+      const interactionCount = () =>
+        page.evaluate(() => (performance as Performance & { interactionCount?: number }).interactionCount ?? null);
       const since = await page.evaluate(() => performance.now());
+      const countBefore = await interactionCount();
       await act();
-      const deadline = Date.now() + EVENT_ENTRY_TIMEOUT_MS;
+      const started = Date.now();
       let worst = await worstInteractionSince(page, since);
-      while (!worst && Date.now() < deadline) {
+      let counted = false;
+      while (!worst && Date.now() - started < EVENT_ENTRY_TIMEOUT_MS) {
         await settle(page);
         worst = await worstInteractionSince(page, since);
+        const countAfter = await interactionCount();
+        counted = countBefore !== null && countAfter !== null && countAfter > countBefore;
+        // A counted interaction's entries come with the paint after it; past that, it was too fast.
+        if (counted && Date.now() - started > BELOW_THRESHOLD_GRACE_MS) break;
       }
       // The interaction's later entries (a click's after its pointerdown) arrive with the same paint.
       await settle(page);
       worst = (await worstInteractionSince(page, since)) ?? worst;
       results.interactions[name] = {
         durationMs: worst?.duration ?? null,
+        belowThreshold: !worst && counted,
         events: worst?.events ?? [],
         interactions: worst?.interactions ?? 0,
       };
-      expect.soft(worst, `${name}: produced no Event Timing entry (a silent measurement must not pass)`).not.toBeNull();
+      expect
+        .soft(
+          worst !== null || counted,
+          `${name}: the browser recorded no interaction (no Event Timing entry and no change in performance.interactionCount); a silent measurement must not pass`,
+        )
+        .toBe(true);
       if (worst)
         expect
           .soft(worst.duration, `${name}: ${worst.duration} ms is over the ${INTERACTION_BUDGET_MS} ms budget`)
@@ -330,7 +352,10 @@ test(`/sample loads and responds within budget with the CPU throttled ${CPU_THRO
         `[perf /sample, CPU ${CPU_THROTTLE_RATE}×] LCP ${ms(load?.lcpMs)} (${load?.lcpElement ?? "n/a"})`,
         `CLS ${load ? load.cls.toFixed(3) : "n/a"}`,
         `scripts ${load ? `${(load.scriptBytes / 1024).toFixed(1)} KiB in ${load.scriptFiles} files` : "n/a"}`,
-        ...measured.map(([name, { durationMs }]) => `${name} ${ms(durationMs)}`),
+        ...measured.map(
+          ([name, { durationMs, belowThreshold }]) =>
+            `${name} ${belowThreshold ? `< ${EVENT_DURATION_THRESHOLD_MS} ms` : ms(durationMs)}`,
+        ),
         `worst interaction ${worst ? `${ms(worst[1])} (${worst[0]})` : "n/a"}`,
         `throttle check ${results.throttle ? `${results.throttle.ratio.toFixed(1)}× slower` : "n/a"}`,
       ].join(" · "),
