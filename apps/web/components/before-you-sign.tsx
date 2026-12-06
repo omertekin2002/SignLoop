@@ -31,6 +31,10 @@ import {
   type ClarifyDecisionsView,
 } from "@/components/clarify-decisions";
 import { SourceQuotationLink } from "@/components/contract-source";
+import {
+  followSectionLink,
+  useContractSectionDisclosure,
+} from "@/components/contract-section-disclosure";
 import { UnclearClarificationDraft } from "@/components/unclear-clarification-draft";
 import { unclearClarificationDraft } from "@/lib/unclear-clarification";
 import {
@@ -171,6 +175,7 @@ function ChecklistCard({
 }) {
   const status = quotationStatusLine(checklist);
   const titleId = useId();
+  const disclosure = useContractSectionDisclosure();
   // SignLoop's template, from the stored report alone: no confirmed party, decision or note.
   const drafts = useMemo(
     () =>
@@ -327,6 +332,9 @@ function ChecklistCard({
                   <li key={finding.number}>
                     <a
                       href={`#${findingAnchor(finding.number)}`}
+                      // Opens Findings and draft emails if it is collapsed, then the browser scrolls
+                      // to the finding, which takes focus.
+                      onClick={() => followSectionLink(disclosure, findingAnchor(finding.number))}
                       className="text-highlight underline underline-offset-4"
                     >
                       {finding.type}

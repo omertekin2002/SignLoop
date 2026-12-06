@@ -152,6 +152,8 @@ describe("contractSectionLinks", () => {
 describe("ContractSectionsNav", () => {
   beforeEach(() => {
     mocks.request.mockClear();
+    // A link clicked in one test must not open a card in the next.
+    window.history.replaceState(null, "", "/");
   });
 
   it("renders nothing without links", () => {

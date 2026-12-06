@@ -99,6 +99,26 @@ async function pickParty(page: Page, name: string) {
   else await expect(card.getByRole("status")).toHaveText(`You are ${name}.`);
 }
 const region = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
+/** A collapsible card's toggle, beside its heading: named by the card and showing its count. */
+const toggle = (page: Page, card: string, name: string) =>
+  region(page, card).getByRole("button", { name, exact: true });
+const COLLAPSED_BY_DEFAULT = [
+  // The sample fixture's counts (`contractSectionCounts`).
+  ["Obligations in the contract", "Obligations in the contract: 2 obligations"],
+  ["Key dates", "Key dates: 1 key date"],
+  ["Findings and draft emails", "Findings and draft emails: 3 findings, no draft emails"],
+] as const;
+const OPEN_BY_DEFAULT = [
+  ["Payments and fees", "Hide Payments and fees"],
+  ["Term, renewal and how it ends", "Hide Term, renewal and how it ends"],
+] as const;
+const FINDINGS_TOGGLE = COLLAPSED_BY_DEFAULT[2][1];
+/** The content a toggle opens and closes, by its `aria-controls`. */
+async function controlled(page: Page, button: ReturnType<typeof toggle>) {
+  const id = await button.getAttribute("aria-controls");
+  expect(id).toBeTruthy();
+  return page.locator(`[id="${id}"]`);
+}
 const unclearGroup = (page: Page) =>
   page.locator("section").filter({
     has: page.getByRole("heading", { name: "Unclear who owes, pays or holds this", exact: true }),
@@ -150,8 +170,10 @@ test("the sample shows the analysis, opens quotations, switches party and copies
   for (const right of [STUB_EITHER_EXIT_RIGHT, STUB_CLIENT_EXIT_RIGHT, STUB_UNCLEAR_EXIT_RIGHT])
     await expect(term).toContainText(right);
   await expect(term).toContainText(STUB_CLIENT_EXIT_RIGHT_QUOTE);
-  await expect(region(page, "Obligations in the contract")).toContainText(STUB_OBLIGATION);
-  await expect(region(page, "Key dates")).toContainText(STUB_KEY_DATE.date);
+  // The reference lists start collapsed; Expand all opens them.
+  await page.getByRole("button", { name: "Expand all", exact: true }).click();
+  await expect(region(page, "Obligations in the contract").getByText(STUB_OBLIGATION, { exact: true })).toBeVisible();
+  await expect(region(page, "Key dates").getByText(STUB_KEY_DATE.date, { exact: true })).toBeVisible();
   const findings = region(page, "Findings and draft emails");
   for (const flag of STUB_ANALYSIS_FLAGS) {
     await expect(findings).toContainText(flag.type);
@@ -308,11 +330,15 @@ test("the Contract sections nav links each rendered section in order and moves f
   expect(await inOrder(withParty)).toBe(true);
   expect(await rendered()).toEqual(withParty);
 
-  // A click scrolls to the section and moves focus to it.
+  // A click opens the collapsed card, scrolls to it and moves focus to it.
+  const keyDatesToggle = toggle(page, "Key dates", "Key dates: 1 key date");
+  await expect(keyDatesToggle).toHaveAttribute("aria-expanded", "false");
   await nav.getByRole("link", { name: "Key dates", exact: true }).click();
   const keyDates = region(page, "Key dates");
   await expect(keyDates).toBeFocused();
   await expect(keyDates).toBeInViewport();
+  await expect(keyDatesToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(keyDates.getByRole("list", { name: "Key dates" })).toBeVisible();
   expect(new URL(page.url()).hash).toBe("#key-dates");
 
   // So does Enter on a focused link.
@@ -322,22 +348,138 @@ test("the Contract sections nav links each rendered section in order and moves f
   const findings = region(page, "Findings and draft emails");
   await expect(findings).toBeFocused();
   await expect(findings).toBeInViewport();
+  await expect(toggle(page, "Findings and draft emails", FINDINGS_TOGGLE)).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
 
-  // Before you sign's links to each finding still land on it.
+  // Not every card is open yet, so the nav still offers Expand all.
+  await expect(page.getByRole("button", { name: "Expand all", exact: true })).toBeVisible();
+
+  // Before you sign's links to each finding open the collapsed card and land on the finding.
+  await toggle(page, "Findings and draft emails", FINDINGS_TOGGLE).click();
+  await expect(page.locator("#finding-1")).toBeHidden();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await region(page, "Before you sign: what to clarify")
+    .locator('a[href="#finding-1"]')
+    .click();
+  await expect(page.locator("#finding-1")).toBeVisible();
+  await expect(page.locator("#finding-1")).toBeInViewport();
+  await expect(page.locator("#finding-1")).toBeFocused();
+  expect(new URL(page.url()).hash).toBe("#finding-1");
+  // The same link again, after its card is collapsed (no hashchange this time), still opens it.
+  await toggle(page, "Findings and draft emails", FINDINGS_TOGGLE).click();
+  await expect(page.locator("#finding-1")).toBeHidden();
   await page.evaluate(() => window.scrollTo(0, 0));
   await region(page, "Before you sign: what to clarify")
     .locator('a[href="#finding-1"]')
     .click();
   await expect(page.locator("#finding-1")).toBeInViewport();
-  expect(new URL(page.url()).hash).toBe("#finding-1");
+  await expect(page.locator("#finding-1")).toBeFocused();
 
   await page.waitForLoadState("networkidle");
   expect(requests.api()).toEqual([]);
 });
 
+test("the reference cards load collapsed behind their counts, and Expand all and Collapse all toggle them", async ({
+  page,
+}) => {
+  const requests = recordRequests(page);
+  await openSample(page);
+  for (const [card, name] of COLLAPSED_BY_DEFAULT) {
+    const button = toggle(page, card, name);
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await expect(await controlled(page, button)).toBeHidden();
+    // The card keeps its heading and region name while closed.
+    await expect(region(page, card).getByRole("heading", { level: 2, name: card, exact: true })).toBeVisible();
+  }
+  for (const [card, name] of OPEN_BY_DEFAULT) {
+    const button = toggle(page, card, name);
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    await expect(await controlled(page, button)).toBeVisible();
+  }
+  // Overview, the party and Jurisdiction cards and Before you sign have no toggle.
+  for (const id of ["overview", "your-party", "jurisdiction", "before-you-sign"]) {
+    await expect(page.locator(`#${id}`)).not.toHaveAttribute("data-collapsible-section");
+    await expect(page.locator(`#${id} > div:first-child button[aria-expanded]`)).toHaveCount(0);
+  }
+  // The page keeps its one filled action; Expand all is a ghost button.
+  const filled = page.locator("a.bg-primary, button.bg-primary");
+  await expect(filled).toHaveCount(1);
+  await expect(filled).toHaveText("Upload your own");
+
+  // One card opens and closes from its own toggle.
+  const payments = toggle(page, "Payments and fees", "Hide Payments and fees");
+  await payments.click();
+  const showPayments = toggle(page, "Payments and fees", "Show Payments and fees");
+  await expect(showPayments).toHaveAttribute("aria-expanded", "false");
+  await expect(region(page, "Payments and fees").getByText(STUB_FEE, { exact: true })).toBeHidden();
+  await showPayments.click();
+  await expect(region(page, "Payments and fees").getByText(STUB_FEE, { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Expand all", exact: true }).click();
+  for (const [card, name] of [...COLLAPSED_BY_DEFAULT, ...OPEN_BY_DEFAULT])
+    await expect(toggle(page, card, name)).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator("#red-flags [id^='finding-']")).toHaveCount(STUB_ANALYSIS_FLAGS.length);
+  for (const flag of STUB_ANALYSIS_FLAGS)
+    await expect(page.getByText(flag.explanation, { exact: true })).toBeVisible();
+  await expect(filled).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Collapse all", exact: true }).click();
+  for (const [card, name] of COLLAPSED_BY_DEFAULT)
+    await expect(toggle(page, card, name)).toHaveAttribute("aria-expanded", "false");
+  for (const [card] of OPEN_BY_DEFAULT)
+    await expect(toggle(page, card, `Show ${card}`)).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: "Expand all", exact: true })).toBeVisible();
+
+  await page.waitForLoadState("networkidle");
+  expect(requests.api()).toEqual([]);
+});
+
+for (const [fragment, card, name] of [
+  ["#obligations", "Obligations in the contract", COLLAPSED_BY_DEFAULT[0][1]],
+  ["#finding-1", "Findings and draft emails", FINDINGS_TOGGLE],
+] as const) {
+  test(`loading /sample${fragment} opens the card that holds it`, async ({ page }) => {
+    const requests = recordRequests(page);
+    const response = await page.goto(`/sample${fragment}`);
+    expect(response?.status()).toBe(200);
+    const target = page.locator(fragment);
+    // Open on first render, under the privacy notice a first visit shows.
+    await expect(target).toBeVisible();
+    const notice = page.getByRole("alertdialog", { name: "SignLoop Privacy Notice" });
+    await notice.getByRole("button", { name: "I Understand and Accept" }).click();
+    await expect(notice).toBeHidden();
+    await expect(toggle(page, card, name)).toHaveAttribute("aria-expanded", "true");
+    await expect(target).toBeInViewport();
+    // The other reference cards stay closed.
+    for (const [other, otherName] of COLLAPSED_BY_DEFAULT.filter(([title]) => title !== card))
+      await expect(toggle(page, other, otherName)).toHaveAttribute("aria-expanded", "false");
+
+    // A later hashchange (here, the browser's Back after a jump elsewhere) opens its card too.
+    const contents = await controlled(page, toggle(page, card, name));
+    await expect(contents).toBeVisible();
+    await toggle(page, card, name).click();
+    await expect(contents).toBeHidden();
+    await page.evaluate(() => {
+      window.location.hash = "#key-dates";
+    });
+    await expect(toggle(page, "Key dates", "Key dates: 1 key date")).toHaveAttribute("aria-expanded", "true");
+    await page.goBack();
+    expect(new URL(page.url()).hash).toBe(fragment);
+    await expect(toggle(page, card, name)).toHaveAttribute("aria-expanded", "true");
+    await expect(contents).toBeVisible();
+    await expect(target).toBeVisible();
+
+    await page.waitForLoadState("networkidle");
+    expect(requests.api()).toEqual([]);
+  });
+}
+
 test("the sample raises no CSP violations", async ({ page }) => {
   const violations = await recordCspViolations(page);
   await openSample(page);
+  await page.getByRole("button", { name: "Expand all", exact: true }).click();
   await page.getByRole("button", { name: "View matched quotation for finding 1" }).click();
   await expect(page.getByRole("dialog").locator("mark")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -351,6 +493,11 @@ for (const theme of THEMES) {
   test(`the sample has no serious accessibility violations (${theme} theme)`, async ({ page }) => {
     await startInTheme(page, theme);
     await openSample(page);
+    // The reference cards as they load, collapsed behind their counts.
+    await expectNoA11yViolations(page, { theme, structure: true });
+
+    await page.getByRole("button", { name: "Expand all", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Collapse all", exact: true })).toBeVisible();
     await expectNoA11yViolations(page, { theme, structure: true });
 
     await pickParty(page, STUB_PAYEE);
