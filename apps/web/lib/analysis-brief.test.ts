@@ -3387,3 +3387,60 @@ describe("renderAnalysisBriefMarkdown: Your side", () => {
     );
   });
 });
+
+describe("renderAnalysisBriefMarkdown: sample", () => {
+  const NOTICE =
+    "**Fictional sample.** Every name and clause is invented. This brief was built in your browser from SignLoop's fixed sample analysis; nothing was uploaded or saved, and no model ran. It is not legal advice.";
+  const SAMPLE_CLOSING =
+    "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief.";
+  const STORED_CLOSING =
+    "Exported from SignLoop's stored analysis. No new analysis was run to produce this brief.";
+
+  it("leaves a real contract's brief byte-for-byte unchanged without `sample`", async () => {
+    // The snapshot was rendered by the code before the `sample` flag existed.
+    const real = brief(FULL_RESULT, { party: "Member", latest: true });
+    await expect(real.markdown).toMatchFileSnapshot("__snapshots__/brief-not-sample.md");
+    expect(real.filename).toBe("signloop-brief-gym-membership-2026-10-29.md");
+    expect(brief(FULL_RESULT, { party: "Member", latest: true, sample: false })).toEqual(real);
+    expect(real.markdown).not.toContain("Fictional sample");
+    expect(real.markdown).toContain(STORED_CLOSING);
+  });
+
+  it("marks a sample brief after its identity list, names the party as chosen there, and closes with the sample line", () => {
+    const { filename, markdown } = brief(FULL_RESULT, { party: "Member", latest: true, sample: true });
+    expect(filename).toBe("signloop-sample-brief-gym-membership-2026-10-29.md");
+    const identity = markdown.split("\n## ")[0]!;
+    expect(identity).toBe(
+      [
+        "# Decision brief: Gym membership",
+        "",
+        "- **Contract:** Gym membership",
+        "- **Analyzed:** Oct 29, 2026 14:05",
+        "- **Risk level:** HIGH",
+        "- **Your party:** Member (chosen on the sample page)",
+        `- **Source revision:** \`${REVISION}\``,
+        "",
+        NOTICE,
+        "",
+      ].join("\n"),
+    );
+    expect(markdown.endsWith(
+      `---\n\n**Disclaimer:** This is an AI analysis, not legal advice.\n\n${SAMPLE_CLOSING}\n`,
+    )).toBe(true);
+    expect(markdown).not.toContain("confirmed by you");
+    expect(markdown).not.toContain(STORED_CLOSING);
+    expect(markdown).not.toContain("stored analysis");
+
+    // Only the identity list, the closing line and the filename change.
+    const real = brief(FULL_RESULT, { party: "Member", latest: true }).markdown;
+    expect(markdown.slice(markdown.indexOf("\n## "), markdown.indexOf("\n---\n"))).toBe(
+      real.slice(real.indexOf("\n## "), real.indexOf("\n---\n")),
+    );
+  });
+
+  it("adds no party line to a sample brief without a party, and keeps its notices", () => {
+    const { markdown } = brief(FULL_RESULT, { sample: true, historical: true });
+    expect(markdown).not.toContain("Your party");
+    expect(markdown).toContain(`\n\n${NOTICE}\n\n**Earlier analysis.**`);
+  });
+});

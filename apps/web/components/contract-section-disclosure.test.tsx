@@ -100,7 +100,7 @@ describe("collapsible reference cards on /sample", () => {
     }
     // The collapsed content stays in the page, so its ids and anchors still resolve.
     expect(document.getElementById("finding-1")).not.toBeNull();
-    expect(screen.getByText(SAMPLE_ANALYSIS.obligations![0]!)).not.toBeVisible();
+    expect(within(screen.getByRole("main")).getByText(SAMPLE_ANALYSIS.obligations![0]!)).not.toBeVisible();
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
@@ -144,7 +144,7 @@ describe("collapsible reference cards on /sample", () => {
     await user.click(toggle(OBLIGATIONS));
     expect(isOpen(OBLIGATIONS)).toBe(true);
     expect(content(OBLIGATIONS)).toBeVisible();
-    expect(screen.getByText(SAMPLE_ANALYSIS.obligations![0]!)).toBeVisible();
+    expect(within(screen.getByRole("main")).getByText(SAMPLE_ANALYSIS.obligations![0]!)).toBeVisible();
     // The count stays the button's label; only its state changes.
     expect(toggle(OBLIGATIONS)).toHaveAccessibleName(TOGGLES[OBLIGATIONS]);
     expect(toggle(OBLIGATIONS)).toHaveFocus();
