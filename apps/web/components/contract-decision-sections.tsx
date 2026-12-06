@@ -1,7 +1,8 @@
-import { useId, type ReactNode } from "react";
+import { useEffect, useId, type ReactNode } from "react";
 import {
   AlertTriangle,
   Calendar,
+  ChevronDown,
   ClipboardList,
   Clock,
   DollarSign,
@@ -27,8 +28,20 @@ import { YOUR_SIDE_HEADING, YOUR_SIDE_NOTE, buildYourSide } from "@/lib/your-sid
 import {
   CONTRACT_SECTION_TARGET,
   contractSectionTarget,
+  isCollapsibleSection,
   type ContractSectionKey,
 } from "@/lib/contract-sections";
+import {
+  contractSectionCounts,
+  findingsCountLabel,
+  keyDatesCountLabel,
+  obligationsCountLabel,
+  regionalComparisonsCountLabel,
+} from "@/lib/contract-section-counts";
+import {
+  COLLAPSIBLE_SECTION_ATTRIBUTE,
+  useContractSectionDisclosure,
+} from "@/components/contract-section-disclosure";
 import { cn, getRiskColor } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -89,36 +102,95 @@ function TextList({ values }: { values: unknown }) {
 /**
  * One of the brief's level-2 sections, as a region named by its card title, the section's `<h2>`,
  * and the target of the "Contract sections" nav's link to `section`.
+ *
+ * With `toggle` set and a `ContractSectionDisclosureProvider` above it, a collapsible section
+ * (`COLLAPSIBLE_SECTION_DEFAULTS`) gets a button beside its heading that opens and closes its
+ * content. The button shows `toggle` (a count, such as "7 obligations") or, when `toggle` is null,
+ * Show or Hide. Closed content stays in the page, `hidden`, so its ids and anchors still resolve;
+ * the heading, region name and description always show. Without a provider the card renders open,
+ * with no button.
  */
 function DecisionCard({
   section,
   title,
   icon,
   description,
+  descriptionClassName,
+  toggle,
   children,
 }: {
   section: ContractSectionKey;
   title: string;
-  icon: ReactNode;
+  icon?: ReactNode;
   description?: string;
+  descriptionClassName?: string;
+  toggle?: string | null;
   children: ReactNode;
 }) {
   const titleId = useId();
+  const contentId = useId();
+  const disclosure = useContractSectionDisclosure();
+  const collapsible =
+    toggle !== undefined && disclosure !== null && isCollapsibleSection(section);
+  const open = collapsible ? disclosure.isOpen(section) : true;
+  const openFromHash = collapsible ? disclosure.openFromHash : null;
+  // The contract page renders its cards once data arrives: a fragment naming something inside this
+  // card opens it then.
+  useEffect(() => {
+    openFromHash?.();
+  }, [openFromHash]);
+
+  const heading = (
+    <CardTitle as="h2" id={titleId} className="flex items-center gap-2">
+      {icon}
+      {title}
+    </CardTitle>
+  );
   return (
     <Card
       {...contractSectionTarget(section)}
+      {...(collapsible
+        ? { [COLLAPSIBLE_SECTION_ATTRIBUTE]: section, "data-state": open ? "open" : "closed" }
+        : {})}
       role="region"
       aria-labelledby={titleId}
       className={CONTRACT_SECTION_TARGET}
     >
       <CardHeader>
-        <CardTitle as="h2" id={titleId} className="flex items-center gap-2">
-          {icon}
-          {title}
-        </CardTitle>
-        {description && <CardDescription>{description}</CardDescription>}
+        {collapsible ? (
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+            {heading}
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={contentId}
+              // The visible label, with the card it belongs to: "Obligations in the contract: 7
+              // obligations", or "Hide Payments and fees".
+              aria-label={toggle === null ? `${open ? "Hide" : "Show"} ${title}` : `${title}: ${toggle}`}
+              onClick={() => disclosure.setOpen(section, !open)}
+              className="-mr-2 inline-flex min-h-8 items-center gap-1.5 rounded-button px-2 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {toggle === null ? (open ? "Hide" : "Show") : toggle}
+              <ChevronDown
+                className={cn("h-4 w-4 transition-transform", open && "rotate-180")}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+        ) : (
+          heading
+        )}
+        {description && (
+          <CardDescription className={descriptionClassName}>{description}</CardDescription>
+        )}
       </CardHeader>
-      <CardContent className="text-sm">{children}</CardContent>
+      <CardContent
+        id={collapsible ? contentId : undefined}
+        hidden={!open}
+        className="text-sm"
+      >
+        {children}
+      </CardContent>
     </Card>
   );
 }
@@ -270,23 +342,20 @@ function RegionalComparisons({ result }: { result: Partial<AnalysisResult> }) {
     );
   }
   return (
-    <Card
-      {...contractSectionTarget("regionalComparisons")}
-      className={CONTRACT_SECTION_TARGET}
+    <DecisionCard
+      section="regionalComparisons"
+      title="Regional comparisons"
+      // Reports saved before withholding carry no flag; their comparisons were generated against
+      // "Region: Unknown". The description stays on screen while the card is closed.
+      description={
+        comparisons.status === "confirmed"
+          ? "Compared with typical practice in the jurisdiction you confirmed. General information, not legal advice."
+          : "Generated without a confirmed jurisdiction — treat as general information, not local law."
+      }
+      descriptionClassName={cn(comparisons.status === "unconfirmed" && "text-highlight")}
+      toggle={regionalComparisonsCountLabel(comparisons.items.length)}
     >
-      <CardHeader>
-        <CardTitle as="h2">Regional comparisons</CardTitle>
-        {/* Reports saved before withholding carry no flag; their comparisons
-            were generated against "Region: Unknown". */}
-        <CardDescription
-          className={cn(comparisons.status === "unconfirmed" && "text-highlight")}
-        >
-          {comparisons.status === "confirmed"
-            ? "Compared with typical practice in the jurisdiction you confirmed. General information, not legal advice."
-            : "Generated without a confirmed jurisdiction — treat as general information, not local law."}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-4 text-sm">
+      <div className="space-y-4">
         {comparisons.items.map((item, index) => (
           <section
             key={index}
@@ -305,8 +374,8 @@ function RegionalComparisons({ result }: { result: Partial<AnalysisResult> }) {
             <p>Your contract: {item.yours || NOT_SPECIFIED}</p>
           </section>
         ))}
-      </CardContent>
-    </Card>
+      </div>
+    </DecisionCard>
   );
 }
 
@@ -423,7 +492,9 @@ function Findings({ result }: { result: Partial<AnalysisResult> }) {
           <div
             key={idx}
             id={findingAnchor(idx + 1)}
-            className="scroll-mt-6 rounded-lg border bg-card p-4"
+            // Before you sign's link to this finding moves focus here.
+            tabIndex={-1}
+            className="scroll-mt-6 rounded-lg border bg-card p-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <div className="flex items-start justify-between gap-4">
               <div className="flex-1">
@@ -587,6 +658,7 @@ export function ContractDecisionSections({
   const payments = record(summary.payments);
   const cancellation = record(summary.cancellation);
   const keyDates = Array.isArray(result.key_dates) ? result.key_dates : [];
+  const counts = contractSectionCounts(result);
   const disclaimer =
     typeof result.disclaimer === "string" && result.disclaimer.trim()
       ? result.disclaimer
@@ -628,6 +700,7 @@ export function ContractDecisionSections({
         section="payments"
         title="Payments and fees"
         icon={<DollarSign className={ICON} aria-hidden="true" />}
+        toggle={null}
       >
         <div className="grid gap-4 md:grid-cols-2">
           <Group title="Payment" className={BOX}>
@@ -648,6 +721,7 @@ export function ContractDecisionSections({
         section="term"
         title="Term, renewal and how it ends"
         icon={<Clock className={ICON} aria-hidden="true" />}
+        toggle={null}
       >
         <div className="grid gap-4 md:grid-cols-3">
           <Group
@@ -711,6 +785,7 @@ export function ContractDecisionSections({
         section="obligations"
         title="Obligations in the contract"
         icon={<ClipboardList className={ICON} aria-hidden="true" />}
+        toggle={obligationsCountLabel(counts.obligations)}
       >
         <p className="mb-3 text-muted-foreground">
           {recordsObligationOwners(result)
@@ -727,6 +802,7 @@ export function ContractDecisionSections({
         section="keyDates"
         title="Key dates"
         icon={<Calendar className={ICON} aria-hidden="true" />}
+        toggle={keyDatesCountLabel(counts.keyDates)}
       >
         {keyDates.length > 0 ? (
           <ul
@@ -771,6 +847,7 @@ export function ContractDecisionSections({
         section="findings"
         title="Findings and draft emails"
         icon={<Shield className={ICON} aria-hidden="true" />}
+        toggle={findingsCountLabel(counts.findings, counts.draftEmails)}
       >
         <div className="space-y-6">
           <Group

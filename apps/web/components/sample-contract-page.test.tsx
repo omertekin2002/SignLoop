@@ -43,6 +43,7 @@ function renderPage() {
 }
 
 const region = (name: string | RegExp) => screen.getByRole("region", { name });
+const FINDINGS_TOGGLE = "Findings and draft emails: 3 findings, no draft emails";
 
 describe("SampleContractPage", () => {
   beforeEach(() => {
@@ -202,6 +203,8 @@ describe("SampleContractPage", () => {
     const user = userEvent.setup();
     renderPage();
 
+    // Findings and draft emails starts collapsed behind its count.
+    await user.click(screen.getByRole("button", { name: FINDINGS_TOGGLE }));
     await user.click(screen.getByRole("button", { name: "View matched quotation for finding 1" }));
     let dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
     expect(dialog).toHaveTextContent("fictional sample agreement. Nothing was uploaded.");
@@ -231,6 +234,7 @@ describe("SampleContractPage", () => {
     try {
       const user = userEvent.setup();
       renderPage();
+      await user.click(screen.getByRole("button", { name: FINDINGS_TOGGLE }));
       await user.click(screen.getByRole("button", { name: "View matched quotation for finding 2" }));
       const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
       expect(await within(dialog).findByText(/Highlighted below/)).toBeInTheDocument();

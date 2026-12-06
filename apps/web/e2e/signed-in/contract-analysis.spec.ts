@@ -35,7 +35,15 @@ import {
   type StubModelRequest,
 } from "../stub-model-server";
 import { uploadThroughDashboard } from "./dashboard";
-import { closeHeaderMenu, downloadBrief, expectHeaderActions, openHeaderMenu } from "./contract-header";
+import {
+  closeHeaderMenu,
+  downloadBrief,
+  expandAllSections,
+  expectHeaderActions,
+  openHeaderMenu,
+  openSection,
+  sectionToggle,
+} from "./contract-header";
 import { E2E_MODEL_STUB_URL, SIGNED_IN_ORIGIN } from "./env";
 
 // Its own project, after the workspace project, because it adds analysed contracts. The app's model
@@ -285,6 +293,19 @@ async function expectStubAnalysis(page: Page) {
     "Chats",
     "Your notes",
   ]);
+  // The reference lists load collapsed behind their counts, and the commercial terms open; Expand
+  // all opens them to read the rest.
+  for (const [id, name, expanded] of [
+    ["payments-and-fees", "Hide Payments and fees", "true"],
+    ["term-and-exit", "Hide Term, renewal and how it ends", "true"],
+    ["obligations", "Obligations in the contract: 2 obligations", "false"],
+    ["key-dates", "Key dates: 1 key date", "false"],
+    ["red-flags", `Findings and draft emails: ${STUB_ANALYSIS_FLAGS.length} findings, no draft emails`, "false"],
+  ] as const) {
+    await expect(sectionToggle(page, id)).toHaveAccessibleName(name);
+    await expect(sectionToggle(page, id)).toHaveAttribute("aria-expanded", expanded);
+  }
+  await expandAllSections(page);
   await expect(page.locator("#red-flags [id^='finding-']")).toHaveCount(STUB_ANALYSIS_FLAGS.length);
   for (const { explanation, quote } of STUB_ANALYSIS_FLAGS) {
     await expect(onScreen(page.getByText(explanation, { exact: true }))).toBeVisible();
@@ -707,16 +728,21 @@ for (const theme of THEMES) {
       clarifyBrief.indexOf(`### ${UNCLEAR_GROUP}`),
     );
 
-    // A finding's link in Before you sign goes to that finding in the Findings and draft emails card.
+    // A finding's link in Before you sign goes to that finding in the Findings and draft emails card,
+    // opening the card when it is collapsed and moving focus to the finding.
     const second = STUB_ANALYSIS_FLAGS[1];
+    await sectionToggle(page, "red-flags").click();
+    await expect(sectionToggle(page, "red-flags")).toHaveAttribute("aria-expanded", "false");
     await page
       .getByRole("region", { name: "Before you sign: what to clarify" })
       .getByRole("link", { name: second.type, exact: true })
       .click();
     await expect(page).toHaveURL(`${SIGNED_IN_ORIGIN}/contracts/${id}#finding-2`);
     const target = page.locator("#red-flags").locator("#finding-2");
+    await expect(sectionToggle(page, "red-flags")).toHaveAttribute("aria-expanded", "true");
     await expect(target).toContainText(second.explanation);
     await expect(target).toBeInViewport();
+    await expect(target).toBeFocused();
 
     // One report is stored, from the stub, and every finding kept its verified citation.
     const response = await page.request.get(`/api/contracts/${id}`);
@@ -874,7 +900,9 @@ for (const theme of THEMES) {
       (request) =>
         request.method() === "PATCH" && new URL(request.url()).pathname === `/api/contracts/${id}`,
     );
-    // Until then, "Obligations in the contract" is the flat list with a label on each obligation.
+    // Until then, "Obligations in the contract" is the flat list with a label on each obligation. The
+    // card loads collapsed behind its count; open it to read the list.
+    await openSection(page, "obligations");
     const obligations = page.getByRole("region", { name: "Obligations in the contract" });
     const groupHeadings = obligations.getByRole("heading", { level: 3 });
     const obligationGroup = (heading: string) =>
@@ -969,6 +997,7 @@ for (const theme of THEMES) {
     await expect(card.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
     const stored = await page.request.get(`/api/contracts/${id}`);
     expect(await stored.json()).toMatchObject({ confirmedParty: STUB_OBLIGATION_OWNER });
+    await openSection(page, "obligations");
     await expectGrouped();
     await expectPayeeYourSide(page);
     await page.waitForLoadState("networkidle");
