@@ -15,6 +15,9 @@ import {
   STUB_PAYEE,
   STUB_PAYER,
   STUB_PAYMENT_QUOTE,
+  STUB_QUESTION,
+  STUB_REVISED_PAYMENT_QUOTE,
+  STUB_REVISED_QUESTION,
   STUB_UNCLEAR_EXIT_RIGHT,
   STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
 } from "./stub-model-server";
@@ -182,13 +185,13 @@ test("the sample shows the analysis, opens quotations, switches party and copies
     await expect(findings).toContainText(flag.quote);
   }
 
-  // Nothing that writes, asks or compares; the brief is only under the Export menu.
+  // Nothing that writes or asks, and no draft picker; the brief is only under the Export menu.
   for (const name of [
     /Record decision/,
     /^Ask /,
     /Re-run/,
     /Delete/,
-    /Compare/,
+    /Carry/,
     /Download/,
     /Print/,
     /Upload revised/,
@@ -199,6 +202,11 @@ test("the sample shows the analysis, opens quotations, switches party and copies
     await expect(page.getByRole("button", { name })).toHaveCount(0);
     await expect(page.getByRole("link", { name })).toHaveCount(0);
   }
+  // Compare's only control opens the fixed comparison with the fictional earlier draft.
+  await expect(page.getByRole("button", { name: /Compare/ })).toHaveText([
+    "Compare with its earlier draft",
+  ]);
+  await expect(page.getByRole("link", { name: /Compare/ })).toHaveCount(0);
   await expect(page.getByText("Chats about this contract")).toHaveCount(0);
   await expect(page.getByText("Your notes")).toHaveCount(0);
 
@@ -490,6 +498,92 @@ test("the Contract sections nav links each rendered section in order and moves f
   expect(requests.api()).toEqual([]);
 });
 
+// The sample's fictional earlier draft (`SAMPLE_EARLIER_CONTRACT_TITLE` in `lib/sample-contract.ts`).
+const COMPARE_HEADING =
+  "Changes since Website Services Agreement, earlier draft (fictional sample)";
+const compareToggle = (page: Page) =>
+  page.getByRole("button", { name: "Compare with its earlier draft", exact: true });
+
+/** Opens Compare from the header's outline toggle and waits for its card. */
+async function openComparison(page: Page) {
+  await compareToggle(page).click();
+  const card = region(page, COMPARE_HEADING);
+  await expect(card).toBeVisible();
+  return card;
+}
+
+test("the sample compares with its fictional earlier draft, read-only, with no API request", async ({
+  page,
+}) => {
+  const requests = recordRequests(page);
+  await openSample(page);
+  const url = page.url();
+  const nav = page.getByRole("navigation", { name: "Contract sections" });
+  const compareLink = nav.getByRole("link", { name: "Changes since the earlier draft", exact: true });
+  await expect(compareToggle(page)).toHaveAttribute("aria-expanded", "false");
+  await expect(region(page, COMPARE_HEADING)).toHaveCount(0);
+  await expect(compareLink).toHaveCount(0);
+
+  const card = await openComparison(page);
+  await expect(compareToggle(page)).toHaveAttribute("aria-expanded", "true");
+  // Focus moves to the card's heading, and the card says the earlier draft is invented too.
+  await expect(card.getByRole("heading", { level: 2, name: COMPARE_HEADING })).toBeFocused();
+  await expect(card).toContainText("The earlier draft is fictional too");
+  await expect(card).toContainText("not a line-by-line redline");
+  // The fee change, the added interest finding, the changed question and the payment's party move.
+  const changed = region(page, "Changed value (1)");
+  await expect(changed).toContainText("1,500 GBP");
+  await expect(changed).toContainText("1,200 GBP");
+  await expect(changed).toContainText(STUB_REVISED_PAYMENT_QUOTE);
+  const interest = STUB_ANALYSIS_FLAGS.find((flag) => flag.type === "Late payment interest")!;
+  const added = region(page, "New in this draft (1)");
+  await expect(added).toContainText(interest.type);
+  await expect(added).toContainText(interest.quote);
+  await expect(card).toContainText(STUB_QUESTION);
+  await expect(card).toContainText(STUB_REVISED_QUESTION);
+  const moves = card.getByRole("region", { name: "Who owes, pays or holds this changed" });
+  await expect(moves).toContainText("1,200 GBP");
+  // Nothing to carry, no link to a contract page, and the address never changes.
+  await expect(card.getByRole("button", { name: /Carry/ })).toHaveCount(0);
+  await expect(page.locator('a[href^="/contracts/"]')).toHaveCount(0);
+  expect(page.url()).toBe(url);
+
+  // The nav lists it first and jumps to it; the card sits ahead of Overview.
+  const hrefs = await nav
+    .getByRole("link")
+    .evaluateAll((links) => links.map((link) => link.getAttribute("href") ?? ""));
+  expect(hrefs.slice(0, 2)).toEqual(["#compare", "#overview"]);
+  expect(
+    await page.evaluate(() =>
+      Boolean(
+        document.getElementById("compare")!.compareDocumentPosition(document.getElementById("overview")!) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ),
+  ).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await compareLink.click();
+  await expect(card).toBeFocused();
+  await expect(card).toBeInViewport();
+
+  // The brief stays as it was: no comparison in it.
+  const { text } = await downloadSampleBrief(page);
+  expect(text).toContain("**Fictional sample.**");
+  expect(text).not.toContain("Changes from the earlier draft");
+  expect(text).not.toContain("earlier draft (fictional sample)");
+
+  // Stop comparing removes the card and its nav link, and returns focus to the toggle.
+  await card.getByRole("button", { name: "Stop comparing" }).click();
+  await expect(region(page, COMPARE_HEADING)).toHaveCount(0);
+  await expect(compareLink).toHaveCount(0);
+  await expect(compareToggle(page)).toBeFocused();
+  await expect(compareToggle(page)).toHaveAttribute("aria-expanded", "false");
+
+  await page.waitForLoadState("networkidle");
+  expect(requests.api()).toEqual([]);
+  expect(await requests.writes()).toEqual([]);
+});
+
 test("the reference cards load collapsed behind their counts, and Expand all and Collapse all toggle them", async ({
   page,
 }) => {
@@ -596,6 +690,7 @@ test("the sample raises no CSP violations", async ({ page }) => {
   await expect(region(page, "Your side")).toBeVisible();
   // The brief is built and saved in the page.
   expect((await downloadSampleBrief(page)).filename).toBe(SAMPLE_BRIEF_FILE);
+  await openComparison(page);
   await page.waitForLoadState("networkidle");
   expectNoCspViolations(violations, "/sample");
 });
@@ -621,6 +716,11 @@ for (const theme of THEMES) {
     await expectNoA11yViolations(page, { theme, structure: true });
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
+
+    // Compare with the fictional earlier draft, open.
+    await openComparison(page);
+    await waitForAnimations(page);
+    await expectNoA11yViolations(page, { theme, structure: true });
 
     await page.getByRole("button", { name: "View matched quotation for finding 1" }).click();
     await expect(page.getByRole("dialog").locator("mark")).toBeVisible();

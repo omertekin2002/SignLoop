@@ -27,10 +27,19 @@ import {
   SAMPLE_CONTRACT_ID,
   SAMPLE_CONTRACT_TEXT,
   SAMPLE_CONTRACT_TITLE,
+  SAMPLE_EARLIER_CONTRACT_ID,
+  SAMPLE_EARLIER_CONTRACT_TEXT,
 } from "@/lib/sample-contract";
+import { SAMPLE_COMPARISON, SAMPLE_EARLIER_ANALYSIS } from "@/lib/sample-comparison";
 import {
+  STUB_ANALYSIS_FLAGS,
+  STUB_PAYER,
+  STUB_QUESTION,
+  STUB_REVISED_PAYMENT_QUOTE,
+  STUB_REVISED_QUESTION,
   STUB_UNQUOTED_OBLIGATION,
   stubAnalysis,
+  stubRevisedAnalysis,
 } from "@/e2e/stub-model-server";
 
 // What the analyze route would store for the sample text: the stub's analysis, parsed as the model's
@@ -39,6 +48,15 @@ function recompute() {
   return finalizeAnalysisResult(AnalysisResultSchema.parse(stubAnalysis()), {
     id: SAMPLE_CONTRACT_ID,
     text: SAMPLE_CONTRACT_TEXT,
+  });
+}
+
+// The same for the earlier draft: the stub's analysis of the revised e2e fixture, finalized with the
+// earlier draft's id and text.
+function recomputeEarlier() {
+  return finalizeAnalysisResult(AnalysisResultSchema.parse(stubRevisedAnalysis()), {
+    id: SAMPLE_EARLIER_CONTRACT_ID,
+    text: SAMPLE_EARLIER_CONTRACT_TEXT,
   });
 }
 
@@ -134,6 +152,139 @@ describe("the /sample page's fixture", () => {
   it("names no real-looking party beyond the stub's invented ones", () => {
     expect(SAMPLE_ANALYSIS.parties).toEqual(["Example Studio Ltd", "The Client"]);
     expect(SAMPLE_CONTRACT_TEXT).toContain("fictional");
+  });
+});
+
+describe("the /sample page's earlier draft", () => {
+  it("is the sample text with the 1,500 GBP fee and no late-payment interest line, and nothing else", () => {
+    const later = SAMPLE_CONTRACT_TEXT.split("\n");
+    const earlier = SAMPLE_EARLIER_CONTRACT_TEXT.split("\n");
+    const interest = "Late payments accrue interest at 4% per month until paid in full.";
+    expect(later).toContain(interest);
+    expect(earlier).not.toContain(interest);
+    expect(earlier).toContain(STUB_REVISED_PAYMENT_QUOTE);
+    expect(earlier).toEqual(
+      later
+        .filter((line) => line !== interest)
+        .map((line) => (line.includes("monthly fee of 1,200 GBP") ? STUB_REVISED_PAYMENT_QUOTE : line)),
+    );
+    expect(SAMPLE_EARLIER_CONTRACT_TEXT).toContain("fictional");
+    expect(SAMPLE_EARLIER_CONTRACT_ID).not.toBe(SAMPLE_CONTRACT_ID);
+  });
+
+  it("is what the analyze route stores for the stub's analysis of the revised draft", async () => {
+    expect(
+      contractAnalysisSegments(SAMPLE_EARLIER_CONTRACT_TEXT).map((segment) => segment.label),
+    ).toEqual(["full"]);
+    const recomputed = recomputeEarlier();
+    await expect(`${JSON.stringify(recomputed, null, 2)}\n`).toMatchFileSnapshot(
+      "./sample-earlier-analysis.json",
+    );
+    expect(SAMPLE_EARLIER_ANALYSIS).toEqual(JSON.parse(JSON.stringify(recomputed)));
+    expect(SAMPLE_EARLIER_ANALYSIS.source).toMatchObject({
+      contract_id: SAMPLE_EARLIER_CONTRACT_ID,
+      revision: await sourceTextRevision(SAMPLE_EARLIER_CONTRACT_TEXT),
+    });
+  });
+
+  it("verifies every citation against the earlier draft's text", () => {
+    const chars = Array.from(SAMPLE_EARLIER_CONTRACT_TEXT);
+    const citations = storedCitations(SAMPLE_EARLIER_ANALYSIS);
+    // One finding fewer than the sample: the late-payment interest clause is not in this draft.
+    expect(citations.length).toBeGreaterThanOrEqual(13);
+    for (const { path, citation } of citations) {
+      expect(citation.status, path).toBe("verified");
+      expect(citation.contract_id, path).toBe(SAMPLE_EARLIER_CONTRACT_ID);
+      expect(SAMPLE_EARLIER_CONTRACT_TEXT, path).toContain(citation.quote);
+      expect(
+        chars.slice(citation.start as number, citation.end as number).join(""),
+        path,
+      ).toBe(citation.quote);
+    }
+  });
+});
+
+describe("the /sample page's comparison", () => {
+  const comparison = SAMPLE_COMPARISON;
+
+  it("compares the earlier draft with the sample, both current and fully sourced", () => {
+    expect(comparison.earlier).toMatchObject({
+      contractId: SAMPLE_EARLIER_CONTRACT_ID,
+      stale: false,
+      coverageGaps: [],
+    });
+    expect(comparison.later).toMatchObject({
+      contractId: SAMPLE_CONTRACT_ID,
+      stale: false,
+      coverageGaps: [],
+    });
+    expect(comparison.earlier.sourceRevision).not.toBeNull();
+    expect(comparison.later.sourceRevision).not.toBeNull();
+    expect(comparison.revisionsDiffer).toBe(true);
+    expect(comparison.partial).toBe(false);
+  });
+
+  it("changes the payment from 1,500 GBP to 1,200 GBP and nothing else among the facts", () => {
+    const changed = comparison.facts.filter((fact) => fact.status !== "unchanged");
+    expect(changed).toEqual([
+      {
+        kind: "payment",
+        status: "changed",
+        before: {
+          value: { amount: "1,500 GBP", frequency: "Monthly" },
+          quotation: STUB_REVISED_PAYMENT_QUOTE,
+        },
+        after: {
+          value: { amount: "1,200 GBP", frequency: "Monthly" },
+          quotation: expect.stringContaining("monthly fee of 1,200 GBP"),
+        },
+      },
+    ]);
+  });
+
+  it("adds the late-payment interest finding and keeps the others", () => {
+    const interest = STUB_ANALYSIS_FLAGS.find((flag) => flag.type === "Late payment interest")!;
+    expect(comparison.findings.new).toEqual([
+      expect.objectContaining({ type: interest.type, quotation: interest.quote, decision: null }),
+    ]);
+    expect(comparison.findings.textRemoved).toEqual([]);
+    expect(comparison.findings.notReflagged).toEqual([]);
+    expect(comparison.findings.ambiguous).toEqual([]);
+    expect(comparison.findings.paired).toHaveLength(STUB_ANALYSIS_FLAGS.length - 1);
+    expect(comparison.findings.paired.every((pair) => pair.status === "unchanged")).toBe(true);
+  });
+
+  it("changes the question to ask", () => {
+    expect(comparison.questions).toEqual({
+      unchanged: [],
+      new: [STUB_QUESTION],
+      noLongerAsked: [STUB_REVISED_QUESTION],
+    });
+  });
+
+  it("moves the payment's party: the earlier draft names no payee, the sample names the Provider", () => {
+    expect(comparison.attributionMoves).toEqual([
+      expect.objectContaining({
+        kind: "payment",
+        move: "toOtherParty",
+        earlier: expect.objectContaining({ reading: { paid_by: STUB_PAYER, paid_to: null } }),
+        later: expect.objectContaining({
+          reading: { paid_by: STUB_PAYER, paid_to: "Example Studio Ltd" },
+        }),
+      }),
+    ]);
+  });
+
+  it("carries no decisions", () => {
+    const items = [
+      ...comparison.findings.paired.flatMap((pair) => [pair.earlier, pair.later]),
+      ...comparison.findings.new,
+      ...comparison.unclear.paired.flatMap((pair) => [pair.earlier, pair.later]),
+      ...comparison.questionItems.new,
+      ...comparison.questionItems.noLongerAsked,
+    ];
+    expect(items.length).toBeGreaterThan(0);
+    for (const item of items) expect(item.decision).toBeNull();
   });
 });
 

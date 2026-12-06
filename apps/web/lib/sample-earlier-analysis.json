@@ -1,0 +1,278 @@
+{
+  "proposed_jurisdiction": null,
+  "risk_badge": "MEDIUM",
+  "key_points": [
+    "Stub key point: the agreement renews automatically each year.",
+    "Stub key point: late payments accrue interest every month."
+  ],
+  "summary": {
+    "what_it_is": "Stub analysis: a twelve-month website services agreement.",
+    "payments": {
+      "amount": "1,500 GBP",
+      "frequency": "Monthly",
+      "fees": [
+        "Late payment fee of 50 GBP"
+      ],
+      "payment_citation": {
+        "contract_id": "00000000-0000-4000-8000-000000000001",
+        "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+        "index_unit": "unicode-code-points",
+        "quote": "The Client will pay the Provider a monthly fee of 1,500 GBP, invoiced on the first day of each month.",
+        "start": 365,
+        "end": 466,
+        "status": "verified"
+      },
+      "fee_citations": [
+        {
+          "fee": "Late payment fee of 50 GBP",
+          "citation": {
+            "contract_id": "00000000-0000-4000-8000-000000000001",
+            "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+            "index_unit": "unicode-code-points",
+            "quote": "The Client must pay the Provider a late payment fee of 50 GBP for any invoice paid more than 14 days after its due date.",
+            "start": 467,
+            "end": 587,
+            "status": "verified"
+          }
+        }
+      ],
+      "fee_parties": [
+        {
+          "fee": "Late payment fee of 50 GBP",
+          "paid_by": "The Client",
+          "paid_to": "Example Studio Ltd"
+        }
+      ]
+    },
+    "term": {
+      "start": "The date of the order form",
+      "end": null,
+      "minimum_term": "12 months",
+      "term_citation": {
+        "contract_id": "00000000-0000-4000-8000-000000000001",
+        "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+        "index_unit": "unicode-code-points",
+        "quote": "This agreement starts on the date of the order form and lasts for twelve months.",
+        "start": 674,
+        "end": 754,
+        "status": "verified"
+      }
+    },
+    "renewal": {
+      "auto_renew": true,
+      "renewal_period": "12 months",
+      "renewal_citation": {
+        "contract_id": "00000000-0000-4000-8000-000000000001",
+        "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+        "index_unit": "unicode-code-points",
+        "quote": "This agreement renews automatically for successive twelve-month terms",
+        "start": 755,
+        "end": 824,
+        "status": "verified"
+      }
+    },
+    "cancellation": {
+      "how": "Written notice before the end of the current term.",
+      "notice_period_days": 60,
+      "notice_period_text": "60 days",
+      "penalties": [
+        "Early termination fee equal to two months' fees"
+      ],
+      "exit_rights": [
+        "Either party may stop automatic renewal with 60 days' written notice before the end of the current term",
+        "The Client may end the agreement before the end of the current term",
+        "End the agreement by written notice if the services are suspended for more than 30 days"
+      ],
+      "notice_citation": {
+        "contract_id": "00000000-0000-4000-8000-000000000001",
+        "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+        "index_unit": "unicode-code-points",
+        "quote": "unless either party gives 60 days' written notice before the end of the current term.",
+        "start": 825,
+        "end": 910,
+        "status": "verified"
+      },
+      "penalty_citations": [
+        {
+          "penalty": "Early termination fee equal to two months' fees",
+          "citation": {
+            "contract_id": "00000000-0000-4000-8000-000000000001",
+            "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+            "index_unit": "unicode-code-points",
+            "quote": "If the Client ends this agreement before the end of the current term, the Client must pay an early termination fee equal to two months' fees.",
+            "start": 911,
+            "end": 1052,
+            "status": "verified"
+          }
+        }
+      ],
+      "exit_right_citations": [
+        {
+          "exit_right": "Either party may stop automatic renewal with 60 days' written notice before the end of the current term",
+          "citation": {
+            "contract_id": "00000000-0000-4000-8000-000000000001",
+            "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+            "index_unit": "unicode-code-points",
+            "quote": "This agreement renews automatically for successive twelve-month terms unless either party gives 60 days' written notice",
+            "start": 755,
+            "end": 874,
+            "status": "verified"
+          }
+        },
+        {
+          "exit_right": "The Client may end the agreement before the end of the current term",
+          "citation": {
+            "contract_id": "00000000-0000-4000-8000-000000000001",
+            "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+            "index_unit": "unicode-code-points",
+            "quote": "If the Client ends this agreement before the end of the current term",
+            "start": 911,
+            "end": 979,
+            "status": "verified"
+          }
+        },
+        {
+          "exit_right": "End the agreement by written notice if the services are suspended for more than 30 days",
+          "citation": {
+            "contract_id": "00000000-0000-4000-8000-000000000001",
+            "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+            "index_unit": "unicode-code-points",
+            "quote": "This agreement may be terminated by written notice if the services are suspended for more than 30 days.",
+            "start": 1053,
+            "end": 1156,
+            "status": "verified"
+          }
+        }
+      ],
+      "penalty_parties": [
+        {
+          "penalty": "Early termination fee equal to two months' fees",
+          "paid_by": "The Client",
+          "paid_to": null
+        }
+      ],
+      "exit_right_holders": [
+        {
+          "exit_right": "Either party may stop automatic renewal with 60 days' written notice before the end of the current term",
+          "held_by": "either"
+        },
+        {
+          "exit_right": "The Client may end the agreement before the end of the current term",
+          "held_by": "The Client"
+        },
+        {
+          "exit_right": "End the agreement by written notice if the services are suspended for more than 30 days",
+          "held_by": null
+        }
+      ]
+    }
+  },
+  "red_flags": [
+    {
+      "type": "Automatic renewal",
+      "severity": 7,
+      "explanation": "Stub finding: the agreement renews for another year unless notice is given 60 days before the term ends.",
+      "where": null,
+      "confidence": 90,
+      "citation": {
+        "contract_id": "00000000-0000-4000-8000-000000000001",
+        "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+        "index_unit": "unicode-code-points",
+        "quote": "This agreement renews automatically for successive twelve-month terms unless either party gives 60 days' written notice before the end of the current term.",
+        "start": 755,
+        "end": 910,
+        "status": "verified"
+      }
+    },
+    {
+      "type": "Liability cap",
+      "severity": 5,
+      "explanation": "Stub finding: the Provider's liability is capped at one month of fees.",
+      "where": null,
+      "confidence": 90,
+      "citation": {
+        "contract_id": "00000000-0000-4000-8000-000000000001",
+        "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+        "index_unit": "unicode-code-points",
+        "quote": "The Provider's total liability under this agreement is limited to the fees paid in the previous month.",
+        "start": 1171,
+        "end": 1273,
+        "status": "verified"
+      }
+    }
+  ],
+  "normal_in_region": [],
+  "next_actions": {
+    "questions_to_ask": [
+      "Stub question: why did the monthly fee rise to 1,500 GBP?"
+    ],
+    "email_templates": []
+  },
+  "key_dates": [
+    {
+      "type": "PRICE_REVIEW",
+      "date": "1 April each year",
+      "derived_from": "The yearly fee review in the Fees clause"
+    }
+  ],
+  "obligations": [
+    "Design, host and maintain the Client's website",
+    "Pay each invoice within 14 days of its due date"
+  ],
+  "parties": [
+    "Example Studio Ltd",
+    "The Client"
+  ],
+  "disclaimer": "This is an AI analysis, not legal advice.",
+  "coverage_notices": [],
+  "comparisons_withheld": true,
+  "comparison_jurisdiction": null,
+  "obligation_citations": [
+    {
+      "obligation": "Design, host and maintain the Client's website",
+      "citation": {
+        "contract_id": "00000000-0000-4000-8000-000000000001",
+        "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+        "index_unit": "unicode-code-points",
+        "quote": "The Provider will design, host and maintain the Client's website as described in the order form.",
+        "start": 259,
+        "end": 355,
+        "status": "verified"
+      }
+    }
+  ],
+  "obligation_attributions": [
+    {
+      "obligation": "Design, host and maintain the Client's website",
+      "owed_by": "Example Studio Ltd"
+    },
+    {
+      "obligation": "Pay each invoice within 14 days of its due date",
+      "owed_by": null
+    }
+  ],
+  "key_date_citations": [
+    {
+      "type": "PRICE_REVIEW",
+      "date": "1 April each year",
+      "citation": {
+        "contract_id": "00000000-0000-4000-8000-000000000001",
+        "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+        "index_unit": "unicode-code-points",
+        "quote": "The Provider may review the monthly fee once a year, on 1 April.",
+        "start": 588,
+        "end": 652,
+        "status": "verified"
+      }
+    }
+  ],
+  "payment_parties": {
+    "paid_by": "The Client",
+    "paid_to": null
+  },
+  "source": {
+    "contract_id": "00000000-0000-4000-8000-000000000001",
+    "revision": "sha256:54a8ee7e3d17b919dc7507ac65ab2f932b538804517ccf94007130bcb3cf855c",
+    "index_unit": "unicode-code-points"
+  }
+}
