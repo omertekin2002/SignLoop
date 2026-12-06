@@ -121,6 +121,13 @@ jobs:
         working-directory: apps/web
         run: bun run test:e2e
 
+      # /sample's load (LCP, CLS, script bytes) and interaction (Event Timing) performance against
+      # the same build and Chromium, with the CPU throttled 4× and one worker. It fails on budgets
+      # set at the Core Web Vitals "poor" boundaries and prints one summary line of the numbers.
+      - name: Performance on /sample
+        working-directory: apps/web
+        run: bun run test:e2e:perf
+
       # Signs in to the dedicated WorkOS staging environment through AuthKit's hosted page, then
       # exercises the workspace against the PostgreSQL service above. Pull requests from forks and
       # Dependabot receive no repository secrets, so the tests are skipped there. Secrets cannot
