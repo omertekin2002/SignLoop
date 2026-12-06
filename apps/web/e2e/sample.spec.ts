@@ -295,8 +295,13 @@ const SAMPLE_BRIEF_FILE =
   "signloop-sample-brief-website-services-agreement-fictional-sample-2026-12-05.md";
 const exportTrigger = (page: Page) => page.getByRole("button", { name: "Export", exact: true });
 
-/** Opens the header's Export menu. */
+/**
+ * Opens the header's Export menu. It first waits for a menu that is still closing (after a choice,
+ * during its exit animation) to unmount: a click on the trigger before then reaches that menu's
+ * outside-click handler, which closes the menu the click has just opened.
+ */
 async function openExport(page: Page) {
+  await expect(page.getByRole("menu")).toHaveCount(0);
   await exportTrigger(page).click();
   const menu = page.getByRole("menu");
   await expect(menu).toBeVisible();
