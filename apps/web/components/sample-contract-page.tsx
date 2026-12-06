@@ -1,9 +1,10 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@workos-inc/authkit-nextjs/components";
 import { ArrowLeft, FlaskConical, Upload } from "lucide-react";
+import { BriefExportMenu } from "@/components/brief-export-menu";
 import { ContractDecisionSections } from "@/components/contract-decision-sections";
 import { ContractSectionDisclosureProvider } from "@/components/contract-section-disclosure";
 import { ContractSectionsNav } from "@/components/contract-sections-nav";
@@ -26,8 +27,10 @@ import {
   contractSectionLinks,
   contractSectionTarget,
 } from "@/lib/contract-sections";
+import type { BriefSource } from "@/components/download-brief";
 import {
   SAMPLE_ANALYSIS,
+  SAMPLE_ANALYSIS_CREATED_AT,
   SAMPLE_ANALYZED_ON,
   SAMPLE_CONTRACT_ID,
   SAMPLE_CONTRACT_TEXT,
@@ -108,6 +111,21 @@ function SampleJurisdiction() {
 }
 
 const NOT_SET = "";
+
+/** The sample's decision brief: its fixed analysis, marked as a sample, from the party picked here. */
+function sampleBrief(party: string | null): BriefSource {
+  return {
+    contract: { id: SAMPLE_CONTRACT_ID, title: SAMPLE_CONTRACT_TITLE, status: "ANALYZED" },
+    analysis: {
+      createdAt: SAMPLE_ANALYSIS_CREATED_AT,
+      riskBadge: SAMPLE_ANALYSIS.risk_badge ?? null,
+      resultJson: SAMPLE_ANALYSIS,
+    },
+    party,
+    latest: true,
+    sample: true,
+  };
+}
 
 /**
  * A stand-in for "Which party are you?" that saves nothing: a plain radio group whose choice lives in
@@ -245,13 +263,16 @@ function SamplePartySwitch({
 /**
  * The public, read-only `/sample` page: a fictional agreement and its fixed analysis through the
  * contract page's own sections. Every write and fetch path is off: no analysis id (so no decisions
- * or Ask links), no chat, notes, upload, re-run, delete, compare or brief, a jurisdiction card with
- * nothing to confirm, a party switch held in state, and source text served from memory.
+ * or Ask links), no chat, notes, upload, re-run, delete or compare, a jurisdiction card with
+ * nothing to confirm, a party switch held in state, and source text served from memory. The
+ * contract page's Export menu downloads and prints the decision brief, built in the browser and
+ * marked as a fictional sample (`sample: true`), with the party picked here and no decisions.
  */
 export function SampleContractPage() {
   const [party, setParty] = useState<string | null>(null);
   const parties = partyChoices(SAMPLE_ANALYSIS.parties);
   const youParty = listedConfirmedParty(party, SAMPLE_ANALYSIS.parties);
+  const brief = useMemo(() => sampleBrief(youParty), [youParty]);
   const sections = contractSectionLinks({
     analysis: {
       contractId: SAMPLE_CONTRACT_ID,
@@ -290,8 +311,10 @@ export function SampleContractPage() {
                     SignLoop does with a contract.
                   </p>
                 </div>
+                {/* Outline actions only: the banner's Upload your own is the page's one filled one. */}
                 <div className="flex flex-wrap items-center gap-2">
                   <OpenContractSource />
+                  <BriefExportMenu brief={brief} />
                 </div>
               </div>
             </div>

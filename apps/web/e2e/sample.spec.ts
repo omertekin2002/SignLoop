@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page, type Request } from "@playwright/test";
 import { THEMES, expectNoA11yViolations, startInTheme, waitForAnimations } from "./axe";
 import { expectNoCspViolations, recordCspViolations } from "./csp";
@@ -162,7 +163,8 @@ test("the sample shows the analysis, opens quotations, switches party and copies
     "Findings and draft emails",
   ])
     await expect(region(page, name)).toBeVisible();
-  await expect(page.getByText(STUB_ANALYSIS_SUMMARY)).toBeVisible();
+  // In <main>: the hidden printed brief under <body> holds the same text.
+  await expect(page.locator("main").getByText(STUB_ANALYSIS_SUMMARY)).toBeVisible();
   await expect(region(page, "Payments and fees")).toContainText(STUB_PAYMENT_QUOTE);
   await expect(region(page, "Payments and fees")).toContainText(STUB_FEE);
   const term = region(page, "Term, renewal and how it ends");
@@ -180,7 +182,7 @@ test("the sample shows the analysis, opens quotations, switches party and copies
     await expect(findings).toContainText(flag.quote);
   }
 
-  // Nothing that writes, asks, downloads or compares.
+  // Nothing that writes, asks or compares; the brief is only under the Export menu.
   for (const name of [
     /Record decision/,
     /^Ask /,
@@ -272,6 +274,113 @@ test("the sample shows the analysis, opens quotations, switches party and copies
   await expect(region(page, "Your side")).toHaveCount(0);
   await page.waitForLoadState("networkidle");
 
+  expect(requests.api()).toEqual([]);
+  expect(await requests.writes()).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+const SAMPLE_NOTICE =
+  "**Fictional sample.** Every name and clause is invented. This brief was built in your browser from SignLoop's fixed sample analysis; nothing was uploaded or saved, and no model ran. It is not legal advice.";
+const SAMPLE_CLOSING =
+  "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief.";
+const SAMPLE_BRIEF_FILE =
+  "signloop-sample-brief-website-services-agreement-fictional-sample-2026-12-05.md";
+const exportTrigger = (page: Page) => page.getByRole("button", { name: "Export", exact: true });
+
+/** Opens the header's Export menu. */
+async function openExport(page: Page) {
+  await exportTrigger(page).click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+/** Downloads the brief from the Export menu and returns its file name and text. */
+async function downloadSampleBrief(page: Page) {
+  const downloading = page.waitForEvent("download");
+  await (await openExport(page)).getByRole("menuitem", { name: "Download brief", exact: true }).click();
+  const download = await downloading;
+  expect(await download.failure()).toBeNull();
+  return { filename: download.suggestedFilename(), text: await readFile((await download.path())!, "utf8") };
+}
+
+test("the sample downloads and prints its decision brief, marked as a fictional sample, with no API request", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const requests = recordRequests(page);
+  await openSample(page);
+
+  // Export is an outline menu beside View source text; Upload your own stays the one filled action.
+  const header = page.locator(".app-header");
+  await expect(header.getByRole("button", { name: "View source text" })).toBeVisible();
+  await expect(exportTrigger(page)).toHaveAttribute("aria-haspopup", "menu");
+  await expect(exportTrigger(page)).not.toHaveClass(/(^|\s)bg-primary(\s|$)/);
+  const filled = page.locator("a.bg-primary, button.bg-primary");
+  await expect(filled).toHaveCount(1);
+  await expect(filled).toHaveText("Upload your own");
+  const menu = await openExport(page);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Download brief", "Print brief"]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(exportTrigger(page)).toBeFocused();
+
+  // With no party picked: the notice, the sample's closing line and the disclaimer, and no side.
+  let brief = await downloadSampleBrief(page);
+  expect(brief.filename).toBe(SAMPLE_BRIEF_FILE);
+  expect(brief.text).toMatch(/^# Decision brief: Website Services Agreement \(fictional sample\)\n/);
+  expect(brief.text).toContain(`\n\n${SAMPLE_NOTICE}\n`);
+  expect(brief.text).toContain(`\n${SAMPLE_CLOSING}\n`);
+  expect(brief.text).toContain("**Disclaimer:** ");
+  expect(brief.text).toContain("- **Analyzed:** Dec 5, 2026");
+  for (const text of ["(confirmed by you)", "stored analysis", "Your party", "## Your side"])
+    expect(brief.text).not.toContain(text);
+
+  // The printed brief holds the same notice and no party.
+  const printed = page.locator("body > [data-print-brief]");
+  await expect(printed).toHaveCount(1);
+  await expect(printed).toBeHidden();
+  await expect(printed).toContainText("Fictional sample. Every name and clause is invented.");
+  await expect(printed).not.toContainText("Your party");
+
+  // A party picked in the switch reaches both.
+  await pickParty(page, STUB_PAYEE);
+  brief = await downloadSampleBrief(page);
+  expect(brief.filename).toBe(SAMPLE_BRIEF_FILE);
+  expect(brief.text).toContain(`- **Your party:** ${STUB_PAYEE} (chosen on the sample page)\n`);
+  expect(brief.text).toContain("\n## Your side\n");
+  expect(brief.text).toContain(`\n\n${SAMPLE_NOTICE}\n`);
+  expect(brief.text).not.toContain("(confirmed by you)");
+  await expect(printed).toContainText(`Your party: ${STUB_PAYEE} (chosen on the sample page)`);
+  // Hidden on screen, so by tag: roles leave out hidden elements.
+  await expect(printed.locator("h2").filter({ hasText: /^Your side$/ })).toHaveCount(1);
+
+  // Print brief opens the browser's print dialog, and in print media only the brief shows.
+  await page.evaluate(() => {
+    const counter = window as unknown as { __printed: number };
+    counter.__printed = 0;
+    window.print = () => {
+      counter.__printed += 1;
+    };
+  });
+  await (await openExport(page)).getByRole("menuitem", { name: "Print brief", exact: true }).click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __printed: number }).__printed)).toBe(1);
+  await page.emulateMedia({ media: "print" });
+  await expect(printed).toBeVisible();
+  await expect(
+    printed.getByRole("heading", { level: 1, name: "Decision brief: Website Services Agreement (fictional sample)" }),
+  ).toBeVisible();
+  await expect(printed).toContainText(SAMPLE_CLOSING);
+  await expect(page.locator("main")).toBeHidden();
+  await page.emulateMedia({ media: "screen" });
+
+  // Back to Not set: the printed brief drops the party again.
+  await pickParty(page, "Not set");
+  await expect(printed).not.toContainText("Your party");
+
+  await page.waitForLoadState("networkidle");
   expect(requests.api()).toEqual([]);
   expect(await requests.writes()).toEqual([]);
   expect(pageErrors).toEqual([]);
@@ -422,7 +531,7 @@ test("the reference cards load collapsed behind their counts, and Expand all and
     await expect(toggle(page, card, name)).toHaveAttribute("aria-expanded", "true");
   await expect(page.locator("#red-flags [id^='finding-']")).toHaveCount(STUB_ANALYSIS_FLAGS.length);
   for (const flag of STUB_ANALYSIS_FLAGS)
-    await expect(page.getByText(flag.explanation, { exact: true })).toBeVisible();
+    await expect(page.locator("main").getByText(flag.explanation, { exact: true })).toBeVisible();
   await expect(filled).toHaveCount(1);
 
   await page.getByRole("button", { name: "Collapse all", exact: true }).click();
@@ -485,6 +594,8 @@ test("the sample raises no CSP violations", async ({ page }) => {
   await page.keyboard.press("Escape");
   await pickParty(page, STUB_PAYER);
   await expect(region(page, "Your side")).toBeVisible();
+  // The brief is built and saved in the page.
+  expect((await downloadSampleBrief(page)).filename).toBe(SAMPLE_BRIEF_FILE);
   await page.waitForLoadState("networkidle");
   expectNoCspViolations(violations, "/sample");
 });
@@ -503,6 +614,13 @@ for (const theme of THEMES) {
     await pickParty(page, STUB_PAYEE);
     await expect(region(page, "Your side")).toBeVisible();
     await expectNoA11yViolations(page, { theme, structure: true });
+
+    // The Export menu, open.
+    await openExport(page);
+    await waitForAnimations(page);
+    await expectNoA11yViolations(page, { theme, structure: true });
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
 
     await page.getByRole("button", { name: "View matched quotation for finding 1" }).click();
     await expect(page.getByRole("dialog").locator("mark")).toBeVisible();

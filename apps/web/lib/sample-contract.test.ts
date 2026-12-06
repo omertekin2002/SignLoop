@@ -19,10 +19,14 @@ import {
   TERM_CITATION,
   type CitationRef,
 } from "@/lib/source-citations";
+import { renderAnalysisBriefMarkdown } from "@/lib/analysis-brief";
 import {
   SAMPLE_ANALYSIS,
+  SAMPLE_ANALYSIS_CREATED_AT,
+  SAMPLE_ANALYZED_ON,
   SAMPLE_CONTRACT_ID,
   SAMPLE_CONTRACT_TEXT,
+  SAMPLE_CONTRACT_TITLE,
 } from "@/lib/sample-contract";
 import {
   STUB_UNQUOTED_OBLIGATION,
@@ -130,5 +134,59 @@ describe("the /sample page's fixture", () => {
   it("names no real-looking party beyond the stub's invented ones", () => {
     expect(SAMPLE_ANALYSIS.parties).toEqual(["Example Studio Ltd", "The Client"]);
     expect(SAMPLE_CONTRACT_TEXT).toContain("fictional");
+  });
+});
+
+describe("the /sample page's decision brief", () => {
+  // What `sampleBrief` in `components/sample-contract-page.tsx` builds, with the party picked there.
+  function sampleBrief(party: string | null) {
+    return renderAnalysisBriefMarkdown({
+      contract: { id: SAMPLE_CONTRACT_ID, title: SAMPLE_CONTRACT_TITLE, status: "ANALYZED" },
+      analysis: {
+        createdAt: SAMPLE_ANALYSIS_CREATED_AT,
+        riskBadge: SAMPLE_ANALYSIS.risk_badge ?? null,
+        resultJson: SAMPLE_ANALYSIS,
+      },
+      party,
+      latest: true,
+      sample: true,
+    });
+  }
+
+  it("is dated the day the page says it was analysed, in every zone", () => {
+    expect(SAMPLE_ANALYZED_ON.startsWith("Dec 5, 2026")).toBe(true);
+    for (const timeZone of ["Pacific/Kiritimati", "Pacific/Pago_Pago", "UTC"]) {
+      const { filename, markdown } = renderAnalysisBriefMarkdown({
+        contract: { id: SAMPLE_CONTRACT_ID, title: SAMPLE_CONTRACT_TITLE, status: "ANALYZED" },
+        analysis: { createdAt: SAMPLE_ANALYSIS_CREATED_AT, resultJson: SAMPLE_ANALYSIS },
+        timeZone,
+        sample: true,
+      });
+      expect(filename).toBe(
+        "signloop-sample-brief-website-services-agreement-fictional-sample-2026-12-05.md",
+      );
+      expect(markdown).toContain("- **Analyzed:** Dec 5, 2026");
+    }
+  });
+
+  it("says it is a fictional sample, keeps the disclaimer and claims no stored analysis or confirmation", () => {
+    const { markdown } = sampleBrief(null);
+    expect(markdown).toContain("**Fictional sample.** Every name and clause is invented.");
+    expect(markdown).toContain(
+      "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief.",
+    );
+    expect(markdown).toContain(`**Disclaimer:** `);
+    expect(markdown).not.toContain("confirmed by you");
+    expect(markdown).not.toContain("stored analysis");
+    expect(markdown).not.toContain("Your party");
+    expect(markdown).not.toContain("## Your side");
+  });
+
+  it("adds the party picked on the page and Your side, and neither without one", () => {
+    const party = SAMPLE_ANALYSIS.parties![0]!;
+    const { markdown } = sampleBrief(party);
+    expect(markdown).toContain(`- **Your party:** ${party} (chosen on the sample page)\n`);
+    expect(markdown).toContain("\n## Your side\n");
+    expect(markdown).not.toContain("confirmed by you");
   });
 });

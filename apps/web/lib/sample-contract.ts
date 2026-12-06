@@ -19,6 +19,12 @@ export const SAMPLE_CONTRACT_TITLE = "Website Services Agreement (fictional samp
 /** The fixed "Analyzed on" line: the sample is never analysed again. */
 export const SAMPLE_ANALYZED_ON = "Dec 5, 2026 (sample)";
 
+/**
+ * The analysis's fixed creation date, for the sample's decision brief: the same day as
+ * `SAMPLE_ANALYZED_ON`. A date-only string, so the brief shows that calendar date in every zone.
+ */
+export const SAMPLE_ANALYSIS_CREATED_AT = "2026-12-05";
+
 /** The Overview's model line, which says that no model ran for this page. */
 export const SAMPLE_MODEL_LINE = "Sample analysis, fixed for this page (no model ran)";
 

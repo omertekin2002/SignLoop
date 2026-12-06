@@ -43,6 +43,8 @@ function renderPage() {
 }
 
 const region = (name: string | RegExp) => screen.getByRole("region", { name });
+/** The page itself: the hidden printed brief under <body> repeats much of its text. */
+const page = () => within(screen.getByRole("main"));
 const FINDINGS_TOGGLE = "Findings and draft emails: 3 findings, no draft emails";
 
 describe("SampleContractPage", () => {
@@ -73,9 +75,9 @@ describe("SampleContractPage", () => {
       "Findings and draft emails",
     ])
       expect(region(name)).toBeInTheDocument();
-    expect(screen.getByText(SAMPLE_ANALYSIS.summary!.what_it_is)).toBeInTheDocument();
-    expect(screen.getByText("Ways to end it")).toBeInTheDocument();
-    expect(screen.getByText(/Sample analysis, fixed for this page/)).toBeInTheDocument();
+    expect(page().getByText(SAMPLE_ANALYSIS.summary!.what_it_is)).toBeInTheDocument();
+    expect(page().getByText("Ways to end it")).toBeInTheDocument();
+    expect(page().getByText(/Sample analysis, fixed for this page/)).toBeInTheDocument();
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
@@ -120,17 +122,17 @@ describe("SampleContractPage", () => {
 
     await user.click(within(switcher()).getByRole("radio", { name: PROVIDER }));
     expect(region("Your side")).toBeInTheDocument();
-    expect(screen.getAllByText("The Client pays you").length).toBeGreaterThan(0);
+    expect(page().getAllByText("The Client pays you").length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole("button", { name: "Change party" }));
     await user.click(within(switcher()).getByRole("radio", { name: CLIENT }));
     expect(region("Your side")).toBeInTheDocument();
-    expect(screen.getAllByText(`You pay ${PROVIDER}`).length).toBeGreaterThan(0);
+    expect(page().getAllByText(`You pay ${PROVIDER}`).length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole("button", { name: "Change party" }));
     await user.click(within(switcher()).getByRole("radio", { name: "Not set" }));
     expect(screen.queryByRole("region", { name: "Your side" })).toBeNull();
-    expect(screen.getAllByText(`Paid by ${CLIENT} to ${PROVIDER}`).length).toBeGreaterThan(0);
+    expect(page().getAllByText(`Paid by ${CLIENT} to ${PROVIDER}`).length).toBeGreaterThan(0);
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
@@ -140,7 +142,7 @@ describe("SampleContractPage", () => {
     const card = () => document.getElementById("your-party")!;
     const description = /Try the sample from either side/;
     expect(card()).not.toHaveAttribute("data-compact");
-    expect(screen.getByText(description)).toBeInTheDocument();
+    expect(page().getByText(description)).toBeInTheDocument();
 
     await user.click(screen.getByRole("radio", { name: CLIENT }));
     expect(card()).toHaveAttribute("data-compact");
@@ -196,7 +198,7 @@ describe("SampleContractPage", () => {
   it("keeps the sample's Jurisdiction card full: the sample never confirms one", () => {
     renderPage();
     expect(document.getElementById("jurisdiction")).not.toHaveAttribute("data-compact");
-    expect(screen.getByText(/The sample keeps the analysis's proposal as it is/)).toBeInTheDocument();
+    expect(page().getByText(/The sample keeps the analysis's proposal as it is/)).toBeInTheDocument();
   });
 
   it("opens a finding's and an exit right's quotation in the sample text, with no request", async () => {
@@ -244,6 +246,42 @@ describe("SampleContractPage", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("offers the brief under an outline Export menu, marked as a sample and following the party", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const exportButton = screen.getByRole("button", { name: "Export" });
+    expect(exportButton.className.split(/\s+/)).not.toContain("bg-primary");
+    // Upload your own stays the page's one filled action.
+    const filled = Array.from(document.body.querySelectorAll<HTMLElement>("a, button")).filter(
+      (element) => element.className.split(/\s+/).includes("bg-primary"),
+    );
+    expect(filled.map((element) => element.textContent?.trim())).toEqual(["Upload your own"]);
+
+    await user.click(exportButton);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Download brief",
+      "Print brief",
+    ]);
+    await user.keyboard("{Escape}");
+
+    const printed = () => document.body.querySelector<HTMLElement>(":scope > [data-print-brief]")!;
+    expect(printed()).toHaveTextContent("Fictional sample. Every name and clause is invented.");
+    expect(printed()).toHaveTextContent(
+      "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief.",
+    );
+    expect(printed()).not.toHaveTextContent("Your party");
+
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "Which party are you?" })).getByRole("radio", {
+        name: CLIENT,
+      }),
+    );
+    expect(printed()).toHaveTextContent(`Your party: ${CLIENT} (chosen on the sample page)`);
+    expect(printed()).not.toHaveTextContent("confirmed by you");
     expect(mocks.request).not.toHaveBeenCalled();
   });
 });
