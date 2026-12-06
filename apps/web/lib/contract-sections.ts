@@ -93,8 +93,8 @@ export type ContractSectionLink = { key: ContractSectionKey; id: ContractSection
  * one is on screen, the decision groups only with an analysis (Regional comparisons only when that
  * analysis has a card of them, Your side only when `buildYourSide` has something to say for the
  * latest analysis's listed confirmed party), the party and Jurisdiction cards always, and the chats,
- * notes and history only where the page has them. `/sample` has no comparison, chats, notes or
- * history.
+ * notes and history only where the page has them. `/sample` has the comparison only while its
+ * **Compare with its earlier draft** is open, and no chats, notes or history.
  */
 export function contractSectionLinks({
   compare = false,

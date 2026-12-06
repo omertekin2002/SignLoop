@@ -53,5 +53,30 @@ The Provider's total liability under this agreement is limited to the fees paid 
 5. Governing law
 This agreement is governed by the laws of England and Wales.`;
 
+/**
+ * The sample's fictional earlier draft, which `/sample` compares the agreement against (Compare):
+ * `SAMPLE_CONTRACT_TEXT` with the monthly fee at 1,500 GBP and without the late-payment interest
+ * line, the edit `e2e/fixtures/e2e-services-agreement-revised.txt` makes to the e2e fixture.
+ * Every other clause is word for word. Its analysis and the comparison are server-side
+ * (`lib/sample-comparison.ts`), since the comparison hashes the texts with `node:crypto`.
+ */
+export const SAMPLE_EARLIER_CONTRACT_ID = "00000000-0000-4000-8000-000000000001";
+
+export const SAMPLE_EARLIER_CONTRACT_TITLE =
+  "Website Services Agreement, earlier draft (fictional sample)";
+
+/** The sample's monthly fee clause, and the earlier draft's. */
+const SAMPLE_FEE_LINE =
+  "The Client will pay the Provider a monthly fee of 1,200 GBP, invoiced on the first day of each month.";
+const SAMPLE_EARLIER_FEE_LINE =
+  "The Client will pay the Provider a monthly fee of 1,500 GBP, invoiced on the first day of each month.";
+/** The late-payment interest line, which the earlier draft does not have. */
+const SAMPLE_INTEREST_LINE = "Late payments accrue interest at 4% per month until paid in full.\n";
+
+export const SAMPLE_EARLIER_CONTRACT_TEXT = SAMPLE_CONTRACT_TEXT.replace(
+  SAMPLE_FEE_LINE,
+  SAMPLE_EARLIER_FEE_LINE,
+).replace(SAMPLE_INTEREST_LINE, "");
+
 /** The stored-shape analysis of `SAMPLE_CONTRACT_TEXT`, with verified citations of its clauses. */
 export const SAMPLE_ANALYSIS = sampleAnalysis as unknown as Partial<AnalysisResult>;

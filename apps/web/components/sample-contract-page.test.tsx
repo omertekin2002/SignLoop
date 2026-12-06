@@ -28,7 +28,9 @@ import { SampleContractPage } from "@/components/sample-contract-page";
 import {
   SAMPLE_ANALYSIS,
   SAMPLE_CONTRACT_TEXT,
+  SAMPLE_EARLIER_CONTRACT_TITLE,
 } from "@/lib/sample-contract";
+import { SAMPLE_COMPARISON } from "@/lib/sample-comparison";
 
 const PROVIDER = "Example Studio Ltd";
 const CLIENT = "The Client";
@@ -37,7 +39,7 @@ function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <SampleContractPage />
+      <SampleContractPage comparison={SAMPLE_COMPARISON} />
     </QueryClientProvider>,
   );
 }
@@ -97,10 +99,10 @@ describe("SampleContractPage", () => {
       /^Ask /,
       /Re-run/,
       /Delete/,
-      /Compare/,
       /Download/,
       /Print/,
       /Upload revised/,
+      /Carry/,
       /Confirm/,
       /Change jurisdiction/,
       /Clear party/,
@@ -111,6 +113,78 @@ describe("SampleContractPage", () => {
     }
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByText(/Chats about this contract/)).toBeNull();
+    // Compare's only control opens the fixed comparison; there is no draft picker.
+    expect(
+      screen.queryAllByRole("button", { name: /Compare/ }).map((button) => button.textContent),
+    ).toEqual(["Compare with its earlier draft"]);
+    expect(screen.queryAllByRole("link", { name: /Compare/ })).toEqual([]);
+  });
+
+  it("opens Compare with the fictional earlier draft in local state, read-only, ahead of Overview", async () => {
+    const user = userEvent.setup();
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    const pushState = vi.spyOn(window.history, "pushState");
+    renderPage();
+    const heading = `Changes since ${SAMPLE_EARLIER_CONTRACT_TITLE}`;
+    const toggle = screen.getByRole("button", { name: "Compare with its earlier draft" });
+    // An outline action: Upload your own stays the page's one filled one.
+    expect(toggle.className.split(/\s+/)).not.toContain("bg-primary");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("region", { name: heading })).toBeNull();
+    const nav = () => within(screen.getByRole("navigation", { name: "Contract sections" }));
+    expect(nav().queryByRole("link", { name: "Changes since the earlier draft" })).toBeNull();
+
+    await user.click(toggle);
+    const card = region(heading);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAttribute("aria-controls", "compare");
+    expect(card).toHaveAttribute("id", "compare");
+    expect(within(card).getByRole("heading", { level: 2, name: heading })).toHaveFocus();
+    expect(card).toHaveTextContent("The earlier draft is fictional too");
+    expect(card).toHaveTextContent("not a line-by-line redline");
+    // The fee change, the added finding, the changed question and the payment's party move.
+    expect(card).toHaveTextContent("1,500 GBP");
+    expect(card).toHaveTextContent("1,200 GBP");
+    expect(within(card).getByText("Late payment interest")).toBeInTheDocument();
+    expect(card).toHaveTextContent("Stub question: can the late-payment interest be reduced?");
+    expect(card).toHaveTextContent("Stub question: why did the monthly fee rise to 1,500 GBP?");
+    expect(within(card).getByText("Who owes, pays or holds this changed")).toBeInTheDocument();
+    // Nothing to carry and nowhere to go: no carry control and no contract page link.
+    expect(within(card).queryAllByRole("button", { name: /Carry/ })).toEqual([]);
+    expect(card.querySelector('a[href^="/contracts/"]')).toBeNull();
+    expect(document.body.querySelector('a[href^="/contracts/"]')).toBeNull();
+
+    // The nav lists it first, and the card sits ahead of Overview, as on the contract page.
+    const links = nav().getAllByRole("link");
+    expect(links[0]).toHaveAccessibleName("Changes since the earlier draft");
+    expect(links[0]).toHaveAttribute("href", "#compare");
+    expect(links[1]).toHaveAccessibleName("Overview");
+    expect(
+      card.compareDocumentPosition(region("Overview")) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // The brief stays as it was: no comparison in it.
+    const printed = document.body.querySelector<HTMLElement>(":scope > [data-print-brief]")!;
+    expect(printed).not.toHaveTextContent("Changes from the earlier draft");
+    expect(printed).not.toHaveTextContent(SAMPLE_EARLIER_CONTRACT_TITLE);
+
+    await user.click(within(card).getByRole("button", { name: "Stop comparing" }));
+    expect(screen.queryByRole("region", { name: heading })).toBeNull();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveFocus();
+    expect(nav().queryByRole("link", { name: "Changes since the earlier draft" })).toBeNull();
+
+    // The toggle closes it too.
+    await user.click(toggle);
+    expect(region(heading)).toBeInTheDocument();
+    await user.click(toggle);
+    expect(screen.queryByRole("region", { name: heading })).toBeNull();
+
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(pushState).not.toHaveBeenCalled();
+    expect(mocks.request).not.toHaveBeenCalled();
+    replaceState.mockRestore();
+    pushState.mockRestore();
   });
 
   it("switches party in local state, with Your side and the You pay wording", async () => {

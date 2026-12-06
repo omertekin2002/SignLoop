@@ -31,6 +31,7 @@ import {
 } from "@/lib/contract-sections";
 import type { AnalysisResult } from "@/lib/schemas";
 import { SAMPLE_ANALYSIS, SAMPLE_CONTRACT_ID } from "@/lib/sample-contract";
+import { SAMPLE_COMPARISON } from "@/lib/sample-comparison";
 
 const CLIENT = "The Client";
 
@@ -165,7 +166,7 @@ describe("ContractSectionsNav", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
       <QueryClientProvider client={queryClient}>
-        <SampleContractPage />
+        <SampleContractPage comparison={SAMPLE_COMPARISON} />
       </QueryClientProvider>,
     );
   }
