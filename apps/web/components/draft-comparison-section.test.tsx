@@ -8,7 +8,9 @@ import {
   CARRY_CONFLICT,
   CARRY_NEEDS_ANALYSIS,
   DraftComparePicker,
+  DraftComparisonCard,
   DraftComparisonSection,
+  DraftComparisonView,
   EARLIER_DRAFT_UNAVAILABLE,
   LINKED_DRAFT_LABEL,
   NOT_A_REDLINE,
@@ -791,6 +793,41 @@ describe("DraftComparisonSection decisions", () => {
     // Auto-renewal, Governing law and the unchanged question; Liability cap is decided here already.
     expect(within(section()).getAllByText(CARRY_NEEDS_ANALYSIS)).toHaveLength(3);
     expect(within(section()).getByText("Ask them to drop the renewal.")).toBeInTheDocument();
+  });
+
+  it("renders no carry control and no contract link when read-only, even with decisions and stale sides", async () => {
+    const onStop = vi.fn();
+    const user = userEvent.setup();
+    // No QueryClientProvider and no fetch: the read-only view needs neither.
+    render(
+      <DraftComparisonCard earlierTitle="Lease v1" onStop={onStop}>
+        <DraftComparisonView
+          comparison={{
+            ...decided(),
+            earlier: side(EARLIER_ID, { stale: true }),
+            later: side(LATER_ID, { stale: true, canCarryDecisions: false }),
+          }}
+          titles={{ earlier: "Lease v1", later: "Lease v2" }}
+          readOnly
+        />
+      </DraftComparisonCard>,
+    );
+
+    expect(section()).toHaveAttribute("id", "compare");
+    expect(within(section()).getByText("Late fees")).toBeInTheDocument();
+    // Both stale notes, without their "Open ‹title›" links.
+    expect(within(section()).getAllByText(/analysis is out of date/)).toHaveLength(2);
+    expect(carryButtons()).toHaveLength(0);
+    expect(within(section()).queryByText(CARRY_NEEDS_ANALYSIS)).toBeNull();
+    expect(within(section()).queryByText("Decided on this draft:")).toBeNull();
+    expect(within(section()).queryAllByRole("link")).toEqual([]);
+    // Without focusOnMount the heading is not a focus target, as on the contract page.
+    expect(within(section()).getByRole("heading", { level: 2 })).not.toHaveAttribute("tabindex");
+
+    await user.click(within(section()).getByRole("button", { name: "Stop comparing" }));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mocks.get).not.toHaveBeenCalled();
   });
 
   it("saves exactly the earlier decision on this draft's item, then shows it as decided here", async () => {

@@ -29,6 +29,7 @@ import { SampleContractPage } from "@/components/sample-contract-page";
 import { contractSectionCounts } from "@/lib/contract-section-counts";
 import type { AnalysisResult } from "@/lib/schemas";
 import { SAMPLE_ANALYSIS } from "@/lib/sample-contract";
+import { SAMPLE_COMPARISON } from "@/lib/sample-comparison";
 
 const CLIENT = "The Client";
 const PAYMENTS = "Payments and fees";
@@ -50,7 +51,7 @@ function renderSample() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <SampleContractPage />
+      <SampleContractPage comparison={SAMPLE_COMPARISON} />
     </QueryClientProvider>,
   );
 }
