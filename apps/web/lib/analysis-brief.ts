@@ -175,7 +175,18 @@ export type AnalysisBriefInput = {
    * analysis too, so this flag, not `historical`, decides; left out, the brief is unchanged.
    */
   latest?: boolean;
+  /**
+   * True only for the public `/sample` page's fixed analysis of a fictional agreement: the brief
+   * then says so after its identity list, names the party as chosen on that page rather than
+   * confirmed, closes with the sample's export line and is saved as `signloop-sample-brief-…`.
+   * Left out, the brief is unchanged.
+   */
+  sample?: boolean;
 };
+
+/** The notice a sample brief carries after its identity list. */
+export const SAMPLE_BRIEF_NOTICE =
+  "**Fictional sample.** Every name and clause is invented. This brief was built in your browser from SignLoop's fixed sample analysis; nothing was uploaded or saved, and no model ran. It is not legal advice.";
 
 function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
@@ -298,10 +309,13 @@ function identitySection(input: AnalysisBriefInput, title: string): string[] {
     `- **Risk level:** ${inline(risk)}`,
   ];
   if (input.party) {
-    lines.push(`- **Your party:** ${inline(input.party)} (confirmed by you)`);
+    lines.push(
+      `- **Your party:** ${inline(input.party)} (${input.sample ? "chosen on the sample page" : "confirmed by you"})`,
+    );
   }
   // The schema restricts a revision to "sha256:" and hex digits, so a code span is safe.
   if (revision.success) lines.push(`- **Source revision:** \`${revision.data}\``);
+  if (input.sample) lines.push("", SAMPLE_BRIEF_NOTICE);
   if (input.contract.status !== "ANALYZED") {
     lines.push(
       "",
@@ -1569,12 +1583,15 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
       "",
       `**Disclaimer:** ${inline(text(result.disclaimer) ?? DEFAULT_DISCLAIMER)}`,
       "",
-      "Exported from SignLoop's stored analysis. No new analysis was run to produce this brief.",
+      input.sample
+        ? "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief."
+        : "Exported from SignLoop's stored analysis. No new analysis was run to produce this brief.",
     ],
   ];
   const date = formatDate(input.analysis.createdAt, "yyyy-MM-dd", "", input.timeZone);
+  const prefix = input.sample ? "signloop-sample-brief" : "signloop-brief";
   return {
-    filename: `signloop-brief-${slug(title)}${date ? `-${date}` : ""}.md`,
+    filename: `${prefix}-${slug(title)}${date ? `-${date}` : ""}.md`,
     markdown: `${sections.map((section) => section.join("\n")).join("\n\n")}\n`,
   };
 }

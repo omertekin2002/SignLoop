@@ -7,7 +7,7 @@ import {
 } from "@/lib/analysis-brief";
 
 /**
- * What the contract page holds for its decision brief: the Markdown download and the printed brief
+ * What the contract page (or `/sample`) holds for its decision brief: the Markdown download and the printed brief
  * are built from the same input. `analysis` is null before the first analysis.
  */
 export type BriefSource = Omit<AnalysisBriefInput, "analysis" | "timeZone"> & {
@@ -35,6 +35,7 @@ export function useDownloadBrief({
   comparison,
   party = null,
   latest = false,
+  sample = false,
 }: BriefSource): (() => void) | null {
   if (!hasBriefAnalysis(analysis)) return null;
 
@@ -50,6 +51,7 @@ export function useDownloadBrief({
         comparison,
         party,
         latest,
+        sample,
       });
       filename = brief.filename;
       url = URL.createObjectURL(

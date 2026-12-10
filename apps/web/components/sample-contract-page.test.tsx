@@ -28,7 +28,9 @@ import { SampleContractPage } from "@/components/sample-contract-page";
 import {
   SAMPLE_ANALYSIS,
   SAMPLE_CONTRACT_TEXT,
+  SAMPLE_EARLIER_CONTRACT_TITLE,
 } from "@/lib/sample-contract";
+import { SAMPLE_COMPARISON } from "@/lib/sample-comparison";
 
 const PROVIDER = "Example Studio Ltd";
 const CLIENT = "The Client";
@@ -37,12 +39,15 @@ function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <SampleContractPage />
+      <SampleContractPage comparison={SAMPLE_COMPARISON} />
     </QueryClientProvider>,
   );
 }
 
 const region = (name: string | RegExp) => screen.getByRole("region", { name });
+/** The page itself: the hidden printed brief under <body> repeats much of its text. */
+const page = () => within(screen.getByRole("main"));
+const FINDINGS_TOGGLE = "Findings and draft emails: 3 findings, no draft emails";
 
 describe("SampleContractPage", () => {
   beforeEach(() => {
@@ -72,9 +77,9 @@ describe("SampleContractPage", () => {
       "Findings and draft emails",
     ])
       expect(region(name)).toBeInTheDocument();
-    expect(screen.getByText(SAMPLE_ANALYSIS.summary!.what_it_is)).toBeInTheDocument();
-    expect(screen.getByText("Ways to end it")).toBeInTheDocument();
-    expect(screen.getByText(/Sample analysis, fixed for this page/)).toBeInTheDocument();
+    expect(page().getByText(SAMPLE_ANALYSIS.summary!.what_it_is)).toBeInTheDocument();
+    expect(page().getByText("Ways to end it")).toBeInTheDocument();
+    expect(page().getByText(/Sample analysis, fixed for this page/)).toBeInTheDocument();
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
@@ -94,10 +99,10 @@ describe("SampleContractPage", () => {
       /^Ask /,
       /Re-run/,
       /Delete/,
-      /Compare/,
       /Download/,
       /Print/,
       /Upload revised/,
+      /Carry/,
       /Confirm/,
       /Change jurisdiction/,
       /Clear party/,
@@ -108,6 +113,78 @@ describe("SampleContractPage", () => {
     }
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByText(/Chats about this contract/)).toBeNull();
+    // Compare's only control opens the fixed comparison; there is no draft picker.
+    expect(
+      screen.queryAllByRole("button", { name: /Compare/ }).map((button) => button.textContent),
+    ).toEqual(["Compare with its earlier draft"]);
+    expect(screen.queryAllByRole("link", { name: /Compare/ })).toEqual([]);
+  });
+
+  it("opens Compare with the fictional earlier draft in local state, read-only, ahead of Overview", async () => {
+    const user = userEvent.setup();
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    const pushState = vi.spyOn(window.history, "pushState");
+    renderPage();
+    const heading = `Changes since ${SAMPLE_EARLIER_CONTRACT_TITLE}`;
+    const toggle = screen.getByRole("button", { name: "Compare with its earlier draft" });
+    // An outline action: Upload your own stays the page's one filled one.
+    expect(toggle.className.split(/\s+/)).not.toContain("bg-primary");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("region", { name: heading })).toBeNull();
+    const nav = () => within(screen.getByRole("navigation", { name: "Contract sections" }));
+    expect(nav().queryByRole("link", { name: "Changes since the earlier draft" })).toBeNull();
+
+    await user.click(toggle);
+    const card = region(heading);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveAttribute("aria-controls", "compare");
+    expect(card).toHaveAttribute("id", "compare");
+    expect(within(card).getByRole("heading", { level: 2, name: heading })).toHaveFocus();
+    expect(card).toHaveTextContent("The earlier draft is fictional too");
+    expect(card).toHaveTextContent("not a line-by-line redline");
+    // The fee change, the added finding, the changed question and the payment's party move.
+    expect(card).toHaveTextContent("1,500 GBP");
+    expect(card).toHaveTextContent("1,200 GBP");
+    expect(within(card).getByText("Late payment interest")).toBeInTheDocument();
+    expect(card).toHaveTextContent("Stub question: can the late-payment interest be reduced?");
+    expect(card).toHaveTextContent("Stub question: why did the monthly fee rise to 1,500 GBP?");
+    expect(within(card).getByText("Who owes, pays or holds this changed")).toBeInTheDocument();
+    // Nothing to carry and nowhere to go: no carry control and no contract page link.
+    expect(within(card).queryAllByRole("button", { name: /Carry/ })).toEqual([]);
+    expect(card.querySelector('a[href^="/contracts/"]')).toBeNull();
+    expect(document.body.querySelector('a[href^="/contracts/"]')).toBeNull();
+
+    // The nav lists it first, and the card sits ahead of Overview, as on the contract page.
+    const links = nav().getAllByRole("link");
+    expect(links[0]).toHaveAccessibleName("Changes since the earlier draft");
+    expect(links[0]).toHaveAttribute("href", "#compare");
+    expect(links[1]).toHaveAccessibleName("Overview");
+    expect(
+      card.compareDocumentPosition(region("Overview")) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    // The brief stays as it was: no comparison in it.
+    const printed = document.body.querySelector<HTMLElement>(":scope > [data-print-brief]")!;
+    expect(printed).not.toHaveTextContent("Changes from the earlier draft");
+    expect(printed).not.toHaveTextContent(SAMPLE_EARLIER_CONTRACT_TITLE);
+
+    await user.click(within(card).getByRole("button", { name: "Stop comparing" }));
+    expect(screen.queryByRole("region", { name: heading })).toBeNull();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveFocus();
+    expect(nav().queryByRole("link", { name: "Changes since the earlier draft" })).toBeNull();
+
+    // The toggle closes it too.
+    await user.click(toggle);
+    expect(region(heading)).toBeInTheDocument();
+    await user.click(toggle);
+    expect(screen.queryByRole("region", { name: heading })).toBeNull();
+
+    expect(replaceState).not.toHaveBeenCalled();
+    expect(pushState).not.toHaveBeenCalled();
+    expect(mocks.request).not.toHaveBeenCalled();
+    replaceState.mockRestore();
+    pushState.mockRestore();
   });
 
   it("switches party in local state, with Your side and the You pay wording", async () => {
@@ -119,17 +196,17 @@ describe("SampleContractPage", () => {
 
     await user.click(within(switcher()).getByRole("radio", { name: PROVIDER }));
     expect(region("Your side")).toBeInTheDocument();
-    expect(screen.getAllByText("The Client pays you").length).toBeGreaterThan(0);
+    expect(page().getAllByText("The Client pays you").length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole("button", { name: "Change party" }));
     await user.click(within(switcher()).getByRole("radio", { name: CLIENT }));
     expect(region("Your side")).toBeInTheDocument();
-    expect(screen.getAllByText(`You pay ${PROVIDER}`).length).toBeGreaterThan(0);
+    expect(page().getAllByText(`You pay ${PROVIDER}`).length).toBeGreaterThan(0);
 
     await user.click(screen.getByRole("button", { name: "Change party" }));
     await user.click(within(switcher()).getByRole("radio", { name: "Not set" }));
     expect(screen.queryByRole("region", { name: "Your side" })).toBeNull();
-    expect(screen.getAllByText(`Paid by ${CLIENT} to ${PROVIDER}`).length).toBeGreaterThan(0);
+    expect(page().getAllByText(`Paid by ${CLIENT} to ${PROVIDER}`).length).toBeGreaterThan(0);
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
@@ -139,7 +216,7 @@ describe("SampleContractPage", () => {
     const card = () => document.getElementById("your-party")!;
     const description = /Try the sample from either side/;
     expect(card()).not.toHaveAttribute("data-compact");
-    expect(screen.getByText(description)).toBeInTheDocument();
+    expect(page().getByText(description)).toBeInTheDocument();
 
     await user.click(screen.getByRole("radio", { name: CLIENT }));
     expect(card()).toHaveAttribute("data-compact");
@@ -195,13 +272,15 @@ describe("SampleContractPage", () => {
   it("keeps the sample's Jurisdiction card full: the sample never confirms one", () => {
     renderPage();
     expect(document.getElementById("jurisdiction")).not.toHaveAttribute("data-compact");
-    expect(screen.getByText(/The sample keeps the analysis's proposal as it is/)).toBeInTheDocument();
+    expect(page().getByText(/The sample keeps the analysis's proposal as it is/)).toBeInTheDocument();
   });
 
   it("opens a finding's and an exit right's quotation in the sample text, with no request", async () => {
     const user = userEvent.setup();
     renderPage();
 
+    // Findings and draft emails starts collapsed behind its count.
+    await user.click(screen.getByRole("button", { name: FINDINGS_TOGGLE }));
     await user.click(screen.getByRole("button", { name: "View matched quotation for finding 1" }));
     let dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
     expect(dialog).toHaveTextContent("fictional sample agreement. Nothing was uploaded.");
@@ -231,6 +310,7 @@ describe("SampleContractPage", () => {
     try {
       const user = userEvent.setup();
       renderPage();
+      await user.click(screen.getByRole("button", { name: FINDINGS_TOGGLE }));
       await user.click(screen.getByRole("button", { name: "View matched quotation for finding 2" }));
       const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
       expect(await within(dialog).findByText(/Highlighted below/)).toBeInTheDocument();
@@ -240,6 +320,42 @@ describe("SampleContractPage", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
+  it("offers the brief under an outline Export menu, marked as a sample and following the party", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const exportButton = screen.getByRole("button", { name: "Export" });
+    expect(exportButton.className.split(/\s+/)).not.toContain("bg-primary");
+    // Upload your own stays the page's one filled action.
+    const filled = Array.from(document.body.querySelectorAll<HTMLElement>("a, button")).filter(
+      (element) => element.className.split(/\s+/).includes("bg-primary"),
+    );
+    expect(filled.map((element) => element.textContent?.trim())).toEqual(["Upload your own"]);
+
+    await user.click(exportButton);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Download brief",
+      "Print brief",
+    ]);
+    await user.keyboard("{Escape}");
+
+    const printed = () => document.body.querySelector<HTMLElement>(":scope > [data-print-brief]")!;
+    expect(printed()).toHaveTextContent("Fictional sample. Every name and clause is invented.");
+    expect(printed()).toHaveTextContent(
+      "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief.",
+    );
+    expect(printed()).not.toHaveTextContent("Your party");
+
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "Which party are you?" })).getByRole("radio", {
+        name: CLIENT,
+      }),
+    );
+    expect(printed()).toHaveTextContent(`Your party: ${CLIENT} (chosen on the sample page)`);
+    expect(printed()).not.toHaveTextContent("confirmed by you");
     expect(mocks.request).not.toHaveBeenCalled();
   });
 });

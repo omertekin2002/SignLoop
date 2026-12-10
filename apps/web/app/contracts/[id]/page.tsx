@@ -41,6 +41,7 @@ import {
   ContractContextCards,
   ContractDecisionSections,
 } from "@/components/contract-decision-sections";
+import { ContractSectionDisclosureProvider } from "@/components/contract-section-disclosure";
 import { ContractSectionsNav } from "@/components/contract-sections-nav";
 import {
   CONTRACT_SECTION_TARGET,
@@ -535,6 +536,8 @@ const ContractDetails = () => {
   });
 
   return (
+    // Which reference cards are open, outside the source provider so a refreshed analysis keeps them.
+    <ContractSectionDisclosureProvider key={id}>
     <ContractSourceProvider key={`${id}:${analysis?.id ?? "none"}:${contract.updatedAt ?? ""}`} contractId={id} analysisId={analysis?.id} result={resultJson}>
     <main className="app-page pb-12">
       <div className="app-header">
@@ -850,6 +853,7 @@ const ContractDetails = () => {
       ) : null}
     </main>
     </ContractSourceProvider>
+    </ContractSectionDisclosureProvider>
   );
 };
 

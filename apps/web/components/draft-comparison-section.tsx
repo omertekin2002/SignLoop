@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronDown, CornerDownRight, GitCompareArrows, Loader2, X } from "lucide-react";
 import {
@@ -541,12 +541,33 @@ async function carryDecision(
   return "saved";
 }
 
+type CarryDecisionProps = {
+  target: CarryTarget;
+  earlier: ChecklistItemRef;
+  later: ChecklistItemRef;
+  /** The later item's wording, as the checklist saves it with a decision. */
+  label: string;
+  /** A short name for the button's accessible label. */
+  name: string;
+};
+
+/**
+ * A paired item's decisions, or nothing at all on a read-only comparison (`target` null), which
+ * has no later draft to record a decision on.
+ */
+function CarryDecision({
+  target,
+  ...props
+}: Omit<CarryDecisionProps, "target"> & { target: CarryTarget | null }) {
+  return target ? <CarryDecisionControl target={target} {...props} /> : null;
+}
+
 /**
  * A paired item's decisions: the one recorded on the earlier draft and, on this draft, either the
  * decision already recorded or **Carry to this draft**, one deliberate click per item. Nothing when
  * neither side has a decision.
  */
-function CarryDecision({
+function CarryDecisionControl({
   target,
   earlier,
   later,
@@ -757,9 +778,12 @@ function hasDifferences(comparison: DraftComparison): boolean {
 function CoverageNotes({
   comparison,
   titles,
+  readOnly,
 }: {
   comparison: DraftComparison;
   titles: { earlier: string; later: string };
+  /** No link to either draft's contract page: a read-only comparison's drafts have none. */
+  readOnly: boolean;
 }) {
   const sides: { key: "earlier" | "later"; side: DraftComparisonSideSummary; title: string }[] = [
     { key: "earlier", side: comparison.earlier, title: titles.earlier },
@@ -784,12 +808,14 @@ function CoverageNotes({
             className="rounded-lg border border-highlight/40 bg-highlight/[0.06] px-4 py-3 text-sm text-foreground"
           >
             <p>{staleSideNote(title)}</p>
-            <Link
-              href={`/contracts/${encodeURIComponent(side.contractId)}`}
-              className="mt-1 inline-block rounded text-sm text-foreground underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              Open {title}
-            </Link>
+            {readOnly ? null : (
+              <Link
+                href={`/contracts/${encodeURIComponent(side.contractId)}`}
+                className="mt-1 inline-block rounded text-sm text-foreground underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Open {title}
+              </Link>
+            )}
           </div>
         ) : null,
       )}
@@ -818,17 +844,23 @@ function CoverageNotes({
   );
 }
 
-function ComparisonBody({
+/**
+ * A comparison's change lists, as "Changes since ‹earlier›" shows them, from a `DraftComparison`
+ * already in hand. With `readOnly` (`/sample`'s fictional drafts) it renders no write or navigation
+ * control: no **Carry to this draft** and no link to a stale side's contract page. Otherwise
+ * `contractId` and `earlierId` name the two contracts a carried decision is saved and refreshed for.
+ */
+export function DraftComparisonView({
   comparison,
   titles,
-  contractId,
-  earlierId,
+  ...access
 }: {
   comparison: DraftComparison;
   titles: { earlier: string; later: string };
-  contractId: string;
-  earlierId: string;
-}) {
+} & (
+  | { readOnly: true }
+  | { readOnly?: false; contractId: string; earlierId: string }
+)) {
   const { findings, facts, questions } = comparison;
   const questionItems = comparison.questionItems;
   const attributionMovesHeadingId = useId();
@@ -839,12 +871,15 @@ function ComparisonBody({
     unclear.textRemoved.length > 0 ||
     unclear.noLongerUnclear.length > 0 ||
     unclear.new.length > 0;
-  const target: CarryTarget = {
-    contractId,
-    earlierId,
-    analysisId: comparison.later.analysisId,
-    canCarry: comparison.later.canCarryDecisions === true,
-  };
+  const target: CarryTarget | null = access.readOnly
+    ? null
+    : {
+        contractId: access.contractId,
+        earlierId: access.earlierId,
+        analysisId: comparison.later.analysisId,
+        canCarry: comparison.later.canCarryDecisions === true,
+      };
+  const readOnly = target === null;
   const changedFindings = findings.paired.filter((pair) => pair.status === "changed");
   const unchangedFindings = findings.paired.filter((pair) => pair.status === "unchanged");
   const factsBy = (status: FactChange["status"]) => facts.filter((fact) => fact.status === status);
@@ -935,7 +970,7 @@ function ComparisonBody({
       questions.unchanged.length > 0;
     return (
       <div className="space-y-4">
-        <CoverageNotes comparison={comparison} titles={titles} />
+        <CoverageNotes comparison={comparison} titles={titles} readOnly={readOnly} />
         <p className="text-sm text-foreground">No differences between the two analyses.</p>
         {hasUnchanged ? (
           <div className="space-y-2">
@@ -952,7 +987,7 @@ function ComparisonBody({
 
   return (
     <div className="space-y-6">
-      <CoverageNotes comparison={comparison} titles={titles} />
+      <CoverageNotes comparison={comparison} titles={titles} readOnly={readOnly} />
 
       <div className="space-y-5">
         <h3 className="text-base font-semibold text-foreground">Findings</h3>
@@ -1150,6 +1185,64 @@ function ComparisonBody({
 }
 
 /**
+ * The "Changes since ‹earlier title›" card: its heading, the "not a redline" line, **Stop
+ * comparing** and the comparison's content. With `focusOnMount` the heading takes focus once it
+ * appears, for a card opened by a control on the page (`/sample`'s toggle).
+ */
+export function DraftComparisonCard({
+  earlierTitle,
+  onStop,
+  focusOnMount = false,
+  intro,
+  children,
+}: {
+  earlierTitle: string;
+  onStop: () => void;
+  focusOnMount?: boolean;
+  /** A line under the "not a redline" one, such as `/sample`'s note that both drafts are fictional. */
+  intro?: ReactNode;
+  children: ReactNode;
+}) {
+  const headingId = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // Once, when the card appears: a re-render never pulls focus back.
+  const focusHeading = useRef(focusOnMount);
+  useEffect(() => {
+    if (focusHeading.current) headingRef.current?.focus();
+  }, []);
+  return (
+    <Card
+      {...contractSectionTarget("compare")}
+      role="region"
+      aria-labelledby={headingId}
+      className={CONTRACT_SECTION_TARGET}
+    >
+      <CardHeader className="flex flex-col gap-3 space-y-0 sm:flex-row sm:items-start sm:justify-between">
+        <div className="space-y-1.5">
+          <CardTitle
+            as="h2"
+            id={headingId}
+            ref={headingRef}
+            tabIndex={focusOnMount ? -1 : undefined}
+            className={cn("flex items-center gap-2", focusOnMount && "focus:outline-none")}
+          >
+            <GitCompareArrows className="h-5 w-5 shrink-0" aria-hidden="true" />
+            Changes since {earlierTitle}
+          </CardTitle>
+          <CardDescription>{NOT_A_REDLINE}</CardDescription>
+          {intro}
+        </div>
+        <Button type="button" variant="outline" size="sm" onClick={onStop} className="shrink-0">
+          <X className="mr-2 h-4 w-4" aria-hidden="true" />
+          Stop comparing
+        </Button>
+      </CardHeader>
+      <CardContent>{children}</CardContent>
+    </Card>
+  );
+}
+
+/**
  * "Changes since ‹earlier title›": the comparison of an earlier draft's latest analysis with this
  * contract's (`GET /api/contracts/:id/compare`). Coverage, partial and stale notices come before
  * any change list, and the section always says it compares stored analyses, not text. When the
@@ -1168,7 +1261,6 @@ export function DraftComparisonSection({
   onStop: () => void;
   onUnavailable: () => void;
 }) {
-  const headingId = useId();
   const comparison = useQuery(draftComparisonOptions(contractId, earlierId));
   // The compare answer carries ids only; the earlier title is the owner's own contract's.
   const earlier = useQuery(contractDetailOptions(earlierId));
@@ -1183,82 +1275,62 @@ export function DraftComparisonSection({
   const titles = { earlier: earlier.data ? earlierTitle : "The earlier draft", later: contractTitle };
 
   return (
-    <Card
-      {...contractSectionTarget("compare")}
-      role="region"
-      aria-labelledby={headingId}
-      className={CONTRACT_SECTION_TARGET}
-    >
-      <CardHeader className="flex flex-col gap-3 space-y-0 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1.5">
-          <CardTitle as="h2" id={headingId} className="flex items-center gap-2">
-            <GitCompareArrows className="h-5 w-5 shrink-0" aria-hidden="true" />
-            Changes since {earlierTitle}
-          </CardTitle>
-          <CardDescription>{NOT_A_REDLINE}</CardDescription>
-        </div>
-        <Button type="button" variant="outline" size="sm" onClick={onStop} className="shrink-0">
-          <X className="mr-2 h-4 w-4" aria-hidden="true" />
-          Stop comparing
-        </Button>
-      </CardHeader>
-      <CardContent>
-        {unavailable ? (
-          <p role="alert" className="text-sm text-muted-foreground">
-            {EARLIER_DRAFT_UNAVAILABLE}
-          </p>
-        ) : comparison.data ? (
-          // A failed background refetch keeps the comparison already on screen, marked outdated
-          // with a retry so a refresh failure after re-analysis never looks current.
-          <div className="space-y-4">
-            {comparison.isError ? (
-              <div
-                role="alert"
-                className="flex flex-col items-start gap-3 rounded-lg border border-highlight/40 bg-highlight/[0.06] px-4 py-3 text-sm text-foreground sm:flex-row sm:items-center sm:justify-between"
-              >
-                <p>
-                  The comparison could not be refreshed, so the results below may be out of date.
-                </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="shrink-0"
-                  disabled={comparison.isFetching}
-                  onClick={() => void comparison.refetch()}
-                >
-                  Try again
-                </Button>
-              </div>
-            ) : null}
-            <ComparisonBody
-              comparison={comparison.data}
-              titles={titles}
-              contractId={contractId}
-              earlierId={earlierId}
-            />
-          </div>
-        ) : comparison.isError ? (
-          <div role="alert" className="flex flex-col items-start gap-3">
-            <p className="text-sm text-muted-foreground">
-              The comparison could not be loaded.
-            </p>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => void comparison.refetch()}
+    <DraftComparisonCard earlierTitle={earlierTitle} onStop={onStop}>
+      {unavailable ? (
+        <p role="alert" className="text-sm text-muted-foreground">
+          {EARLIER_DRAFT_UNAVAILABLE}
+        </p>
+      ) : comparison.data ? (
+        // A failed background refetch keeps the comparison already on screen, marked outdated
+        // with a retry so a refresh failure after re-analysis never looks current.
+        <div className="space-y-4">
+          {comparison.isError ? (
+            <div
+              role="alert"
+              className="flex flex-col items-start gap-3 rounded-lg border border-highlight/40 bg-highlight/[0.06] px-4 py-3 text-sm text-foreground sm:flex-row sm:items-center sm:justify-between"
             >
-              Try again
-            </Button>
-          </div>
-        ) : (
-          <div className="space-y-3" aria-hidden="true">
-            <Skeleton className="h-16 w-full" />
-            <Skeleton className="h-24 w-full" />
-          </div>
-        )}
-      </CardContent>
-    </Card>
+              <p>
+                The comparison could not be refreshed, so the results below may be out of date.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                disabled={comparison.isFetching}
+                onClick={() => void comparison.refetch()}
+              >
+                Try again
+              </Button>
+            </div>
+          ) : null}
+          <DraftComparisonView
+            comparison={comparison.data}
+            titles={titles}
+            contractId={contractId}
+            earlierId={earlierId}
+          />
+        </div>
+      ) : comparison.isError ? (
+        <div role="alert" className="flex flex-col items-start gap-3">
+          <p className="text-sm text-muted-foreground">
+            The comparison could not be loaded.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void comparison.refetch()}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-3" aria-hidden="true">
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+      )}
+    </DraftComparisonCard>
   );
 }

@@ -1,7 +1,9 @@
-import { expect, test, type Page, type Request } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import { expect, test, type Page } from "@playwright/test";
 import { THEMES, expectNoA11yViolations, startInTheme, waitForAnimations } from "./axe";
 import { expectNoCspViolations, recordCspViolations } from "./csp";
 import { E2E_ORIGIN } from "./placeholder-env";
+import { blockOtherOrigins, recordRequests } from "./sample-requests";
 import {
   STUB_ANALYSIS_FLAGS,
   STUB_ANALYSIS_SUMMARY,
@@ -14,6 +16,9 @@ import {
   STUB_PAYEE,
   STUB_PAYER,
   STUB_PAYMENT_QUOTE,
+  STUB_QUESTION,
+  STUB_REVISED_PAYMENT_QUOTE,
+  STUB_REVISED_QUESTION,
   STUB_UNCLEAR_EXIT_RIGHT,
   STUB_UNCLEAR_EXIT_RIGHT_QUOTE,
 } from "./stub-model-server";
@@ -22,39 +27,11 @@ import {
 // contract page's own sections, with no request to the API and nothing saved.
 
 test.beforeEach(async ({ context }) => {
-  await context.route(
-    (url) => url.origin !== E2E_ORIGIN,
-    (route) => route.abort("blockedbyclient"),
-  );
+  await blockOtherOrigins(context);
 });
 
 const BANNER = "This is a fictional sample agreement";
 const UNCLEAR_NAME = `Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`;
-
-/**
- * Records every request the page makes. The root layout's AuthKitProvider reads the session through
- * a Next.js server action on every page (a POST to the page's own URL carrying `Next-Action`); that
- * is the only non-GET request a public page makes, and it writes nothing.
- */
-function recordRequests(page: Page) {
-  const requests: Request[] = [];
-  page.on("request", (request) => requests.push(request));
-  return {
-    api: () => requests.filter((request) => new URL(request.url()).pathname.startsWith("/api/")).map((r) => r.url()),
-    writes: async () => {
-      const writes: string[] = [];
-      for (const request of requests) {
-        if (["GET", "HEAD"].includes(request.method())) continue;
-        const headers = await request.allHeaders();
-        const url = new URL(request.url());
-        // AuthKit's session read: a server action posted to this page, never to the API.
-        if (request.method() === "POST" && url.pathname === "/sample" && headers["next-action"]) continue;
-        writes.push(`${request.method()} ${request.url()}`);
-      }
-      return writes;
-    },
-  };
-}
 
 async function openSample(page: Page) {
   const response = await page.goto("/sample");
@@ -99,6 +76,26 @@ async function pickParty(page: Page, name: string) {
   else await expect(card.getByRole("status")).toHaveText(`You are ${name}.`);
 }
 const region = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
+/** A collapsible card's toggle, beside its heading: named by the card and showing its count. */
+const toggle = (page: Page, card: string, name: string) =>
+  region(page, card).getByRole("button", { name, exact: true });
+const COLLAPSED_BY_DEFAULT = [
+  // The sample fixture's counts (`contractSectionCounts`).
+  ["Obligations in the contract", "Obligations in the contract: 2 obligations"],
+  ["Key dates", "Key dates: 1 key date"],
+  ["Findings and draft emails", "Findings and draft emails: 3 findings, no draft emails"],
+] as const;
+const OPEN_BY_DEFAULT = [
+  ["Payments and fees", "Hide Payments and fees"],
+  ["Term, renewal and how it ends", "Hide Term, renewal and how it ends"],
+] as const;
+const FINDINGS_TOGGLE = COLLAPSED_BY_DEFAULT[2][1];
+/** The content a toggle opens and closes, by its `aria-controls`. */
+async function controlled(page: Page, button: ReturnType<typeof toggle>) {
+  const id = await button.getAttribute("aria-controls");
+  expect(id).toBeTruthy();
+  return page.locator(`[id="${id}"]`);
+}
 const unclearGroup = (page: Page) =>
   page.locator("section").filter({
     has: page.getByRole("heading", { name: "Unclear who owes, pays or holds this", exact: true }),
@@ -142,7 +139,8 @@ test("the sample shows the analysis, opens quotations, switches party and copies
     "Findings and draft emails",
   ])
     await expect(region(page, name)).toBeVisible();
-  await expect(page.getByText(STUB_ANALYSIS_SUMMARY)).toBeVisible();
+  // In <main>: the hidden printed brief under <body> holds the same text.
+  await expect(page.locator("main").getByText(STUB_ANALYSIS_SUMMARY)).toBeVisible();
   await expect(region(page, "Payments and fees")).toContainText(STUB_PAYMENT_QUOTE);
   await expect(region(page, "Payments and fees")).toContainText(STUB_FEE);
   const term = region(page, "Term, renewal and how it ends");
@@ -150,21 +148,23 @@ test("the sample shows the analysis, opens quotations, switches party and copies
   for (const right of [STUB_EITHER_EXIT_RIGHT, STUB_CLIENT_EXIT_RIGHT, STUB_UNCLEAR_EXIT_RIGHT])
     await expect(term).toContainText(right);
   await expect(term).toContainText(STUB_CLIENT_EXIT_RIGHT_QUOTE);
-  await expect(region(page, "Obligations in the contract")).toContainText(STUB_OBLIGATION);
-  await expect(region(page, "Key dates")).toContainText(STUB_KEY_DATE.date);
+  // The reference lists start collapsed; Expand all opens them.
+  await page.getByRole("button", { name: "Expand all", exact: true }).click();
+  await expect(region(page, "Obligations in the contract").getByText(STUB_OBLIGATION, { exact: true })).toBeVisible();
+  await expect(region(page, "Key dates").getByText(STUB_KEY_DATE.date, { exact: true })).toBeVisible();
   const findings = region(page, "Findings and draft emails");
   for (const flag of STUB_ANALYSIS_FLAGS) {
     await expect(findings).toContainText(flag.type);
     await expect(findings).toContainText(flag.quote);
   }
 
-  // Nothing that writes, asks, downloads or compares.
+  // Nothing that writes or asks, and no draft picker; the brief is only under the Export menu.
   for (const name of [
     /Record decision/,
     /^Ask /,
     /Re-run/,
     /Delete/,
-    /Compare/,
+    /Carry/,
     /Download/,
     /Print/,
     /Upload revised/,
@@ -175,6 +175,11 @@ test("the sample shows the analysis, opens quotations, switches party and copies
     await expect(page.getByRole("button", { name })).toHaveCount(0);
     await expect(page.getByRole("link", { name })).toHaveCount(0);
   }
+  // Compare's only control opens the fixed comparison with the fictional earlier draft.
+  await expect(page.getByRole("button", { name: /Compare/ })).toHaveText([
+    "Compare with its earlier draft",
+  ]);
+  await expect(page.getByRole("link", { name: /Compare/ })).toHaveCount(0);
   await expect(page.getByText("Chats about this contract")).toHaveCount(0);
   await expect(page.getByText("Your notes")).toHaveCount(0);
 
@@ -255,6 +260,118 @@ test("the sample shows the analysis, opens quotations, switches party and copies
   expect(pageErrors).toEqual([]);
 });
 
+const SAMPLE_NOTICE =
+  "**Fictional sample.** Every name and clause is invented. This brief was built in your browser from SignLoop's fixed sample analysis; nothing was uploaded or saved, and no model ran. It is not legal advice.";
+const SAMPLE_CLOSING =
+  "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief.";
+const SAMPLE_BRIEF_FILE =
+  "signloop-sample-brief-website-services-agreement-fictional-sample-2026-12-05.md";
+const exportTrigger = (page: Page) => page.getByRole("button", { name: "Export", exact: true });
+
+/**
+ * Opens the header's Export menu. It first waits for a menu that is still closing (after a choice,
+ * during its exit animation) to unmount: a click on the trigger before then reaches that menu's
+ * outside-click handler, which closes the menu the click has just opened.
+ */
+async function openExport(page: Page) {
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await exportTrigger(page).click();
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+  return menu;
+}
+
+/** Downloads the brief from the Export menu and returns its file name and text. */
+async function downloadSampleBrief(page: Page) {
+  const downloading = page.waitForEvent("download");
+  await (await openExport(page)).getByRole("menuitem", { name: "Download brief", exact: true }).click();
+  const download = await downloading;
+  expect(await download.failure()).toBeNull();
+  return { filename: download.suggestedFilename(), text: await readFile((await download.path())!, "utf8") };
+}
+
+test("the sample downloads and prints its decision brief, marked as a fictional sample, with no API request", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const requests = recordRequests(page);
+  await openSample(page);
+
+  // Export is an outline menu beside View source text; Upload your own stays the one filled action.
+  const header = page.locator(".app-header");
+  await expect(header.getByRole("button", { name: "View source text" })).toBeVisible();
+  await expect(exportTrigger(page)).toHaveAttribute("aria-haspopup", "menu");
+  await expect(exportTrigger(page)).not.toHaveClass(/(^|\s)bg-primary(\s|$)/);
+  const filled = page.locator("a.bg-primary, button.bg-primary");
+  await expect(filled).toHaveCount(1);
+  await expect(filled).toHaveText("Upload your own");
+  const menu = await openExport(page);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Download brief", "Print brief"]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(exportTrigger(page)).toBeFocused();
+
+  // With no party picked: the notice, the sample's closing line and the disclaimer, and no side.
+  let brief = await downloadSampleBrief(page);
+  expect(brief.filename).toBe(SAMPLE_BRIEF_FILE);
+  expect(brief.text).toMatch(/^# Decision brief: Website Services Agreement \(fictional sample\)\n/);
+  expect(brief.text).toContain(`\n\n${SAMPLE_NOTICE}\n`);
+  expect(brief.text).toContain(`\n${SAMPLE_CLOSING}\n`);
+  expect(brief.text).toContain("**Disclaimer:** ");
+  expect(brief.text).toContain("- **Analyzed:** Dec 5, 2026");
+  for (const text of ["(confirmed by you)", "stored analysis", "Your party", "## Your side"])
+    expect(brief.text).not.toContain(text);
+
+  // The printed brief holds the same notice and no party.
+  const printed = page.locator("body > [data-print-brief]");
+  await expect(printed).toHaveCount(1);
+  await expect(printed).toBeHidden();
+  await expect(printed).toContainText("Fictional sample. Every name and clause is invented.");
+  await expect(printed).not.toContainText("Your party");
+
+  // A party picked in the switch reaches both.
+  await pickParty(page, STUB_PAYEE);
+  brief = await downloadSampleBrief(page);
+  expect(brief.filename).toBe(SAMPLE_BRIEF_FILE);
+  expect(brief.text).toContain(`- **Your party:** ${STUB_PAYEE} (chosen on the sample page)\n`);
+  expect(brief.text).toContain("\n## Your side\n");
+  expect(brief.text).toContain(`\n\n${SAMPLE_NOTICE}\n`);
+  expect(brief.text).not.toContain("(confirmed by you)");
+  await expect(printed).toContainText(`Your party: ${STUB_PAYEE} (chosen on the sample page)`);
+  // Hidden on screen, so by tag: roles leave out hidden elements.
+  await expect(printed.locator("h2").filter({ hasText: /^Your side$/ })).toHaveCount(1);
+
+  // Print brief opens the browser's print dialog, and in print media only the brief shows.
+  await page.evaluate(() => {
+    const counter = window as unknown as { __printed: number };
+    counter.__printed = 0;
+    window.print = () => {
+      counter.__printed += 1;
+    };
+  });
+  await (await openExport(page)).getByRole("menuitem", { name: "Print brief", exact: true }).click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __printed: number }).__printed)).toBe(1);
+  await page.emulateMedia({ media: "print" });
+  await expect(printed).toBeVisible();
+  await expect(
+    printed.getByRole("heading", { level: 1, name: "Decision brief: Website Services Agreement (fictional sample)" }),
+  ).toBeVisible();
+  await expect(printed).toContainText(SAMPLE_CLOSING);
+  await expect(page.locator("main")).toBeHidden();
+  await page.emulateMedia({ media: "screen" });
+
+  // Back to Not set: the printed brief drops the party again.
+  await pickParty(page, "Not set");
+  await expect(printed).not.toContainText("Your party");
+
+  await page.waitForLoadState("networkidle");
+  expect(requests.api()).toEqual([]);
+  expect(await requests.writes()).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
 test("the Contract sections nav links each rendered section in order and moves focus to it", async ({
   page,
 }) => {
@@ -308,11 +425,15 @@ test("the Contract sections nav links each rendered section in order and moves f
   expect(await inOrder(withParty)).toBe(true);
   expect(await rendered()).toEqual(withParty);
 
-  // A click scrolls to the section and moves focus to it.
+  // A click opens the collapsed card, scrolls to it and moves focus to it.
+  const keyDatesToggle = toggle(page, "Key dates", "Key dates: 1 key date");
+  await expect(keyDatesToggle).toHaveAttribute("aria-expanded", "false");
   await nav.getByRole("link", { name: "Key dates", exact: true }).click();
   const keyDates = region(page, "Key dates");
   await expect(keyDates).toBeFocused();
   await expect(keyDates).toBeInViewport();
+  await expect(keyDatesToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(keyDates.getByRole("list", { name: "Key dates" })).toBeVisible();
   expect(new URL(page.url()).hash).toBe("#key-dates");
 
   // So does Enter on a focused link.
@@ -322,27 +443,232 @@ test("the Contract sections nav links each rendered section in order and moves f
   const findings = region(page, "Findings and draft emails");
   await expect(findings).toBeFocused();
   await expect(findings).toBeInViewport();
+  await expect(toggle(page, "Findings and draft emails", FINDINGS_TOGGLE)).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
 
-  // Before you sign's links to each finding still land on it.
+  // Not every card is open yet, so the nav still offers Expand all.
+  await expect(page.getByRole("button", { name: "Expand all", exact: true })).toBeVisible();
+
+  // Before you sign's links to each finding open the collapsed card and land on the finding.
+  await toggle(page, "Findings and draft emails", FINDINGS_TOGGLE).click();
+  await expect(page.locator("#finding-1")).toBeHidden();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await region(page, "Before you sign: what to clarify")
+    .locator('a[href="#finding-1"]')
+    .click();
+  await expect(page.locator("#finding-1")).toBeVisible();
+  await expect(page.locator("#finding-1")).toBeInViewport();
+  await expect(page.locator("#finding-1")).toBeFocused();
+  expect(new URL(page.url()).hash).toBe("#finding-1");
+  // The same link again, after its card is collapsed (no hashchange this time), still opens it.
+  await toggle(page, "Findings and draft emails", FINDINGS_TOGGLE).click();
+  await expect(page.locator("#finding-1")).toBeHidden();
   await page.evaluate(() => window.scrollTo(0, 0));
   await region(page, "Before you sign: what to clarify")
     .locator('a[href="#finding-1"]')
     .click();
   await expect(page.locator("#finding-1")).toBeInViewport();
-  expect(new URL(page.url()).hash).toBe("#finding-1");
+  await expect(page.locator("#finding-1")).toBeFocused();
 
   await page.waitForLoadState("networkidle");
   expect(requests.api()).toEqual([]);
 });
 
+// The sample's fictional earlier draft (`SAMPLE_EARLIER_CONTRACT_TITLE` in `lib/sample-contract.ts`).
+const COMPARE_HEADING =
+  "Changes since Website Services Agreement, earlier draft (fictional sample)";
+const compareToggle = (page: Page) =>
+  page.getByRole("button", { name: "Compare with its earlier draft", exact: true });
+
+/** Opens Compare from the header's outline toggle and waits for its card. */
+async function openComparison(page: Page) {
+  await compareToggle(page).click();
+  const card = region(page, COMPARE_HEADING);
+  await expect(card).toBeVisible();
+  return card;
+}
+
+test("the sample compares with its fictional earlier draft, read-only, with no API request", async ({
+  page,
+}) => {
+  const requests = recordRequests(page);
+  await openSample(page);
+  const url = page.url();
+  const nav = page.getByRole("navigation", { name: "Contract sections" });
+  const compareLink = nav.getByRole("link", { name: "Changes since the earlier draft", exact: true });
+  await expect(compareToggle(page)).toHaveAttribute("aria-expanded", "false");
+  await expect(region(page, COMPARE_HEADING)).toHaveCount(0);
+  await expect(compareLink).toHaveCount(0);
+
+  const card = await openComparison(page);
+  await expect(compareToggle(page)).toHaveAttribute("aria-expanded", "true");
+  // Focus moves to the card's heading, and the card says the earlier draft is invented too.
+  await expect(card.getByRole("heading", { level: 2, name: COMPARE_HEADING })).toBeFocused();
+  await expect(card).toContainText("The earlier draft is fictional too");
+  await expect(card).toContainText("not a line-by-line redline");
+  // The fee change, the added interest finding, the changed question and the payment's party move.
+  const changed = region(page, "Changed value (1)");
+  await expect(changed).toContainText("1,500 GBP");
+  await expect(changed).toContainText("1,200 GBP");
+  await expect(changed).toContainText(STUB_REVISED_PAYMENT_QUOTE);
+  const interest = STUB_ANALYSIS_FLAGS.find((flag) => flag.type === "Late payment interest")!;
+  const added = region(page, "New in this draft (1)");
+  await expect(added).toContainText(interest.type);
+  await expect(added).toContainText(interest.quote);
+  await expect(card).toContainText(STUB_QUESTION);
+  await expect(card).toContainText(STUB_REVISED_QUESTION);
+  const moves = card.getByRole("region", { name: "Who owes, pays or holds this changed" });
+  await expect(moves).toContainText("1,200 GBP");
+  // Nothing to carry, no link to a contract page, and the address never changes.
+  await expect(card.getByRole("button", { name: /Carry/ })).toHaveCount(0);
+  await expect(page.locator('a[href^="/contracts/"]')).toHaveCount(0);
+  expect(page.url()).toBe(url);
+
+  // The nav lists it first and jumps to it; the card sits ahead of Overview.
+  const hrefs = await nav
+    .getByRole("link")
+    .evaluateAll((links) => links.map((link) => link.getAttribute("href") ?? ""));
+  expect(hrefs.slice(0, 2)).toEqual(["#compare", "#overview"]);
+  expect(
+    await page.evaluate(() =>
+      Boolean(
+        document.getElementById("compare")!.compareDocumentPosition(document.getElementById("overview")!) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ),
+  ).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await compareLink.click();
+  await expect(card).toBeFocused();
+  await expect(card).toBeInViewport();
+
+  // The brief stays as it was: no comparison in it.
+  const { text } = await downloadSampleBrief(page);
+  expect(text).toContain("**Fictional sample.**");
+  expect(text).not.toContain("Changes from the earlier draft");
+  expect(text).not.toContain("earlier draft (fictional sample)");
+
+  // Stop comparing removes the card and its nav link, and returns focus to the toggle.
+  await card.getByRole("button", { name: "Stop comparing" }).click();
+  await expect(region(page, COMPARE_HEADING)).toHaveCount(0);
+  await expect(compareLink).toHaveCount(0);
+  await expect(compareToggle(page)).toBeFocused();
+  await expect(compareToggle(page)).toHaveAttribute("aria-expanded", "false");
+
+  await page.waitForLoadState("networkidle");
+  expect(requests.api()).toEqual([]);
+  expect(await requests.writes()).toEqual([]);
+});
+
+test("the reference cards load collapsed behind their counts, and Expand all and Collapse all toggle them", async ({
+  page,
+}) => {
+  const requests = recordRequests(page);
+  await openSample(page);
+  for (const [card, name] of COLLAPSED_BY_DEFAULT) {
+    const button = toggle(page, card, name);
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+    await expect(await controlled(page, button)).toBeHidden();
+    // The card keeps its heading and region name while closed.
+    await expect(region(page, card).getByRole("heading", { level: 2, name: card, exact: true })).toBeVisible();
+  }
+  for (const [card, name] of OPEN_BY_DEFAULT) {
+    const button = toggle(page, card, name);
+    await expect(button).toHaveAttribute("aria-expanded", "true");
+    await expect(await controlled(page, button)).toBeVisible();
+  }
+  // Overview, the party and Jurisdiction cards and Before you sign have no toggle.
+  for (const id of ["overview", "your-party", "jurisdiction", "before-you-sign"]) {
+    await expect(page.locator(`#${id}`)).not.toHaveAttribute("data-collapsible-section");
+    await expect(page.locator(`#${id} > div:first-child button[aria-expanded]`)).toHaveCount(0);
+  }
+  // The page keeps its one filled action; Expand all is a ghost button.
+  const filled = page.locator("a.bg-primary, button.bg-primary");
+  await expect(filled).toHaveCount(1);
+  await expect(filled).toHaveText("Upload your own");
+
+  // One card opens and closes from its own toggle.
+  const payments = toggle(page, "Payments and fees", "Hide Payments and fees");
+  await payments.click();
+  const showPayments = toggle(page, "Payments and fees", "Show Payments and fees");
+  await expect(showPayments).toHaveAttribute("aria-expanded", "false");
+  await expect(region(page, "Payments and fees").getByText(STUB_FEE, { exact: true })).toBeHidden();
+  await showPayments.click();
+  await expect(region(page, "Payments and fees").getByText(STUB_FEE, { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Expand all", exact: true }).click();
+  for (const [card, name] of [...COLLAPSED_BY_DEFAULT, ...OPEN_BY_DEFAULT])
+    await expect(toggle(page, card, name)).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator("#red-flags [id^='finding-']")).toHaveCount(STUB_ANALYSIS_FLAGS.length);
+  for (const flag of STUB_ANALYSIS_FLAGS)
+    await expect(page.locator("main").getByText(flag.explanation, { exact: true })).toBeVisible();
+  await expect(filled).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Collapse all", exact: true }).click();
+  for (const [card, name] of COLLAPSED_BY_DEFAULT)
+    await expect(toggle(page, card, name)).toHaveAttribute("aria-expanded", "false");
+  for (const [card] of OPEN_BY_DEFAULT)
+    await expect(toggle(page, card, `Show ${card}`)).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: "Expand all", exact: true })).toBeVisible();
+
+  await page.waitForLoadState("networkidle");
+  expect(requests.api()).toEqual([]);
+});
+
+for (const [fragment, card, name] of [
+  ["#obligations", "Obligations in the contract", COLLAPSED_BY_DEFAULT[0][1]],
+  ["#finding-1", "Findings and draft emails", FINDINGS_TOGGLE],
+] as const) {
+  test(`loading /sample${fragment} opens the card that holds it`, async ({ page }) => {
+    const requests = recordRequests(page);
+    const response = await page.goto(`/sample${fragment}`);
+    expect(response?.status()).toBe(200);
+    const target = page.locator(fragment);
+    // Open on first render, under the privacy notice a first visit shows.
+    await expect(target).toBeVisible();
+    const notice = page.getByRole("alertdialog", { name: "SignLoop Privacy Notice" });
+    await notice.getByRole("button", { name: "I Understand and Accept" }).click();
+    await expect(notice).toBeHidden();
+    await expect(toggle(page, card, name)).toHaveAttribute("aria-expanded", "true");
+    await expect(target).toBeInViewport();
+    // The other reference cards stay closed.
+    for (const [other, otherName] of COLLAPSED_BY_DEFAULT.filter(([title]) => title !== card))
+      await expect(toggle(page, other, otherName)).toHaveAttribute("aria-expanded", "false");
+
+    // A later hashchange (here, the browser's Back after a jump elsewhere) opens its card too.
+    const contents = await controlled(page, toggle(page, card, name));
+    await expect(contents).toBeVisible();
+    await toggle(page, card, name).click();
+    await expect(contents).toBeHidden();
+    await page.evaluate(() => {
+      window.location.hash = "#key-dates";
+    });
+    await expect(toggle(page, "Key dates", "Key dates: 1 key date")).toHaveAttribute("aria-expanded", "true");
+    await page.goBack();
+    expect(new URL(page.url()).hash).toBe(fragment);
+    await expect(toggle(page, card, name)).toHaveAttribute("aria-expanded", "true");
+    await expect(contents).toBeVisible();
+    await expect(target).toBeVisible();
+
+    await page.waitForLoadState("networkidle");
+    expect(requests.api()).toEqual([]);
+  });
+}
+
 test("the sample raises no CSP violations", async ({ page }) => {
   const violations = await recordCspViolations(page);
   await openSample(page);
+  await page.getByRole("button", { name: "Expand all", exact: true }).click();
   await page.getByRole("button", { name: "View matched quotation for finding 1" }).click();
   await expect(page.getByRole("dialog").locator("mark")).toBeVisible();
   await page.keyboard.press("Escape");
   await pickParty(page, STUB_PAYER);
   await expect(region(page, "Your side")).toBeVisible();
+  // The brief is built and saved in the page.
+  expect((await downloadSampleBrief(page)).filename).toBe(SAMPLE_BRIEF_FILE);
+  await openComparison(page);
   await page.waitForLoadState("networkidle");
   expectNoCspViolations(violations, "/sample");
 });
@@ -351,10 +677,27 @@ for (const theme of THEMES) {
   test(`the sample has no serious accessibility violations (${theme} theme)`, async ({ page }) => {
     await startInTheme(page, theme);
     await openSample(page);
+    // The reference cards as they load, collapsed behind their counts.
+    await expectNoA11yViolations(page, { theme, structure: true });
+
+    await page.getByRole("button", { name: "Expand all", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Collapse all", exact: true })).toBeVisible();
     await expectNoA11yViolations(page, { theme, structure: true });
 
     await pickParty(page, STUB_PAYEE);
     await expect(region(page, "Your side")).toBeVisible();
+    await expectNoA11yViolations(page, { theme, structure: true });
+
+    // The Export menu, open.
+    await openExport(page);
+    await waitForAnimations(page);
+    await expectNoA11yViolations(page, { theme, structure: true });
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+
+    // Compare with the fictional earlier draft, open.
+    await openComparison(page);
+    await waitForAnimations(page);
     await expectNoA11yViolations(page, { theme, structure: true });
 
     await page.getByRole("button", { name: "View matched quotation for finding 1" }).click();

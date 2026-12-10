@@ -60,3 +60,25 @@ export async function expectHeaderActions(page: Page, theme: Theme) {
   await expectNoA11yViolations(page, { theme });
   await closeHeaderMenu(page, "More actions");
 }
+
+// The page's reference cards (Obligations in the contract, Key dates, Findings and draft emails and
+// Regional comparisons) load collapsed behind a count; Payments and fees and Term load open. Each
+// card's toggle sits beside its heading (components/contract-decision-sections.tsx).
+
+/** The toggle of the collapsible card whose section id is `id`, such as `obligations` or `red-flags`. */
+export function sectionToggle(page: Page, id: string): Locator {
+  return page.locator(`#${id} > div:first-child button[aria-expanded]`);
+}
+
+/** Opens the collapsible card whose section id is `id`, if it is closed. */
+export async function openSection(page: Page, id: string) {
+  const toggle = sectionToggle(page, id);
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+}
+
+/** Opens every collapsible card with the "Contract sections" nav's Expand all. */
+export async function expandAllSections(page: Page) {
+  await page.getByRole("button", { name: "Expand all", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Collapse all", exact: true })).toBeVisible();
+}
