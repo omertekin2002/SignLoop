@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { THEMES, expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
+import { expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
 import { SIGNED_IN_ORIGIN } from "./env";
 
@@ -64,7 +64,9 @@ async function chooseContextFile(
   ).toBeVisible();
 }
 
-for (const theme of THEMES) {
+// One theme is enough for this flow: a11y.spec.ts and the scan-only tests cover both themes, and
+// the flows alternate between them so each theme still sees a share of the states.
+for (const theme of ["light"] as const) {
   test(`a context document uploads through the project page, lists after a reload, and deletes (${theme} theme)`, async ({
     page,
   }) => {

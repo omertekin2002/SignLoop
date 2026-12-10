@@ -73,7 +73,9 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-for (const theme of THEMES) {
+// One theme is enough for this flow: a11y.spec.ts and the scan-only tests cover both themes, and
+// the flows alternate between them so each theme still sees a share of the states.
+for (const theme of ["light"] as const) {
   test(`"Ask about this contract" opens a saved chat about it, sends its focus with the first message, and keeps it after a reload (${theme} theme)`, async ({
     page,
   }) => {

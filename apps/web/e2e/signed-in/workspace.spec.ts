@@ -134,8 +134,10 @@ test("a created project is saved to the account", async ({ page }) => {
   expect(pageErrors).toEqual([]);
 });
 
-// Each theme creates its own linked and standalone contracts, so it can run in isolation.
-for (const theme of THEMES) {
+// The test creates its own linked and standalone contracts, so it can run in isolation.
+// One theme is enough for this flow: a11y.spec.ts and the scan-only tests cover both themes, and
+// the flows alternate between them so each theme still sees a share of the states.
+for (const theme of ["dark"] as const) {
   test(`a title search finds a contract inside a project and clears back to the list (${theme} theme)`, async ({
     page,
   }) => {
@@ -193,8 +195,10 @@ for (const theme of THEMES) {
   });
 }
 
-// Each theme creates its own contracts, so it can run in isolation.
-for (const theme of THEMES) {
+// The test creates its own contracts, so it can run in isolation.
+// One theme is enough for this flow: a11y.spec.ts and the scan-only tests cover both themes, and
+// the flows alternate between them so each theme still sees a share of the states.
+for (const theme of ["light"] as const) {
   test(`status and added filters narrow the contracts, with a search, and clear back to the list (${theme} theme)`, async ({
     page,
   }) => {
@@ -258,8 +262,10 @@ for (const theme of THEMES) {
   });
 }
 
-// Each theme uploads its own contract, so it can run in isolation.
-for (const theme of THEMES) {
+// The test uploads its own contract, so it can run in isolation.
+// One theme is enough for this flow: a11y.spec.ts and the scan-only tests cover both themes, and
+// the flows alternate between them so each theme still sees a share of the states.
+for (const theme of ["dark"] as const) {
   test(`a search finds a contract by words in its text and shows where they matched (${theme} theme)`, async ({
     page,
   }) => {
@@ -323,8 +329,10 @@ for (const theme of THEMES) {
   });
 }
 
-// Each theme creates its own projects, so it can run in isolation.
-for (const theme of THEMES) {
+// The test creates its own projects, so it can run in isolation.
+// One theme is enough for this flow: a11y.spec.ts and the scan-only tests cover both themes, and
+// the flows alternate between them so each theme still sees a share of the states.
+for (const theme of ["light"] as const) {
   test(`a name search finds a new project and clears back to the list (${theme} theme)`, async ({
     page,
   }) => {
@@ -374,8 +382,10 @@ for (const theme of THEMES) {
   });
 }
 
-// Each theme creates its own chats, so it can run in isolation.
-for (const theme of THEMES) {
+// The test creates its own chats, so it can run in isolation.
+// One theme is enough for this flow: a11y.spec.ts and the scan-only tests cover both themes, and
+// the flows alternate between them so each theme still sees a share of the states.
+for (const theme of ["dark"] as const) {
   test(`a title search finds a saved chat in the sidebar and clears back to the list (${theme} theme)`, async ({
     page,
   }) => {

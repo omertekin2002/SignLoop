@@ -21,18 +21,29 @@ export async function startInTheme(page: Page, theme: Theme) {
   await page.addInitScript((value) => window.localStorage.setItem("theme", value), theme);
 }
 
-// Resolves once every finite animation has finished, such as a dialog's entrance, so a scan
-// measures final colours rather than a half-faded frame. Spinners and other infinite animations
-// are skipped.
+// Resolves once every finite animation has finished, such as a dialog's entrance or a toast's
+// fade-in, so a scan measures final colours rather than a half-faded frame. Spinners and other
+// infinite animations are skipped. An animation that is cancelled meanwhile (a toast replaced, a
+// popover closed) rejects its `finished` promise; that counts as done rather than failing the test.
+// It looks again after each round, since a transition can start a frame after the one that mounts
+// its element (sonner's toasts do), and gives up after a few rounds rather than wait on a loop.
 export async function waitForAnimations(page: Page) {
-  await page.evaluate(() =>
-    Promise.all(
-      document
+  await page.evaluate(async () => {
+    const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    for (let round = 0; round < 5; round++) {
+      await nextFrame();
+      await nextFrame();
+      const running = document
         .getAnimations()
-        .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
-        .map((animation) => animation.finished),
-    ),
-  );
+        .filter(
+          (animation) =>
+            animation.playState === "running" &&
+            animation.effect?.getComputedTiming().endTime !== Infinity,
+        );
+      if (running.length === 0) return;
+      await Promise.all(running.map((animation) => animation.finished.catch(() => undefined)));
+    }
+  });
 }
 
 type ScanOptions = {
@@ -53,6 +64,10 @@ export async function expectNoA11yViolations(
   page: Page,
   { theme, exclude = [], structure = false }: ScanOptions,
 ) {
+  // Every scan waits for entrances and fades first: a toast scanned mid-fade-in fails the contrast
+  // check with colours that vary from run to run.
+  await waitForAnimations(page);
+
   const html = page.locator("html");
   for (const name of THEMES) {
     const hasClass = new RegExp(`(^|\\s)${name}(\\s|$)`);
