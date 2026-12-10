@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { THEMES, expectNoA11yViolations, startInTheme } from "../axe";
+import { expectNoA11yViolations, startInTheme } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
 import { STUB_MODEL, stubTitle, type StubModelRequest } from "../stub-model-server";
 import { openDashboard, openSidebar } from "./dashboard";
@@ -60,7 +60,9 @@ async function stubRequests(page: Page): Promise<StubModelRequest[]> {
   return ((await response.json()) as { data: StubModelRequest[] }).data;
 }
 
-for (const theme of THEMES) {
+// One theme is enough for this flow: a11y.spec.ts and the scan-only tests cover both themes, and
+// the flows alternate between them so each theme still sees a share of the states.
+for (const theme of ["dark"] as const) {
   test(`a saved chat sends a question to the model, streams its reply, and loads both after a reload (${theme} theme)`, async ({
     page,
   }) => {
@@ -164,7 +166,9 @@ async function searchThreads(page: Page, search: string) {
   return (await response.json()) as { total: number; data: ListedThread[] };
 }
 
-for (const theme of THEMES) {
+// One theme is enough for this flow: a11y.spec.ts and the scan-only tests cover both themes, and
+// the flows alternate between them so each theme still sees a share of the states.
+for (const theme of ["light"] as const) {
   test(`finds a saved chat from the sidebar by words only its answer or only its question holds (${theme} theme)`, async ({
     page,
   }) => {

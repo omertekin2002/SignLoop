@@ -166,19 +166,14 @@ test("the landing page raises no CSP violations, through the whole 3D scroll", a
   expectNoCspViolations(violations, "/");
 });
 
-test("the privacy policy raises no CSP violations", async ({ page }) => {
-  const violations = await recordCspViolations(page);
-  await page.goto("/privacy");
-  await expect(page.getByRole("heading", { level: 1, name: "Privacy Policy" })).toBeVisible();
-  await page.waitForLoadState("networkidle");
-  expectNoCspViolations(violations, "/privacy");
-});
-
-// Proves the two tests above can fail: a blocked source is recorded and reported to the endpoint.
+// Proves the test above can fail: a blocked source is recorded and reported to the endpoint. It
+// also covers /privacy itself: the page loads fully first, and the injected source must be the only
+// violation recorded.
 test("a CSP violation is recorded and reported to /api/csp-report", async ({ page }) => {
   const violations = await recordCspViolations(page);
   await page.goto("/privacy");
   await expect(page.getByRole("heading", { level: 1, name: "Privacy Policy" })).toBeVisible();
+  await page.waitForLoadState("networkidle");
 
   const reported = page.waitForResponse(
     (response) => response.url() === `${E2E_ORIGIN}/api/csp-report`,

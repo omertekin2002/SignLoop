@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { THEMES, expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
+import { expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
 import {
   STUB_ANALYSIS_FLAGS,
@@ -478,7 +478,9 @@ async function expectStubAnalysis(page: Page) {
   await closeHeaderMenu(page, "More actions");
 }
 
-for (const theme of THEMES) {
+// One theme is enough for this flow: a11y.spec.ts and the scan-only tests cover both themes, and
+// the flows alternate between them so each theme still sees a share of the states.
+for (const theme of ["dark"] as const) {
   test(`a contract uploaded on the dashboard is analysed by the model, and its cited findings load after a reload (${theme} theme)`, async ({
     page,
   }) => {
@@ -819,7 +821,9 @@ for (const theme of THEMES) {
   });
 }
 
-for (const theme of THEMES) {
+// One theme is enough for this flow: a11y.spec.ts and the scan-only tests cover both themes, and
+// the flows alternate between them so each theme still sees a share of the states.
+for (const theme of ["light"] as const) {
   test(`the owner says which party they are in one click, sees the obligations grouped by it and the payment from their side after a reload and in the brief, and clears it (${theme} theme)`, async ({
     page,
   }) => {

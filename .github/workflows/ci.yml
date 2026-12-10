@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 20
     services:
       # An empty database for the signed-in end-to-end tests, which apply every migration on first
-      # use. The Neon driver needs a password in the URL; trust authentication ignores it.
+      # use; the database integration tests create their own signloop_test database beside it. The Neon driver needs a password in the URL; trust authentication ignores it.
       postgres:
         image: postgres:16
         env:
@@ -77,6 +77,18 @@ jobs:
       # Turbo runs these tasks in every workspace that defines them, including apps/gateway.
       - name: Test
         run: bun run test
+
+      # The database suites run here, against their own empty database in this job's PostgreSQL
+      # service; the signed-in suite below keeps signloop_e2e to itself. A separate job spent half a
+      # minute starting a runner, a container and an install for about seven seconds of tests. The
+      # suites refuse any database but localhost/signloop_test and apply every migration first.
+      - name: Database integration tests
+        working-directory: apps/web
+        env:
+          SIGNLOOP_TEST_DATABASE_URL: postgresql://signloop_e2e@localhost:5432/signloop_test
+        run: |
+          createdb -h localhost -U signloop_e2e signloop_test
+          bun run test:integration
 
       # apps/gateway has no build task; its Vercel bundle is built by the next step.
       - name: Build
@@ -136,8 +148,11 @@ jobs:
             echo "::notice::Signed-in end-to-end tests skipped: the E2E_* repository secrets are unavailable."
           fi
 
+      # Pull requests only. Nearly every push to main is a merged pull request whose merge commit
+      # already ran this suite, and the next pull request runs it again on top of the new main, so
+      # a rerun on push repeats about four minutes of browser work to report the same result.
       - name: Signed-in end-to-end
-        if: steps.signed-in-secrets.outputs.available == 'true'
+        if: steps.signed-in-secrets.outputs.available == 'true' && github.event_name == 'pull_request'
         working-directory: apps/web
         env:
           E2E_WORKOS_API_KEY: ${{ secrets.E2E_WORKOS_API_KEY }}
@@ -157,54 +172,3 @@ jobs:
             apps/web/playwright-report/
             apps/web/test-results/
           retention-days: 7
-
-  database:
-    name: Database integration tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: signloop_test
-          POSTGRES_DB: signloop_test
-          # A disposable database, initialised like db/test-integration.sh's temporary cluster.
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_INITDB_ARGS: --encoding=UTF8 --no-locale
-        ports:
-          - 5432:5432
-        # TCP readiness skips the socket-only server the image runs while initialising.
-        options: >-
-          --health-cmd "pg_isready -h localhost -U signloop_test -d signloop_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Match production: both Vercel projects run Node.js 24.x. Node 22's undici hid a Node 24-only
-      # failure (a Proxy-wrapped route request passed to new Request) that broke uploads in production.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version-file: package.json
-
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
-          restore-keys: ${{ runner.os }}-bun-
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile --linker hoisted
-
-      # The suites apply every migration with the shared runner before testing. db:migrate is not
-      # used: @vercel/postgres connects through Neon's WebSocket proxy, not plain PostgreSQL.
-      - name: Run database integration tests
-        working-directory: apps/web
-        env:
-          SIGNLOOP_TEST_DATABASE_URL: postgresql://signloop_test@localhost:5432/signloop_test
-        run: bun run test:integration
