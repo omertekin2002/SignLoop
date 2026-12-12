@@ -11,6 +11,7 @@ vi.mock("@/lib/api-client", () => ({
 
 import { ContractDecisionSections } from "@/components/contract-decision-sections";
 import { ContractSourceProvider } from "@/components/contract-source";
+import { ContractSectionDisclosureProvider } from "@/components/contract-section-disclosure";
 import type { AnalysisResult } from "@/lib/schemas";
 
 const EMPTY_LIST = "None identified in this analysis.";
@@ -189,6 +190,86 @@ describe("ContractDecisionSections details", () => {
     rerender(<Sections result={{ disclaimer: 42 }} />);
     expect(blankParagraphs(container)).toHaveLength(0);
     expect(screen.queryByText("42")).not.toBeInTheDocument();
+  });
+});
+
+describe("ContractDecisionSections project context used", () => {
+  const PROJECT_CONTEXT = {
+    documents: [
+      {
+        id: "brief-id",
+        title: "Client brief",
+        documentType: "brief",
+        charactersRead: 3_000,
+        charactersTotal: 41_200,
+        truncated: true,
+      },
+      {
+        id: "prior-id",
+        title: "Prior agreement",
+        documentType: "prior_contract",
+        charactersRead: 1_234,
+        charactersTotal: 1_234,
+        truncated: false,
+      },
+    ],
+    notRead: 2,
+  };
+  const NOTE =
+    "Used as background for the analysis. SignLoop doesn't quote project documents as contract evidence.";
+
+  it("lists each project document with how much of it the analysis read, and the background-only note", () => {
+    renderDetails({ project_context: PROJECT_CONTEXT });
+
+    const used = card("Project context used");
+    expect(used.getByText(NOTE)).toBeInTheDocument();
+    expect(
+      used
+        .getByRole("list", { name: "Project documents read" })
+        .querySelectorAll("li")
+        .length,
+    ).toBe(2);
+    expect(
+      used.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual([
+      "Client brief (brief) · read 3,000 of 41,200 characters",
+      "Prior agreement (prior contract) · whole document, 1,234 characters",
+    ]);
+    expect(used.getByText("2 more documents weren't read")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Project context used" })).toHaveAttribute(
+      "id",
+      "project-context",
+    );
+  });
+
+  it("loads collapsed behind its document count, keeping the note in view", async () => {
+    const user = userEvent.setup();
+    render(
+      <ContractSectionDisclosureProvider>
+        <Sections result={{ project_context: PROJECT_CONTEXT }} />
+      </ContractSectionDisclosureProvider>,
+    );
+
+    const toggle = screen.getByRole("button", { name: "Project context used: 2 documents" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(card("Project context used").getByText(NOTE)).toBeVisible();
+    expect(screen.queryByRole("list", { name: "Project documents read" })).toBeNull();
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("list", { name: "Project documents read" })).toBeVisible();
+  });
+
+  it("shows no card for a contract in no project, an older analysis, or a project with nothing read", () => {
+    for (const result of [
+      {},
+      { project_context: { documents: [], notRead: 0 } },
+      { project_context: { documents: "malformed", notRead: 1 } },
+    ]) {
+      const { unmount } = renderDetails(result);
+      expect(screen.queryByRole("region", { name: "Project context used" })).toBeNull();
+      expect(screen.queryByText(NOTE)).toBeNull();
+      unmount();
+    }
   });
 });
 

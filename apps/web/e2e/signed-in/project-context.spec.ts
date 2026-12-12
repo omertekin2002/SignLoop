@@ -1,12 +1,18 @@
+import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
+import { STUB_CONTRACT_FIXTURE } from "../stub-model-server";
+import { downloadBrief, sectionToggle } from "./contract-header";
 import { SIGNED_IN_ORIGIN } from "./env";
 
 // Its own project, after the workspace project, because it adds projects with context documents
-// the empty-account checks there must not see. Each test adds a context document through the
+// the empty-account checks there must not see. The upload tests add a context document through the
 // project page's own form, so the form, the multipart upload into local storage, text extraction,
-// the stored row and the page's list are checked together.
+// the stored row and the page's list are checked together. The analysis test adds its documents
+// through the same route directly and analyses a contract in the project against the local stub
+// model (e2e/stub-model-server.ts), to check what the contract page and the brief say it read.
 
 test.beforeEach(async ({ context }) => {
   await context.route(
@@ -195,5 +201,195 @@ test("the project page refuses a context document over the 4 MB limit without se
   ).toBeVisible();
   expect(uploads).toEqual([]);
   expect(await listContextDocuments(page, projectId)).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+// getProjectContextForAnalysis's marker: a document over 3,000 characters reaches the prompt as its
+// head and tail around it, 3,000 characters in all.
+const STORED_CONTEXT_MARKER = "\n\n[Context excerpt omitted from the middle]\n\n";
+const PROJECT_CONTEXT_NOTE =
+  "Used as background for the analysis. SignLoop doesn't quote project documents as contract evidence.";
+
+async function addContextDocument(
+  page: Page,
+  projectId: string,
+  document: { title: string; documentType: string; name: string; text: string },
+): Promise<void> {
+  const response = await page.request.post(`/api/projects/${projectId}/context`, {
+    multipart: {
+      title: document.title,
+      documentType: document.documentType,
+      file: { name: document.name, mimeType: "text/plain", buffer: Buffer.from(document.text) },
+    },
+  });
+  expect(response.ok()).toBe(true);
+}
+
+type StoredProjectContext = {
+  documents: {
+    id: string | null;
+    title: string;
+    documentType: string;
+    charactersRead: number;
+    charactersTotal: number;
+    truncated: boolean;
+  }[];
+  notRead: number;
+};
+
+test("a contract analysed in a project shows which context documents it read, and how much of each, in the card, the nav and the brief", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const pageErrors = collectPageErrors(page);
+  const violations = await recordCspViolations(page);
+  await startInTheme(page, "light");
+  const stamp = Date.now();
+  const projectTitle = `E2E analysed context project ${stamp}`;
+  const projectId = await createProject(page, projectTitle);
+
+  // A short brief the prompt holds whole, then a long prior agreement it holds only part of. The
+  // later one is listed first: analysis reads the most recent documents first.
+  const briefTitle = `E2E client brief ${stamp}`;
+  const briefText = `The client for ${stamp} wants a fixed monthly fee and thirty days notice to end it.`;
+  await addContextDocument(page, projectId, {
+    title: briefTitle,
+    documentType: "other",
+    name: "e2e-client-brief.txt",
+    text: briefText,
+  });
+  const priorTitle = `E2E prior agreement ${stamp}`;
+  const priorText = Array.from(
+    { length: 400 },
+    (_, index) => `Prior clause ${index + 1} for ${stamp} kept the fee fixed.`,
+  ).join(" ");
+  expect(priorText.length).toBeGreaterThan(3_000);
+  await addContextDocument(page, projectId, {
+    title: priorTitle,
+    documentType: "prior_contract",
+    name: "e2e-prior-agreement.txt",
+    text: priorText,
+  });
+  const documents = await listContextDocuments(page, projectId);
+  const idOf = (title: string) => documents.find((document) => document.title === title)?.id;
+
+  // A contract in the project, with the fixture's text so the stub's quotations verify.
+  const contractTitle = `E2E contract with project context ${stamp}`;
+  const created = await page.request.post("/api/contracts", {
+    data: { title: contractTitle, projectId },
+  });
+  expect(created.status()).toBe(201);
+  const { id: contractId } = (await created.json()) as { id: string };
+  const upload = await page.request.post(`/api/contracts/${contractId}/upload`, {
+    multipart: {
+      file: {
+        name: "e2e-services-agreement.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from(readFileSync(STUB_CONTRACT_FIXTURE, "utf8")),
+      },
+    },
+  });
+  expect(upload.status()).toBe(200);
+
+  await page.goto(`/contracts/${contractId}`);
+  await expect(page.getByRole("heading", { level: 1, name: contractTitle, exact: true })).toBeVisible();
+  // No analysis yet: nothing says what context was used.
+  await expect(page.getByText(PROJECT_CONTEXT_NOTE, { exact: true })).toHaveCount(0);
+  const analysed = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/contracts/${contractId}/analyze`,
+  );
+  await page.getByRole("button", { name: "Start Analysis" }).click();
+  expect((await analysed).status()).toBe(200);
+  await expect(page.getByText("Analysis complete", { exact: true })).toBeVisible({ timeout: 30_000 });
+
+  // The stored record names both documents by id and says how much of each the prompt held.
+  const stored = (await (await page.request.get(`/api/contracts/${contractId}`)).json()) as {
+    analyses: { resultJson: { project_context?: StoredProjectContext } }[];
+  };
+  const priorRead = 3_000 - STORED_CONTEXT_MARKER.length;
+  expect(stored.analyses[0]!.resultJson.project_context).toEqual({
+    documents: [
+      {
+        id: idOf(priorTitle),
+        title: priorTitle,
+        documentType: "prior_contract",
+        charactersRead: priorRead,
+        charactersTotal: priorText.length,
+        truncated: true,
+      },
+      {
+        id: idOf(briefTitle),
+        title: briefTitle,
+        documentType: "other",
+        charactersRead: briefText.length,
+        charactersTotal: briefText.length,
+        truncated: false,
+      },
+    ],
+    notRead: 0,
+  });
+  expect(JSON.stringify(stored.analyses[0]!.resultJson.project_context)).not.toContain(
+    "Prior clause",
+  );
+
+  // After a reload, the card loads collapsed behind its count, with the background-only note.
+  await page.goto(`/contracts/${contractId}`);
+  const usedCard = page.getByRole("region", { name: "Project context used" });
+  await expect(usedCard).toBeVisible();
+  await expect(usedCard.getByText(PROJECT_CONTEXT_NOTE, { exact: true })).toBeVisible();
+  const toggle = sectionToggle(page, "project-context");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toHaveAccessibleName("Project context used: 2 documents");
+
+  // The nav lists it last of the detail groups, and its link opens the card.
+  const nav = page.getByRole("navigation", { name: "Contract sections" });
+  const navLinks = await nav.getByRole("link").allTextContents();
+  expect(navLinks.indexOf("Project context used")).toBe(
+    navLinks.indexOf("Findings and draft emails") + 1,
+  );
+  await nav.getByRole("link", { name: "Project context used", exact: true }).click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(usedCard).toBeFocused();
+  const fmt = (count: number) => count.toLocaleString("en-US");
+  await expect(usedCard.getByRole("list", { name: "Project documents read" }).getByRole("listitem")).toHaveText([
+    `${priorTitle} (prior contract) · read ${fmt(priorRead)} of ${fmt(priorText.length)} characters`,
+    `${briefTitle} (other) · whole document, ${fmt(briefText.length)} characters`,
+  ]);
+  await expect(usedCard.getByText(/more documents? weren?'?t read/)).toHaveCount(0);
+
+  await waitForAnimations(page);
+  await expectNoA11yViolations(page, { theme: "light" });
+
+  // The brief lists the same documents after Coverage.
+  const downloading = page.waitForEvent("download");
+  await downloadBrief(page);
+  const download = await downloading;
+  expect(await download.failure()).toBeNull();
+  const brief = await readFile((await download.path())!, "utf8");
+  expect(brief).toContain(
+    [
+      "## Project context used",
+      "",
+      PROJECT_CONTEXT_NOTE,
+      "",
+      `- **${priorTitle}** (prior contract): read ${fmt(priorRead)} of ${fmt(priorText.length)} characters`,
+      `- **${briefTitle}** (other): whole document, ${fmt(briefText.length)} characters`,
+      "",
+      "## Jurisdiction",
+    ].join("\n"),
+  );
+
+  // The card passes axe in the dark theme too, open.
+  await startInTheme(page, "dark");
+  await page.goto(`/contracts/${contractId}`);
+  await expect(usedCard).toBeVisible();
+  await sectionToggle(page, "project-context").click();
+  await expect(usedCard.getByRole("list", { name: "Project documents read" })).toBeVisible();
+  await waitForAnimations(page);
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  expectNoCspViolations(violations, "a contract page showing the project context it used");
   expect(pageErrors).toEqual([]);
 });

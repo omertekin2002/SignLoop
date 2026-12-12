@@ -25,6 +25,8 @@ import {
   type ExitRightEvidence,
   type KeyDateEvidence,
   type ObligationEvidence,
+  type ProjectContextDocumentRead,
+  type ProjectContextRecord,
 } from "@/lib/schemas";
 import {
   LISTED_EXIT_RIGHTS,
@@ -61,6 +63,8 @@ const MAX_CONTEXT_DOCUMENT_PROMPT_CHARS = 3000;
 type JsonRecord = Record<string, unknown>;
 
 export type AnalysisContextDocument = {
+  /** The context document's id, recorded in the analysis's `project_context`. */
+  id?: string | null;
   title: string;
   documentType?: string | null;
   text: string;
@@ -70,6 +74,8 @@ export type AnalysisContextDocument = {
 type PreparedAnalysisPrompt = {
   prompt: string;
   coverageNotices: string[];
+  /** Which context documents the prompt holds and how much of each, from the same computation. */
+  projectContext: ProjectContextRecord;
 };
 
 // Same marker getProjectContextForAnalysis inserts when it clips a document in SQL. A document
@@ -78,12 +84,16 @@ type PreparedAnalysisPrompt = {
 const STORED_CONTEXT_EXCERPT_MARKER =
   "\n\n[Context excerpt omitted from the middle]\n\n";
 
+// The record counts characters as Unicode code points, the unit getProjectContextForAnalysis's
+// char_length gives the original count in; a string's `.length` counts UTF-16 code units.
+const codePoints = (text: string) => Array.from(text).length;
+
 function boundProjectContextDocument(
   text: string,
   maxChars: number,
   originalCharacterCount: number,
   label: string,
-): { text: string; omittedCharacters: number } {
+): { text: string; omittedCharacters: number; charactersRead: number } {
   const markerAt = text.indexOf(STORED_CONTEXT_EXCERPT_MARKER);
   const body =
     markerAt >= 0
@@ -95,6 +105,7 @@ function boundProjectContextDocument(
     return {
       text,
       omittedCharacters: Math.max(0, originalCharacterCount - body.length),
+      charactersRead: codePoints(body),
     };
   }
 
@@ -106,30 +117,52 @@ function boundProjectContextDocument(
     0,
     originalCharacterCount - headChars - tailChars,
   );
+  const head = body.slice(0, headChars);
+  // slice(-0) is the whole string: a budget of one character keeps no tail at all.
+  const tail = tailChars > 0 ? body.slice(-tailChars) : "";
   return {
-    text: `${body.slice(0, headChars)}\n\n[${omittedCharacters} characters omitted from the middle of ${label}]\n\n${body.slice(-tailChars)}`,
+    text: `${head}\n\n[${omittedCharacters} characters omitted from the middle of ${label}]\n\n${tail}`,
     omittedCharacters,
+    charactersRead: codePoints(head) + codePoints(tail),
   };
 }
 
+/**
+ * The prompt's project context section, its coverage notice, and the record of what it holds: one
+ * entry per document placed in the prompt, with the characters of it the prompt holds (omission
+ * markers excluded), and how many readable documents it holds none of. The record comes from this
+ * same computation, so it cannot disagree with the prompt.
+ *
+ * `readableDocumentCount` is how many readable documents the project has, when the caller passed
+ * only the first few (getProjectContextForAnalysis fetches one beyond the cap); it defaults to the
+ * documents given.
+ */
 function buildProjectContextSection(
   contextDocuments: readonly AnalysisContextDocument[],
+  readableDocumentCount?: number,
 ): {
   section: string;
   coverageNotice: string | null;
+  record: ProjectContextRecord;
 } {
   const usableDocuments = contextDocuments.filter(
     (document) => document.text.trim().length > 0,
+  );
+  const readableDocuments = Math.max(
+    readableDocumentCount ?? 0,
+    usableDocuments.length,
   );
   if (!usableDocuments.length) {
     return {
       section: "No project context documents were provided.",
       coverageNotice: null,
+      record: { documents: [], notRead: readableDocuments },
     };
   }
 
   const includedDocuments = usableDocuments.slice(0, MAX_CONTEXT_DOCUMENTS);
   const chunks: string[] = [];
+  const read: ProjectContextDocumentRead[] = [];
   let remainingCharacters = MAX_PROJECT_CONTEXT_PROMPT_CHARS;
   let contextWasTruncated = usableDocuments.length > includedDocuments.length;
 
@@ -184,6 +217,20 @@ function buildProjectContextSection(
         .filter((line): line is string => line !== null)
         .join("\n"),
     );
+    const charactersTotal = Math.max(
+      document.originalCharacterCount ?? 0,
+      codePoints(document.text),
+    );
+    read.push({
+      id: document.id ?? null,
+      title,
+      documentType,
+      charactersRead: excerpt.charactersRead,
+      charactersTotal,
+      // Exactly when the prompt holds a marker for it: the stored excerpt's, the line counting what
+      // it omits, or the marker of a second cut.
+      truncated: excerpt.charactersRead < charactersTotal,
+    });
     remainingCharacters -= Math.min(document.text.length, allowedCharacters);
   }
 
@@ -196,6 +243,7 @@ function buildProjectContextSection(
     coverageNotice: contextWasTruncated
       ? "Project context was bounded for analysis; some context text or documents were omitted."
       : null,
+    record: { documents: read, notRead: readableDocuments - read.length },
   };
 }
 
@@ -236,10 +284,15 @@ export function buildAnalysisPrompt(
   metadata?: { contractType?: string; region?: string },
   contextDocuments: readonly AnalysisContextDocument[] = [],
   section?: AnalysisSection,
+  /** How many readable documents the project has, when `contextDocuments` holds only the first. */
+  contextDocumentCount?: number,
 ): PreparedAnalysisPrompt {
   const { segment, count } = section ?? firstAnalysisSection(text);
   const contractSegmentText = `Contract segment: ${segment.label} (Unicode code points ${segment.start}–${segment.end}, end exclusive)\n${segment.text}`;
-  const projectContext = buildProjectContextSection(contextDocuments);
+  const projectContext = buildProjectContextSection(
+    contextDocuments,
+    contextDocumentCount,
+  );
   const coverageNotices: string[] = [];
 
   if (projectContext.coverageNotice) {
@@ -358,7 +411,7 @@ ${contractSegmentText}
 --- END UNTRUSTED CONTRACT ---
     `;
 
-  return { prompt, coverageNotices };
+  return { prompt, coverageNotices, projectContext: projectContext.record };
 }
 
 // isRecord already excludes arrays, so this is just the nullable-returning form of it.
@@ -2154,8 +2207,14 @@ async function analyzeSections(
     signal?: AbortSignal;
     deadline: number;
     onActivity?: ReportAnalysisActivity;
+    contextDocumentCount?: number;
   },
-): Promise<AnalysisAnswer & { coverageNotices: string[] }> {
+): Promise<
+  AnalysisAnswer & {
+    coverageNotices: string[];
+    projectContext: ProjectContextRecord;
+  }
+> {
   const sectionDeadline = deadlineSignal(
     options.deadline - MERGE_RESERVE_MS,
     options.signal,
@@ -2185,10 +2244,13 @@ async function analyzeSections(
         skipped(index);
         continue;
       }
-      const { prompt } = buildAnalysisPrompt(text, metadata, contextDocuments, {
-        segment: segments[index]!,
-        count: segments.length,
-      });
+      const { prompt } = buildAnalysisPrompt(
+        text,
+        metadata,
+        contextDocuments,
+        { segment: segments[index]!, count: segments.length },
+        options.contextDocumentCount,
+      );
       try {
         outcomes[index] = {
           status: "analysed",
@@ -2235,15 +2297,18 @@ async function analyzeSections(
           "No contract section was analysed before the analysis deadline",
         );
   }
-  const projectContextNotice = buildProjectContextSection(
-    contextDocuments ?? [],
-  ).coverageNotice;
+  // Every section's prompt holds the same project context section, so one record describes them all.
+  const { coverageNotice: projectContextNotice, record: projectContext } =
+    buildProjectContextSection(
+      contextDocuments ?? [],
+      options.contextDocumentCount,
+    );
   const coverageNotices = [
     ...missingSectionNotices(segments, outcomes),
     ...(projectContextNotice ? [projectContextNotice] : []),
   ];
   if (analysed.length === 1) {
-    return { ...analysed[0]!, coverageNotices };
+    return { ...analysed[0]!, coverageNotices, projectContext };
   }
 
   const remaining = options.deadline - Date.now();
@@ -2259,7 +2324,7 @@ async function analyzeSections(
           activity: { id: "merge", label: "Combining the sections" },
         },
       );
-      return { ...merged, coverageNotices };
+      return { ...merged, coverageNotices, projectContext };
     } catch (error) {
       if (options.signal?.aborted) throw error;
       console.warn(
@@ -2278,6 +2343,7 @@ async function analyzeSections(
     provider: analysed[0]!.provider,
     model: analysed[0]!.model,
     coverageNotices,
+    projectContext,
   };
 }
 
@@ -2288,6 +2354,11 @@ export async function analyzeText(
     primaryModel?: string | null;
     signal?: AbortSignal;
     contextDocuments?: readonly AnalysisContextDocument[];
+    /**
+     * How many readable context documents the project has, when `contextDocuments` holds only the
+     * first few. Documents past the prompt's cap count as not read in `projectContext`.
+     */
+    contextDocumentCount?: number;
     /**
      * Epoch milliseconds by which a long contract's section and merge calls must finish. Sections
      * not analysed by then are reported in coverage notices. Defaults to
@@ -2306,6 +2377,11 @@ export async function analyzeText(
   model: string;
   promptTokens: number | null;
   completionTokens: number | null;
+  /**
+   * Which context documents the prompt held and how much of each, built with the prompt. The caller
+   * stores it only for a contract in a project (finalizeAnalysisResult's `projectContext`).
+   */
+  projectContext: ProjectContextRecord;
 }> {
   let promptTokens: number | null = null;
   let completionTokens: number | null = null;
@@ -2378,21 +2454,23 @@ export async function analyzeText(
   };
 
   const segments = contractAnalysisSegments(text);
-  const { result, provider, model, coverageNotices } =
+  const { result, provider, model, coverageNotices, projectContext } =
     segments.length === 1
       ? await (async () => {
-          const { prompt, coverageNotices } = buildAnalysisPrompt(
-            text,
-            metadata,
-            options?.contextDocuments,
-            { segment: segments[0]!, count: 1 },
-          );
+          const { prompt, coverageNotices, projectContext } =
+            buildAnalysisPrompt(
+              text,
+              metadata,
+              options?.contextDocuments,
+              { segment: segments[0]!, count: 1 },
+              options?.contextDocumentCount,
+            );
           const answer = await run(prompt, parseStrictJson<AnalysisResult>, {
             signal: options?.signal,
             timeoutMs: ANALYSIS_REQUEST_TIMEOUT_MS,
             activity: { id: "contract", label: "Reading the contract" },
           });
-          return { ...answer, coverageNotices };
+          return { ...answer, coverageNotices, projectContext };
         })()
       : await analyzeSections(
           text,
@@ -2405,6 +2483,7 @@ export async function analyzeText(
             deadline:
               options?.deadline ?? Date.now() + SECTIONED_ANALYSIS_BUDGET_MS,
             ...(onActivity ? { onActivity } : {}),
+            contextDocumentCount: options?.contextDocumentCount,
           },
         );
 
@@ -2427,5 +2506,6 @@ export async function analyzeText(
     model,
     promptTokens,
     completionTokens,
+    projectContext,
   };
 }

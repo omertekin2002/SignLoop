@@ -61,6 +61,11 @@ export function findingsCountLabel(findings: number, draftEmails: number): strin
   ].join(", ");
 }
 
+/** "2 documents" or "1 document": the project context documents an analysis read. */
+export function projectContextCountLabel(count: number): string {
+  return plural(count, "document", "documents");
+}
+
 /** "2 comparisons", "1 comparison", or "None identified". */
 export function regionalComparisonsCountLabel(count: number): string {
   return count ? plural(count, "comparison", "comparisons") : NONE_IDENTIFIED_COUNT;

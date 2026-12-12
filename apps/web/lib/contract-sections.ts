@@ -1,6 +1,7 @@
 import type { AnalysisResult } from "@/lib/schemas";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
 import { buildYourSide } from "@/lib/your-side";
+import { PROJECT_CONTEXT_HEADING, projectContextUsed } from "@/lib/project-context-used";
 
 /**
  * The fixed ids of the contract page's and `/sample`'s top-level sections, in page order. The
@@ -21,6 +22,7 @@ export const CONTRACT_SECTION_IDS = {
   keyDates: "key-dates",
   findings: "red-flags",
   regionalComparisons: "regional-comparisons",
+  projectContext: "project-context",
   chats: "chats",
   notes: "notes",
   history: "history",
@@ -43,6 +45,7 @@ export const CONTRACT_SECTION_LABELS: Record<ContractSectionKey, string> = {
   keyDates: "Key dates",
   findings: "Findings and draft emails",
   regionalComparisons: "Regional comparisons",
+  projectContext: PROJECT_CONTEXT_HEADING,
   chats: "Chats",
   notes: "Your notes",
   history: "Analysis history",
@@ -51,7 +54,8 @@ export const CONTRACT_SECTION_LABELS: Record<ContractSectionKey, string> = {
 /**
  * The reference cards a person can collapse, and whether each starts open. Payments and fees and
  * Term hold the core commercial terms, so they start open; the long reference lists start closed
- * behind a count, since Before you sign already links every finding and Unclear item. Nothing else
+ * behind a count, since Before you sign already links every finding and Unclear item. Project
+ * context used is background, not a caution, so it starts closed behind its document count too. Nothing else
  * collapses: the notices, Overview, the party and Jurisdiction cards, Your side, Before you sign, the
  * draft comparison, chats, notes and history always show.
  */
@@ -62,6 +66,7 @@ export const COLLAPSIBLE_SECTION_DEFAULTS = {
   keyDates: false,
   findings: false,
   regionalComparisons: false,
+  projectContext: false,
 } as const satisfies Partial<Record<ContractSectionKey, boolean>>;
 
 export type CollapsibleSectionKey = keyof typeof COLLAPSIBLE_SECTION_DEFAULTS;
@@ -88,10 +93,11 @@ export type ContractSectionLink = { key: ContractSectionKey; id: ContractSection
 /**
  * The sections a contract page renders, in page order, as the nav lists them: the draft comparison,
  * Overview, the party and Jurisdiction cards, Your side, Before you sign, the detail groups (Payments
- * and fees, Term, Obligations, Key dates, Findings and draft emails, then Regional comparisons), and
- * the chats, notes and history. It mirrors the pages' own conditions: the draft comparison only when
- * one is on screen, the decision groups only with an analysis (Regional comparisons only when that
- * analysis has a card of them, Your side only when `buildYourSide` has something to say for the
+ * and fees, Term, Obligations, Key dates, Findings and draft emails, Regional comparisons, then
+ * Project context used), and the chats, notes and history. It mirrors the pages' own conditions: the
+ * draft comparison only when one is on screen, the decision groups only with an analysis (Regional
+ * comparisons only when that analysis has a card of them, Project context used only when it recorded
+ * project documents (`projectContextUsed`), Your side only when `buildYourSide` has something to say for the
  * latest analysis's listed confirmed party), the party and Jurisdiction cards always, and the chats,
  * notes and history only where the page has them. `/sample` has the comparison only while its
  * **Compare with its earlier draft** is open, and no chats, notes or history.
@@ -129,6 +135,7 @@ export function contractSectionLinks({
     keys.push("beforeYouSign", "payments", "term", "obligations", "keyDates", "findings");
     const comparisons = regionalComparisonsView(result);
     if (comparisons && comparisons.status !== "withheld") keys.push("regionalComparisons");
+    if (projectContextUsed(result)) keys.push("projectContext");
   }
   if (chats) keys.push("chats");
   if (notes) keys.push("notes");

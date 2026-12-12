@@ -53,6 +53,14 @@ import {
 } from "@/lib/unclear-clarification";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
 import {
+  PROJECT_CONTEXT_HEADING,
+  PROJECT_CONTEXT_NOTE,
+  projectContextNotReadLine,
+  projectContextReadLabel,
+  projectContextTypeLabel,
+  projectContextUsed,
+} from "@/lib/project-context-used";
+import {
   YOUR_SIDE_HEADING,
   YOUR_SIDE_NOTE,
   buildYourSide,
@@ -346,6 +354,27 @@ function coverageSection(
     lines.push("No extraction or coverage notices were recorded for this analysis.");
   }
   return lines;
+}
+
+/**
+ * "Project context used": the project documents the analysis read as background and how much of
+ * each, from its stored record. Empty (and left out) when the analysis has no record to show, so a
+ * brief without one is unchanged.
+ */
+function projectContextSection(result: Partial<AnalysisResult>): string[] {
+  const record = projectContextUsed(result);
+  if (!record) return [];
+  return [
+    `## ${PROJECT_CONTEXT_HEADING}`,
+    "",
+    PROJECT_CONTEXT_NOTE,
+    "",
+    ...record.documents.map(
+      (document) =>
+        `- **${inline(document.title)}** (${inline(projectContextTypeLabel(document.documentType))}): ${projectContextReadLabel(document)}`,
+    ),
+    ...(record.notRead ? [`- ${projectContextNotReadLine(record.notRead)}`] : []),
+  ];
 }
 
 function jurisdictionSection(
@@ -1568,6 +1597,7 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     identitySection(input, title),
     overviewSection(result, keyPoints),
     coverageSection(extractionWarning, reportNotices),
+    ...[projectContextSection(result)].filter((section) => section.length),
     jurisdictionSection(result, contractId),
     ...[yourSideSection(input)].filter((section) => section.length),
     clarifySection(checklist, result, contractId),

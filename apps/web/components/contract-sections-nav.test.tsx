@@ -148,6 +148,57 @@ describe("contractSectionLinks", () => {
       "regional-comparisons",
     );
   });
+
+  it("links Project context used, last of the detail groups, only when the analysis read project documents", () => {
+    const projectContext = {
+      documents: [
+        {
+          id: "doc-1",
+          title: "Client brief",
+          documentType: "brief",
+          charactersRead: 120,
+          charactersTotal: 120,
+          truncated: false,
+        },
+      ],
+      notRead: 0,
+    };
+    const withContext: Partial<AnalysisResult> = {
+      ...SAMPLE_ANALYSIS,
+      comparisons_withheld: false,
+      normal_in_region: [
+        {
+          topic: "Notice period",
+          label: "typical",
+          typical_range: "30 days",
+          yours: "30 days",
+          jurisdiction: "England and Wales",
+        },
+      ],
+      project_context: projectContext,
+    };
+    const links = contractSectionLinks({ analysis: sampleAnalysis(null, withContext), notes: true });
+    expect(ids(links)).toEqual([
+      "overview",
+      "your-party",
+      "jurisdiction",
+      ...DECISION_SECTIONS,
+      "regional-comparisons",
+      "project-context",
+      "notes",
+    ]);
+    expect(links.find((link) => link.id === "project-context")?.label).toBe("Project context used");
+    // The sample has no project; a project with nothing to read, and an analysis from before the
+    // record, show no card either.
+    for (const result of [
+      SAMPLE_ANALYSIS,
+      { ...SAMPLE_ANALYSIS, project_context: { documents: [], notRead: 0 } },
+    ]) {
+      expect(ids(contractSectionLinks({ analysis: sampleAnalysis(null, result) }))).not.toContain(
+        "project-context",
+      );
+    }
+  });
 });
 
 describe("ContractSectionsNav", () => {

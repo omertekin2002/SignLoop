@@ -94,6 +94,8 @@ const analysisOutput = (overrides: Record<string, unknown> = {}) => ({
   model: "gpt-5",
   promptTokens: 1200,
   completionTokens: 340,
+  // analyzeText always reports what project context its prompt held: none, without documents.
+  projectContext: { documents: [], notRead: 0 },
   ...overrides,
 });
 
@@ -595,6 +597,7 @@ describe("POST /api/contracts/[id]/analyze", () => {
           // operation deadline, leaving the persistence reserve intact.
           deadline: Date.parse("2026-10-01T10:00:00.000Z") + 260_000,
           contextDocuments: [],
+          contextDocumentCount: 0,
         },
       );
       expect(createAnalysisForContract).toHaveBeenCalledOnce();
@@ -920,11 +923,13 @@ describe("POST /api/contracts/[id]/analyze", () => {
       arrangeRunnableContract(contractRecord({ projectId: PROJECT_ID }));
       getProjectContextForAnalysis.mockResolvedValue([
         {
+          id: "context-doc-1",
           title: "Playbook",
           documentType: "PLAYBOOK",
           extractedText: "Never accept unlimited liability.",
           originalCharacterCount: 5000,
           extractionWarning: null,
+          readableDocumentCount: 11,
         },
       ]);
 
@@ -938,14 +943,100 @@ describe("POST /api/contracts/[id]/analyze", () => {
         expect.objectContaining({
           contextDocuments: [
             {
+              id: "context-doc-1",
               title: "Playbook",
               documentType: "PLAYBOOK",
               text: "Never accept unlimited liability.",
               originalCharacterCount: 5000,
             },
           ],
+          contextDocumentCount: 11,
         }),
       );
+    });
+
+    it("stores the record of the project context the analysis read, for a contract in a project", async () => {
+      arrangeRunnableContract(contractRecord({ projectId: PROJECT_ID }));
+      getProjectContextForAnalysis.mockResolvedValue([
+        {
+          id: "context-doc-1",
+          title: "Playbook",
+          documentType: "playbook",
+          extractedText: "Never accept unlimited liability.",
+          originalCharacterCount: 33,
+          extractionWarning: null,
+          readableDocumentCount: 1,
+        },
+      ]);
+      const projectContext = {
+        documents: [
+          {
+            id: "context-doc-1",
+            title: "Playbook",
+            documentType: "playbook",
+            charactersRead: 33,
+            charactersTotal: 33,
+            truncated: false,
+          },
+        ],
+        notRead: 0,
+      };
+      analyzeText.mockResolvedValue(
+        analysisOutput({
+          result: {
+            risk_badge: "LOW",
+            // A model-supplied record is never stored.
+            project_context: { documents: [], notRead: 99 },
+          },
+          projectContext,
+        }),
+      );
+
+      await POST(postRequest(), params(CONTRACT_ID));
+
+      const stored = createAnalysisForContract.mock.calls[0]![0].resultJson as Record<
+        string,
+        unknown
+      >;
+      expect(stored.project_context).toEqual(projectContext);
+      expect(JSON.stringify(stored)).not.toContain("Never accept unlimited liability.");
+    });
+
+    it("stores no project context record for a contract in no project, even one the model sends", async () => {
+      arrangeRunnableContract(contractRecord({ projectId: null }));
+      analyzeText.mockResolvedValue(
+        analysisOutput({
+          result: {
+            risk_badge: "LOW",
+            project_context: {
+              documents: [
+                {
+                  id: "x",
+                  title: "Invented",
+                  documentType: "brief",
+                  charactersRead: 1,
+                  charactersTotal: 1,
+                  truncated: false,
+                },
+              ],
+              notRead: 0,
+            },
+          },
+        }),
+      );
+
+      await POST(postRequest(), params(CONTRACT_ID));
+
+      expect(analyzeText).toHaveBeenCalledWith(
+        expect.any(String),
+        undefined,
+        expect.objectContaining({ contextDocuments: [], contextDocumentCount: 0 }),
+      );
+      const stored = createAnalysisForContract.mock.calls[0]![0].resultJson as Record<
+        string,
+        unknown
+      >;
+      expect(stored).not.toHaveProperty("project_context");
     });
 
     it("prepends extraction warnings from the contract and its context documents to the coverage notices", async () => {
@@ -993,6 +1084,8 @@ describe("POST /api/contracts/[id]/analyze", () => {
             comparisons_withheld: true,
             comparison_jurisdiction: null,
             proposed_jurisdiction: null,
+            // A contract in a project records the context it read, even when that was nothing.
+            project_context: { documents: [], notRead: 0 },
           },
         }),
       );
