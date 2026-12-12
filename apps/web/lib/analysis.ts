@@ -84,6 +84,10 @@ type PreparedAnalysisPrompt = {
 const STORED_CONTEXT_EXCERPT_MARKER =
   "\n\n[Context excerpt omitted from the middle]\n\n";
 
+// The record counts characters as Unicode code points, the unit getProjectContextForAnalysis's
+// char_length gives the original count in; a string's `.length` counts UTF-16 code units.
+const codePoints = (text: string) => Array.from(text).length;
+
 function boundProjectContextDocument(
   text: string,
   maxChars: number,
@@ -101,7 +105,7 @@ function boundProjectContextDocument(
     return {
       text,
       omittedCharacters: Math.max(0, originalCharacterCount - body.length),
-      charactersRead: body.length,
+      charactersRead: codePoints(body),
     };
   }
 
@@ -119,7 +123,7 @@ function boundProjectContextDocument(
   return {
     text: `${head}\n\n[${omittedCharacters} characters omitted from the middle of ${label}]\n\n${tail}`,
     omittedCharacters,
-    charactersRead: head.length + tail.length,
+    charactersRead: codePoints(head) + codePoints(tail),
   };
 }
 
@@ -213,15 +217,19 @@ function buildProjectContextSection(
         .filter((line): line is string => line !== null)
         .join("\n"),
     );
+    const charactersTotal = Math.max(
+      document.originalCharacterCount ?? 0,
+      codePoints(document.text),
+    );
     read.push({
       id: document.id ?? null,
       title,
       documentType,
       charactersRead: excerpt.charactersRead,
-      charactersTotal: originalCharacterCount,
+      charactersTotal,
       // Exactly when the prompt holds a marker for it: the stored excerpt's, the line counting what
       // it omits, or the marker of a second cut.
-      truncated: excerpt.charactersRead < originalCharacterCount,
+      truncated: excerpt.charactersRead < charactersTotal,
     });
     remainingCharacters -= Math.min(document.text.length, allowedCharacters);
   }

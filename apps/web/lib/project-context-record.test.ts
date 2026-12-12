@@ -86,6 +86,11 @@ describe("the project context record", () => {
       [doc("e", "r".repeat(7_000)), doc("f", "Prior agreement summary.")],
       // A stored excerpt that fits but reports a longer original, without a marker of its own.
       [doc("g", "Clipped elsewhere", { originalCharacterCount: 500 })],
+      // Characters outside the Basic Multilingual Plane, as a stored excerpt and as a raw document.
+      [
+        doc("emoji-stored", "", storedExcerpt("😀", "🎉", 3_001)),
+        doc("emoji-raw", "📄".repeat(900)),
+      ],
       // The shared budget leaves the fourth document a single character.
       [
         doc("h", "1".repeat(3_000)),
@@ -106,7 +111,7 @@ describe("the project context record", () => {
       projectContext.documents.forEach((entry, index) => {
         const excerpt = excerpts[index]!;
         expect(entry.title).toBe(excerpt.title);
-        expect(entry.charactersRead).toBe(excerpt.excerpt.length);
+        expect(entry.charactersRead).toBe(Array.from(excerpt.excerpt).length);
         expect(entry.truncated).toBe(excerpt.marked);
         expect(entry.truncated).toBe(entry.charactersRead < entry.charactersTotal);
       });
@@ -196,6 +201,24 @@ describe("the project context record", () => {
     expect(prompt).toContain(
       "A\n\n[9 characters omitted from the middle of project context document 4]\n\n\n--- END UNTRUSTED PROJECT CONTEXT 4 ---",
     );
+  });
+
+  it("counts characters as code points, the unit of the stored original count", () => {
+    // What getProjectContextForAnalysis returns for 3,001 emoji: 1,914 + 1,045 of them around the
+    // marker, and char_length's count of the whole.
+    const room = 3_000 - STORED_MARKER.length;
+    const head = Math.ceil(room * 0.65);
+    const stored = `${"😀".repeat(head)}${STORED_MARKER}${"😀".repeat(room - head)}`;
+    const { projectContext } = buildAnalysisPrompt("Contract body", undefined, [
+      doc("emoji", stored, { originalCharacterCount: 3_001 }),
+      doc("whole", "📄".repeat(100)),
+    ]);
+    const [cut, whole] = projectContext.documents;
+    expect(cut!.charactersTotal).toBe(3_001);
+    // The prompt cuts by UTF-16 code units, so it holds 3,000 units of the excerpt: 1,500 emoji.
+    expect(cut!.charactersRead).toBe(1_500);
+    expect(cut!.truncated).toBe(true);
+    expect(whole).toMatchObject({ charactersRead: 100, charactersTotal: 100, truncated: false });
   });
 
   it("is empty with no readable documents", () => {
@@ -317,7 +340,7 @@ describe("analyzeText's project context record", () => {
     expect(double.calls).toHaveLength(1);
     const sent = excerptsIn(double.calls[0]!.input);
     expect(answer.projectContext.documents.map((entry) => entry.charactersRead)).toEqual(
-      sent.map((excerpt) => excerpt.excerpt.length),
+      sent.map((excerpt) => Array.from(excerpt.excerpt).length),
     );
     expect(answer.projectContext).toEqual(
       buildAnalysisPrompt(text, undefined, contextDocuments, undefined, 3).projectContext,
@@ -344,7 +367,7 @@ describe("analyzeText's project context record", () => {
     expect(expected.documents.map((entry) => entry.id)).toEqual(["brief", "prior"]);
     for (const call of double.sectionCalls()) {
       expect(
-        excerptsIn(call.input).map((excerpt) => excerpt.excerpt.length),
+        excerptsIn(call.input).map((excerpt) => Array.from(excerpt.excerpt).length),
       ).toEqual(expected.documents.map((entry) => entry.charactersRead));
     }
   });
