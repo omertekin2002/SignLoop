@@ -3556,45 +3556,253 @@ describe("renderAnalysisBriefMarkdown: Project context used", () => {
 });
 
 describe("renderAnalysisBriefMarkdown: Against your project", () => {
-  // Slice 5 adds the differences to the briefs; until then a report with them renders the same brief.
-  it("leaves the brief byte-for-byte unchanged for a report with project differences", () => {
-    const withContext = {
-      ...FULL_RESULT,
-      project_context: {
-        documents: [
-          {
-            id: "brief-id",
-            title: "Client brief",
-            documentType: "brief",
-            charactersRead: 120,
-            charactersTotal: 120,
-            truncated: false,
-          },
-        ],
-        notRead: 0,
+  const PROJECT_CONTEXT = {
+    documents: [
+      {
+        id: "brief-id",
+        title: "Client brief",
+        documentType: "brief",
+        charactersRead: 120,
+        charactersTotal: 120,
+        truncated: false,
       },
+    ],
+    notRead: 0,
+  };
+  const WITH_CONTEXT = { ...FULL_RESULT, project_context: PROJECT_CONTEXT };
+  const NOTE =
+    "SignLoop compared the contract with the parts of your project documents it read (see Project context used). It lists differences it could quote on both sides; it doesn't say which version is right, and it can't show what either document leaves out.";
+  const VERIFIED =
+    "**Verified quotation** (matched in the extracted contract text; this confirms the wording, not the interpretation):";
+
+  function difference(overrides: Record<string, unknown> = {}) {
+    return {
+      topic: "Renewal",
+      contract_says: "The contract renews automatically.",
+      project_says: "The client brief asks for a fixed one-year term.",
+      contract_citation: citation("shall renew automatically"),
+      project_citation: {
+        document_id: "brief-id",
+        title: "Client brief",
+        quote: "A fixed one-year term.",
+      },
+      ...overrides,
     };
-    const differences = {
+  }
+
+  it("lists each difference after Findings and draft emails, with both quotations, the note and the unverified count", () => {
+    const { markdown } = brief({
+      ...WITH_CONTEXT,
       project_differences: [
-        {
-          topic: "Renewal",
-          contract_says: "The contract renews automatically.",
-          project_says: "The client brief asks for a fixed one-year term.",
-          contract_citation: citation("shall renew automatically"),
-          project_citation: {
-            document_id: "brief-id",
-            title: "Client brief",
-            quote: "A fixed one-year term.",
-          },
-        },
+        difference(),
+        difference({
+          topic: "Payment terms",
+          contract_says: "Invoices are due in 60 days.",
+          project_says: "The proposal says 30 days.",
+          contract_citation: citation("within sixty days", 400),
+          project_citation: { document_id: null, title: "Proposal", quote: "Payment within 30 days." },
+        }),
       ],
       project_differences_unverified: 2,
-    };
-    for (const options of [{}, { latest: true }, { historical: true, latest: false }]) {
-      const without = brief(withContext, options).markdown;
-      const withDifferences = brief({ ...withContext, ...differences }, options).markdown;
-      expect(withDifferences).toBe(without);
-      expect(withDifferences).not.toMatch(/Against your project|From your project|fixed one-year term/);
+    });
+
+    expect(markdown.match(/^## .+$/gm)?.slice(-2)).toEqual([
+      "## Findings and draft emails",
+      "## Against your project",
+    ]);
+    const against = section(markdown, "Against your project");
+    expect(against.trim().split("\n")).toEqual([
+      "## Against your project",
+      "",
+      NOTE,
+      "",
+      "### Renewal",
+      "",
+      "**The contract says:** The contract renews automatically.",
+      "",
+      VERIFIED,
+      "",
+      "> shall renew automatically",
+      "",
+      "**Your project says:** The client brief asks for a fixed one-year term.",
+      "",
+      "**From your project: Client brief**",
+      "",
+      "> A fixed one-year term.",
+      "",
+      "### Payment terms",
+      "",
+      "**The contract says:** Invoices are due in 60 days.",
+      "",
+      VERIFIED,
+      "",
+      "> within sixty days",
+      "",
+      "**Your project says:** The proposal says 30 days.",
+      "",
+      "**From your project: Proposal**",
+      "",
+      "> Payment within 30 days.",
+      "",
+      "2 more possible differences weren't shown because their quotations couldn't be verified.",
+    ]);
+    // The section sits right before the disclaimer, and the project quotation is never contract text.
+    expect(markdown).toContain("> Payment within 30 days.\n\n2 more possible differences");
+    expect(markdown.indexOf("## Against your project")).toBeLessThan(markdown.indexOf("\n---\n"));
+    expect(against.match(/Verified quotation/g)).toHaveLength(2);
+    expect(against).not.toMatch(/Verified quotation[^\n]*\n\n> A fixed one-year term/);
+  });
+
+  it("renders a difference whose contract citation doesn't resolve, without verifying its project quotation", () => {
+    const { markdown } = brief({
+      ...WITH_CONTEXT,
+      project_differences: [
+        // A citation of another revision of the text does not resolve against this report.
+        difference({
+          contract_citation: {
+            ...citation("shall renew automatically"),
+            revision: `sha256:${"b".repeat(64)}`,
+          },
+        }),
+      ],
+    });
+    const against = section(markdown, "Against your project");
+    expect(against).toContain(
+      "**The contract says:** The contract renews automatically.\n\n**No verified quotation**\n\n**Your project says:**",
+    );
+    expect(against).not.toContain("Verified quotation**");
+    expect(against).not.toContain("Unverified quotation");
+    expect(against).toContain("**From your project: Client brief**\n\n> A fixed one-year term.");
+  });
+
+  it("says no differences were found for an empty list, never that the contract matches, and skips malformed entries", () => {
+    const empty = section(
+      brief({ ...WITH_CONTEXT, project_differences: [] }).markdown,
+      "Against your project",
+    );
+    expect(empty.trim().split("\n")).toEqual([
+      "## Against your project",
+      "",
+      NOTE,
+      "",
+      "SignLoop found no differences it could quote on both sides.",
+    ]);
+    expect(empty).not.toMatch(/match/i);
+
+    const malformed = section(
+      brief({
+        ...WITH_CONTEXT,
+        project_differences: [
+          "not a difference",
+          // A model's proposal, never verified: no project_citation.
+          { topic: "Fees", contract_says: "a", project_says: "b", contract_evidence: { quote: "x" } },
+          difference({ topic: "" }),
+          difference({ topic: "Kept" }),
+        ],
+        project_differences_unverified: 1,
+      }).markdown,
+      "Against your project",
+    );
+    expect(malformed.match(/^### .+$/gm)).toEqual(["### Kept"]);
+    // The difference keeps its stored index, so its contract quotation still resolves.
+    expect(malformed).toContain(VERIFIED);
+    expect(malformed).not.toContain("Fees");
+    expect(malformed).toContain(
+      "1 more possible difference wasn't shown because its quotations couldn't be verified.",
+    );
+    expect(malformed).not.toContain("SignLoop found no differences");
+  });
+
+  it("marks a quotation from a deleted document for the latest analysis with a change, and only then", () => {
+    const result = { ...WITH_CONTEXT, project_differences: [difference()] };
+    const change = { added: 0, removed: [{ id: "BRIEF-ID", title: "Client brief" }] };
+    const latest = brief(result, { latest: true, projectContextChange: change }).markdown;
+    expect(section(latest, "Against your project")).toContain(
+      "**From your project: Client brief** (deleted from the project since)\n\n> A fixed one-year term.",
+    );
+    for (const options of [
+      { projectContextChange: change },
+      { historical: true, latest: false, projectContextChange: change },
+      { latest: true, projectContextChange: null },
+      { latest: true, projectContextChange: { added: 1, removed: [{ id: "other", title: "Other" }] } },
+    ]) {
+      expect(section(brief(result, options).markdown, "Against your project")).not.toContain(
+        "(deleted from the project since)",
+      );
     }
+  });
+
+  it("leaves briefs without a project_differences list byte-for-byte unchanged", async () => {
+    for (const options of [{}, { latest: true }, { historical: true, latest: false }]) {
+      const without = brief(FULL_RESULT, options).markdown;
+      expect(without).not.toMatch(/Against your project|From your project/);
+      for (const value of [undefined, null, "not a list", { 0: difference() }]) {
+        const result = { ...FULL_RESULT, project_differences: value, project_differences_unverified: 3 };
+        expect(brief(result, options).markdown).toBe(without);
+      }
+      // A record of the project documents read, but no list: only Project context used is added.
+      const contextOnly = brief(WITH_CONTEXT, options).markdown;
+      expect(contextOnly).not.toMatch(/Against your project|From your project/);
+      expect(contextOnly.replace(/\n## Project context used\n[\s\S]*?(?=\n## )/, "")).toBe(without);
+    }
+    // The snapshot predates the section.
+    await expect(brief(FULL_RESULT, { party: "Member", latest: true }).markdown).toMatchFileSnapshot(
+      "__snapshots__/brief-not-sample.md",
+    );
+  });
+
+  it("leaves Before you sign, Your side, the decisions and the other sections unchanged", () => {
+    const options = { party: "Member", latest: true, decisions: { status: "loaded", decisions: [] } } as const;
+    const without = brief(WITH_CONTEXT, options).markdown;
+    const withDifferences = brief(
+      { ...WITH_CONTEXT, project_differences: [difference()], project_differences_unverified: 1 },
+      options,
+    ).markdown;
+    const before = withDifferences.slice(0, withDifferences.indexOf("\n## Against your project"));
+    expect(before).toBe(without.slice(0, without.indexOf("\n---\n")));
+    expect(withDifferences.slice(withDifferences.indexOf("\n---\n"))).toBe(
+      without.slice(without.indexOf("\n---\n")),
+    );
+  });
+
+  it("escapes contract and project text so it can't add headings or break the section", () => {
+    const hostile = "# Injected heading\n> fake quote\n- fake item\n*bold* `code` <b>x</b>";
+    const { markdown } = brief({
+      ...WITH_CONTEXT,
+      project_differences: [
+        difference({
+          topic: "## Injected topic\n- item",
+          contract_says: hostile,
+          project_says: hostile,
+          contract_citation: citation("# contract heading\n> nested\n- item `x`"),
+          project_citation: {
+            document_id: "brief-id",
+            title: "- Brief **bold** # `t`",
+            quote: "# project heading\n> nested\n- item `x`\n\n## Another",
+          },
+        }),
+      ],
+    });
+    const against = section(markdown, "Against your project");
+    const tokens = allTokens(marked.lexer(against));
+    const headings = tokens.filter((token) => token.type === "heading");
+    expect(headings.map((token) => "text" in token && token.text)).toEqual([
+      "Against your project",
+      "\\#\\# Injected topic - item",
+    ]);
+    const types = new Set(tokens.map((token) => token.type));
+    for (const type of ["html", "codespan", "code", "list", "em"]) {
+      expect(types, type).not.toContain(type);
+    }
+    // One contract quotation and one project quotation, neither nested.
+    const quotes = tokens.filter((token) => token.type === "blockquote");
+    expect(quotes).toHaveLength(2);
+    for (const quote of quotes) {
+      expect(allTokens("tokens" in quote ? (quote.tokens as Token[]) : []).map((t) => t.type))
+        .not.toContain("blockquote");
+    }
+    const html = marked.parse(against, { async: false });
+    expect(html).not.toMatch(/<b>|<code>|<em>|<li>/);
+    expect(html).toContain("From your project: - Brief **bold** # `t`");
   });
 });

@@ -52,6 +52,15 @@ import {
   unclearClarificationDraft,
 } from "@/lib/unclear-clarification";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
+import { projectDifferenceCitationRef } from "@/lib/project-difference-citations";
+import {
+  PROJECT_DIFFERENCES_EMPTY,
+  PROJECT_DIFFERENCES_HEADING,
+  PROJECT_DIFFERENCES_NOTE,
+  PROJECT_QUOTATION_LABEL,
+  projectDifferencesUnverifiedLine,
+  projectDifferencesView,
+} from "@/lib/project-differences-view";
 import {
   PROJECT_CONTEXT_DELETED_MARKER,
   PROJECT_CONTEXT_HEADING,
@@ -192,7 +201,8 @@ export type AnalysisBriefInput = {
   /**
    * How the project's documents changed since the latest analysis read them (the contract's
    * `projectContextChange`). Used only with `latest`: "Project context used" then carries the
-   * caution and marks each deleted document. Left out or null, the brief is unchanged.
+   * caution and marks each deleted document, and "Against your project" marks the project
+   * quotations from them. Left out or null, the brief is unchanged.
    */
   projectContextChange?: ProjectContextChange | null;
   /**
@@ -990,6 +1000,57 @@ function findingsSection(
 }
 
 /**
+ * "Against your project": the differences the analysis stored between the contract and the project
+ * documents it read (`projectDifferencesView`), as the contract page's card lists them. Empty (and
+ * left out) unless the analysis stored a `project_differences` list, so a brief without one is
+ * unchanged. Each difference's contract side carries its quotation through `quotation`, like every
+ * other contract quotation; its project side is labelled with the document's title and is never
+ * called a verified quotation, because it is not contract text. With `change` (the latest analysis
+ * only), a quotation from a document deleted from the project since carries the deleted marker.
+ * Display only: nothing here counts towards Before you sign, Your side or the counts.
+ */
+function projectDifferencesSection(
+  result: Partial<AnalysisResult>,
+  contractId: string,
+  change: ProjectContextChange | null,
+): string[] {
+  const view = projectDifferencesView(result);
+  if (!view) return [];
+  const removed = removedProjectDocumentIds(change);
+  const lines = [`## ${PROJECT_DIFFERENCES_HEADING}`, "", PROJECT_DIFFERENCES_NOTE];
+  if (!view.items.length) lines.push("", PROJECT_DIFFERENCES_EMPTY);
+  for (const { index, difference } of view.items) {
+    const project = difference.project_citation;
+    const contractQuote = quotation(
+      result,
+      contractId,
+      projectDifferenceCitationRef(index),
+      difference,
+    );
+    const deleted = projectDocumentRemoved(removed, { id: project.document_id });
+    const documentTitle = text(project.title);
+    lines.push(
+      "",
+      `### ${inline(difference.topic)}`,
+      "",
+      `**The contract says:** ${inline(difference.contract_says)}`,
+      "",
+      ...(contractQuote.length ? contractQuote : [`**${NO_VERIFIED_QUOTATION}**`]),
+      "",
+      `**Your project says:** ${inline(difference.project_says)}`,
+      "",
+      `**${PROJECT_QUOTATION_LABEL}${documentTitle ? ` ${inline(documentTitle)}` : ""}**${deleted ? ` ${PROJECT_CONTEXT_DELETED_MARKER}` : ""}`,
+      "",
+      ...blockquote(project.quote),
+    );
+  }
+  if (view.unverified > 0) {
+    lines.push("", projectDifferencesUnverifiedLine(view.unverified));
+  }
+  return lines;
+}
+
+/**
  * What to clarify before signing (`clarifyBeforeSigning`), as one checklist: templated text and
  * escaped stored values only. It never says there is nothing to clarify, and lists every coverage
  * gap again even though the Coverage section above has them. Each Unclear item carries the
@@ -1638,6 +1699,13 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     obligationsSection(result, contractId, input.party ?? null),
     keyDatesSection(result, contractId),
     findingsSection(result, contractId),
+    ...[
+      projectDifferencesSection(
+        result,
+        contractId,
+        input.latest ? projectContextChangeToShow(input.projectContextChange) : null,
+      ),
+    ].filter((section) => section.length),
     [
       "---",
       "",
