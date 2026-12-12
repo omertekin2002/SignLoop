@@ -1849,20 +1849,41 @@ describe.skipIf(!connectionString)("database integration", () => {
     const context = await getProjectContextForAnalysis("owner", project.id);
     expect(context).toHaveLength(9);
     expect(context[0]?.title).toBe("Evidence 10");
-    const { prompt } = buildAnalysisPrompt(
+    // Each row carries its document's id and the project's count of readable documents, counted
+    // past the nine fetched.
+    const ids = new Map(
+      (
+        await pool.current!.query<{ id: string; title: string }>(
+          "SELECT id, title FROM context_documents WHERE project_id = $1",
+          [project.id],
+        )
+      ).rows.map((row) => [row.title, row.id]),
+    );
+    expect(context.map((row) => row.id)).toEqual(context.map((row) => ids.get(row.title)));
+    expect(new Set(context.map((row) => row.readableDocumentCount))).toEqual(new Set([10]));
+    const { prompt, projectContext } = buildAnalysisPrompt(
       "Contract body",
       undefined,
       context.map((row) => ({
+        id: row.id,
         title: row.title,
         documentType: row.documentType,
         text: row.extractedText,
         originalCharacterCount: row.originalCharacterCount,
       })),
+      undefined,
+      context[0]?.readableDocumentCount,
     );
     expect(prompt).toContain("Title: Evidence 10\n");
     expect(prompt).toContain("Title: Evidence 3\n");
     expect(prompt).not.toContain("Title: Evidence 2\n");
     expect(prompt).not.toContain("Title: Evidence 1\n");
+    expect(projectContext.documents.map((entry) => entry.id)).toEqual(
+      Array.from({ length: 8 }, (_, index) => ids.get(`Evidence ${10 - index}`)),
+    );
+    expect(projectContext.notRead).toBe(2);
+    // Another owner's project contributes nothing.
+    expect(await getProjectContextForAnalysis("intruder", project.id)).toEqual([]);
   });
 
   it("pages project contracts with only their deterministic latest analysis", async () => {

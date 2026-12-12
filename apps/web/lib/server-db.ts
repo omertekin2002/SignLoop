@@ -505,11 +505,17 @@ export type ProjectDetailRecord = {
 };
 
 export type ProjectContextForAnalysisRecord = {
+  id: string;
   title: string;
   documentType: string;
   extractionWarning?: string | null;
   extractedText: string;
   originalCharacterCount: number;
+  /**
+   * How many readable documents the project has, counted before the limit: the analysis records
+   * those past the prompt's cap as not read without fetching them.
+   */
+  readableDocumentCount: number;
 };
 
 export type UserSettingsRecord = {
@@ -2730,6 +2736,7 @@ export async function getProjectContextForAnalysis(
 
   const { rows } = await sql<ProjectContextForAnalysisRecord>`
     select
+      cd.id,
       cd.title,
       cd.extraction_warning as "extractionWarning",
       cd.document_type as "documentType",
@@ -2740,7 +2747,8 @@ export async function getProjectContextForAnalysis(
             || right(cd.extracted_text, ${tailCharacters})
         else cd.extracted_text
       end as "extractedText",
-      char_length(cd.extracted_text)::integer as "originalCharacterCount"
+      char_length(cd.extracted_text)::integer as "originalCharacterCount",
+      (count(*) over ())::integer as "readableDocumentCount"
     from context_documents cd
     inner join projects p on p.id = cd.project_id
     where cd.project_id = ${projectId}

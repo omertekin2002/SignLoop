@@ -24,6 +24,36 @@ const ProposedJurisdictionSchema = z
   .nullable()
   .optional()
   .catch(null);
+/**
+ * Server-owned, like `source`: which project context documents the analysis prompt held and how
+ * many of each one's characters it read (`buildProjectContextSection` in `lib/analysis.ts` builds it
+ * from the same computation as the prompt). Present only for a contract in a project, with
+ * `documents: []` when the project had none to read. It never holds context text, and
+ * finalizeAnalysisResult replaces whatever the model sends under this name. A malformed record is
+ * dropped rather than failing the analysis.
+ */
+export const ProjectContextDocumentReadSchema = z.object({
+  /** The context document's id, or null when the caller gave none (the evaluation harness). */
+  id: z.string().nullable(),
+  title: z.string(),
+  /** The stored type, such as "prior_contract", or "other". */
+  documentType: z.string(),
+  /** Characters of the document placed in the prompt, omission markers excluded. */
+  charactersRead: z.number().int().nonnegative(),
+  /** The whole document's characters. */
+  charactersTotal: z.number().int().nonnegative(),
+  /** The prompt holds an omission marker for this document: it read less than the whole. */
+  truncated: z.boolean(),
+});
+export type ProjectContextDocumentRead = z.infer<typeof ProjectContextDocumentReadSchema>;
+export const ProjectContextRecordSchema = z.object({
+  documents: z.array(ProjectContextDocumentReadSchema),
+  /** Readable documents the prompt held none of: past the document cap or the shared budget. */
+  notRead: z.number().int().nonnegative(),
+});
+export type ProjectContextRecord = z.infer<typeof ProjectContextRecordSchema>;
+const ProjectContextFieldSchema = ProjectContextRecordSchema.optional().catch(undefined);
+
 // The model's quotation of the clause stating a summary fact (`notice_evidence`, `renewal_evidence`,
 // `payment_evidence`, `term_evidence`); attachAnalysisSources replaces it with a server-verified
 // citation (`notice_citation`, `renewal_citation`, `payment_citation`, `term_citation`), or null.
@@ -216,6 +246,7 @@ const BaseAnalysisResultSchema = z.object({
   comparisons_withheld: ComparisonsWithheldSchema,
   comparison_jurisdiction: ComparisonRegionSchema,
   proposed_jurisdiction: ProposedJurisdictionSchema,
+  project_context: ProjectContextFieldSchema,
   risk_badge: z.enum(["LOW", "MEDIUM", "HIGH"]),
 
   key_points: z.array(z.string()),
@@ -399,6 +430,7 @@ export const PartialAnalysisResultSchema = z
     comparisons_withheld: ComparisonsWithheldSchema,
     comparison_jurisdiction: ComparisonRegionSchema,
     proposed_jurisdiction: ProposedJurisdictionSchema,
+    project_context: ProjectContextFieldSchema,
     risk_badge: z.enum(["LOW", "MEDIUM", "HIGH"]),
     key_points: z.array(z.string()).optional().default([]),
     summary: z.object({

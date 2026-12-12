@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
 import {
+  ProjectContextRecordSchema,
+  type ProjectContextRecord,
+} from "@/lib/schemas";
+import {
   confirmedRegion,
   withholdUnsupportedComparisons,
 } from "@/lib/regional-comparisons";
@@ -388,6 +392,10 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
  * model evidence is replaced by server-verified citations and an unverified jurisdiction proposal
  * is dropped. The evaluation harness calls this too, so scored output cannot drift
  * from what users see.
+ *
+ * `project_context` is server-owned: whatever the model sends under that name is discarded, and
+ * `contract.projectContext` (analyzeText's record of the context the prompt held) is stored in its
+ * place, only for a contract in a project.
  */
 export function finalizeAnalysisResult<
   T extends Record<string, unknown> & { coverage_notices?: readonly string[] },
@@ -399,6 +407,11 @@ export function finalizeAnalysisResult<
     extractionWarning?: string | null;
     /** The jurisdiction the user confirmed, as given to analyzeText, or null when none is. */
     region?: string | null;
+    /**
+     * For a contract in a project, the record of which context documents the prompt held and how
+     * much of each (analyzeText's `projectContext`). Leave it out for a contract in no project.
+     */
+    projectContext?: ProjectContextRecord | null;
   },
   contextDocuments: readonly {
     title: string;
@@ -413,12 +426,18 @@ export function finalizeAnalysisResult<
         : null,
     ),
   ].filter((warning): warning is string => Boolean(warning));
+  const modelResult: Record<string, unknown> = { ...result };
+  delete modelResult.project_context;
   return attachAnalysisSources(
     {
-      ...result,
+      ...(modelResult as T),
       coverage_notices: [...qualityWarnings, ...(result.coverage_notices ?? [])],
       ...withholdUnsupportedComparisons(result.normal_in_region, contract.region),
       comparison_jurisdiction: confirmedRegion(contract.region),
+      // Parsed so only the record's own fields are stored: never any context text.
+      ...(contract.projectContext
+        ? { project_context: ProjectContextRecordSchema.parse(contract.projectContext) }
+        : {}),
     },
     contract.id,
     contract.text,
