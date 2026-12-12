@@ -13,6 +13,7 @@ import {
 } from "@/lib/source-citations";
 import { isListedCitationRef } from "@/lib/listed-citations";
 import { isKeyDateCitationRef } from "@/lib/key-date-citations";
+import { isProjectDifferenceCitationRef } from "@/lib/project-difference-citations";
 import { isUuid } from "@/lib/utils";
 
 export async function GET(
@@ -47,7 +48,8 @@ export async function GET(
     // A red flag's index, the governing-law quotation behind the jurisdiction proposal, the clause
     // stating the cancellation notice period, renewal, the payment amount and frequency or the term,
     // or a cancellation penalty, an extra fee, an obligation, an exit right or a key date by its
-    // index (`penalty-<n>`, `fee-<n>`, `obligation-<n>`, `exit-right-<n>`, `key-date-<n>`).
+    // index (`penalty-<n>`, `fee-<n>`, `obligation-<n>`, `exit-right-<n>`, `key-date-<n>`), or a
+    // project difference's contract quotation (`project-difference-<n>`).
     (flag !== null &&
       flag !== JURISDICTION_CITATION &&
       flag !== NOTICE_CITATION &&
@@ -56,6 +58,7 @@ export async function GET(
       flag !== TERM_CITATION &&
       !isListedCitationRef(flag) &&
       !isKeyDateCitationRef(flag) &&
+      !isProjectDifferenceCitationRef(flag) &&
       !/^\d{1,5}$/.test(flag))
   )
     return reply({ error: "Invalid source request" }, 400);
@@ -74,7 +77,9 @@ export async function GET(
         flag === PAYMENT_CITATION ||
         flag === TERM_CITATION
         ? flag
-        : isListedCitationRef(flag) || isKeyDateCitationRef(flag)
+        : isListedCitationRef(flag) ||
+            isKeyDateCitationRef(flag) ||
+            isProjectDifferenceCitationRef(flag)
           ? flag
           : Number(flag),
     );

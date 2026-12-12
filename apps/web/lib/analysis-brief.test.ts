@@ -3554,3 +3554,47 @@ describe("renderAnalysisBriefMarkdown: Project context used", () => {
     ).not.toContain("Project context used");
   });
 });
+
+describe("renderAnalysisBriefMarkdown: Against your project", () => {
+  // Slice 5 adds the differences to the briefs; until then a report with them renders the same brief.
+  it("leaves the brief byte-for-byte unchanged for a report with project differences", () => {
+    const withContext = {
+      ...FULL_RESULT,
+      project_context: {
+        documents: [
+          {
+            id: "brief-id",
+            title: "Client brief",
+            documentType: "brief",
+            charactersRead: 120,
+            charactersTotal: 120,
+            truncated: false,
+          },
+        ],
+        notRead: 0,
+      },
+    };
+    const differences = {
+      project_differences: [
+        {
+          topic: "Renewal",
+          contract_says: "The contract renews automatically.",
+          project_says: "The client brief asks for a fixed one-year term.",
+          contract_citation: citation("shall renew automatically"),
+          project_citation: {
+            document_id: "brief-id",
+            title: "Client brief",
+            quote: "A fixed one-year term.",
+          },
+        },
+      ],
+      project_differences_unverified: 2,
+    };
+    for (const options of [{}, { latest: true }, { historical: true, latest: false }]) {
+      const without = brief(withContext, options).markdown;
+      const withDifferences = brief({ ...withContext, ...differences }, options).markdown;
+      expect(withDifferences).toBe(without);
+      expect(withDifferences).not.toMatch(/Against your project|From your project|fixed one-year term/);
+    }
+  });
+});

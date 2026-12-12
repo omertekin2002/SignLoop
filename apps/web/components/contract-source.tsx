@@ -36,6 +36,7 @@ import {
   type KnownListedFact,
 } from "@/lib/listed-citations";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
+import { projectDifferenceCitationRef } from "@/lib/project-difference-citations";
 import {
   groupObligationsByParty,
   obligationOwnerLabel,
@@ -887,5 +888,43 @@ export function KeyDateSource({ index }: { index: number }) {
       label={`View matched quotation of key date ${index + 1}`}
       caveat="The quotation shows which clause this date comes from, not that the date was worked out correctly."
     />
+  );
+}
+
+/**
+ * A project difference's contract side: the verified contract quotation stored with the difference
+ * at `index` in `project_differences` (`project-difference-<n>`), with a "View in contract" button
+ * that opens the source text at it, or a visible "No verified quotation" marker when it doesn't
+ * resolve against this contract. The difference's project quotation is never looked up here: it is
+ * not contract text.
+ */
+export function ProjectDifferenceContractSource({
+  index,
+  topic,
+}: {
+  index: number;
+  topic: string;
+}) {
+  const source = useContext(SourceContext);
+  const citationRef = projectDifferenceCitationRef(index);
+  const citation = source?.citation(citationRef);
+  return citation ? (
+    <div className="mt-3 space-y-2">
+      <blockquote className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-subtle-foreground">
+        “{citation.quote}”
+      </blockquote>
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => source?.open(citationRef)}
+        aria-label={`View in contract: the contract's quotation on ${topic}`}
+      >
+        View in contract
+      </Button>
+    </div>
+  ) : (
+    <p className="mt-3 inline-block rounded border border-border px-2 py-0.5 text-xs text-muted-foreground">
+      No verified quotation
+    </p>
   );
 }

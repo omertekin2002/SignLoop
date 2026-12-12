@@ -199,6 +199,85 @@ describe("contractSectionLinks", () => {
       );
     }
   });
+
+  it("links Against your project, between Regional comparisons and Project context used, only when the analysis stored differences", () => {
+    const projectContext = {
+      documents: [
+        {
+          id: "doc-1",
+          title: "Client brief",
+          documentType: "brief",
+          charactersRead: 120,
+          charactersTotal: 120,
+          truncated: false,
+        },
+      ],
+      notRead: 0,
+    };
+    const withComparisons: Partial<AnalysisResult> = {
+      ...SAMPLE_ANALYSIS,
+      comparisons_withheld: false,
+      normal_in_region: [
+        {
+          topic: "Notice period",
+          label: "typical",
+          typical_range: "30 days",
+          yours: "30 days",
+          jurisdiction: "England and Wales",
+        },
+      ],
+      project_context: projectContext,
+    };
+    const before = ids(contractSectionLinks({ analysis: sampleAnalysis(null, withComparisons), notes: true }));
+    // An empty list still gets its card: it says no differences were found.
+    for (const project_differences of [[], [{ topic: "Leftover proposal" }]]) {
+      const links = contractSectionLinks({
+        analysis: sampleAnalysis(null, {
+          ...withComparisons,
+          project_differences,
+        } as Partial<AnalysisResult>),
+        notes: true,
+      });
+      expect(ids(links)).toEqual([
+        "overview",
+        "your-party",
+        "jurisdiction",
+        ...DECISION_SECTIONS,
+        "regional-comparisons",
+        "project-differences",
+        "project-context",
+        "notes",
+      ]);
+      expect(links.find((link) => link.id === "project-differences")?.label).toBe(
+        "Against your project",
+      );
+    }
+    // Without the list (no project, or an analysis stored before it) the links are unchanged.
+    expect(before).toEqual([
+      "overview",
+      "your-party",
+      "jurisdiction",
+      ...DECISION_SECTIONS,
+      "regional-comparisons",
+      "project-context",
+      "notes",
+    ]);
+    for (const result of [
+      SAMPLE_ANALYSIS,
+      { ...withComparisons, project_differences: null },
+      { ...withComparisons, project_differences_unverified: 2 },
+    ]) {
+      expect(
+        ids(contractSectionLinks({ analysis: sampleAnalysis(null, result as Partial<AnalysisResult>) })),
+      ).not.toContain("project-differences");
+    }
+    expect(ids(contractSectionLinks({ analysis: sampleAnalysis(null) }))).toEqual([
+      "overview",
+      "your-party",
+      "jurisdiction",
+      ...DECISION_SECTIONS,
+    ]);
+  });
 });
 
 describe("ContractSectionsNav", () => {

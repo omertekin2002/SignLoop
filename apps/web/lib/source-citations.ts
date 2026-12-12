@@ -9,6 +9,11 @@ import {
   storedKeyDateCitation,
   type KeyDateCitationRef,
 } from "@/lib/key-date-citations";
+import {
+  isProjectDifferenceCitationRef,
+  storedProjectDifferenceCitation,
+  type ProjectDifferenceCitationRef,
+} from "@/lib/project-difference-citations";
 
 /**
  * Code points one analysis call reads. A longer contract is split into consecutive sections of at
@@ -319,7 +324,9 @@ export function createQuoteMatcher(text: string): (quote: string) => boolean {
  * cancellation notice period, renewal, the payment amount and frequency, the term, or a cancellation
  * penalty, an extra fee, an obligation or an exit right by its index in the stored `penalties`
  * (`penalty-<n>`), `fees` (`fee-<n>`), `obligations` (`obligation-<n>`) or `exit_rights`
- * (`exit-right-<n>`), or a key date by its index in the stored `key_dates` (`key-date-<n>`).
+ * (`exit-right-<n>`), a key date by its index in the stored `key_dates` (`key-date-<n>`), or the
+ * contract quotation of a project difference by its index in the stored `project_differences`
+ * (`project-difference-<n>`; never its project quotation).
  */
 export type CitationRef =
   | number
@@ -329,7 +336,8 @@ export type CitationRef =
   | "payment"
   | "term"
   | ListedCitationRef
-  | KeyDateCitationRef;
+  | KeyDateCitationRef
+  | ProjectDifferenceCitationRef;
 export const JURISDICTION_CITATION = "jurisdiction";
 export const NOTICE_CITATION = "notice";
 export const RENEWAL_CITATION = "renewal";
@@ -353,6 +361,8 @@ function storedCitation(report: Record<string, unknown>, ref: CitationRef): unkn
     return field(field(report.summary, "term"), "term_citation");
   if (isListedCitationRef(ref)) return storedListedCitation(report, ref);
   if (isKeyDateCitationRef(ref)) return storedKeyDateCitation(report, ref);
+  if (isProjectDifferenceCitationRef(ref))
+    return storedProjectDifferenceCitation(report, ref);
   return Array.isArray(report.red_flags)
     ? field(report.red_flags[ref], "citation")
     : null;

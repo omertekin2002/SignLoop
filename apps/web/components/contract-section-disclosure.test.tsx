@@ -25,6 +25,8 @@ vi.mock("@workos-inc/authkit-nextjs/components", () => ({
 
 import { ContractDecisionSections } from "@/components/contract-decision-sections";
 import { ContractSectionDisclosureProvider } from "@/components/contract-section-disclosure";
+import { ContractSectionsNav } from "@/components/contract-sections-nav";
+import { contractSectionLinks } from "@/lib/contract-sections";
 import { SampleContractPage } from "@/components/sample-contract-page";
 import { contractSectionCounts } from "@/lib/contract-section-counts";
 import type { AnalysisResult } from "@/lib/schemas";
@@ -329,5 +331,100 @@ describe("Regional comparisons card", () => {
     renderWith({ comparisons_withheld: true, normal_in_region: [] });
     expect(screen.getByRole("note")).toBeVisible();
     expect(screen.getByRole("note").querySelector("button")).toBeNull();
+  });
+});
+
+describe("Against your project card", () => {
+  const AGAINST = "Against your project";
+  const result = {
+    ...SAMPLE_ANALYSIS,
+    project_differences: [
+      {
+        topic: "Monthly fee",
+        contract_says: "The contract sets a monthly fee.",
+        project_says: "The client brief budgets less.",
+        contract_citation: null,
+        project_citation: { document_id: "brief-id", title: "Client brief", quote: "A lower budget." },
+      },
+      {
+        topic: "Delivery",
+        contract_says: "The contract sets delivery for June.",
+        project_says: "The proposal promises May.",
+        contract_citation: {
+          contract_id: "11111111-2222-4333-8444-555555555555",
+          revision: `sha256:${"a".repeat(64)}`,
+          index_unit: "unicode-code-points",
+          status: "verified",
+          quote: "Delivery is due in June.",
+          start: 0,
+          end: 24,
+        },
+        project_citation: { document_id: "proposal-id", title: "Proposal", quote: "Delivery in May." },
+      },
+    ],
+  } as Partial<AnalysisResult>;
+
+  function renderWithNav() {
+    const links = contractSectionLinks({
+      analysis: {
+        contractId: "11111111-2222-4333-8444-555555555555",
+        result,
+        party: null,
+        latest: true,
+        stale: false,
+        extractionWarning: null,
+      },
+    });
+    return render(
+      <ContractSectionDisclosureProvider>
+        <ContractSectionsNav links={links} />
+        <ContractDecisionSections
+          contractId="11111111-2222-4333-8444-555555555555"
+          result={result}
+          extractionWarning={null}
+          riskBadge="MEDIUM"
+          analyzedOn="Jan 2, 10:00"
+          model={null}
+          stale={false}
+          partyCard={null}
+          jurisdictionCard={null}
+        />
+      </ContractSectionDisclosureProvider>,
+    );
+  }
+
+  it("loads collapsed behind the count of well-formed differences", () => {
+    renderWithNav();
+    // The first entry has no contract citation, so it is skipped and not counted.
+    expect(toggle(AGAINST)).toHaveAccessibleName(`${AGAINST}: 1 difference`);
+    expect(isOpen(AGAINST)).toBe(false);
+    expect(content(AGAINST)).not.toBeVisible();
+  });
+
+  it("opens from its nav link and moves focus to it", async () => {
+    const user = userEvent.setup();
+    renderWithNav();
+    await user.click(within(nav()).getByRole("link", { name: AGAINST }));
+    expect(isOpen(AGAINST)).toBe(true);
+    expect(content(AGAINST)).toBeVisible();
+    expect(region(AGAINST)).toHaveFocus();
+  });
+
+  it("opens from a #project-differences fragment on load", () => {
+    window.history.replaceState(null, "", "/contracts/1#project-differences");
+    renderWithNav();
+    expect(isOpen(AGAINST)).toBe(true);
+    expect(region(AGAINST)).toHaveFocus();
+    expect(isOpen(OBLIGATIONS)).toBe(false);
+  });
+
+  it("opens with Expand all, and closes with Collapse all", async () => {
+    const user = userEvent.setup();
+    renderWithNav();
+    await user.click(screen.getByRole("button", { name: "Expand all" }));
+    expect(isOpen(AGAINST)).toBe(true);
+    expect(within(region(AGAINST)).getByText("Delivery")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Collapse all" }));
+    expect(isOpen(AGAINST)).toBe(false);
   });
 });
