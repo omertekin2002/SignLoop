@@ -67,9 +67,10 @@ function SampleBanner() {
             This is a fictional sample agreement
           </h2>
           <p>
-            Every name and clause in it is invented. Nothing on this page is
-            uploaded and nothing is saved: the party you pick and the drafts you
-            edit stay in this tab. SignLoop is not legal advice.
+            Every name and clause in it is invented, and so is the client brief
+            it is checked against. Nothing on this page is uploaded and nothing
+            is saved: the party you pick and the drafts you edit stay in this
+            tab. SignLoop is not legal advice.
           </p>
         </div>
       </div>

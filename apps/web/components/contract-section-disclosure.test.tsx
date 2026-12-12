@@ -39,6 +39,8 @@ const TERM = "Term, renewal and how it ends";
 const OBLIGATIONS = "Obligations in the contract";
 const KEY_DATES = "Key dates";
 const FINDINGS = "Findings and draft emails";
+const PROJECT_DIFFERENCES = "Against your project";
+const PROJECT_CONTEXT = "Project context used";
 
 /** The sample's toggles, named by their card and showing the fixture's counts. */
 const TOGGLES: Record<string, string> = {
@@ -47,6 +49,9 @@ const TOGGLES: Record<string, string> = {
   [OBLIGATIONS]: `${OBLIGATIONS}: 2 obligations`,
   [KEY_DATES]: `${KEY_DATES}: 1 key date`,
   [FINDINGS]: `${FINDINGS}: 3 findings, no draft emails`,
+  // The sample's fictional client brief.
+  [PROJECT_DIFFERENCES]: `${PROJECT_DIFFERENCES}: 1 difference`,
+  [PROJECT_CONTEXT]: `${PROJECT_CONTEXT}: 1 document`,
 };
 
 function renderSample() {
@@ -89,7 +94,7 @@ afterEach(() => {
 describe("collapsible reference cards on /sample", () => {
   it("loads the reference lists collapsed behind their counts, and the commercial terms open", () => {
     renderSample();
-    for (const name of [OBLIGATIONS, KEY_DATES, FINDINGS]) {
+    for (const name of [OBLIGATIONS, KEY_DATES, FINDINGS, PROJECT_DIFFERENCES, PROJECT_CONTEXT]) {
       expect(toggle(name)).toHaveAccessibleName(TOGGLES[name]);
       expect(toggle(name).tagName).toBe("BUTTON");
       expect(toggle(name)).toHaveAttribute("aria-expanded", "false");
@@ -192,7 +197,7 @@ describe("collapsible reference cards on /sample", () => {
   it("opens every card with Expand all, and closes them all with Collapse all", async () => {
     const user = userEvent.setup();
     renderSample();
-    const all = [PAYMENTS, TERM, OBLIGATIONS, KEY_DATES, FINDINGS];
+    const all = [PAYMENTS, TERM, OBLIGATIONS, KEY_DATES, FINDINGS, PROJECT_DIFFERENCES, PROJECT_CONTEXT];
     await user.click(screen.getByRole("button", { name: "Expand all" }));
     for (const name of all) expect(isOpen(name)).toBe(true);
     expect(screen.queryByRole("button", { name: "Expand all" })).toBeNull();
@@ -222,6 +227,7 @@ describe("collapsible reference cards on /sample", () => {
     ["#obligations", OBLIGATIONS, "obligations"],
     ["#key-dates", KEY_DATES, "key-dates"],
     ["#finding-1", FINDINGS, "finding-1"],
+    ["#project-differences", PROJECT_DIFFERENCES, "project-differences"],
   ])("opens the card holding the fragment the page loads with (%s)", (hash, name, id) => {
     window.history.replaceState(null, "", `/sample${hash}`);
     renderSample();
@@ -232,7 +238,9 @@ describe("collapsible reference cards on /sample", () => {
     expect(scrollIntoView).toHaveBeenCalledTimes(1);
     expect(scrollIntoView.mock.contexts[0]).toBe(target);
     // Nothing else opened.
-    for (const other of [OBLIGATIONS, KEY_DATES, FINDINGS].filter((card) => card !== name))
+    for (const other of [OBLIGATIONS, KEY_DATES, FINDINGS, PROJECT_DIFFERENCES, PROJECT_CONTEXT].filter(
+      (card) => card !== name,
+    ))
       expect(isOpen(other)).toBe(false);
   });
 

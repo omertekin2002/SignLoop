@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildAnalysisPrompt } from "@/lib/analysis";
 import { finalizeAnalysisResult } from "@/lib/analysis-sources";
 import { AnalysisResultSchema } from "@/lib/schemas";
 import { keyDateCitationRef } from "@/lib/key-date-citations";
@@ -29,11 +30,27 @@ import {
   SAMPLE_CONTRACT_TITLE,
   SAMPLE_EARLIER_CONTRACT_ID,
   SAMPLE_EARLIER_CONTRACT_TEXT,
+  SAMPLE_PROJECT_DIFFERENCE_SENTENCES,
+  SAMPLE_PROJECT_DOCUMENT,
+  withSampleProjectDifferenceSentences,
 } from "@/lib/sample-contract";
-import { SAMPLE_COMPARISON, SAMPLE_EARLIER_ANALYSIS } from "@/lib/sample-comparison";
+import {
+  SAMPLE_ANALYSIS_ID,
+  SAMPLE_COMPARISON,
+  SAMPLE_EARLIER_ANALYSIS,
+  SAMPLE_EARLIER_ANALYSIS_CREATED_AT,
+  SAMPLE_EARLIER_ANALYSIS_ID,
+} from "@/lib/sample-comparison";
+import { compareDrafts } from "@/lib/draft-comparison";
+import { projectDifferencesView } from "@/lib/project-differences-view";
+
+/** The sample's one stored project difference, as the page reads it. */
+const sampleDifference = () => projectDifferencesView(SAMPLE_ANALYSIS)!.items[0]!.difference;
 import {
   STUB_ANALYSIS_FLAGS,
   STUB_PAYER,
+  STUB_PAYMENT_QUOTE,
+  STUB_PROJECT_DIFFERENCE,
   STUB_QUESTION,
   STUB_REVISED_PAYMENT_QUOTE,
   STUB_REVISED_QUESTION,
@@ -42,13 +59,24 @@ import {
   stubRevisedAnalysis,
 } from "@/e2e/stub-model-server";
 
-// What the analyze route would store for the sample text: the stub's analysis, parsed as the model's
-// answer is (parseStrictJson), then finalized with the sample's id and text.
+// What the analyze route would store for the sample text in a project holding the sample's client
+// brief: the stub's answer to the prompt built from both, parsed as the model's answer is
+// (parseStrictJson), then finalized with the sample's id and text and the project context that same
+// prompt build records, with the sample's own difference sentences.
 function recompute() {
-  return finalizeAnalysisResult(AnalysisResultSchema.parse(stubAnalysis()), {
-    id: SAMPLE_CONTRACT_ID,
-    text: SAMPLE_CONTRACT_TEXT,
-  });
+  const { prompt, projectContext, projectDocuments } = buildAnalysisPrompt(
+    SAMPLE_CONTRACT_TEXT,
+    undefined,
+    [SAMPLE_PROJECT_DOCUMENT],
+  );
+  return withSampleProjectDifferenceSentences(
+    finalizeAnalysisResult(AnalysisResultSchema.parse(stubAnalysis(prompt)), {
+      id: SAMPLE_CONTRACT_ID,
+      text: SAMPLE_CONTRACT_TEXT,
+      projectContext,
+      projectDocuments,
+    }),
+  );
 }
 
 // The same for the earlier draft: the stub's analysis of the revised e2e fixture, finalized with the
@@ -149,9 +177,82 @@ describe("the /sample page's fixture", () => {
     });
   });
 
+  it("read the sample's client brief in full as its one project document", () => {
+    expect(SAMPLE_ANALYSIS.project_context).toEqual({
+      documents: [
+        {
+          id: SAMPLE_PROJECT_DOCUMENT.id,
+          title: SAMPLE_PROJECT_DOCUMENT.title,
+          documentType: SAMPLE_PROJECT_DOCUMENT.documentType,
+          charactersRead: Array.from(SAMPLE_PROJECT_DOCUMENT.text).length,
+          charactersTotal: Array.from(SAMPLE_PROJECT_DOCUMENT.text).length,
+          truncated: false,
+        },
+      ],
+      notRead: 0,
+    });
+    // Read whole: the prompt adds no coverage notice about bounded project context.
+    expect(SAMPLE_ANALYSIS.coverage_notices ?? []).toEqual([]);
+  });
+
+  it("finds one verified difference between the fee clause and the client brief's budget", () => {
+    expect(SAMPLE_ANALYSIS.project_differences_unverified).toBe(0);
+    expect(SAMPLE_ANALYSIS.project_differences).toEqual([
+      {
+        topic: STUB_PROJECT_DIFFERENCE.topic,
+        ...SAMPLE_PROJECT_DIFFERENCE_SENTENCES,
+        contract_citation: expect.objectContaining({
+          status: "verified",
+          contract_id: SAMPLE_CONTRACT_ID,
+          quote: STUB_PAYMENT_QUOTE,
+        }),
+        project_citation: {
+          document_id: SAMPLE_PROJECT_DOCUMENT.id,
+          title: SAMPLE_PROJECT_DOCUMENT.title,
+          quote: "The Client's budget for website design, hosting and maintenance is 1,000 GBP a month.",
+        },
+      },
+    ]);
+    const difference = sampleDifference();
+    expect(SAMPLE_PROJECT_DOCUMENT.text).toContain(difference.project_citation.quote);
+    // The quotation is the brief's first sentence: the one that sets the differing budget.
+    expect(SAMPLE_PROJECT_DOCUMENT.text.startsWith(difference.project_citation.quote)).toBe(true);
+    // The contract quotation is the sample's fee clause, and it differs from the brief's budget.
+    expect(SAMPLE_CONTRACT_TEXT).toContain(difference.contract_citation.quote);
+    expect(difference.contract_citation.quote).toContain("1,200 GBP");
+    expect(difference.project_citation.quote).toContain("1,000 GBP");
+  });
+
+  it("changes only the difference's sentences from what the stub wrote", () => {
+    const { prompt, projectContext, projectDocuments } = buildAnalysisPrompt(
+      SAMPLE_CONTRACT_TEXT,
+      undefined,
+      [SAMPLE_PROJECT_DOCUMENT],
+    );
+    const asStubbed = finalizeAnalysisResult(AnalysisResultSchema.parse(stubAnalysis(prompt)), {
+      id: SAMPLE_CONTRACT_ID,
+      text: SAMPLE_CONTRACT_TEXT,
+      projectContext,
+      projectDocuments,
+    });
+    expect(asStubbed.project_differences).toHaveLength(1);
+    expect(asStubbed.project_differences![0]).toMatchObject(STUB_PROJECT_DIFFERENCE);
+    const { project_differences: stubbed, ...stubRest } = asStubbed;
+    const { project_differences: sample, ...sampleRest } = withSampleProjectDifferenceSentences(asStubbed);
+    expect(sampleRest).toEqual(stubRest);
+    expect(sample).toEqual(
+      stubbed!.map((difference) => ({ ...difference, ...SAMPLE_PROJECT_DIFFERENCE_SENTENCES })),
+    );
+    // Without project differences it returns the analysis as it is.
+    const plain = { risk_badge: "LOW" };
+    expect(withSampleProjectDifferenceSentences(plain)).toBe(plain);
+  });
+
   it("names no real-looking party beyond the stub's invented ones", () => {
     expect(SAMPLE_ANALYSIS.parties).toEqual(["Example Studio Ltd", "The Client"]);
     expect(SAMPLE_CONTRACT_TEXT).toContain("fictional");
+    expect(SAMPLE_PROJECT_DOCUMENT.text).toContain("fictional");
+    expect(SAMPLE_PROJECT_DOCUMENT.title).toContain("fictional");
   });
 });
 
@@ -275,6 +376,43 @@ describe("the /sample page's comparison", () => {
     ]);
   });
 
+  it("is what it would be without the sample's project context: differences never count in Compare", () => {
+    const withoutProject: Record<string, unknown> = { ...SAMPLE_ANALYSIS };
+    delete withoutProject.project_context;
+    delete withoutProject.project_differences;
+    delete withoutProject.project_differences_unverified;
+    expect(SAMPLE_ANALYSIS.project_differences).toHaveLength(1);
+    expect(
+      compareDrafts(
+        {
+          contractId: SAMPLE_EARLIER_CONTRACT_ID,
+          text: SAMPLE_EARLIER_CONTRACT_TEXT,
+          extractionWarning: null,
+          status: "ANALYZED",
+          analysis: {
+            id: SAMPLE_EARLIER_ANALYSIS_ID,
+            createdAt: SAMPLE_EARLIER_ANALYSIS_CREATED_AT,
+            resultJson: SAMPLE_EARLIER_ANALYSIS,
+          },
+        },
+        {
+          contractId: SAMPLE_CONTRACT_ID,
+          text: SAMPLE_CONTRACT_TEXT,
+          extractionWarning: null,
+          status: "ANALYZED",
+          analysis: {
+            id: SAMPLE_ANALYSIS_ID,
+            createdAt: SAMPLE_ANALYSIS_CREATED_AT,
+            resultJson: withoutProject,
+          },
+        },
+      ),
+    ).toEqual(comparison);
+    // The earlier draft was analysed with no project context.
+    expect(SAMPLE_EARLIER_ANALYSIS).not.toHaveProperty("project_context");
+    expect(SAMPLE_EARLIER_ANALYSIS).not.toHaveProperty("project_differences");
+  });
+
   it("carries no decisions", () => {
     const items = [
       ...comparison.findings.paired.flatMap((pair) => [pair.earlier, pair.later]),
@@ -339,5 +477,24 @@ describe("the /sample page's decision brief", () => {
     expect(markdown).toContain(`- **Your party:** ${party} (chosen on the sample page)\n`);
     expect(markdown).toContain("\n## Your side\n");
     expect(markdown).not.toContain("confirmed by you");
+  });
+
+  it("carries Against your project with both quotations, and Project context used with the client brief", () => {
+    const { markdown } = sampleBrief(null);
+    const difference = sampleDifference();
+    const against = markdown.indexOf("\n## Against your project\n");
+    const context = markdown.indexOf("\n## Project context used\n");
+    expect(against).toBeGreaterThan(-1);
+    expect(context).toBeGreaterThan(-1);
+    const section = markdown.slice(against, markdown.indexOf("\n## ", against + 1));
+    expect(section).toContain(difference.contract_says);
+    expect(section).toContain(difference.project_says);
+    expect(section).toContain(difference.contract_citation.quote);
+    expect(section).toContain(`**From your project: ${SAMPLE_PROJECT_DOCUMENT.title}**`);
+    expect(section).toContain(difference.project_citation.quote);
+    const contextSection = markdown.slice(context, markdown.indexOf("\n## ", context + 1));
+    expect(contextSection).toContain(SAMPLE_PROJECT_DOCUMENT.title);
+    // A fixed sample: nothing was added to or deleted from its project since.
+    expect(markdown).not.toContain("deleted from the project since");
   });
 });
