@@ -56,6 +56,8 @@ import { ContractJurisdiction } from "@/components/contract-jurisdiction";
 import { ContractParty } from "@/components/contract-party";
 import { listedConfirmedParty } from "@/lib/contract-party";
 import { AnalysisCoverageNotice } from "@/components/analysis-coverage-notice";
+import { ProjectContextChangeNotice } from "@/components/project-context-change-notice";
+import { projectContextUsed } from "@/lib/project-context-used";
 import { ContractRevisionLinks } from "@/components/contract-revision-links";
 import { UploadDialog } from "@/components/upload-dialog";
 import {
@@ -577,6 +579,7 @@ const ContractDetails = () => {
                 comparison: briefComparison,
                 party: youParty,
                 latest: !isViewingHistoricalAnalysis,
+                projectContextChange: contract.projectContextChange ?? null,
               }}
               source={<OpenContractSource />}
               upload={
@@ -626,6 +629,16 @@ const ContractDetails = () => {
         {analysis && (
           <AnalysisCoverageNotice coverage={contract.analysisCoverage} rerun />
         )}
+
+        {/* The latest analysis only: an older one from history is already marked as not the latest. */}
+        {analysis && !isViewingHistoricalAnalysis ? (
+          <ProjectContextChangeNotice
+            change={contract.projectContextChange}
+            readDocuments={Boolean(projectContextUsed(resultJson)?.documents.length)}
+            onRerun={() => analyzeMutation.mutate({ force: true })}
+            rerunPending={analyzeMutation.isPending}
+          />
+        ) : null}
 
         {/* A re-run keeps the current analysis on screen; its activity shows above it. */}
         {analysis && analyzeMutation.isPending ? (
@@ -697,6 +710,7 @@ const ContractDetails = () => {
               stale={stale}
               party={youParty}
               latest={!isViewingHistoricalAnalysis}
+              projectContextChange={contract.projectContextChange ?? null}
               partyCard={party}
               jurisdictionCard={jurisdiction}
             />

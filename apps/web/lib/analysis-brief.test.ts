@@ -3499,4 +3499,58 @@ describe("renderAnalysisBriefMarkdown: Project context used", () => {
       expect(brief({ ...FULL_RESULT, project_context }).markdown).toBe(without);
     }
   });
+
+  const CHANGE = { added: 1, removed: [{ id: "prior-id", title: "Prior *agreement*" }] };
+  const CAUTION =
+    "Your project's documents changed after this analysis: 1 document added, 1 document it read was deleted. The analysis used the documents listed under Project context used.";
+
+  it("carries the caution and marks the deleted document for the latest analysis with a change", () => {
+    const { markdown } = brief(
+      { ...FULL_RESULT, project_context: PROJECT_CONTEXT },
+      { latest: true, projectContextChange: CHANGE },
+    );
+    expect(section(markdown, "Project context used").trim().split("\n")).toEqual([
+      "## Project context used",
+      "",
+      "Used as background for the analysis. SignLoop doesn't quote project documents as contract evidence.",
+      "",
+      CAUTION,
+      "",
+      "- **Client brief** (brief): read 3,000 of 41,200 characters",
+      "- **Prior \\*agreement\\*** (prior contract): whole document, 1,234 characters (deleted from the project since)",
+      "- 3 more documents weren't read",
+    ]);
+    // The page's call to re-run is not the brief's.
+    expect(markdown).not.toContain("Re-run");
+  });
+
+  it("gives an analysis that read no project documents the section for the caution alone", () => {
+    const { markdown } = brief(
+      { ...FULL_RESULT, project_context: { documents: [], notRead: 0 } },
+      { latest: true, projectContextChange: { added: 2, removed: [] } },
+    );
+    expect(section(markdown, "Project context used").trim().split("\n")).toEqual([
+      "## Project context used",
+      "",
+      "Your project's documents changed after this analysis: 2 documents added. The analysis read none of the project's documents.",
+    ]);
+  });
+
+  it("leaves the brief unchanged without a change, or for an earlier analysis", () => {
+    const result = { ...FULL_RESULT, project_context: PROJECT_CONTEXT };
+    const unchanged = brief(result, { latest: true }).markdown;
+    expect(brief(result, { latest: true, projectContextChange: null }).markdown).toBe(unchanged);
+    expect(
+      brief(result, { latest: true, projectContextChange: { added: 0, removed: [] } }).markdown,
+    ).toBe(unchanged);
+    // Only the latest analysis gets the caution.
+    expect(brief(result, { projectContextChange: CHANGE }).markdown).toBe(brief(result).markdown);
+    expect(
+      brief(result, { historical: true, latest: false, projectContextChange: CHANGE }).markdown,
+    ).not.toContain("changed after this analysis");
+    // A contract with no project record gets no section, change or not.
+    expect(
+      brief(FULL_RESULT, { latest: true, projectContextChange: null }).markdown,
+    ).not.toContain("Project context used");
+  });
 });

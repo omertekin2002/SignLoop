@@ -27,12 +27,16 @@ import {
 } from "@/lib/obligation-attribution";
 import { YOUR_SIDE_HEADING, YOUR_SIDE_NOTE, buildYourSide } from "@/lib/your-side";
 import {
+  PROJECT_CONTEXT_DELETED_MARKER,
   PROJECT_CONTEXT_HEADING,
   PROJECT_CONTEXT_NOTE,
   projectContextNotReadLine,
   projectContextReadLabel,
   projectContextTypeLabel,
   projectContextUsed,
+  projectDocumentRemoved,
+  removedProjectDocumentIds,
+  type ProjectContextChange,
 } from "@/lib/project-context-used";
 import {
   CONTRACT_SECTION_TARGET,
@@ -392,11 +396,19 @@ function RegionalComparisons({ result }: { result: Partial<AnalysisResult> }) {
 /**
  * "Project context used": the project documents the analysis read as background and how much of
  * each, from the record the analyze route stored with it. Renders nothing for a contract in no
- * project or an analysis stored before the record.
+ * project or an analysis stored before the record. `change` (the latest analysis only) marks the
+ * documents deleted from the project since; the page's caution about it sits outside this card.
  */
-function ProjectContextUsed({ result }: { result: Partial<AnalysisResult> }) {
+function ProjectContextUsed({
+  result,
+  change,
+}: {
+  result: Partial<AnalysisResult>;
+  change: ProjectContextChange | null;
+}) {
   const record = projectContextUsed(result);
   if (!record) return null;
+  const removed = removedProjectDocumentIds(change);
   return (
     <DecisionCard
       section="projectContext"
@@ -414,6 +426,12 @@ function ProjectContextUsed({ result }: { result: Partial<AnalysisResult> }) {
                 ({projectContextTypeLabel(document.documentType)}) ·{" "}
                 {projectContextReadLabel(document)}
               </span>
+              {projectDocumentRemoved(removed, document) ? (
+                <>
+                  {" "}
+                  <span className="text-highlight">{PROJECT_CONTEXT_DELETED_MARKER}</span>
+                </>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -671,6 +689,7 @@ export function ContractDecisionSections({
   jurisdictionCard,
   party = null,
   latest = false,
+  projectContextChange = null,
 }: {
   contractId: string;
   /** The analysis shown, which the checklist's Ask links and the owner's decisions name. */
@@ -701,6 +720,11 @@ export function ContractDecisionSections({
    * it; an earlier analysis shows no such card.
    */
   latest?: boolean;
+  /**
+   * How the project's documents changed since the latest analysis read them. Used only with
+   * `latest`, to mark deleted documents in "Project context used".
+   */
+  projectContextChange?: ProjectContextChange | null;
 }) {
   const summary = record(result.summary);
   const payments = record(summary.payments);
@@ -915,7 +939,7 @@ export function ContractDecisionSections({
 
       <RegionalComparisons result={result} />
 
-      <ProjectContextUsed result={result} />
+      <ProjectContextUsed result={result} change={latest ? projectContextChange : null} />
 
       {disclaimer && (
         <p className="text-sm text-muted-foreground">{disclaimer}</p>

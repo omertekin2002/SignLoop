@@ -38,6 +38,7 @@ export function usePrintBrief({
   comparison,
   party = null,
   latest = false,
+  projectContextChange = null,
   sample = false,
 }: BriefSource): { print: (() => void) | null; brief: ReactNode } {
   // The brief is portalled into <body>, which only exists on the client.
@@ -56,6 +57,7 @@ export function usePrintBrief({
         comparison,
         party,
         latest,
+        projectContextChange,
         sample,
       }).markdown;
     } catch {
@@ -73,6 +75,7 @@ export function usePrintBrief({
     comparison,
     party,
     latest,
+    projectContextChange,
     sample,
   ]);
 
