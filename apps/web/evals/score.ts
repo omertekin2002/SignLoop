@@ -1,9 +1,14 @@
-import { isSubstantiveText, type AnalysisResult } from "@/lib/schemas";
+import {
+  isSubstantiveText,
+  ProjectDifferenceSchema,
+  type AnalysisResult,
+} from "@/lib/schemas";
 import {
   CitationSchema,
   citationForReport,
   JURISDICTION_CITATION,
   MAX_EVIDENCE_QUOTE,
+  normalizeQuotation,
   verifyQuote,
   type ContractSegment,
   SourceIdentitySchema,
@@ -451,6 +456,16 @@ export type CaseScore = {
   };
   /** One entry per gold attribution, in gold order. */
   attributions: AttributionScore[];
+  /**
+   * Stored project differences against the gold ones; null for a case without project context.
+   * `unverified` is the stored count of proposed differences production dropped.
+   */
+  projectDifferences: {
+    gold: number;
+    matched: number;
+    recall: number | null;
+    unverified: number;
+  } | null;
   parsePath: ParsePath;
   coverage: { expected: string[]; reported: boolean };
 };
@@ -534,6 +549,46 @@ function scoreJurisdiction(
     overlap(citation, gold) / (citation.end - citation.start) >=
     CLAUSE_OVERLAP_THRESHOLD;
   return { outcome: names && inside ? "correct" : "wrong", unverified };
+}
+
+// --- Project differences ---------------------------------------------------------------------
+
+/**
+ * A gold project difference is found when a stored difference's verified contract citation lies
+ * mostly inside the gold contract span (the clause-recall rule) and its project quotation, from the
+ * same document, lies inside the gold context span.
+ */
+function scoreProjectDifferences(
+  loaded: LoadedCase,
+  stored: Record<string, unknown> | null,
+): CaseScore["projectDifferences"] {
+  if (!loaded.context.length) return null;
+  const differences = (
+    Array.isArray(stored?.project_differences) ? stored.project_differences : []
+  ).flatMap((item) => {
+    const parsed = ProjectDifferenceSchema.safeParse(item);
+    return parsed.success &&
+      parsed.data.contract_citation.contract_id === loaded.contractId
+      ? [parsed.data]
+      : [];
+  });
+  const normalized = (text: string) => normalizeQuotation(text).trim();
+  const matched = loaded.projectDifferences.filter((gold) =>
+    differences.some(
+      ({ contract_citation: citation, project_citation: project }) =>
+        overlap(citation, gold) / (citation.end - citation.start) >=
+          CLAUSE_OVERLAP_THRESHOLD &&
+        project.title === gold.title &&
+        normalized(gold.context_span).includes(normalized(project.quote)),
+    ),
+  ).length;
+  const unverified = stored?.project_differences_unverified;
+  return {
+    gold: loaded.projectDifferences.length,
+    matched,
+    recall: ratio(matched, loaded.projectDifferences.length),
+    unverified: typeof unverified === "number" ? unverified : 0,
+  };
 }
 
 // --- Party attributions ----------------------------------------------------------------------
@@ -997,6 +1052,7 @@ export function scoreCase(loaded: LoadedCase, run: RunOutput): CaseScore {
         .map(({ party }) => party),
     },
     attributions: scoreAttributions(loaded, stored),
+    projectDifferences: scoreProjectDifferences(loaded, stored),
     parsePath: run.parsePath,
     coverage: {
       expected: loaded.expectedCoverageNotices,
@@ -1045,6 +1101,11 @@ export function caseMetrics(score: CaseScore): CaseMetrics {
   if (score.negatives.benignAlarms !== null) {
     metrics["negatives.benign_alarms"] = score.negatives.benignAlarms;
   }
+  if (score.projectDifferences) {
+    metrics["project_differences.recall"] = score.projectDifferences.recall;
+    metrics["negatives.unverified_project_differences"] =
+      score.projectDifferences.unverified;
+  }
   // Every outcome of each kind the case has gold for, zeros included, so a count that should stay
   // 0 is always visible.
   const tally = (prefix: string, outcome: AttributionOutcome) => {
@@ -1081,7 +1142,7 @@ function isIdeal(key: string, value: MetricValue): boolean {
     return value === true;
   if (
     key.startsWith("clauses.") ||
-    /^(?:labels|spans|quotes|dates|parties)\.(?:recall|precision|evidence_rate|verification_rate)$/.test(
+    /^(?:labels|spans|quotes|dates|parties|project_differences)\.(?:recall|precision|evidence_rate|verification_rate)$/.test(
       key,
     )
   ) {
@@ -1234,6 +1295,12 @@ export function summarizeScores(scores: readonly CaseScore[]) {
       sum((s) => s.parties.matched),
       sum((s) => s.parties.gold),
     ),
+    /** Gold project differences stored with both quotations verified, and proposals dropped. */
+    projectDifferences: {
+      gold: sum((s) => s.projectDifferences?.gold ?? 0),
+      matched: sum((s) => s.projectDifferences?.matched ?? 0),
+      unverified: sum((s) => s.projectDifferences?.unverified ?? 0),
+    },
     /**
      * Gold party attributions by outcome, per kind, overall (who owes, pays or holds) and for the
      * payee, each with its Unclear rate: unclear / (correct + unclear + wrong), over gold entries

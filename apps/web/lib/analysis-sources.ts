@@ -48,12 +48,40 @@ import {
   exitRightHoldersFrom,
   exitRightTermClaims,
 } from "@/lib/exit-rights";
+import {
+  PROJECT_DIFFERENCES,
+  PROJECT_DIFFERENCES_UNVERIFIED,
+  verifyProjectDifferences,
+  type HeldProjectDocument,
+} from "@/lib/project-differences";
 import { isRecord } from "@/lib/utils";
 
 const OBLIGATION_ATTRIBUTIONS = "obligation_attributions";
 
 export function contractSourceRevision(text: string): string {
   return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+}
+
+/** The report's source identity for a contract's text. */
+function sourceIdentity(contractId: string, text: string) {
+  return {
+    contract_id: contractId.toLowerCase(),
+    revision: contractSourceRevision(text),
+    index_unit: "unicode-code-points" as const,
+  };
+}
+
+/**
+ * Turns a model's contract quotation into a server-verified citation of that contract's text, or
+ * null when verifyQuote does not find it exactly once in the segment it names.
+ */
+function contractCitationVerifier(contractId: string, text: string) {
+  const source = sourceIdentity(contractId, text);
+  const segments = contractAnalysisSegments(text);
+  return (evidence: unknown): SourceCitation | null => {
+    const match = verifyQuote(evidence, segments);
+    return match ? { ...source, ...match, status: "verified" as const } : null;
+  };
 }
 
 /**
@@ -79,16 +107,8 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
   };
   proposed_jurisdiction: { jurisdiction: string; citation: SourceCitation } | null;
 } {
-  const source = {
-    contract_id: contractId.toLowerCase(),
-    revision: contractSourceRevision(text),
-    index_unit: "unicode-code-points" as const,
-  };
-  const segments = contractAnalysisSegments(text);
-  const verifiedCitation = (evidence: unknown) => {
-    const match = verifyQuote(evidence, segments);
-    return match ? { ...source, ...match, status: "verified" as const } : null;
-  };
+  const source = sourceIdentity(contractId, text);
+  const verifiedCitation = contractCitationVerifier(contractId, text);
   const flags = Array.isArray(result.red_flags)
     ? result.red_flags.map((flag: unknown) => {
         if (!flag || typeof flag !== "object" || Array.isArray(flag))
@@ -396,6 +416,12 @@ export function attachAnalysisSources<T extends Record<string, unknown>>(
  * `project_context` is server-owned: whatever the model sends under that name is discarded, and
  * `contract.projectContext` (analyzeText's record of the context the prompt held) is stored in its
  * place, only for a contract in a project.
+ *
+ * `project_differences` keeps only the proposed differences whose contract quotation and project
+ * quotation both verify (verifyProjectDifferences), checked against `contract.projectDocuments`, and
+ * `project_differences_unverified` counts the rest. Both keys are stored only when the prompt held
+ * at least one project document; otherwise the model's proposals are discarded and neither key is
+ * stored, so a contract in no project, or in one with nothing to read, is stored as before.
  */
 export function finalizeAnalysisResult<
   T extends Record<string, unknown> & { coverage_notices?: readonly string[] },
@@ -412,6 +438,11 @@ export function finalizeAnalysisResult<
      * much of each (analyzeText's `projectContext`). Leave it out for a contract in no project.
      */
     projectContext?: ProjectContextRecord | null;
+    /**
+     * What the prompt held of each project document, by label (analyzeText's `projectDocuments`),
+     * to verify project quotations against. Used only here, never stored.
+     */
+    projectDocuments?: readonly HeldProjectDocument[] | null;
   },
   contextDocuments: readonly {
     title: string;
@@ -428,6 +459,15 @@ export function finalizeAnalysisResult<
   ].filter((warning): warning is string => Boolean(warning));
   const modelResult: Record<string, unknown> = { ...result };
   delete modelResult.project_context;
+  delete modelResult[PROJECT_DIFFERENCES];
+  delete modelResult[PROJECT_DIFFERENCES_UNVERIFIED];
+  const projectDifferences = contract.projectDocuments?.length
+    ? verifyProjectDifferences(
+        result,
+        contract.projectDocuments,
+        contractCitationVerifier(contract.id, contract.text),
+      )
+    : null;
   return attachAnalysisSources(
     {
       ...(modelResult as T),
@@ -438,6 +478,7 @@ export function finalizeAnalysisResult<
       ...(contract.projectContext
         ? { project_context: ProjectContextRecordSchema.parse(contract.projectContext) }
         : {}),
+      ...(projectDifferences ?? {}),
     },
     contract.id,
     contract.text,

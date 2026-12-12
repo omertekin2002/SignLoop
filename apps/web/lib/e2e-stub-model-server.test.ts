@@ -27,6 +27,7 @@ import {
   STUB_PAYEE,
   STUB_PAYER,
   STUB_PAYMENT_QUOTE,
+  STUB_PROJECT_DIFFERENCE,
   STUB_PENALTY,
   STUB_PENALTY_QUOTE,
   STUB_QUESTION,
@@ -346,6 +347,52 @@ describe("the end-to-end stub model", () => {
     const requests = stub.requests();
     expect(requests).toEqual([expect.objectContaining({ model: STUB_MODEL, kind: "analysis", tools: [] })]);
     expect(requests[0]?.question).toContain(text);
+  });
+
+  it("answers a prompt holding project context with one difference the app verifies, and no other prompt with any", async () => {
+    const { analyzeText } = await import("@/lib/analysis");
+    const { finalizeAnalysisResult } = await import("@/lib/analysis-sources");
+    const text = readFileSync(STUB_CONTRACT_FIXTURE, "utf8").trim();
+    const contractId = "0b6f3a52-5d1e-4c7a-9f1e-2a8d6c4b1e90";
+    // As the signed-in project-context spec adds them: a long prior agreement the prompt holds only
+    // part of, listed first, then a short brief.
+    const prior = Array.from(
+      { length: 400 },
+      (_, index) => `Prior clause ${index + 1} for 42 kept the fee fixed.`,
+    ).join(" ");
+    const contextDocuments = [
+      { id: "prior-id", title: "Prior agreement", documentType: "prior_contract", text: prior },
+      { id: "brief-id", title: "Client brief", documentType: "other", text: "The client wants thirty days notice." },
+    ];
+
+    const analysed = await analyzeText(text, undefined, { primaryModel: STUB_MODEL, contextDocuments });
+    const stored = finalizeAnalysisResult(analysed.result, {
+      id: contractId,
+      text,
+      projectContext: analysed.projectContext,
+      projectDocuments: analysed.projectDocuments,
+    });
+    expect(stored.project_differences).toEqual([
+      {
+        ...STUB_PROJECT_DIFFERENCE,
+        contract_citation: expect.objectContaining({
+          status: "verified",
+          contract_id: contractId,
+          quote: STUB_PAYMENT_QUOTE,
+        }),
+        project_citation: {
+          document_id: "prior-id",
+          title: "Prior agreement",
+          quote: "Prior clause 1 for 42 kept the fee fixed.",
+        },
+      },
+    ]);
+    expect(stored.project_differences_unverified).toBe(0);
+
+    // Without project context the stub answers exactly as before.
+    expect(stubAnalysis(stub.requests()[0]!.question)).toHaveProperty("project_differences");
+    expect(stubAnalysis(text)).toEqual(stubAnalysis());
+    expect(stubAnalysis()).not.toHaveProperty("project_differences");
   });
 
   it("answers the revised draft with its own analysis, which compares with the fixture's as the draft-comparison spec expects", async () => {

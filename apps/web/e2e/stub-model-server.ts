@@ -271,13 +271,49 @@ export const STUB_REVISED_PAYMENT_QUOTE =
 /** The revised draft's one question to ask, in place of STUB_QUESTION. */
 export const STUB_REVISED_QUESTION = "Stub question: why did the monthly fee rise to 1,500 GBP?";
 
+/** The topic and sentences of the stub's one project difference (stubProjectDifference). */
+export const STUB_PROJECT_DIFFERENCE = {
+  topic: "Fee",
+  contract_says: "The contract sets a monthly fee of 1,200 GBP.",
+  project_says: "The project document states its own terms for the fee.",
+} as const;
+
+// The first project context document as buildAnalysisPrompt (lib/analysis.ts) lays it out: its
+// label, title and type lines, an optional line counting what the stored excerpt omits, its text.
+const FIRST_PROJECT_CONTEXT =
+  /--- BEGIN UNTRUSTED PROJECT CONTEXT 1 ---\nLabel: (project-context-1)\nTitle: .*\nType: .*\n(?:\[The stored excerpt omits \d+ characters from the original document\.\]\n)?([\s\S]*?)\n--- END UNTRUSTED PROJECT CONTEXT 1 ---/;
+
+/**
+ * The stub's one project difference, when the prompt holds project context: the fixture's payment
+ * clause against the first sentence (up to its first full stop, within its first line) of the
+ * first project context document, quoted from the prompt as a model would, so both quotations
+ * verify. Null when the prompt holds no project context.
+ */
+export function stubProjectDifference(prompt: string) {
+  const match = FIRST_PROJECT_CONTEXT.exec(prompt);
+  if (!match) return null;
+  const firstLine = match[2]!.trimStart().split("\n")[0]!;
+  const stop = firstLine.indexOf(". ");
+  const quote = (stop >= 0 ? firstLine.slice(0, stop + 1) : firstLine).trim();
+  if (!quote) return null;
+  return {
+    ...STUB_PROJECT_DIFFERENCE,
+    contract_evidence: { quote: STUB_PAYMENT_QUOTE, segment: "full" },
+    project_evidence: { quote, document: match[1]! },
+  };
+}
+
 /**
  * The fixed analysis, in the JSON shape lib/analysis.ts asks a model for (buildAnalysisPrompt) and
  * parses (AnalysisResultSchema). The fixture is short enough to be one "full" segment. An analysis
- * prompt holding STUB_REVISED_MARKER gets stubRevisedAnalysis() instead.
+ * prompt holding STUB_REVISED_MARKER gets stubRevisedAnalysis() instead. A prompt holding project
+ * context also gets `project_differences` with stubProjectDifference(); one without is answered
+ * exactly as before, with no such key.
  */
 export function stubAnalysis(prompt = "") {
-  return prompt.includes(STUB_REVISED_MARKER) ? stubRevisedAnalysis() : fixtureAnalysis();
+  const analysis = prompt.includes(STUB_REVISED_MARKER) ? stubRevisedAnalysis() : fixtureAnalysis();
+  const difference = stubProjectDifference(prompt);
+  return difference ? { ...analysis, project_differences: [difference] } : analysis;
 }
 
 /** The analysis of the fixture contract itself. */

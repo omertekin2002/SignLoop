@@ -210,6 +210,7 @@ async function executePost(
           promptTokens,
           completionTokens,
           projectContext,
+          projectDocuments,
         } = await timings
             .measure("generation", () =>
               analyzeText(contractText, region ? { region } : undefined, {
@@ -239,8 +240,9 @@ async function executePost(
             text: contractText,
             extractionWarning: contract.extractionWarning,
             region: region ?? null,
-            // A contract in a project records what context the analysis read, even none.
-            ...(projectId ? { projectContext } : {}),
+            // A contract in a project records what context the analysis read, even none, and the
+            // project quotations it cites are checked against the text the prompt held.
+            ...(projectId ? { projectContext, projectDocuments } : {}),
           },
           contextDocuments,
         );

@@ -1,0 +1,15 @@
+{
+  "id": "project-quote-from-contract",
+  "case": "design-context-08",
+  "description": "The copyright difference quotes the contract's own clause as the prior retainer's text, so its project quotation is not in the document it names: the difference is dropped and counted as unverified.",
+  "patch": [
+    {
+      "path": "/project_differences/0/project_evidence/quote",
+      "value": "Designer assigns copyright in the final Deliverables to Client upon receipt of full payment."
+    }
+  ],
+  "targets": [
+    "negatives.unverified_project_differences",
+    "project_differences.recall"
+  ]
+}

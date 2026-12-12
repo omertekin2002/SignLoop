@@ -3,7 +3,11 @@ import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
-import { STUB_CONTRACT_FIXTURE } from "../stub-model-server";
+import {
+  STUB_CONTRACT_FIXTURE,
+  STUB_PAYMENT_QUOTE,
+  STUB_PROJECT_DIFFERENCE,
+} from "../stub-model-server";
 import { downloadBrief, sectionToggle } from "./contract-header";
 import { SIGNED_IN_ORIGIN } from "./env";
 
@@ -306,7 +310,13 @@ test("a contract analysed in a project shows which context documents it read, an
 
   // The stored record names both documents by id and says how much of each the prompt held.
   const stored = (await (await page.request.get(`/api/contracts/${contractId}`)).json()) as {
-    analyses: { resultJson: { project_context?: StoredProjectContext } }[];
+    analyses: {
+      resultJson: {
+        project_context?: StoredProjectContext;
+        project_differences?: unknown[];
+        project_differences_unverified?: number;
+      };
+    }[];
   };
   const priorRead = 3_000 - STORED_CONTEXT_MARKER.length;
   expect(stored.analyses[0]!.resultJson.project_context).toEqual({
@@ -333,6 +343,24 @@ test("a contract analysed in a project shows which context documents it read, an
   expect(JSON.stringify(stored.analyses[0]!.resultJson.project_context)).not.toContain(
     "Prior clause",
   );
+  // The stub's one difference (stubProjectDifference) is stored with both quotations verified: the
+  // fixture's payment clause, and the first sentence of the prior agreement, which the prompt held.
+  expect(stored.analyses[0]!.resultJson.project_differences).toEqual([
+    {
+      ...STUB_PROJECT_DIFFERENCE,
+      contract_citation: expect.objectContaining({
+        status: "verified",
+        contract_id: contractId,
+        quote: STUB_PAYMENT_QUOTE,
+      }),
+      project_citation: {
+        document_id: idOf(priorTitle),
+        title: priorTitle,
+        quote: `Prior clause 1 for ${stamp} kept the fee fixed.`,
+      },
+    },
+  ]);
+  expect(stored.analyses[0]!.resultJson.project_differences_unverified).toBe(0);
 
   // After a reload, the card loads collapsed behind its count, with the background-only note.
   await page.goto(`/contracts/${contractId}`);

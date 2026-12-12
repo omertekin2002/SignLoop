@@ -253,6 +253,8 @@ describe("oracle responses through the production pipeline", () => {
       dateRecall: 1,
       unsupportedDates: 0,
       partyRecall: 1,
+      // design-context-08's copyright difference, both quotations verified.
+      projectDifferences: { gold: 1, matched: 1, unverified: 0 },
     });
     expect(summary.autoRenewConfusion).toEqual({
       true: { true: 5, false: 0, null: 0 },

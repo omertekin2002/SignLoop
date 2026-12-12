@@ -87,6 +87,21 @@ const GoldAttributionSchema = z.strictObject({
 });
 export type GoldAttribution = z.infer<typeof GoldAttributionSchema>;
 
+/**
+ * A difference an ideal answer finds between the contract and one of the case's project context
+ * documents: both state something about one topic and the statements differ. `span` is the
+ * contract's statement, located like a clause, and `context_span` that document's, exact text that
+ * occurs in it exactly once.
+ */
+const GoldProjectDifferenceSchema = z.strictObject({
+  span: GoldSpanSchema,
+  /** Asserted when present: "full", or the "section-N" of a long contract the span lies in. */
+  segment: SegmentLabelSchema.optional(),
+  /** The document's position in `context`, from 1, as the prompt numbers it. */
+  context: z.number().int().positive(),
+  context_span: GoldSpanSchema,
+});
+
 export const EvalCaseSchema = z
   .strictObject({
     id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
@@ -138,8 +153,19 @@ export const EvalCaseSchema = z
       .default([]),
     /** Gold parties for the clauses an ideal answer attributes; not every attribution need be listed. */
     attributions: z.array(GoldAttributionSchema).default([]),
+    /** Every difference an ideal answer stores; a case with context and none stores an empty list. */
+    project_differences: z.array(GoldProjectDifferenceSchema).default([]),
   })
   .superRefine((value, context) => {
+    for (const [index, difference] of value.project_differences.entries()) {
+      if (difference.context > value.context.length) {
+        context.addIssue({
+          code: "custom",
+          path: ["project_differences", index, "context"],
+          message: `The case has no context document ${difference.context}`,
+        });
+      }
+    }
     for (const clause of value.clauses) {
       if (value.absent.includes(clause.category)) {
         context.addIssue({
