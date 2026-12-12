@@ -133,7 +133,7 @@ describe("evaluation cases", () => {
       cases.map((loaded) => loaded.spec.id),
     );
     const perturbations = loadPerturbations();
-    expect(perturbations).toHaveLength(9);
+    expect(perturbations).toHaveLength(10);
     for (const perturbation of perturbations) {
       const oracle = oracles.find(
         (candidate) => candidate.case === perturbation.case,
@@ -290,6 +290,61 @@ describe("party attribution gold", () => {
     expect(oracle({ "attributions.obligation.wrong": 1 })).toBe(false);
     expect(oracle({ "attributions.fee.fabricated": 0 })).toBe(false);
     expect(oracle({ "attributions.payment.payee.wrong": 1 })).toBe(false);
+  });
+});
+
+describe("project difference gold", () => {
+  const text = "The Designer provides one round of revisions. Fees apply.";
+  const context = [
+    { title: "  Client   brief ", documentType: "client_brief", text: "Two rounds of revisions. Two rounds of revisions." },
+    { title: "Prior agreement", documentType: "prior_contract", text: "One round only." },
+  ];
+  const spec = (projectDifferences: unknown[]): EvalCaseInput =>
+    ({
+      id: "difference-unit",
+      title: "Project difference schema unit case",
+      provenance: "synthetic/hand-written",
+      contract: "contracts/difference-unit.txt",
+      context: context.map(({ title, documentType }) => ({
+        title,
+        document_type: documentType,
+        file: "contracts/difference-unit-context.txt",
+      })),
+      clauses: [],
+      fields: {},
+      project_differences: projectDifferences,
+    }) as EvalCaseInput;
+
+  it("locates the contract span and titles the document as the prompt does", () => {
+    expect(
+      buildLoadedCase({
+        spec: spec([
+          { span: "The Designer provides one round of revisions.", context: 2, context_span: "One round only." },
+        ]),
+        text,
+        context,
+      }).projectDifferences,
+    ).toMatchObject([{ location: "full", start: 0, title: "Prior agreement", context: 2 }]);
+  });
+
+  it("rejects a document the case does not have, and a span not found exactly once", () => {
+    expect(EvalCaseSchema.safeParse(spec([{ span: "Fees apply.", context: 3, context_span: "x" }])).error?.issues.map((issue) => issue.message)).toEqual([
+      "The case has no context document 3",
+    ]);
+    expect(() =>
+      buildLoadedCase({
+        spec: spec([{ span: "Fees apply.", context: 1, context_span: "Two rounds of revisions." }]),
+        text,
+        context,
+      }),
+    ).toThrow(/project difference 0 context_span must occur exactly once in context document 1/);
+    expect(() =>
+      buildLoadedCase({
+        spec: spec([{ span: "Late fees apply.", context: 2, context_span: "One round only." }]),
+        text,
+        context,
+      }),
+    ).toThrow(/project difference 0 missing/);
   });
 });
 

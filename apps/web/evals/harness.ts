@@ -162,7 +162,12 @@ export async function runReplay(
       provider = answer.provider;
       stored = finalizeAnalysisResult(
         answer.result,
-        { id: loaded.contractId, text: loaded.text },
+        {
+          id: loaded.contractId,
+          text: loaded.text,
+          // Project quotations are checked against the context the prompt held, as the route does.
+          projectDocuments: answer.projectDocuments,
+        },
         loaded.context,
       );
     } catch (caught) {

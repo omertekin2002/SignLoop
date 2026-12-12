@@ -44,6 +44,17 @@ export type LocatedAttribution = EvalCase["attributions"][number] & {
   location: GoldLocation;
 };
 
+/**
+ * A gold project difference with its contract span located like a clause's, and the title the
+ * prompt gives its context document (which production stores with the project quotation).
+ */
+export type LocatedProjectDifference = EvalCase["project_differences"][number] & {
+  start: number;
+  end: number;
+  location: GoldLocation;
+  title: string;
+};
+
 export type LoadedCase = {
   spec: EvalCase;
   contractId: string;
@@ -52,6 +63,7 @@ export type LoadedCase = {
   context: AnalysisContextDocument[];
   clauses: LocatedClause[];
   attributions: LocatedAttribution[];
+  projectDifferences: LocatedProjectDifference[];
   /** The located governing-law clause; null when the contract has none, undefined if unscored. */
   governingLaw?: { jurisdiction: string; start: number; end: number } | null;
   /** Notices production adds for this input; the stored report must keep them. */
@@ -194,6 +206,34 @@ export function buildLoadedCase(input: {
     });
   }
 
+  const projectDifferences: LocatedProjectDifference[] = [];
+  for (const [index, difference] of spec.project_differences.entries()) {
+    const location = locateGoldSpan(input.text, difference.span, difference.segment);
+    if (!location.ok) {
+      problems.push(
+        `project difference ${index} ${location.problem}: ${location.detail}`,
+      );
+      continue;
+    }
+    const document = context[difference.context - 1];
+    if (!document) continue;
+    const at = document.text.indexOf(difference.context_span);
+    if (at < 0 || document.text.indexOf(difference.context_span, at + 1) >= 0) {
+      problems.push(
+        `project difference ${index} context_span must occur exactly once in context document ${difference.context}`,
+      );
+      continue;
+    }
+    projectDifferences.push({
+      ...difference,
+      start: location.start,
+      end: location.end,
+      location: location.location,
+      // As buildAnalysisPrompt titles a document in the prompt.
+      title: document.title.trim().replace(/\s+/g, " ").slice(0, 200),
+    });
+  }
+
   let governingLaw: LoadedCase["governingLaw"] = null;
   if (spec.governing_law) {
     const location = locateGoldSpan(input.text, spec.governing_law.span);
@@ -219,6 +259,7 @@ export function buildLoadedCase(input: {
     context,
     clauses,
     attributions,
+    projectDifferences,
     ...(spec.governing_law !== undefined ? { governingLaw } : {}),
     expectedCoverageNotices: buildAnalysisPrompt(input.text, undefined, context)
       .coverageNotices,
