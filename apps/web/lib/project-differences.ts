@@ -99,8 +99,11 @@ function differenceKey(
 /**
  * Carries a long contract's section proposals into the combined result, as fact quotations are:
  * the merge model never sees or writes them. Proposals are kept in document order, a repeat is
- * dropped and counted, and at most MAX_PROJECT_DIFFERENCES are kept. Sections' own counts are
- * added up. Empty when no section answered with the key.
+ * dropped and counted, and sections' own counts are added up. Every other proposal is carried:
+ * MAX_PROJECT_DIFFERENCES applies only once both quotations are verified (verifyProjectDifferences),
+ * so proposals that fail there never take the place of a later section's verifiable one. A
+ * section proposes at most MAX_PROMPT_PROJECT_DIFFERENCES, so this is bounded by the section cap.
+ * Empty when no section answered with the key.
  */
 export function carriedProjectDifferences(
   sections: readonly {
@@ -135,7 +138,7 @@ export function carriedProjectDifferences(
         continue;
       }
       seen.add(key);
-      if (kept.length < MAX_PROJECT_DIFFERENCES) kept.push(proposal);
+      kept.push(proposal);
     }
   }
   return {

@@ -643,13 +643,34 @@ describe("carrying sections' differences", () => {
     contract_evidence: { quote: REVISIONS, segment: segments[0]!.label },
   });
 
-  it(`keeps at most ${MAX_PROJECT_DIFFERENCES} and adds up the sections' counts`, () => {
-    const many = Array.from({ length: 14 }, (_, index) =>
+  it(`carries every proposal and adds up the sections' counts, so the ${MAX_PROJECT_DIFFERENCES} stored are verified ones`, () => {
+    // Fourteen proposals whose project quotations are invented, then one that verifies.
+    const invented = Array.from({ length: 14 }, (_, index) =>
       quoted(`Brief line ${index}.`),
     );
-    const merged = mergeSectionResults([section(many, 1), section([], 2)]);
-    expect(merged.project_differences).toHaveLength(MAX_PROJECT_DIFFERENCES);
+    const merged = mergeSectionResults([
+      section(invented, 1),
+      section([quoted(BRIEF_PROMISE)], 2),
+    ]);
+    expect(merged.project_differences).toHaveLength(15);
     expect(merged.project_differences_unverified).toBe(3);
+
+    const longContract = contractOf(400, { 3: `3. Revisions. ${REVISIONS}\n` });
+    const stored = finalizeAnalysisResult(merged, {
+      id: CONTRACT_ID,
+      text: longContract,
+      projectDocuments: buildAnalysisPrompt(
+        longContract,
+        undefined,
+        contextDocuments,
+      ).projectDocuments,
+    });
+    expect(stored.project_differences).toEqual([
+      expect.objectContaining({
+        project_citation: expect.objectContaining({ quote: BRIEF_PROMISE }),
+      }),
+    ]);
+    expect(stored.project_differences_unverified).toBe(17);
   });
 
   it("adds no keys when no section answered with them", () => {
