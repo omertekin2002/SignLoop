@@ -34,6 +34,9 @@ import {
 } from "@/lib/clarify-decisions";
 import { analysisSourceRevision } from "@/lib/clarify-keys";
 import { partyChoices } from "@/lib/contract-party";
+import { ProjectContextRecordSchema, type ProjectContextRecord } from "@/lib/schemas";
+import type { ProjectContextChange } from "@/lib/project-context-used";
+import { isUuid } from "@/lib/utils";
 import {
   CONTRACT_ADDED_FILTERS,
   CONTRACT_DECISION_FILTERS,
@@ -462,6 +465,13 @@ export type ContractRecord = ContractSummaryRecord &
   revisionOf: ContractEarlierDraftRecord | null;
   /** The owner's later drafts that revise this contract, oldest first, at most MAX_REVISED_BY. */
   revisedBy: ContractRevisedByRecord[];
+  /**
+   * How the contract's project documents changed since its latest analysis read them, from that
+   * analysis's `project_context` record (`getProjectContextChange`). Null with nothing to report: a
+   * contract in no project, no analysis, an analysis without a valid record, no change, or a later
+   * page of the analysis history (`analysisOffset` > 0), which does not hold the latest analysis.
+   */
+  projectContextChange: ProjectContextChange | null;
 };
 
 export type ProjectSummaryRecord = {
@@ -1336,6 +1346,15 @@ export async function getContractByIdForUser(
   ]);
 
   const analyses = analysisRows.slice(0, 50).map(mapAnalysisRow);
+  // The first page's first row is the latest analysis, the only one whose result it holds.
+  const latestRecord =
+    contract.projectId && clampPagination({ offset: analysisOffset }).offset === 0
+      ? ProjectContextRecordSchema.safeParse(analyses[0]?.resultJson?.project_context)
+      : null;
+  const projectContextChange =
+    contract.projectId && latestRecord?.success
+      ? await getProjectContextChange(userId, contract.projectId, latestRecord.data)
+      : null;
 
   return {
     ...contract,
@@ -1343,7 +1362,83 @@ export async function getContractByIdForUser(
     analyses,
     analysesHasMore: analysisRows.length > 50,
     revisedBy,
+    projectContextChange,
   };
+}
+
+/**
+ * How the project's context documents differ from what an analysis's `project_context` record says
+ * it read, or null when they don't. Context documents are only ever added or deleted, so:
+ *
+ * - removed: documents the record lists by id that are no longer in the project (titles from the
+ *   record). Deleting a document the analysis never read (counted in `notRead`) is no change.
+ * - added: readable documents (non-blank text, as `getProjectContextForAnalysis` reads them) the
+ *   record doesn't list that sort ahead of its oldest listed document still in the project, in the
+ *   prompt's order (`created_at desc, id desc`). The listed documents were a prefix of that order,
+ *   so this skips the ones counted in `notRead` and catches one added while the analysis ran. When
+ *   none of the listed documents is left (or it listed none), it can't tell those apart by
+ *   position: every readable unlisted document beyond the `notRead` count is counted as added.
+ *
+ * One owner-scoped query. It reads only ids, dates and whether each text is blank, never the text
+ * itself.
+ */
+export async function getProjectContextChange(
+  userId: string,
+  projectId: string,
+  record: ProjectContextRecord,
+): Promise<ProjectContextChange | null> {
+  // Only an id shaped like one of ours can name a document; anything else is left out of both counts.
+  const listed = record.documents.filter((document) => isUuid(document.id));
+  // A uuid[] literal: the template takes only primitives, and the ids are checked UUIDs.
+  const listedIds = `{${[...new Set(listed.map((document) => document.id!.toLowerCase()))].join(",")}}`;
+  const { rows } = await sql<{
+    presentIds: string[];
+    addedAhead: number;
+    unlisted: number;
+    hasBoundary: boolean;
+  }>`
+    with docs as (
+      select
+        cd.id,
+        cd.created_at,
+        cd.id = any(${listedIds}::uuid[]) as listed,
+        nullif(btrim(cd.extracted_text), '') is not null as readable
+      from context_documents cd
+      inner join projects p on p.id = cd.project_id
+      where cd.project_id = ${projectId}
+        and p.user_id = ${userId}
+    ),
+    boundary as (
+      select created_at, id
+      from docs
+      where listed
+      order by created_at asc, id asc
+      limit 1
+    )
+    select
+      coalesce(array_agg(d.id::text) filter (where d.listed), '{}') as "presentIds",
+      (count(*) filter (
+        where d.readable and not d.listed
+          and (b.id is null or (d.created_at, d.id) > (b.created_at, b.id))
+      ))::integer as "addedAhead",
+      (count(*) filter (where d.readable and not d.listed))::integer as "unlisted",
+      coalesce(bool_or(b.id is not null), false) as "hasBoundary"
+    from docs d
+    left join boundary b on true
+  `;
+  const row = rows[0];
+  const present = new Set((row?.presentIds ?? []).map((id) => id.toLowerCase()));
+  const removed = listed.flatMap((document) =>
+    present.has(document.id!.toLowerCase())
+      ? []
+      : [{ id: document.id!, title: document.title }],
+  );
+  const added = row
+    ? row.hasBoundary
+      ? row.addedAhead
+      : Math.max(0, row.unlisted - record.notRead)
+    : 0;
+  return added > 0 || removed.length > 0 ? { added, removed } : null;
 }
 
 export type ContractMetaRecord = ContractSummaryRecord & {

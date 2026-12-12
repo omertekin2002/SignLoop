@@ -69,6 +69,7 @@ import {
   listClarifyDecisionsForUser,
   getProjectByIdForUser,
   getProjectContextForAnalysis,
+  getProjectContextChange,
   listProjectContextDocumentsForUser,
   getRecentChatMessagesForThreadForUser,
   listChatThreadsByUserId,
@@ -1930,6 +1931,135 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect(last?.contracts[0]).toMatchObject({ title: "Contract 1", analyses: [] });
     expect(last?.contractsHasMore).toBe(false);
     expect(await getProjectByIdForUser("intruder", project.id)).toBeNull();
+  });
+
+  describe("projectContextChange in contract detail", () => {
+    // Documents at fixed times, so the prompt's order (created_at desc, id desc) is known.
+    async function contextDocument(projectId: string, title: string, text: string, second: number) {
+      const { rows } = await pool.current!.query<{ id: string }>(
+        `INSERT INTO context_documents(project_id, title, extracted_text, created_at)
+         VALUES ($1, $2, $3, '2026-01-01'::timestamptz + $4 * interval '1 second') RETURNING id`,
+        [projectId, title, text, second],
+      );
+      return rows[0]!.id;
+    }
+    const read = (id: string, title: string) => ({
+      id,
+      title,
+      documentType: "other",
+      charactersRead: 10,
+      charactersTotal: 10,
+      truncated: false,
+    });
+    async function analysed(
+      userId: string,
+      projectId: string | null,
+      record: unknown,
+      second = 100,
+    ) {
+      const item = await createContractForUser({ userId, title: "Contract", ...(projectId ? { projectId } : {}) });
+      await pool.current!.query(
+        `INSERT INTO analyses(contract_id, risk_badge, result_json, created_at)
+         VALUES ($1, 'LOW', $2, '2026-01-01'::timestamptz + $3 * interval '1 second')`,
+        [item.id, JSON.stringify(record === undefined ? result : { ...result, project_context: record }), second],
+      );
+      return item.id;
+    }
+
+    it("reports a deleted listed document and a readable one added, but not a blank one or a deleted unread one", async () => {
+      const project = await createProjectForUser({ userId: "owner", title: "Changed context" });
+      const oldest = await contextDocument(project.id, "Oldest", "Unread one", 1);
+      await contextDocument(project.id, "Older", "Unread two", 2);
+      const kept = await contextDocument(project.id, "Kept", "Read and kept", 3);
+      const gone = await contextDocument(project.id, "Gone", "Read and deleted", 4);
+      // The prompt read the two newest; the two oldest were past its budget.
+      const contractId = await analysed("owner", project.id, {
+        documents: [read(gone, "Gone"), read(kept, "Kept")],
+        notRead: 2,
+      });
+      expect((await getContractByIdForUser("owner", contractId))?.projectContextChange).toBeNull();
+
+      await pool.current!.query("DELETE FROM context_documents WHERE id = ANY($1::uuid[])", [
+        [gone, oldest],
+      ]);
+      await contextDocument(project.id, "Added", "New evidence", 200);
+      // Blank as getProjectContextForAnalysis reads it (btrim strips spaces): never read, so not added.
+      await contextDocument(project.id, "Blank", "    ", 201);
+
+      const detail = await getContractByIdForUser("owner", contractId);
+      expect(detail?.projectContextChange).toEqual({
+        added: 1,
+        removed: [{ id: gone, title: "Gone" }],
+      });
+      // A later page of the history doesn't hold the latest analysis.
+      expect((await getContractByIdForUser("owner", contractId, 1))?.projectContextChange).toBeNull();
+      // Deleting only an unread document is no change.
+      const unreadOnly = await createProjectForUser({ userId: "owner", title: "Unread only" });
+      const unread = await contextDocument(unreadOnly.id, "Unread", "Never read", 1);
+      const readOne = await contextDocument(unreadOnly.id, "Read", "Read", 2);
+      const unchanged = await analysed("owner", unreadOnly.id, {
+        documents: [read(readOne, "Read")],
+        notRead: 1,
+      });
+      await pool.current!.query("DELETE FROM context_documents WHERE id = $1", [unread]);
+      expect((await getContractByIdForUser("owner", unchanged))?.projectContextChange).toBeNull();
+    });
+
+    it("counts a document added while the analysis ran by its place in the prompt's order, not by the analysis's time", async () => {
+      const project = await createProjectForUser({ userId: "owner", title: "Mid-run" });
+      const listed = await contextDocument(project.id, "Listed", "Read", 1);
+      // Created after the prompt was built but before the analysis was stored.
+      await contextDocument(project.id, "During", "Added mid-run", 2);
+      const contractId = await analysed("owner", project.id, { documents: [read(listed, "Listed")], notRead: 0 }, 3);
+      expect((await getContractByIdForUser("owner", contractId))?.projectContextChange).toEqual({
+        added: 1,
+        removed: [],
+      });
+    });
+
+    it("counts every readable document for an analysis that read none, and those beyond notRead once every listed one is gone", async () => {
+      const empty = await createProjectForUser({ userId: "owner", title: "Was empty" });
+      const emptyContract = await analysed("owner", empty.id, { documents: [], notRead: 0 });
+      expect((await getContractByIdForUser("owner", emptyContract))?.projectContextChange).toBeNull();
+      await contextDocument(empty.id, "First", "Client brief", 200);
+      await contextDocument(empty.id, "Second", "Scope", 201);
+      expect((await getContractByIdForUser("owner", emptyContract))?.projectContextChange).toEqual({
+        added: 2,
+        removed: [],
+      });
+
+      const project = await createProjectForUser({ userId: "owner", title: "All read deleted" });
+      await contextDocument(project.id, "Unread", "Past the budget", 1);
+      const only = await contextDocument(project.id, "Only", "Read", 2);
+      const contractId = await analysed("owner", project.id, { documents: [read(only, "Only")], notRead: 1 });
+      await pool.current!.query("DELETE FROM context_documents WHERE id = $1", [only]);
+      await contextDocument(project.id, "Replacement", "New", 200);
+      expect((await getContractByIdForUser("owner", contractId))?.projectContextChange).toEqual({
+        added: 1,
+        removed: [{ id: only, title: "Only" }],
+      });
+    });
+
+    it("is null without a project, a record, or a valid one, and never counts another owner's documents", async () => {
+      const project = await createProjectForUser({ userId: "owner", title: "Scoped" });
+      await contextDocument(project.id, "Owner's", "Evidence", 200);
+      expect(
+        (await getContractByIdForUser("owner", await analysed("owner", null, { documents: [], notRead: 0 })))
+          ?.projectContextChange,
+      ).toBeNull();
+      for (const record of [undefined, { documents: "malformed", notRead: 1 }]) {
+        const contractId = await analysed("owner", project.id, record);
+        expect((await getContractByIdForUser("owner", contractId))?.projectContextChange).toBeNull();
+      }
+      const noAnalysis = await createContractForUser({ userId: "owner", title: "Unanalysed", projectId: project.id });
+      expect((await getContractByIdForUser("owner", noAnalysis.id))?.projectContextChange).toBeNull();
+      // Read as another user, the owner's project shows no documents to count.
+      expect(await getProjectContextChange("intruder", project.id, { documents: [], notRead: 0 })).toBeNull();
+      expect(await getProjectContextChange("owner", project.id, { documents: [], notRead: 0 })).toEqual({
+        added: 1,
+        removed: [],
+      });
+    });
   });
 
   it("invalidates current and in-flight analyses when project evidence changes", async () => {
