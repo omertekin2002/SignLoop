@@ -237,10 +237,10 @@ type StoredProjectContext = {
   notRead: number;
 };
 
-test("a contract analysed in a project shows which context documents it read, and how much of each, in the card, the nav and the brief", async ({
+test("a contract analysed in a project shows which context documents it read, and how much of each, in the card, the nav and the brief, and cautions once they change", async ({
   page,
 }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const pageErrors = collectPageErrors(page);
   const violations = await recordCspViolations(page);
   await startInTheme(page, "light");
@@ -389,6 +389,88 @@ test("a contract analysed in a project shows which context documents it read, an
   await expect(usedCard.getByRole("list", { name: "Project documents read" })).toBeVisible();
   await waitForAnimations(page);
   await expectNoA11yViolations(page, { theme: "dark" });
+
+  // The project changes after the analysis: the short brief it read is deleted, a new document added.
+  const deleted = await page.request.delete(
+    `/api/projects/${projectId}/context/${idOf(briefTitle)}`,
+  );
+  expect(deleted.ok()).toBe(true);
+  const scopeTitle = `E2E scope note ${stamp}`;
+  const scopeText = `The scope for ${stamp} now covers two sites.`;
+  await addContextDocument(page, projectId, {
+    title: scopeTitle,
+    documentType: "other",
+    name: "e2e-scope-note.txt",
+    text: scopeText,
+  });
+  const changeCaution =
+    "Your project's documents changed after this analysis: 1 document added, 1 document it read was deleted. The analysis used the documents listed under Project context used.";
+
+  // Reloaded, the page cautions outside every card, with the card collapsed, and offers a re-run.
+  await startInTheme(page, "light");
+  await page.goto(`/contracts/${contractId}`);
+  const caution = page.locator("[data-project-context-change]");
+  await expect(caution).toBeVisible();
+  await expect(caution).toContainText(`${changeCaution} Re-run it to read the project as it is now.`);
+  await expect(sectionToggle(page, "project-context")).toHaveAttribute("aria-expanded", "false");
+  expect(await usedCard.locator("[data-project-context-change]").count()).toBe(0);
+  await sectionToggle(page, "project-context").click();
+  await expect(usedCard.getByRole("list", { name: "Project documents read" }).getByRole("listitem")).toHaveText([
+    `${priorTitle} (prior contract) · read ${fmt(priorRead)} of ${fmt(priorText.length)} characters`,
+    `${briefTitle} (other) · whole document, ${fmt(briefText.length)} characters (deleted from the project since)`,
+  ]);
+  await waitForAnimations(page);
+  await expectNoA11yViolations(page, { theme: "light" });
+
+  // The brief carries the caution, without the re-run, and marks the deleted document.
+  const changedDownloading = page.waitForEvent("download");
+  await downloadBrief(page);
+  const changedDownload = await changedDownloading;
+  expect(await changedDownload.failure()).toBeNull();
+  const changedBrief = await readFile((await changedDownload.path())!, "utf8");
+  expect(changedBrief).toContain(
+    [
+      "## Project context used",
+      "",
+      PROJECT_CONTEXT_NOTE,
+      "",
+      changeCaution,
+      "",
+      `- **${priorTitle}** (prior contract): read ${fmt(priorRead)} of ${fmt(priorText.length)} characters`,
+      `- **${briefTitle}** (other): whole document, ${fmt(briefText.length)} characters (deleted from the project since)`,
+      "",
+      "## Jurisdiction",
+    ].join("\n"),
+  );
+  expect(changedBrief).not.toContain("Re-run it");
+
+  await startInTheme(page, "dark");
+  await page.goto(`/contracts/${contractId}`);
+  await expect(caution).toBeVisible();
+  await waitForAnimations(page);
+  await expectNoA11yViolations(page, { theme: "dark" });
+
+  // Re-running from the caution reads the project as it is now: the caution goes, and the card
+  // lists the current documents.
+  const rerun = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      new URL(response.url()).pathname === `/api/contracts/${contractId}/analyze`,
+  );
+  await caution.getByRole("button", { name: "Re-run analysis" }).click();
+  expect((await rerun).status()).toBe(200);
+  await expect(page.getByText("Analysis complete", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(caution).toHaveCount(0, { timeout: 15_000 });
+  const rerunToggle = sectionToggle(page, "project-context");
+  if ((await rerunToggle.getAttribute("aria-expanded")) === "false") await rerunToggle.click();
+  await expect(usedCard.getByRole("list", { name: "Project documents read" }).getByRole("listitem")).toHaveText([
+    `${scopeTitle} (other) · whole document, ${fmt(scopeText.length)} characters`,
+    `${priorTitle} (prior contract) · read ${fmt(priorRead)} of ${fmt(priorText.length)} characters`,
+  ]);
+  const rerunDetail = (await (await page.request.get(`/api/contracts/${contractId}`)).json()) as {
+    projectContextChange: unknown;
+  };
+  expect(rerunDetail.projectContextChange).toBeNull();
 
   expectNoCspViolations(violations, "a contract page showing the project context it used");
   expect(pageErrors).toEqual([]);

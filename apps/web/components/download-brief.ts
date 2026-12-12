@@ -35,6 +35,7 @@ export function useDownloadBrief({
   comparison,
   party = null,
   latest = false,
+  projectContextChange = null,
   sample = false,
 }: BriefSource): (() => void) | null {
   if (!hasBriefAnalysis(analysis)) return null;
@@ -51,6 +52,7 @@ export function useDownloadBrief({
         comparison,
         party,
         latest,
+        projectContextChange,
         sample,
       });
       filename = brief.filename;

@@ -259,6 +259,34 @@ describe("ContractDecisionSections project context used", () => {
     expect(screen.getByRole("list", { name: "Project documents read" })).toBeVisible();
   });
 
+  it("marks each document deleted from the project since, for the latest analysis only", () => {
+    const change = { added: 1, removed: [{ id: "prior-id", title: "Prior agreement" }] };
+    const props = {
+      contractId: "11111111-2222-4333-8444-555555555555",
+      result: { project_context: PROJECT_CONTEXT } as Partial<AnalysisResult>,
+      extractionWarning: null,
+      riskBadge: "MEDIUM",
+      analyzedOn: "Jan 2, 10:00",
+      model: null,
+      stale: false,
+      partyCard: <h2>Which party are you?</h2>,
+      jurisdictionCard: <h2>Jurisdiction</h2>,
+      projectContextChange: change,
+    };
+    const { unmount } = render(<ContractDecisionSections {...props} latest />);
+    expect(
+      card("Project context used").getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual([
+      "Client brief (brief) · read 3,000 of 41,200 characters",
+      "Prior agreement (prior contract) · whole document, 1,234 characters (deleted from the project since)",
+    ]);
+    unmount();
+
+    // An earlier analysis from history is not what the change describes.
+    render(<ContractDecisionSections {...props} latest={false} />);
+    expect(screen.queryByText(/deleted from the project since/)).toBeNull();
+  });
+
   it("shows no card for a contract in no project, an older analysis, or a project with nothing read", () => {
     for (const result of [
       {},

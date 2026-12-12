@@ -53,12 +53,18 @@ import {
 } from "@/lib/unclear-clarification";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
 import {
+  PROJECT_CONTEXT_DELETED_MARKER,
   PROJECT_CONTEXT_HEADING,
   PROJECT_CONTEXT_NOTE,
+  projectContextChangeCaution,
+  projectContextChangeToShow,
   projectContextNotReadLine,
   projectContextReadLabel,
   projectContextTypeLabel,
   projectContextUsed,
+  projectDocumentRemoved,
+  removedProjectDocumentIds,
+  type ProjectContextChange,
 } from "@/lib/project-context-used";
 import {
   YOUR_SIDE_HEADING,
@@ -183,6 +189,12 @@ export type AnalysisBriefInput = {
    * analysis too, so this flag, not `historical`, decides; left out, the brief is unchanged.
    */
   latest?: boolean;
+  /**
+   * How the project's documents changed since the latest analysis read them (the contract's
+   * `projectContextChange`). Used only with `latest`: "Project context used" then carries the
+   * caution and marks each deleted document. Left out or null, the brief is unchanged.
+   */
+  projectContextChange?: ProjectContextChange | null;
   /**
    * True only for the public `/sample` page's fixed analysis of a fictional agreement: the brief
    * then says so after its identity list, names the party as chosen on that page rather than
@@ -359,19 +371,32 @@ function coverageSection(
 /**
  * "Project context used": the project documents the analysis read as background and how much of
  * each, from its stored record. Empty (and left out) when the analysis has no record to show, so a
- * brief without one is unchanged.
+ * brief without one is unchanged. With `change` (the latest analysis only), it adds after its note
+ * the caution that the project's documents changed since and marks each deleted document; an analysis
+ * that read none of them then gets the section for the caution alone.
  */
-function projectContextSection(result: Partial<AnalysisResult>): string[] {
+function projectContextSection(
+  result: Partial<AnalysisResult>,
+  change: ProjectContextChange | null,
+): string[] {
   const record = projectContextUsed(result);
-  if (!record) return [];
+  const caution = change
+    ? projectContextChangeCaution(change, {
+        readDocuments: Boolean(record?.documents.length),
+        rerun: false,
+      })
+    : null;
+  if (!record) return caution ? [`## ${PROJECT_CONTEXT_HEADING}`, "", caution] : [];
+  const removed = removedProjectDocumentIds(change);
   return [
     `## ${PROJECT_CONTEXT_HEADING}`,
     "",
     PROJECT_CONTEXT_NOTE,
     "",
+    ...(caution ? [caution, ""] : []),
     ...record.documents.map(
       (document) =>
-        `- **${inline(document.title)}** (${inline(projectContextTypeLabel(document.documentType))}): ${projectContextReadLabel(document)}`,
+        `- **${inline(document.title)}** (${inline(projectContextTypeLabel(document.documentType))}): ${projectContextReadLabel(document)}${projectDocumentRemoved(removed, document) ? ` ${PROJECT_CONTEXT_DELETED_MARKER}` : ""}`,
     ),
     ...(record.notRead ? [`- ${projectContextNotReadLine(record.notRead)}`] : []),
   ];
@@ -1597,7 +1622,12 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     identitySection(input, title),
     overviewSection(result, keyPoints),
     coverageSection(extractionWarning, reportNotices),
-    ...[projectContextSection(result)].filter((section) => section.length),
+    ...[
+      projectContextSection(
+        result,
+        input.latest ? projectContextChangeToShow(input.projectContextChange) : null,
+      ),
+    ].filter((section) => section.length),
     jurisdictionSection(result, contractId),
     ...[yourSideSection(input)].filter((section) => section.length),
     clarifySection(checklist, result, contractId),

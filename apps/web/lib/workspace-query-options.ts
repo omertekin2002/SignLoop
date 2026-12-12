@@ -1,6 +1,7 @@
 import { queryOptions } from "@tanstack/react-query";
 import { apiClient, ApiRequestError } from "@/lib/api-client";
 import type { ChatToolActivity } from "@/lib/chat";
+import type { ProjectContextChange } from "@/lib/project-context-used";
 import type { AnalysisResult } from "@/lib/schemas";
 import type { AnalysisCoverage } from "@/lib/source-citations";
 
@@ -39,6 +40,11 @@ export type ContractDetail = {
   revisionOf?: (ContractRevisionLink & { confirmedParty?: string | null }) | null;
   /** The owner's later drafts that revise this contract, oldest first. */
   revisedBy?: ContractRevisedBy[] | null;
+  /**
+   * How the project's documents changed since the latest analysis read them; null when they didn't
+   * (or the contract is in no project, or that analysis has no record of them).
+   */
+  projectContextChange?: ProjectContextChange | null;
 };
 
 /** A link between two drafts of a contract (`GET /api/contracts/:id`'s revisionOf). */
