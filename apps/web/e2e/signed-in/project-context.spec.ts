@@ -8,7 +8,7 @@ import {
   STUB_PAYMENT_QUOTE,
   STUB_PROJECT_DIFFERENCE,
 } from "../stub-model-server";
-import { downloadBrief, sectionToggle } from "./contract-header";
+import { downloadBrief, openSection, sectionToggle } from "./contract-header";
 import { SIGNED_IN_ORIGIN } from "./env";
 
 // Its own project, after the workspace project, because it adds projects with context documents
@@ -456,12 +456,16 @@ test("a contract analysed in a project shows which context documents it read, an
   expect(brief).not.toContain("From your project");
 
   // The cards pass axe in the dark theme too, open; a fragment on load opens Against your project.
+  // The nav click already left this fragment in the address, so a goto to it stays on the same
+  // document, with its cards as they were; the reload makes it a real load.
   await startInTheme(page, "dark");
   await page.goto(`/contracts/${contractId}#project-differences`);
+  await page.reload();
   await expect(againstToggle).toHaveAttribute("aria-expanded", "true");
   await expect(againstCard.getByRole("list", { name: "Differences from your project" })).toBeVisible();
-  await expect(usedCard).toBeVisible();
-  await sectionToggle(page, "project-context").click();
+  await expect(againstCard).toBeFocused();
+  await expect(sectionToggle(page, "project-context")).toHaveAttribute("aria-expanded", "false");
+  await openSection(page, "project-context");
   await expect(usedCard.getByRole("list", { name: "Project documents read" })).toBeVisible();
   await waitForAnimations(page);
   await expectNoA11yViolations(page, { theme: "dark" });

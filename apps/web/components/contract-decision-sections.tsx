@@ -77,6 +77,7 @@ import {
 } from "@/components/ui/card";
 import { BeforeYouSign, findingAnchor } from "@/components/before-you-sign";
 import {
+  DIFFERENCE_QUOTATION,
   ExitRightsSource,
   FeesSource,
   FindingSource,
@@ -404,8 +405,6 @@ function RegionalComparisons({ result }: { result: Partial<AnalysisResult> }) {
   );
 }
 
-const QUOTE = "whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-subtle-foreground";
-
 /**
  * "Against your project": the differences the analysis found between the contract and the project
  * documents it read, each with the contract's quotation (which opens the source text) and the
@@ -463,7 +462,7 @@ function ProjectDifferences({
                           </>
                         ) : null}
                       </figcaption>
-                      <blockquote className={QUOTE}>“{project.quote}”</blockquote>
+                      <blockquote className={DIFFERENCE_QUOTATION}>“{project.quote}”</blockquote>
                     </figure>
                   </section>
                 </div>

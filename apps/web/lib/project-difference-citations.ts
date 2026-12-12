@@ -7,7 +7,7 @@
  * by the difference's index in the stored list (`project-difference-<n>`), and nothing resolves the
  * project quotation as a contract citation.
  */
-export const PROJECT_DIFFERENCES_LIST = "project_differences";
+export const PROJECT_DIFFERENCES_LIST = "project_differences"; // PROJECT_DIFFERENCES in lib/project-differences.ts
 const PROJECT_DIFFERENCE_PREFIX = "project-difference";
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -39,7 +39,9 @@ export function isProjectDifferenceCitationRef(
 /**
  * The contract citation a project-difference reference names in a stored report, or null. Only a
  * stored difference (one with a `project_citation`, which a model's proposal never has) is read, and
- * only its `contract_citation`: the project quotation is never returned.
+ * only its `contract_citation`: the project quotation is never returned. This is looser than the
+ * card's check (`projectDifferencesView` parses the whole entry), on purpose: what it returns is
+ * still checked as a contract citation of this contract and revision before anything is shown.
  */
 export function storedProjectDifferenceCitation(report: unknown, ref: unknown): unknown {
   const index = projectDifferenceCitationIndex(ref);

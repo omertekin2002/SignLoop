@@ -891,6 +891,10 @@ export function KeyDateSource({ index }: { index: number }) {
   );
 }
 
+/** The blockquote of either side of a project difference, so the two read as a pair. */
+export const DIFFERENCE_QUOTATION =
+  "whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-subtle-foreground";
+
 /**
  * A project difference's contract side: the verified contract quotation stored with the difference
  * at `index` in `project_differences` (`project-difference-<n>`), with a "View in contract" button
@@ -910,7 +914,7 @@ export function ProjectDifferenceContractSource({
   const citation = source?.citation(citationRef);
   return citation ? (
     <div className="mt-3 space-y-2">
-      <blockquote className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-subtle-foreground">
+      <blockquote className={DIFFERENCE_QUOTATION}>
         “{citation.quote}”
       </blockquote>
       <Button
