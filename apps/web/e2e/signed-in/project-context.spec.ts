@@ -451,9 +451,34 @@ test("a contract analysed in a project shows which context documents it read, an
       "## Jurisdiction",
     ].join("\n"),
   );
-  // The briefs don't carry the differences yet.
-  expect(brief).not.toContain("Against your project");
-  expect(brief).not.toContain("From your project");
+  // It lists the stub's difference after Findings and draft emails, before the disclaimer: the
+  // contract quotation as a verified quotation, the project quotation under its document's title.
+  const againstSection = [
+    "## Against your project",
+    "",
+    PROJECT_DIFFERENCES_NOTE,
+    "",
+    `### ${STUB_PROJECT_DIFFERENCE.topic}`,
+    "",
+    `**The contract says:** ${STUB_PROJECT_DIFFERENCE.contract_says}`,
+    "",
+    "**Verified quotation** (matched in the extracted contract text; this confirms the wording, not the interpretation):",
+    "",
+    `> ${STUB_PAYMENT_QUOTE}`,
+    "",
+    `**Your project says:** ${STUB_PROJECT_DIFFERENCE.project_says}`,
+    "",
+    `**From your project: ${priorTitle}**`,
+    "",
+    `> Prior clause 1 for ${stamp} kept the fee fixed.`,
+    "",
+    "---",
+  ].join("\n");
+  expect(brief).toContain(againstSection);
+  expect(brief.indexOf("## Against your project")).toBeGreaterThan(
+    brief.indexOf("## Findings and draft emails"),
+  );
+  expect(brief.match(/From your project/g)).toHaveLength(1);
 
   // The cards pass axe in the dark theme too, open; a fragment on load opens Against your project.
   // The nav click already left this fragment in the address, so a goto to it stays on the same
@@ -523,6 +548,8 @@ test("a contract analysed in a project shows which context documents it read, an
     ].join("\n"),
   );
   expect(changedBrief).not.toContain("Re-run it");
+  // The difference quotes the prior agreement, which is still in the project, so it carries no marker.
+  expect(changedBrief).toContain(againstSection);
 
   await startInTheme(page, "dark");
   await page.goto(`/contracts/${contractId}`);

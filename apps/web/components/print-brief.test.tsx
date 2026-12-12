@@ -495,10 +495,7 @@ describe("usePrintBrief", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("prints the same brief for a report with project differences (slice 5 adds them)", () => {
-    const { unmount } = render(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} />);
-    const without = printedBrief().innerHTML;
-    unmount();
+  it("prints Against your project for a report with project differences", () => {
     const differences = {
       project_differences: [
         {
@@ -511,13 +508,41 @@ describe("usePrintBrief", () => {
       ],
       project_differences_unverified: 1,
     };
-    render(
+    const analysis = { ...ANALYSIS, resultJson: { ...RESULT, ...differences } };
+    const { rerender } = render(
       <PrintBrief
         contract={CONTRACT}
-        analysis={{ ...ANALYSIS, resultJson: { ...RESULT, ...differences } }}
+        analysis={analysis}
+        latest
+        projectContextChange={{ added: 0, removed: [{ id: "brief-id", title: "Client brief" }] }}
       />,
     );
-    expect(printedBrief().innerHTML).toBe(without);
+    const brief = printedBrief();
+    const headings = headingsOf(brief);
+    expect(headings.slice(-2)).toEqual(["h2 Against your project", "h3 Renewal"]);
+    expect(headings.indexOf("h2 Against your project")).toBeGreaterThan(
+      headings.indexOf("h2 Findings and draft emails"),
+    );
+    expect(brief).toHaveTextContent("The contract says: The contract renews automatically.");
+    expect(brief).toHaveTextContent("Your project says: The client brief asks for a fixed term.");
+    expect(brief).toHaveTextContent(
+      "From your project: Client brief (deleted from the project since)",
+    );
+    expect(brief).toHaveTextContent(
+      "1 more possible difference wasn't shown because its quotations couldn't be verified.",
+    );
+    // The contract quotation is verified; the project quotation is its own, never contract text.
+    const quotes = Array.from(brief.querySelectorAll("blockquote")).map((quote) => quote.textContent?.trim());
+    expect(quotes.slice(-2)).toEqual(["shall renew automatically", "A fixed term."]);
+    const projectQuote = brief.querySelectorAll("blockquote")[quotes.length - 1]!;
+    expect(projectQuote.previousElementSibling).toHaveTextContent(
+      /^From your project: Client brief/,
+    );
+
+    // Without `latest`, the deleted marker is left out; the section stays.
+    rerender(<PrintBrief contract={CONTRACT} analysis={analysis} />);
+    expect(printedBrief()).not.toHaveTextContent("deleted from the project since");
+    expect(headingsOf(printedBrief())).toContain("h2 Against your project");
   });
 
   it("marks an earlier analysis as historical", () => {
