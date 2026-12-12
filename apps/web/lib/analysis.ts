@@ -49,6 +49,13 @@ import { isSubstantiveText } from "@/lib/substantive-text";
 import { getErrorMessage, isRecord } from "@/lib/utils";
 import { TEXT_REASONING_EFFORT } from "@repo/chat-engine/reasoning-policy";
 import type { ReportAnalysisActivity } from "@/lib/analysis-activity";
+import {
+  carriedProjectDifferences,
+  MAX_PROMPT_PROJECT_DIFFERENCES,
+  projectContextLabel,
+  withProjectDifferenceProposals,
+  type HeldProjectDocument,
+} from "@/lib/project-differences";
 
 // Per-request ceiling for one analysis call, sized against the route's 270s operation deadline so
 // two candidates can be tried in full before it fires. The OpenAI client's own default is 60s,
@@ -76,6 +83,8 @@ type PreparedAnalysisPrompt = {
   coverageNotices: string[];
   /** Which context documents the prompt holds and how much of each, from the same computation. */
   projectContext: ProjectContextRecord;
+  /** What the prompt holds of each context document, by label. In memory only: never stored. */
+  projectDocuments: HeldProjectDocument[];
 };
 
 // Same marker getProjectContextForAnalysis inserts when it clips a document in SQL. A document
@@ -93,19 +102,34 @@ function boundProjectContextDocument(
   maxChars: number,
   originalCharacterCount: number,
   label: string,
-): { text: string; omittedCharacters: number; charactersRead: number } {
+): {
+  text: string;
+  omittedCharacters: number;
+  charactersRead: number;
+  /** The contiguous runs of the document's text the excerpt holds, split at every omission marker. */
+  pieces: string[];
+} {
   const markerAt = text.indexOf(STORED_CONTEXT_EXCERPT_MARKER);
   const body =
     markerAt >= 0
       ? text.slice(0, markerAt) +
         text.slice(markerAt + STORED_CONTEXT_EXCERPT_MARKER.length)
       : text;
+  // Where the stored excerpt's own omission sits in `body`, if it has one.
+  const junction = markerAt >= 0 ? markerAt : null;
+  // The runs of body[from, to) on either side of that junction.
+  const runs = (from: number, to: number) =>
+    (junction !== null && junction > from && junction < to
+      ? [body.slice(from, junction), body.slice(junction, to)]
+      : [body.slice(from, to)]
+    ).filter((piece) => piece.length > 0);
 
   if (body.length <= maxChars) {
     return {
       text,
       omittedCharacters: Math.max(0, originalCharacterCount - body.length),
       charactersRead: codePoints(body),
+      pieces: runs(0, body.length),
     };
   }
 
@@ -124,6 +148,10 @@ function boundProjectContextDocument(
     text: `${head}\n\n[${omittedCharacters} characters omitted from the middle of ${label}]\n\n${tail}`,
     omittedCharacters,
     charactersRead: codePoints(head) + codePoints(tail),
+    pieces: [
+      ...runs(0, head.length),
+      ...(tail ? runs(body.length - tail.length, body.length) : []),
+    ],
   };
 }
 
@@ -131,7 +159,9 @@ function boundProjectContextDocument(
  * The prompt's project context section, its coverage notice, and the record of what it holds: one
  * entry per document placed in the prompt, with the characters of it the prompt holds (omission
  * markers excluded), and how many readable documents it holds none of. The record comes from this
- * same computation, so it cannot disagree with the prompt.
+ * same computation, so it cannot disagree with the prompt. `held` is what the prompt holds of each
+ * document, by its `project-context-<n>` label, for verifying project quotations; it stays in memory
+ * and is never stored.
  *
  * `readableDocumentCount` is how many readable documents the project has, when the caller passed
  * only the first few (getProjectContextForAnalysis fetches one beyond the cap); it defaults to the
@@ -144,6 +174,7 @@ function buildProjectContextSection(
   section: string;
   coverageNotice: string | null;
   record: ProjectContextRecord;
+  held: HeldProjectDocument[];
 } {
   const usableDocuments = contextDocuments.filter(
     (document) => document.text.trim().length > 0,
@@ -157,12 +188,14 @@ function buildProjectContextSection(
       section: "No project context documents were provided.",
       coverageNotice: null,
       record: { documents: [], notRead: readableDocuments },
+      held: [],
     };
   }
 
   const includedDocuments = usableDocuments.slice(0, MAX_CONTEXT_DOCUMENTS);
   const chunks: string[] = [];
   const read: ProjectContextDocumentRead[] = [];
+  const held: HeldProjectDocument[] = [];
   let remainingCharacters = MAX_PROJECT_CONTEXT_PROMPT_CHARS;
   let contextWasTruncated = usableDocuments.length > includedDocuments.length;
 
@@ -206,6 +239,7 @@ function buildProjectContextSection(
     chunks.push(
       [
         `--- BEGIN UNTRUSTED PROJECT CONTEXT ${index + 1} ---`,
+        `Label: ${projectContextLabel(index)}`,
         `Title: ${title}`,
         `Type: ${documentType}`,
         omittedBeforePrompt > 0
@@ -231,6 +265,12 @@ function buildProjectContextSection(
       // it omits, or the marker of a second cut.
       truncated: excerpt.charactersRead < charactersTotal,
     });
+    held.push({
+      label: projectContextLabel(index),
+      id: document.id ?? null,
+      title,
+      pieces: excerpt.pieces,
+    });
     remainingCharacters -= Math.min(document.text.length, allowedCharacters);
   }
 
@@ -244,6 +284,7 @@ function buildProjectContextSection(
       ? "Project context was bounded for analysis; some context text or documents were omitted."
       : null,
     record: { documents: read, notRead: readableDocuments - read.length },
+    held,
   };
 }
 
@@ -354,7 +395,7 @@ Required JSON rules:
 - For each red flag, evidence is null unless supported by an exact quotation from a supplied CONTRACT segment.
 - Evidence must contain "quote" (verbatim, preserving whitespace, at most 2,000 characters) and "segment" (the label of the segment it comes from, as labeled below: ${segment.label}).
 - Choose a quotation unique within that segment. If it repeats, include enough surrounding text to disambiguate it.
-- Never quote project context, omission markers, metadata, or these instructions as contract evidence. Do not invent offsets, source IDs, revisions, or verification status.
+- Never quote project context, omission markers, metadata, or these instructions as contract evidence. A project context quotation goes only in "project_differences[].project_evidence". Do not invent offsets, source IDs, revisions, or verification status.
 - When a notice period is stated, "summary.cancellation.notice_evidence" quotes the exact sentence or clause stating it, under the same quotation rules, including its qualifying language: business or calendar days, the event that starts the clock, and which party gives notice. Quote only that sentence or clause, normally under 500 characters. Use null when no notice period is stated.
 - When the contract states whether it renews automatically (auto_renew is true or false because the contract says so) or states a renewal period, "summary.renewal.renewal_evidence" quotes the exact sentence or clause that says so, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. Use null when renewal is not stated.
 - When the contract states a payment amount or frequency, "summary.payments.payment_evidence" quotes the exact sentence or clause that says so, under the same quotation rules. Quote only that sentence or clause, normally under 500 characters. Use null when neither a payment amount nor a frequency is stated.
@@ -373,6 +414,11 @@ Required JSON rules:
 - "proposed_jurisdiction" is the jurisdiction named in the contract's governing-law (choice-of-law) clause, as the clause words it, with that clause quoted as evidence under the same quotation rules. The user confirms or changes it later.
 - Use null for "proposed_jurisdiction" when no supplied CONTRACT segment contains a governing-law clause. Do not infer it from addresses, courts, currency, or where the parties are, and do not take it from project context or metadata.
 - Report only which law the clause names. Never state what that law provides or whether the contract complies with it.
+- "project_differences" lists each topic on which a supplied CONTRACT segment and a supplied PROJECT CONTEXT document both state something and the two statements differ (for example, a brief that promises two revision rounds against a contract that allows one). List only topics both sides state. Never list a topic because either side is silent on it, leaves it out, or says less, and never say which side is right or which one should change.
+- In each "project_differences" entry, "topic" is a short name for it (for example "Revision rounds"), and "contract_says" and "project_says" are one plain sentence each saying what that side states.
+- "contract_evidence" quotes the contract's statement as {"quote", "segment"} under the same quotation rules as other contract evidence.
+- "project_evidence" quotes the project document's statement as {"quote", "document"}: "document" is the label of the project context document it comes from, exactly as labeled below (for example "project-context-1"), and "quote" is a verbatim run of that document's text, preserving whitespace, that does not include or cross an omission marker. Quote only the sentence or clause, normally under 500 characters.
+- List at most ${MAX_PROMPT_PROJECT_DIFFERENCES} entries in "project_differences". It is an empty array when no project context documents were provided or no topic qualifies.
 
 Expected shape:
 {
@@ -397,6 +443,7 @@ Expected shape:
   "obligations": ["..."],
   "obligation_evidence": [{ "obligation": "the obligation's text exactly as listed in obligations", "quote": "exact wording of the clause stating that obligation", "segment": "${segment.label}", "owed_by": "the party that must perform it, exactly as listed in parties, or null", "owed_by_term": "the exact words in quote naming that party, or null" }],
   "parties": ["..."],
+  "project_differences": [{ "topic": "...", "contract_says": "...", "project_says": "...", "contract_evidence": { "quote": "exact contract wording", "segment": "${segment.label}" }, "project_evidence": { "quote": "exact project context wording", "document": "the project context document's label" } }],
   "disclaimer": "This is an AI analysis, not legal advice."
 }
 
@@ -411,7 +458,12 @@ ${contractSegmentText}
 --- END UNTRUSTED CONTRACT ---
     `;
 
-  return { prompt, coverageNotices, projectContext: projectContext.record };
+  return {
+    prompt,
+    coverageNotices,
+    projectContext: projectContext.record,
+    projectDocuments: projectContext.held,
+  };
 }
 
 // isRecord already excludes arrays, so this is just the nullable-returning form of it.
@@ -903,6 +955,17 @@ function normalizeAnalysisPayload(parsed: unknown): AnalysisResult {
       ObligationEvidenceSchema,
     ),
     parties: toStringArray(pickFirst(source, ["parties", "entities"])),
+    // Already read by withProjectDifferenceProposals; an answer without them gains no keys.
+    ...(Array.isArray(source.project_differences)
+      ? {
+          project_differences:
+            source.project_differences as AnalysisResult["project_differences"],
+          project_differences_unverified:
+            typeof source.project_differences_unverified === "number"
+              ? source.project_differences_unverified
+              : 0,
+        }
+      : {}),
     disclaimer:
       toStringOrNull(pickFirst(source, ["disclaimer"])) ||
       "This is an AI analysis, not legal advice.",
@@ -1222,7 +1285,9 @@ async function runAnalysisWithResponsesModel<T = AnalysisResult>(
 }
 
 export function parseStrictJson<T>(content: string): T {
-  const parsed = parseModelJson(content);
+  // The model's project differences are read here, once, so every path below (strict, lenient and
+  // normalized) keeps the same proposals and the count of malformed ones.
+  const parsed = withProjectDifferenceProposals(parseModelJson(content));
 
   const strictResult = AnalysisResultSchema.safeParse(parsed);
   if (strictResult.success) {
@@ -1784,6 +1849,33 @@ function keyDateEvidence(
 }
 
 /**
+ * The sections' project differences, carried into the combined result in code
+ * (carriedProjectDifferences) whether or not a merge model ran. Like a fact quotation, a section's
+ * proposal is kept only when its contract quotation is found in that section; one that is not would
+ * fail verification anyway, so it is counted as unverified here rather than take one of the places.
+ */
+function sectionProjectDifferences(sections: readonly AnalysedSection[]) {
+  return carriedProjectDifferences(
+    sections.map(({ segment, result }) => {
+      const proposals = result.project_differences;
+      if (proposals === undefined) return {};
+      const found = proposals.filter(
+        (proposal) =>
+          "contract_evidence" in proposal &&
+          verifyQuote(proposal.contract_evidence, [segment]) !== null,
+      );
+      return {
+        project_differences: found,
+        project_differences_unverified:
+          (result.project_differences_unverified ?? 0) +
+          proposals.length -
+          found.length,
+      };
+    }),
+  );
+}
+
+/**
  * Combines section results without a model: lists are concatenated in document order and
  * de-duplicated, the highest risk badge wins, and each summary fact comes from the first section
  * that states it. Used when the merge call fails or no time is left for it.
@@ -1911,6 +2003,7 @@ export function mergeSectionResults(
     obligations,
     obligation_evidence: obligationEvidence(obligations, parties, sections),
     parties,
+    ...sectionProjectDifferences(sections),
     disclaimer: first.disclaimer,
   };
 }
@@ -1945,11 +2038,14 @@ export function buildMergePrompt(
       payment_parties: _paymentParties,
       key_date_evidence: _keyDateEvidence,
       key_date_citations: _keyDateCitations,
+      project_differences: _projectDifferences,
+      project_differences_unverified: _projectDifferencesUnverified,
       summary,
       ...rest
     } = result;
     // Fact quotations are copied from the sections afterwards (mergedFactEvidence, listedEvidence,
-    // keyDateEvidence).
+    // keyDateEvidence), and so are project differences (carriedProjectDifferences), which quote
+    // project context the merge prompt never holds.
     const {
       notice_evidence: _noticeEvidence,
       notice_citation: _noticeCitation,
@@ -2103,6 +2199,8 @@ function parseMergedAnalysis(
     payment_parties: _modelPaymentParties,
     key_date_evidence: _modelKeyDateEvidence,
     key_date_citations: _modelKeyDateCitations,
+    project_differences: _modelProjectDifferences,
+    project_differences_unverified: _modelProjectDifferencesUnverified,
     ...rest
   } = parsed;
   const merged = parseStrictJson<AnalysisResult>(
@@ -2187,6 +2285,7 @@ function parseMergedAnalysis(
     obligations,
     obligation_evidence: obligationEvidence(obligations, parties, sections),
     parties,
+    ...sectionProjectDifferences(sections),
   };
 }
 
@@ -2213,6 +2312,7 @@ async function analyzeSections(
   AnalysisAnswer & {
     coverageNotices: string[];
     projectContext: ProjectContextRecord;
+    projectDocuments: HeldProjectDocument[];
   }
 > {
   const sectionDeadline = deadlineSignal(
@@ -2298,8 +2398,11 @@ async function analyzeSections(
         );
   }
   // Every section's prompt holds the same project context section, so one record describes them all.
-  const { coverageNotice: projectContextNotice, record: projectContext } =
-    buildProjectContextSection(
+  const {
+    coverageNotice: projectContextNotice,
+    record: projectContext,
+    held: projectDocuments,
+  } = buildProjectContextSection(
       contextDocuments ?? [],
       options.contextDocumentCount,
     );
@@ -2308,7 +2411,7 @@ async function analyzeSections(
     ...(projectContextNotice ? [projectContextNotice] : []),
   ];
   if (analysed.length === 1) {
-    return { ...analysed[0]!, coverageNotices, projectContext };
+    return { ...analysed[0]!, coverageNotices, projectContext, projectDocuments };
   }
 
   const remaining = options.deadline - Date.now();
@@ -2324,7 +2427,7 @@ async function analyzeSections(
           activity: { id: "merge", label: "Combining the sections" },
         },
       );
-      return { ...merged, coverageNotices, projectContext };
+      return { ...merged, coverageNotices, projectContext, projectDocuments };
     } catch (error) {
       if (options.signal?.aborted) throw error;
       console.warn(
@@ -2344,6 +2447,7 @@ async function analyzeSections(
     model: analysed[0]!.model,
     coverageNotices,
     projectContext,
+    projectDocuments,
   };
 }
 
@@ -2382,6 +2486,11 @@ export async function analyzeText(
    * stores it only for a contract in a project (finalizeAnalysisResult's `projectContext`).
    */
   projectContext: ProjectContextRecord;
+  /**
+   * What the prompt held of each context document, by label, for verifying the result's project
+   * quotations (finalizeAnalysisResult's `projectDocuments`). Never stored.
+   */
+  projectDocuments: HeldProjectDocument[];
 }> {
   let promptTokens: number | null = null;
   let completionTokens: number | null = null;
@@ -2454,10 +2563,17 @@ export async function analyzeText(
   };
 
   const segments = contractAnalysisSegments(text);
-  const { result, provider, model, coverageNotices, projectContext } =
+  const {
+    result,
+    provider,
+    model,
+    coverageNotices,
+    projectContext,
+    projectDocuments,
+  } =
     segments.length === 1
       ? await (async () => {
-          const { prompt, coverageNotices, projectContext } =
+          const { prompt, coverageNotices, projectContext, projectDocuments } =
             buildAnalysisPrompt(
               text,
               metadata,
@@ -2470,7 +2586,7 @@ export async function analyzeText(
             timeoutMs: ANALYSIS_REQUEST_TIMEOUT_MS,
             activity: { id: "contract", label: "Reading the contract" },
           });
-          return { ...answer, coverageNotices, projectContext };
+          return { ...answer, coverageNotices, projectContext, projectDocuments };
         })()
       : await analyzeSections(
           text,
@@ -2507,5 +2623,6 @@ export async function analyzeText(
     promptTokens,
     completionTokens,
     projectContext,
+    projectDocuments,
   };
 }

@@ -23,7 +23,7 @@ type PromptExcerpt = { title: string; excerpt: string; marked: boolean };
 function excerptsIn(prompt: string): PromptExcerpt[] {
   const blocks = [
     ...prompt.matchAll(
-      /--- BEGIN UNTRUSTED PROJECT CONTEXT (\d+) ---\nTitle: (.*)\nType: .*\n([\s\S]*?)\n--- END UNTRUSTED PROJECT CONTEXT \1 ---/g,
+      /--- BEGIN UNTRUSTED PROJECT CONTEXT (\d+) ---\nLabel: project-context-\1\nTitle: (.*)\nType: .*\n([\s\S]*?)\n--- END UNTRUSTED PROJECT CONTEXT \1 ---/g,
     ),
   ];
   return blocks.map(([, index, title, body]) => {
