@@ -1,6 +1,6 @@
 "use client";
 
-import { MAX_CHAT_IMAGE_BYTES } from "@/lib/chat-files-shared";
+import { MAX_CHAT_IMAGE_BYTES } from "@/lib/chat-files-constants";
 
 /** Keep small images byte-for-byte; shrink larger images before upload and inline replay. */
 export async function prepareChatImage(file: File): Promise<File> {

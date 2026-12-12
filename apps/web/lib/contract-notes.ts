@@ -1,18 +1,12 @@
 import { z } from "zod";
+import { CONTRACT_NOTE_MAX_CHARACTERS } from "@/lib/contract-notes-constants";
 
-/** Each note's limit in Unicode code points, matching migration 022's char_length checks. */
-export const CONTRACT_NOTE_MAX_CHARACTERS = 10_000;
-
-export type ContractNotes = {
-  acceptanceReasons: string;
-  openQuestions: string;
-};
-
-/** Each note field's name, as the notes card labels it and the dashboard search names a match. */
-export const CONTRACT_NOTE_FIELD_LABELS: Record<keyof ContractNotes, string> = {
-  acceptanceReasons: "Why I'd accept",
-  openQuestions: "Open questions",
-};
+// The limit, labels and type, without zod, for client pages; the request schema stays here.
+export {
+  CONTRACT_NOTE_FIELD_LABELS,
+  CONTRACT_NOTE_MAX_CHARACTERS,
+  type ContractNotes,
+} from "@/lib/contract-notes-constants";
 
 const NoteSchema = z
   .string()

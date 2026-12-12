@@ -9,9 +9,22 @@ import {
   DeleteOlderAnalysesDialog,
 } from "@/components/analysis-history-delete";
 import { postOperation } from "@/lib/operation-progress-client";
-import { isAnalysisOperationResult } from "@/lib/operation-progress";
+import { isAnalysisOperationResult, type OperationStage } from "@/lib/operation-progress";
+import type { AnalysisActivityCall } from "@/lib/analysis-activity";
+import { useNavigationPrefetch } from "@/lib/use-navigation-prefetch";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ComponentProps,
+  type Ref,
+  type RefObject,
+} from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -51,8 +64,8 @@ import {
 } from "@/lib/contract-sections";
 import { ContractHeaderActions } from "@/components/contract-header-actions";
 import { useBriefDecisions } from "@/components/clarify-decisions";
-import { ContractNotes } from "@/components/contract-notes";
-import { ContractChats } from "@/components/contract-chats";
+import { ContractNotes, contractNotesQueryOptions } from "@/components/contract-notes";
+import { ContractChats, contractChatsQueryOptions } from "@/components/contract-chats";
 import { ContractJurisdiction } from "@/components/contract-jurisdiction";
 import { ContractParty } from "@/components/contract-party";
 import { listedConfirmedParty } from "@/lib/contract-party";
@@ -75,14 +88,124 @@ import {
   type ContractDetail,
 } from "@/lib/workspace-query-options";
 
+type RunAnalysisOperation = ReturnType<typeof useOperationProgress>["run"];
+
+const NO_ACTIVITY: readonly AnalysisActivityCall[] = [];
+const NO_PARTIES: readonly string[] = [];
+const EMPTY_RESULT: Partial<AnalysisResult> = {};
+
+/**
+ * The running analysis's stage and model calls, kept outside the page's state: they change a few
+ * times a second, and only the status line and the activity panel read them, so the rest of the
+ * page does not re-render with each one.
+ */
+function createAnalysisProgressStore() {
+  let stage: OperationStage | null = null;
+  let activity: readonly AnalysisActivityCall[] = NO_ACTIVITY;
+  const listeners = new Set<() => void>();
+  return {
+    stage: () => stage,
+    activity: () => activity,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    publish: (next: { stage: OperationStage | null; activity: readonly AnalysisActivityCall[] }) => {
+      if (next.stage === stage && next.activity === activity) return;
+      stage = next.stage;
+      activity = next.activity;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+type AnalysisProgressStore = ReturnType<typeof createAnalysisProgressStore>;
+
+/**
+ * Holds the page's analysis operation, so its progress re-renders only this component, which
+ * renders nothing: it hands the page `run` and publishes the progress to `store`. The page renders
+ * it first in every state (loading and errors too), so a running analysis keeps reporting, as when
+ * the hook lived in the page itself.
+ */
+function AnalysisOperation({
+  scope,
+  store,
+  runRef,
+}: {
+  scope: string;
+  store: AnalysisProgressStore;
+  runRef: RefObject<RunAnalysisOperation | null>;
+}) {
+  const { stage, activity, run } = useOperationProgress(scope, { abortOnUnmount: false });
+  useEffect(() => {
+    runRef.current = run;
+  });
+  useEffect(() => {
+    store.publish({ stage, activity });
+  }, [store, stage, activity]);
+  return null;
+}
+
+function AnalysisOperationStatus({
+  store,
+  className,
+}: {
+  store: AnalysisProgressStore;
+  className?: string;
+}) {
+  const stage = useSyncExternalStore(store.subscribe, store.stage, store.stage);
+  return <OperationStatus stage={stage} className={className} />;
+}
+
+function AnalysisOperationActivity({
+  store,
+  ...panel
+}: { store: AnalysisProgressStore } & Omit<ComponentProps<typeof AnalysisActivityPanel>, "calls">) {
+  const calls = useSyncExternalStore(store.subscribe, store.activity, store.activity);
+  return <AnalysisActivityPanel calls={calls} {...panel} />;
+}
+
+type ComparePickerHandle = { open: () => void };
+
+/** The earlier-draft picker with its own open state, so opening it re-renders only the picker. */
+function ComparePicker({
+  ref,
+  contractId,
+  linked,
+  onPick,
+}: {
+  ref: Ref<ComparePickerHandle>;
+  contractId: string;
+  linked: ComponentProps<typeof DraftComparePicker>["linked"];
+  onPick: (earlierId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  useImperativeHandle(ref, () => ({ open: () => setOpen(true) }), []);
+  return (
+    <DraftComparePicker
+      contractId={contractId}
+      linked={linked}
+      open={open}
+      onOpenChange={setOpen}
+      onPick={(earlierId) => {
+        setOpen(false);
+        onPick(earlierId);
+      }}
+    />
+  );
+}
+
 const ContractDetails = () => {
   const params = useParams();
   const id = params?.id as string;
   const queryClient = useQueryClient();
-  const analysisOperation = useOperationProgress(`analysis:${id}`, {
-    abortOnUnmount: false,
-  });
+  // The analysis operation lives in <AnalysisOperation>; the page keeps only its `run`.
+  const [analysisProgress] = useState(createAnalysisProgressStore);
+  const runAnalysisRef = useRef<RunAnalysisOperation | null>(null);
   const router = useRouter();
+  const navigationIntent = useNavigationPrefetch();
   const [deletedId, setDeletedId] = useState<string | null>(null);
   const [selectedAnalysisId, setSelectedAnalysisId] = useState<string | null>(
     null,
@@ -94,7 +217,8 @@ const ContractDetails = () => {
     isUuid(compareParam) && compareParam.toLowerCase() !== id?.toLowerCase()
       ? compareParam
       : null;
-  const [comparePickerOpen, setComparePickerOpen] = useState(false);
+  const comparePickerRef = useRef<ComparePickerHandle>(null);
+  const openComparePicker = useCallback(() => comparePickerRef.current?.open(), []);
   const [compareNotice, setCompareNotice] = useState<string | null>(null);
   const setCompare = useCallback(
     (earlierId: string | null) => {
@@ -116,6 +240,21 @@ const ContractDetails = () => {
     setCompareNotice(EARLIER_DRAFT_UNAVAILABLE);
     setCompare(null);
   }, [setCompare]);
+  const pickEarlierDraft = useCallback(
+    (earlierId: string) => {
+      setCompareNotice(null);
+      setCompare(earlierId);
+    },
+    [setCompare],
+  );
+
+  // The notes and chats cards read their own lists. Start both with the contract's read rather
+  // than after it, under the cards' own query options, so the cards find them cached.
+  useEffect(() => {
+    if (!isUuid(id)) return;
+    void queryClient.prefetchQuery(contractNotesQueryOptions(id));
+    void queryClient.prefetchInfiniteQuery(contractChatsQueryOptions(id));
+  }, [id, queryClient]);
 
   const getContractErrorDetails = (error: unknown) => {
     const status = (error as ApiError).response?.status;
@@ -159,7 +298,7 @@ const ContractDetails = () => {
             <h2 className="text-heading-2xs">{title}</h2>
             <p className="text-sm text-muted-foreground mt-2">{description}</p>
             <Button asChild className="mt-6">
-              <Link href="/dashboard">
+              <Link href="/dashboard" {...navigationIntent({ kind: "list", list: "chat" })}>
                 <ArrowLeft className="mr-2 h-4 w-4" />
                 Back to Dashboard
               </Link>
@@ -211,7 +350,9 @@ const ContractDetails = () => {
   const analyzeMutation = useMutation({
     mutationFn: async (params?: { force?: boolean }) => {
       const force = params?.force ? "?force=true" : "";
-      return analysisOperation.run("preparing", async (options) => {
+      const run = runAnalysisRef.current;
+      if (!run) throw new Error("The analysis could not start. Please try again.");
+      return run("preparing", async (options) => {
         let rejection: ReturnType<typeof parseAdmissionRejection> = null;
         try {
           const data = await postOperation(`/contracts/${id}/analyze${force}`, {
@@ -254,6 +395,8 @@ const ContractDetails = () => {
       );
     },
   });
+  const { mutate: analyze, isPending: analysisPending } = analyzeMutation;
+  const rerunAnalysis = useCallback(() => analyze({ force: true }), [analyze]);
   const usageQuery = useUsage();
   const analysisUsage = analysisUsageNote(usageQuery.data?.account);
 
@@ -273,9 +416,48 @@ const ContractDetails = () => {
     ...contractAnalysisOptions(id, selectedAnalysisId),
     enabled: viewingOlder,
   });
-  const analysis = viewingOlder
-    ? (historicalAnalysisQuery.data ?? null)
-    : latestAnalysisRecord;
+  // The report on screen stays until the chosen one has loaded: the history's View reads it first
+  // (`viewAnalysis`), and the row shows that it is loading.
+  const analysis =
+    (viewingOlder ? historicalAnalysisQuery.data : undefined) ?? latestAnalysisRecord;
+  const [pendingAnalysisId, setPendingAnalysisId] = useState<string | null>(null);
+  const pendingAnalysisRef = useRef<string | null>(null);
+  const loadingAnalysisId =
+    pendingAnalysisId ??
+    (viewingOlder && historicalAnalysisQuery.isPending ? selectedAnalysisId : null);
+  const prefetchAnalysis = useCallback(
+    (analysisId: string) => {
+      void queryClient.prefetchQuery(contractAnalysisOptions(id, analysisId));
+    },
+    [id, queryClient],
+  );
+  const viewAnalysis = useCallback(
+    async (analysisId: string) => {
+      pendingAnalysisRef.current = analysisId;
+      setPendingAnalysisId(analysisId);
+      try {
+        await queryClient.fetchQuery(contractAnalysisOptions(id, analysisId));
+      } catch {
+        if (pendingAnalysisRef.current === analysisId) {
+          pendingAnalysisRef.current = null;
+          setPendingAnalysisId(null);
+          toast.error("Could not load that analysis. Please try again.");
+        }
+        return;
+      }
+      // A later choice, the latest analysis or another contract replaced this one meanwhile.
+      if (pendingAnalysisRef.current !== analysisId) return;
+      pendingAnalysisRef.current = null;
+      setPendingAnalysisId(null);
+      setSelectedAnalysisId(analysisId);
+    },
+    [id, queryClient],
+  );
+  const viewLatestAnalysis = useCallback(() => {
+    pendingAnalysisRef.current = null;
+    setPendingAnalysisId(null);
+    setSelectedAnalysisId(null);
+  }, []);
   const olderAnalyses = sortedAnalyses.slice(1);
   // The checklist's own cache entry, so the brief actions add no request once it has loaded.
   const briefDecisions = useBriefDecisions(id, Boolean(analysis?.resultJson));
@@ -407,6 +589,8 @@ const ContractDetails = () => {
   });
 
   useEffect(() => {
+    pendingAnalysisRef.current = null;
+    setPendingAnalysisId(null);
     setSelectedAnalysisId(null);
     setCompareNotice(null);
   }, [id]);
@@ -421,132 +605,192 @@ const ContractDetails = () => {
     }
   }, [selectedAnalysisId, sortedAnalyses]);
 
-  if (isLoading || deletedId === id || (viewingOlder && historicalAnalysisQuery.isPending)) {
+  // The party and Jurisdiction cards, and the sections nav, change only with what they show, so
+  // the memoised decision sections they go into skip the page's other re-renders.
+  const confirmedJurisdiction =
+    typeof contract?.confirmedJurisdiction === "string" ? contract.confirmedJurisdiction : null;
+  const proposedJurisdiction =
+    typeof resultJson?.proposed_jurisdiction?.jurisdiction === "string"
+      ? resultJson.proposed_jurisdiction.jurisdiction
+      : null;
+  const ranWithJurisdiction =
+    typeof resultJson?.comparison_jurisdiction === "string"
+      ? resultJson.comparison_jurisdiction
+      : null;
+  const hasResult = resultJson !== null;
+  const jurisdiction = useMemo(
+    () => (
+      <ContractJurisdiction
+        contractId={id}
+        confirmed={confirmedJurisdiction}
+        report={
+          hasResult
+            ? {
+                proposed: proposedJurisdiction,
+                ranWith: ranWithJurisdiction,
+                isLatest: !isViewingHistoricalAnalysis,
+              }
+            : null
+        }
+        onRerun={rerunAnalysis}
+        rerunPending={analysisPending}
+      />
+    ),
+    [
+      id,
+      confirmedJurisdiction,
+      hasResult,
+      proposedJurisdiction,
+      ranWithJurisdiction,
+      isViewingHistoricalAnalysis,
+      rerunAnalysis,
+      analysisPending,
+    ],
+  );
+
+  // The confirmed party while the latest analysis still lists it: the Obligations section and the
+  // briefs group by it, whichever report is on screen, and keep the flat list otherwise.
+  const youParty = listedConfirmedParty(
+    contract?.confirmedParty,
+    latestAnalysisRecord?.resultJson?.parties,
+  );
+
+  // Always the latest analysis's parties, whichever report is on screen: that is what the API
+  // checks a confirmation against.
+  const confirmedParty =
+    typeof contract?.confirmedParty === "string" ? contract.confirmedParty : null;
+  const latestParties = latestAnalysisRecord
+    ? (latestAnalysisRecord.resultJson?.parties ?? NO_PARTIES)
+    : null;
+  const earlierParty =
+    typeof contract?.revisionOf?.confirmedParty === "string"
+      ? contract.revisionOf.confirmedParty
+      : null;
+  const party = useMemo(
+    () => (
+      <ContractParty
+        contractId={id}
+        confirmed={confirmedParty}
+        latestParties={latestParties}
+        earlierParty={earlierParty}
+      />
+    ),
+    [id, confirmedParty, latestParties, earlierParty],
+  );
+
+  const result = resultJson ?? EMPTY_RESULT;
+  const hasAnalysis = Boolean(analysis);
+  const stale = contract?.status !== "ANALYZED";
+  const showHistory = olderAnalyses.length > 0 || Boolean(contract?.analysesHasMore);
+  // The "Contract sections" nav: exactly the sections rendered below, in their order.
+  const sections = useMemo(
+    () =>
+      contractSectionLinks({
+        compare: hasAnalysis && !isViewingHistoricalAnalysis && Boolean(compareId),
+        analysis: hasAnalysis
+          ? {
+              contractId: id,
+              result,
+              party: youParty,
+              latest: !isViewingHistoricalAnalysis,
+              stale,
+              extractionWarning,
+            }
+          : null,
+        chats: true,
+        notes: true,
+        history: showHistory,
+      }),
+    [
+      hasAnalysis,
+      isViewingHistoricalAnalysis,
+      compareId,
+      id,
+      result,
+      youParty,
+      stale,
+      extractionWarning,
+      showHistory,
+    ],
+  );
+
+  // First in every state below, so the running analysis keeps its place while the page loads.
+  const operation = (
+    <AnalysisOperation
+      scope={`analysis:${id}`}
+      store={analysisProgress}
+      runRef={runAnalysisRef}
+    />
+  );
+
+  if (isLoading || deletedId === id) {
     return (
-      <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-        <Skeleton className="h-8 w-48 mb-6" />
-        <Card>
-          <CardHeader>
-            <Skeleton className="h-6 w-32" />
-          </CardHeader>
-          <CardContent>
-            <Skeleton className="h-24 w-full" />
-          </CardContent>
-        </Card>
-      </div>
+      <>
+        {operation}
+        <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+          <Skeleton className="h-8 w-48 mb-6" />
+          <Card>
+            <CardHeader>
+              <Skeleton className="h-6 w-32" />
+            </CardHeader>
+            <CardContent>
+              <Skeleton className="h-24 w-full" />
+            </CardContent>
+          </Card>
+        </div>
+      </>
     );
   }
 
   if (viewingOlder && historicalAnalysisQuery.isError) {
     return (
-      <div className="app-page p-8">
-        <p>Could not load this historical analysis.</p>
-        <Button variant="outline" onClick={() => setSelectedAnalysisId(null)}>
-          Return to latest analysis
-        </Button>
-      </div>
+      <>
+        {operation}
+        <div className="app-page p-8">
+          <p>Could not load this historical analysis.</p>
+          <Button variant="outline" onClick={viewLatestAnalysis}>
+            Return to latest analysis
+          </Button>
+        </div>
+      </>
     );
   }
 
   if (isError) {
     const { title, description } = getContractErrorDetails(error);
-    return renderIssueState(title, description);
+    return (
+      <>
+        {operation}
+        {renderIssueState(title, description)}
+      </>
+    );
   }
 
   if (!contract) {
-    return renderIssueState(
-      "Contract not found",
-      "We could not find this contract. It may have been deleted or the link is invalid.",
+    return (
+      <>
+        {operation}
+        {renderIssueState(
+          "Contract not found",
+          "We could not find this contract. It may have been deleted or the link is invalid.",
+        )}
+      </>
     );
   }
 
   // A chat reads the extracted text, so asking needs text, not an analysis.
   const chatAvailable = (contract.analysisCoverage?.characterCount ?? 0) > 0;
 
-  const jurisdiction = (
-    <ContractJurisdiction
-      contractId={id}
-      confirmed={
-        typeof contract.confirmedJurisdiction === "string"
-          ? contract.confirmedJurisdiction
-          : null
-      }
-      report={
-        resultJson
-          ? {
-              proposed:
-                typeof resultJson.proposed_jurisdiction?.jurisdiction ===
-                "string"
-                  ? resultJson.proposed_jurisdiction.jurisdiction
-                  : null,
-              ranWith:
-                typeof resultJson.comparison_jurisdiction === "string"
-                  ? resultJson.comparison_jurisdiction
-                  : null,
-              isLatest: !isViewingHistoricalAnalysis,
-            }
-          : null
-      }
-      onRerun={() => analyzeMutation.mutate({ force: true })}
-      rerunPending={analyzeMutation.isPending}
-    />
-  );
-
-  // The confirmed party while the latest analysis still lists it: the Obligations section and the
-  // briefs group by it, whichever report is on screen, and keep the flat list otherwise.
-  const youParty = listedConfirmedParty(
-    contract.confirmedParty,
-    latestAnalysisRecord?.resultJson?.parties,
-  );
-
-  // Always the latest analysis's parties, whichever report is on screen: that is what the API
-  // checks a confirmation against.
-  const party = (
-    <ContractParty
-      contractId={id}
-      confirmed={
-        typeof contract.confirmedParty === "string" ? contract.confirmedParty : null
-      }
-      latestParties={
-        latestAnalysisRecord ? (latestAnalysisRecord.resultJson?.parties ?? []) : null
-      }
-      earlierParty={
-        typeof contract.revisionOf?.confirmedParty === "string"
-          ? contract.revisionOf.confirmedParty
-          : null
-      }
-    />
-  );
-
-  const stale = contract.status !== "ANALYZED";
-  const showHistory = olderAnalyses.length > 0 || Boolean(contract.analysesHasMore);
-  // The "Contract sections" nav: exactly the sections rendered below, in their order.
-  const sections = contractSectionLinks({
-    compare: Boolean(analysis && !isViewingHistoricalAnalysis && compareId),
-    analysis: analysis
-      ? {
-          contractId: id,
-          result: resultJson ?? {},
-          party: youParty,
-          latest: !isViewingHistoricalAnalysis,
-          stale,
-          extractionWarning,
-        }
-      : null,
-    chats: true,
-    notes: true,
-    history: showHistory,
-  });
-
   return (
     // Which reference cards are open, outside the source provider so a refreshed analysis keeps them.
     <ContractSectionDisclosureProvider key={id}>
+    {operation}
     <ContractSourceProvider key={`${id}:${analysis?.id ?? "none"}:${contract.updatedAt ?? ""}`} contractId={id} analysisId={analysis?.id} result={resultJson}>
     <main className="app-page pb-12">
       <div className="app-header">
-        <OperationStatus stage={analysisOperation.stage} className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:px-8" />
+        <AnalysisOperationStatus store={analysisProgress} className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:px-8" />
         <div className="mx-auto max-w-7xl px-4 pb-7 sm:px-6 sm:pb-9 lg:px-8">
-          <PageNav />
+          <PageNav backLinkProps={navigationIntent({ kind: "list", list: "chat" })} />
           <div className="flex flex-col items-start gap-5">
             <div className="min-w-0">
               <p className="app-eyebrow">Contract</p>
@@ -591,12 +835,10 @@ const ContractDetails = () => {
                 </UploadDialog>
               }
               onCompare={
-                analysis && !isViewingHistoricalAnalysis
-                  ? () => setComparePickerOpen(true)
-                  : undefined
+                analysis && !isViewingHistoricalAnalysis ? openComparePicker : undefined
               }
-              onRerun={() => analyzeMutation.mutate({ force: true })}
-              rerunPending={analyzeMutation.isPending}
+              onRerun={rerunAnalysis}
+              rerunPending={analysisPending}
               onDelete={() => deleteContractMutation.mutate()}
               deletePending={deleteContractMutation.isPending}
               usage={analysisUsage}
@@ -634,8 +876,8 @@ const ContractDetails = () => {
         ) : null}
 
         {/* A re-run keeps the current analysis on screen; its activity shows above it. */}
-        {analysis && analyzeMutation.isPending ? (
-          <AnalysisActivityPanel calls={analysisOperation.activity} headingLevel={2} />
+        {analysis && analysisPending ? (
+          <AnalysisOperationActivity store={analysisProgress} headingLevel={2} />
         ) : null}
 
         {/* Analysis Result Section */}
@@ -647,11 +889,7 @@ const ContractDetails = () => {
                   <p className="text-sm text-foreground/90">
                     Viewing historical analysis from {analysisDateLabel}.
                   </p>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setSelectedAnalysisId(null)}
-                  >
+                  <Button variant="outline" size="sm" onClick={viewLatestAnalysis}>
                     View latest analysis
                   </Button>
                 </CardContent>
@@ -668,7 +906,7 @@ const ContractDetails = () => {
                   variant="outline"
                   size="sm"
                   className="shrink-0"
-                  onClick={() => setComparePickerOpen(true)}
+                  onClick={openComparePicker}
                 >
                   Choose another draft
                 </Button>
@@ -691,7 +929,7 @@ const ContractDetails = () => {
               contractId={id}
               analysisId={analysis.id}
               chatAvailable={chatAvailable}
-              result={resultJson ?? {}}
+              result={result}
               extractionWarning={extractionWarning}
               riskBadge={riskBadge}
               analyzedOn={analysisDateLabel}
@@ -711,7 +949,7 @@ const ContractDetails = () => {
         ) : (
           <Card>
             <CardContent className="flex flex-col items-center justify-center py-12 text-center">
-              {analyzeMutation.isPending ? (
+              {analysisPending ? (
                 <>
                   <div className="mb-4 rounded-full border p-4">
                     <Loader2 className="h-8 w-8 text-primary animate-spin" />
@@ -721,8 +959,8 @@ const ContractDetails = () => {
                     This can take a few minutes. We’ll refresh automatically
                     when it’s ready.
                   </p>
-                  <AnalysisActivityPanel
-                    calls={analysisOperation.activity}
+                  <AnalysisOperationActivity
+                    store={analysisProgress}
                     className="mt-6 w-full max-w-2xl"
                   />
                 </>
@@ -740,10 +978,7 @@ const ContractDetails = () => {
                     coverage={contract.analysisCoverage}
                     className="mb-6 w-full max-w-xl"
                   />
-                  <Button
-                    onClick={() => analyzeMutation.mutate({})}
-                    disabled={analyzeMutation.isPending}
-                  >
+                  <Button onClick={() => analyze({})} disabled={analysisPending}>
                     Start Analysis
                   </Button>
                   {analysisUsage ? (
@@ -815,9 +1050,24 @@ const ContractDetails = () => {
                             analysis?.id === a.id ? "secondary" : "outline"
                           }
                           size="sm"
-                          onClick={() => setSelectedAnalysisId(a.id)}
+                          aria-busy={loadingAnalysisId === a.id || undefined}
+                          onClick={() => void viewAnalysis(a.id)}
+                          // Hovering or focusing View starts reading that analysis.
+                          onPointerEnter={(event) => {
+                            if (event.pointerType !== "touch") prefetchAnalysis(a.id);
+                          }}
+                          onFocus={() => prefetchAnalysis(a.id)}
                         >
-                          {analysis?.id === a.id ? "Viewing" : "View"}
+                          {loadingAnalysisId === a.id ? (
+                            <>
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden="true" />
+                              Loading…
+                            </>
+                          ) : analysis?.id === a.id ? (
+                            "Viewing"
+                          ) : (
+                            "View"
+                          )}
                         </Button>
                         <DeleteAnalysisDialog
                           riskBadge={a.riskBadge || "UNKNOWN"}
@@ -845,21 +1095,17 @@ const ContractDetails = () => {
           </Card>
         )}
       </ContractLayout>
-      {analysis && !isViewingHistoricalAnalysis ? (
-        <DraftComparePicker
-          contractId={id}
-          linked={contract.revisionOf}
-          open={comparePickerOpen}
-          onOpenChange={setComparePickerOpen}
-          onPick={(earlierId) => {
-            setComparePickerOpen(false);
-            setCompareNotice(null);
-            setCompare(earlierId);
-          }}
-        />
-      ) : null}
     </main>
     </ContractSourceProvider>
+    {/* Outside the provider, whose key changes with the report on screen: an open picker stays open. */}
+    {analysis && !isViewingHistoricalAnalysis ? (
+      <ComparePicker
+        ref={comparePickerRef}
+        contractId={id}
+        linked={contract.revisionOf}
+        onPick={pickEarlierDraft}
+      />
+    ) : null}
     </ContractSectionDisclosureProvider>
   );
 };

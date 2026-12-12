@@ -25,7 +25,7 @@ import {
   CLARIFY_DECISION_REASON_MAX_CHARACTERS,
   CLARIFY_DECISION_STATES,
   type ClarifyDecisionState,
-} from "@/lib/clarify-decisions";
+} from "@/lib/clarify-decision-constants";
 import {
   analysisSourceRevision,
   clarifyChecklistKeys,

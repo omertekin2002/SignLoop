@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, type RefObject } from "react";
 import { createStrands, drawStrands, loopPoint } from "@/components/loop";
+import { findScrollParent } from "@/components/scroll-parent";
 import { cn } from "@/lib/utils";
 
 // One particle field morphs between the loop, brain, document, risk chart and network.
@@ -26,8 +27,11 @@ const VERDANT = 4;
 const SAFFRON = 5;
 
 const DEPTH_BUCKETS = 4;
+const DRAW_BUCKETS = PALETTE.length * DEPTH_BUCKETS;
 const TAU = Math.PI * 2;
 const CAMERA = 3.4;
+// Once the shape has settled and nothing moves it, ~30fps is enough for its slow drift.
+const SETTLED_FRAME_MS = 32;
 
 /** Shapes in scroll order; `stageRef` indexes into this list (fractional values morph). */
 export const CONSTELLATION_STAGES = ["loop", "brain", "document", "skyline", "network", "loop"] as const;
@@ -468,7 +472,8 @@ function buildNetwork(count: number, ambient: Uint8Array, dust: Float32Array, ba
   return { positions, colors, flow: { from, to, offset, on } };
 }
 
-type Field = {
+// The seeded, never-mutated part of a field: shared by every mount of the same size.
+type FieldModel = {
   count: number;
   shapes: Shape[];
   scatter: Float32Array; // per-particle unit vector for the mid-morph bloom
@@ -476,12 +481,51 @@ type Field = {
   size: Float32Array;
   ambient: Uint8Array;
   phase: Float32Array;
+};
+
+type Field = FieldModel & {
   // Screen-space kinetic offset (px) and velocity, sprung back to rest.
   offset: Float32Array;
   velocity: Float32Array;
+  // Reused every frame: each drawn particle's x, y and size, and per fill bucket (colour × depth)
+  // the particles it draws, so a frame allocates nothing.
+  drawn: Float32Array;
+  bucketItems: Uint16Array;
+  bucketFill: Uint16Array;
 };
 
+// Particle counts come in steps, so building a field (tens of milliseconds) happens once per size
+// per page session; remounts and navigations back to the tour reuse it.
+const FIELD_STEP = 200;
+const MIN_PARTICLES = 3000;
+const MAX_PARTICLES = 7000;
+const fieldModels = new Map<number, FieldModel>();
+
+function fieldCount(width: number, height: number): number {
+  return Math.min(MAX_PARTICLES, Math.max(MIN_PARTICLES, (width * height) / 155));
+}
+
+function bucketedCount(count: number): number {
+  return Math.min(MAX_PARTICLES, Math.max(MIN_PARTICLES, Math.round(count / FIELD_STEP) * FIELD_STEP));
+}
+
 function createField(count: number): Field {
+  let model = fieldModels.get(count);
+  if (!model) {
+    model = createFieldModel(count);
+    fieldModels.set(count, model);
+  }
+  return {
+    ...model,
+    offset: new Float32Array(count * 2),
+    velocity: new Float32Array(count * 2),
+    drawn: new Float32Array(count * 3),
+    bucketItems: new Uint16Array(DRAW_BUCKETS * count),
+    bucketFill: new Uint16Array(DRAW_BUCKETS),
+  };
+}
+
+function createFieldModel(count: number): FieldModel {
   const random = mulberry32(0x516e);
   const baseColors = new Uint8Array(count);
   const ambient = new Uint8Array(count);
@@ -514,17 +558,18 @@ function createField(count: number): Field {
   const first = loop.positions;
   for (let i = 0; i < count; i += 1) delay[i] = 0.55 * random() + 0.45 * clamp01((first[i * 3]! + 1.2) / 2.4);
 
-  return {
-    count,
-    shapes,
-    scatter,
-    delay,
-    size,
-    ambient,
-    phase,
-    offset: new Float32Array(count * 2),
-    velocity: new Float32Array(count * 2),
-  };
+  return { count, shapes, scatter, delay, size, ambient, phase };
+}
+
+// Runs `callback` once the browser is idle (or soon after, if it never is), so building and
+// starting the canvas never competes with the page's first paint and hydration.
+function whenIdle(callback: () => void): () => void {
+  if (typeof window.requestIdleCallback === "function") {
+    const handle = window.requestIdleCallback(callback, { timeout: 1500 });
+    return () => window.cancelIdleCallback(handle);
+  }
+  const handle = window.setTimeout(callback, 1);
+  return () => window.clearTimeout(handle);
 }
 
 function shapePoint(shape: Shape, i: number, time: number, out: Vec3) {
@@ -592,6 +637,9 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
     const interaction = interactionRef?.current;
     const scroller = interaction ? findScrollParent(interaction) : null;
 
+    let count = 0;
+    // The field is built on the first idle moment (`build`); until then resizes only measure.
+    let built = false;
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
@@ -605,8 +653,10 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
       canvas.width = Math.max(1, Math.round(width * ratio));
       canvas.height = Math.max(1, Math.round(height * ratio));
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
-      const count = Math.round(Math.min(7000, Math.max(3000, (width * height) / 155)));
-      if (!field || Math.abs(count - field.count) > 200) field = createField(count);
+      count = fieldCount(width, height);
+      if (built && (!field || Math.abs(count - field.count) > FIELD_STEP)) {
+        field = createField(bucketedCount(count));
+      }
     };
 
     const pose = (index: number): Pose => {
@@ -667,13 +717,8 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
       const originY = viewTop + (stacked ? Math.max(height * 0.14, (viewHeight - 330) * 0.5) : viewHeight * 0.5);
       const alphaScale = lerp(a.alpha, b.alpha, posed) * (light ? 1.35 : 1);
 
-      const buckets = PALETTE.map(({ color }, index) =>
-        Array.from({ length: DEPTH_BUCKETS }, (_, depth) => ({
-          color: light ? LIGHT_COLORS[index]! : color,
-          alpha: Math.min(1, (0.3 + depth * 0.22) * alphaScale),
-          path: new Path2D(),
-        })),
-      );
+      const { drawn, bucketItems, bucketFill } = field;
+      bucketFill.fill(0);
 
       const now = performance.now();
       while (waves.length && now - waves[0]!.start > 1400) waves.shift();
@@ -752,28 +797,55 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
         const size = field.size[i]! * perspective * (stacked ? 0.56 : 0.78) * (field.ambient[i] ? 1 : 1.65 - 0.65 * silk);
         const color = (local > 0.5 ? to : from).colors[i] ?? 0;
         const depth = field.ambient[i] ? 0 : Math.min(DEPTH_BUCKETS - 1, Math.max(0, Math.floor(((rz + 1.1) / 2.2) * DEPTH_BUCKETS)));
-        const path = buckets[color]?.[depth]?.path;
-        if (path) path.rect(px, py, size, size);
+        if (color >= PALETTE.length) continue;
+        drawn[i * 3] = px;
+        drawn[i * 3 + 1] = py;
+        drawn[i * 3 + 2] = size;
+        const bucket = color * DEPTH_BUCKETS + depth;
+        bucketItems[bucket * field.count + bucketFill[bucket]!] = i;
+        bucketFill[bucket] = bucketFill[bucket]! + 1;
       }
 
       context.clearRect(0, 0, width, height);
       if (silk > 0) {
         drawStrands(context, strands, originX, originY, unit, cosYaw, sinYaw, cosPitch, sinPitch, CAMERA, silk, light, clock);
       }
-      for (const colorBuckets of buckets) {
-        for (const bucket of colorBuckets) {
-          context.globalAlpha = bucket.alpha;
-          context.fillStyle = bucket.color;
-          context.fill(bucket.path);
+      // One fill per colour and depth, in the same order as before: ~24 fills a frame.
+      for (let bucket = 0; bucket < DRAW_BUCKETS; bucket += 1) {
+        const filled = bucketFill[bucket]!;
+        if (!filled) continue;
+        const color = Math.floor(bucket / DEPTH_BUCKETS);
+        const depth = bucket % DEPTH_BUCKETS;
+        context.globalAlpha = Math.min(1, (0.3 + depth * 0.22) * alphaScale);
+        context.fillStyle = light ? LIGHT_COLORS[color]! : PALETTE[color]!.color;
+        context.beginPath();
+        const start = bucket * field.count;
+        for (let item = start; item < start + filled; item += 1) {
+          const i = bucketItems[item]!;
+          const size = drawn[i * 3 + 2]!;
+          context.rect(drawn[i * 3]!, drawn[i * 3 + 1]!, size, size);
         }
+        context.fill();
       }
       context.globalAlpha = 1;
     };
 
     // Browsers already pause rAF in background tabs; `visible` stops it when scrolled away.
-    const running = () => visible;
+    const running = () => visible && field !== null;
+
+    // Nothing is morphing, following the pointer, spinning or rippling: only the slow drift moves.
+    const settled = () =>
+      Math.abs((stageRef?.current ?? 0) - stage) < 0.001 &&
+      !pointer.active &&
+      !drag.active &&
+      Math.abs(drag.velocity) < 1e-6 &&
+      waves.length === 0;
 
     const loop = (time: number) => {
+      if (lastTime && time - lastTime < SETTLED_FRAME_MS && settled()) {
+        frame = requestAnimationFrame(loop);
+        return;
+      }
       draw(time);
       frame = running() && !reducedMotion.matches && !pauseRef.current ? requestAnimationFrame(loop) : 0;
     };
@@ -791,7 +863,15 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
     };
 
     resize();
-    start();
+    const build = () => {
+      built = true;
+      if (!field) field = createField(bucketedCount(count));
+      start();
+    };
+    // A size built earlier this session is ready at once; a new one waits for an idle moment.
+    let cancelBuild = () => {};
+    if (fieldModels.has(bucketedCount(count))) build();
+    else cancelBuild = whenIdle(build);
 
     const resizeObserver = new ResizeObserver(() => {
       resize();
@@ -868,6 +948,7 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
     reducedMotion.addEventListener("change", start);
 
     return () => {
+      cancelBuild();
       cancelAnimationFrame(frame);
       resizeObserver.disconnect();
       intersectionObserver.disconnect();
@@ -889,15 +970,4 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
       className={cn("pointer-events-none block h-full w-full", className)}
     />
   );
-}
-
-/** Nearest ancestor that scrolls vertically; both the canvas and tour share this viewport. */
-export function findScrollParent(element: HTMLElement): HTMLElement | null {
-  let current = element.parentElement;
-  while (current) {
-    const { overflowY } = getComputedStyle(current);
-    if (overflowY === "auto" || overflowY === "scroll") return current;
-    current = current.parentElement;
-  }
-  return null;
 }

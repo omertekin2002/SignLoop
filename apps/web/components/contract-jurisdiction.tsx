@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { apiClient, getApiErrorMessage, type ApiError } from "@/lib/api-client";
+import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
 import {
   confirmedRegion,
   MAX_JURISDICTION_LENGTH,
@@ -64,6 +65,7 @@ export function ContractJurisdiction({
   const changeButton = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
 
+  const detailKey = ["contract", contractId] as const;
   const save = useMutation({
     mutationFn: async (jurisdiction: string | null) =>
       (
@@ -71,20 +73,46 @@ export function ContractJurisdiction({
           jurisdiction,
         })
       ).data,
-    onSuccess: (saved, jurisdiction) => {
-      queryClient.setQueryData<ContractDetail>(["contract", contractId], (current) =>
-        current ? { ...current, ...saved } : current,
-      );
+    // The page reads the jurisdiction from the contract's cached detail, so writing it there first
+    // shows it at once; the server's answer then replaces it, and a refusal puts it back.
+    onMutate: async (jurisdiction) => {
+      const wasEditing = editing;
       restoreFocus.current = true;
       setEditing(false);
+      // A detail read already on its way would land over the choice.
+      await queryClient.cancelQueries({ queryKey: detailKey, exact: true });
+      const previous = queryClient.getQueryData<ContractDetail>(detailKey);
+      queryClient.setQueryData<ContractDetail>(detailKey, (current) =>
+        current
+          ? {
+              ...current,
+              confirmedJurisdiction: jurisdiction,
+              jurisdictionConfirmedAt: jurisdiction === null ? null : new Date().toISOString(),
+            }
+          : current,
+      );
+      return { previous, wasEditing };
+    },
+    onSuccess: (saved, jurisdiction) => {
+      queryClient.setQueryData<ContractDetail>(detailKey, (current) =>
+        current ? { ...current, ...saved } : current,
+      );
       toast.success(
         jurisdiction === null
           ? "Jurisdiction cleared"
           : `Jurisdiction confirmed: ${saved.confirmedJurisdiction}`,
       );
     },
-    onError: (error: ApiError) => {
+    onError: (error: ApiError, _jurisdiction, context) => {
       toast.error(getApiErrorMessage(error, "Could not save the jurisdiction"));
+      // Put back what the page showed before, with the form and its text as the person left them.
+      if (context) {
+        queryClient.setQueryData<ContractDetail>(detailKey, context.previous);
+        restoreFocus.current = false;
+        setEditing(context.wasEditing);
+      }
+      // A failed request may still have saved, so read the contract again.
+      void invalidateAfterWrite(queryClient, detailKey);
     },
   });
 
@@ -106,10 +134,11 @@ export function ContractJurisdiction({
     }
     save.mutate(value);
   };
-  // Return focus to the control that opened the form once it closes.
+  // Return focus to the control that opened the form once it closes. While a save is answered the
+  // button is disabled and can't take focus, so focus moves once it is enabled.
   const focusChangeButton = (button: HTMLButtonElement | null) => {
     changeButton.current = button;
-    if (button && restoreFocus.current) {
+    if (button && !button.disabled && restoreFocus.current) {
       restoreFocus.current = false;
       button.focus();
     }

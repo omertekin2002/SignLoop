@@ -76,6 +76,11 @@ export function UploadDialog({
     ...uploadConfigOptions(),
     enabled: open,
   });
+  // Read the upload limits while the pointer or focus is on the trigger, so the dialog opens with
+  // them. Cached for the session (staleTime Infinity), so this reads once.
+  const prefetchUploadConfig = () => {
+    void queryClient.prefetchQuery(uploadConfigOptions());
+  };
 
   const resetDrag = () => {
     dragDepth.current = 0;
@@ -181,7 +186,13 @@ export function UploadDialog({
         setOpen(next);
       }}
     >
-      <DialogTrigger asChild>{children}</DialogTrigger>
+      <DialogTrigger
+        asChild
+        onPointerEnter={prefetchUploadConfig}
+        onFocus={prefetchUploadConfig}
+      >
+        {children}
+      </DialogTrigger>
       <DialogContent
         className="sm:max-w-[480px]"
         onDragEnter={(event) => {

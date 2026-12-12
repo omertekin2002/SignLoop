@@ -155,6 +155,46 @@ describe("ContractParty", () => {
     ]);
   });
 
+  it("shows the chosen party at once, before the server answers, and moves focus once it has", async () => {
+    let answer: (value: unknown) => void = () => {};
+    mocks.patch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const { user, client } = renderParty();
+
+    await user.click(screen.getByRole("button", { name: "Client Co" }));
+
+    // Written to the contract's cache, so the page regroups the report with no round trip.
+    expect(screen.getByRole("status")).toHaveTextContent("You are Client Co.");
+    expect(client.getQueryData<ContractDetail>(["contract", CONTRACT_ID])?.confirmedParty).toBe(
+      "Client Co",
+    );
+    expect(screen.getByRole("button", { name: "Change party" })).toBeDisabled();
+
+    answer({ data: { confirmedParty: "Client Co", partyConfirmedAt: CONFIRMED_AT } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Change party" })).toHaveFocus());
+    expect(client.getQueryData<ContractDetail>(["contract", CONTRACT_ID])).toMatchObject({
+      confirmedParty: "Client Co",
+      partyConfirmedAt: CONFIRMED_AT,
+    });
+  });
+
+  it("puts the earlier party and the open picker back when a change fails", async () => {
+    mocks.patch.mockImplementationOnce(() => refused(500, "Server error"));
+    const { user, client } = renderParty({ confirmed: "Client Co" });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+
+    await user.click(screen.getByRole("button", { name: "Change party" }));
+    await user.click(screen.getByRole("button", { name: "Example Studio Ltd" }));
+
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("Server error"));
+    expect(client.getQueryData<ContractDetail>(["contract", CONTRACT_ID])?.confirmedParty).toBe(
+      "Client Co",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("You are Client Co.");
+    expect(choiceNames()).toEqual(PARTIES);
+    // And the contract is read again, in case the failed request saved anyway.
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["contract", CONTRACT_ID] });
+  });
+
   it("cancels a change without saving", async () => {
     const { user } = renderParty({ confirmed: "Client Co" });
 

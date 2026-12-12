@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { parseJsonBody, requireUserId } from "@/lib/api-auth";
 import {
   getModelAvailabilitySnapshot,
@@ -20,11 +20,16 @@ export async function GET(req: Request) {
   const { userId } = authed;
 
   // The DB read and the (cached) model-availability lookup are independent — run them concurrently.
+  // An ordinary read may answer from the last successful model list while a refresh runs after the
+  // response (after() keeps it alive); ?refreshModels=1 still waits for a fresh list.
+  const forceRefresh = new URL(req.url).searchParams.get("refreshModels") === "1";
   const [settings, snapshot] = await Promise.all([
     getUserSettingsByUserId(userId),
-    getModelAvailabilitySnapshot({
-      forceRefresh: new URL(req.url).searchParams.get("refreshModels") === "1",
-    }),
+    getModelAvailabilitySnapshot(
+      forceRefresh
+        ? { forceRefresh: true }
+        : { forceRefresh: false, deferRefresh: (refresh) => after(refresh) },
+    ),
   ]);
   const availablePrimaryModels = snapshot.availablePrimaryModels;
 

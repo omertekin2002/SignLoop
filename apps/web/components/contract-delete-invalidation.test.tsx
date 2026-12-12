@@ -17,6 +17,9 @@ const mocks = vi.hoisted(() => ({
   toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
+vi.mock("@workos-inc/authkit-nextjs/components", () => ({
+  useAuth: () => ({ loading: false, user: { id: "user-1" } }),
+}));
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: CURRENT_ID }),
   useRouter: () => ({ push: mocks.push, replace: mocks.replace }),
@@ -36,8 +39,27 @@ vi.mock("@/lib/usage-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/usage-client")>()),
   useUsage: () => ({ data: null }),
 }));
-vi.mock("@/components/contract-chats", () => ({ ContractChats: () => null }));
-vi.mock("@/components/contract-notes", () => ({ ContractNotes: () => null }));
+vi.mock("@/components/contract-chats", () => ({
+  ContractChats: () => null,
+  contractChatsQueryOptions: (contractId: string) => ({
+    queryKey: ["chat-threads", "contract", contractId],
+    queryFn: async () => ({ data: [], total: 0 }),
+    initialPageParam: 0,
+    getNextPageParam: () => undefined,
+  }),
+}));
+vi.mock("@/components/contract-notes", () => ({
+  ContractNotes: () => null,
+  contractNotesQueryOptions: (contractId: string) => ({
+    queryKey: ["contract-notes", contractId],
+    queryFn: async () => ({
+      openQuestions: "",
+      negotiationTargets: "",
+      reviewNotes: "",
+      updatedAt: null,
+    }),
+  }),
+}));
 vi.mock("@/components/upload-dialog", () => ({
   UploadDialog: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));

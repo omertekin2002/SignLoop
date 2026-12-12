@@ -1,4 +1,4 @@
-import { useEffect, useId, type ReactNode } from "react";
+import { memo, useEffect, useId, useMemo, type ReactNode } from "react";
 import {
   Calendar,
   ChevronDown,
@@ -21,7 +21,6 @@ import { EXIT_RIGHTS_HEADING, listedExitRights } from "@/lib/exit-rights";
 import {
   OBLIGATION_OWNER_LEGACY_NOTE,
   OBLIGATION_OWNER_NOTE,
-  groupObligationsByParty,
   obligationGroupsNote,
   recordsObligationOwners,
 } from "@/lib/obligation-attribution";
@@ -89,6 +88,7 @@ import {
   RenewalSource,
   SourceQuotationLink,
   TermSource,
+  obligationGroupsFor,
 } from "@/components/contract-source";
 
 const NONE_IDENTIFIED = "None identified in this analysis.";
@@ -547,24 +547,12 @@ function ProjectContextUsed({
 const YOUR_SIDE_LIST = "list-disc space-y-3 pl-5";
 
 /**
- * "Your side": the confirmed party's side of the report in one place (`buildYourSide`), each item
- * with a link to the quotation its own section shows. Renders nothing without a summary: no listed
- * confirmed party, a report stored before attributions, or nothing to say.
+ * "Your side": the confirmed party's side of the report in one place (`buildYourSide`, worked out
+ * once by `ContractDecisionSections`), each item with a link to the quotation its own section shows.
+ * Renders nothing without a summary: no listed confirmed party, a report stored before attributions,
+ * or nothing to say.
  */
-function YourSide({
-  contractId,
-  result,
-  party,
-  stale,
-  extractionWarning,
-}: {
-  contractId: string;
-  result: Partial<AnalysisResult>;
-  party: string | null;
-  stale: boolean;
-  extractionWarning: string | null;
-}) {
-  const side = buildYourSide({ report: result, contractId, party, stale, extractionWarning });
+function YourSide({ side }: { side: ReturnType<typeof buildYourSide> }) {
   if (!side) return null;
   return (
     <DecisionCard
@@ -774,7 +762,7 @@ export function ContractContextCards({
  * component gives it, and every group shows an empty state instead of disappearing. It needs a
  * `ContractSourceProvider` above it.
  */
-export function ContractDecisionSections({
+export const ContractDecisionSections = memo(function ContractDecisionSections({
   contractId,
   analysisId,
   chatAvailable = false,
@@ -835,6 +823,15 @@ export function ContractDecisionSections({
     typeof result.disclaimer === "string" && result.disclaimer.trim()
       ? result.disclaimer
       : null;
+  // Built once per report and party, not again for each section that reads them.
+  const yourSide = useMemo(
+    () =>
+      latest
+        ? buildYourSide({ report: result, contractId, party, stale, extractionWarning })
+        : null,
+    [latest, result, contractId, party, stale, extractionWarning],
+  );
+  const obligationsGrouped = Boolean(party && obligationGroupsFor(result, party));
 
   return (
     <>
@@ -849,15 +846,7 @@ export function ContractDecisionSections({
 
       <ContractContextCards party={partyCard} jurisdiction={jurisdictionCard} />
 
-      {latest ? (
-        <YourSide
-          contractId={contractId}
-          result={result}
-          party={party}
-          stale={stale}
-          extractionWarning={extractionWarning}
-        />
-      ) : null}
+      <YourSide side={yourSide} />
 
       {/* What to clarify before signing, from the same checklist as the brief. */}
       <BeforeYouSign
@@ -964,7 +953,7 @@ export function ContractDecisionSections({
             ? OBLIGATION_OWNER_NOTE
             : OBLIGATION_OWNER_LEGACY_NOTE}
         </p>
-        {party && groupObligationsByParty(result, party) ? (
+        {party && obligationsGrouped ? (
           <p className="mb-4 text-muted-foreground">{obligationGroupsNote(party)}</p>
         ) : null}
         <ObligationsSource report={result} party={party} />
@@ -1048,4 +1037,4 @@ export function ContractDecisionSections({
       )}
     </>
   );
-}
+});

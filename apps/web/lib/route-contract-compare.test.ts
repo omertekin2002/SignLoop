@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const {
   auth,
+  getContractWithLatestAnalysisResultForUser,
   getContractWithLatestAnalysisForUser,
   getAnalysisForUser,
   listClarifyDecisionsForUser,
@@ -11,6 +12,7 @@ const {
   analyzeText,
 } = vi.hoisted(() => ({
   auth: vi.fn(),
+  getContractWithLatestAnalysisResultForUser: vi.fn(),
   getContractWithLatestAnalysisForUser: vi.fn(),
   getAnalysisForUser: vi.fn(),
   listClarifyDecisionsForUser: vi.fn(),
@@ -22,8 +24,10 @@ const {
 
 vi.mock("@/lib/auth", () => ({ auth }));
 // Only the owner-scoped reads exist here: any other database call (a write, a quota claim) would
-// fail the test, and the quota helpers are spies that must stay untouched.
+// fail the test, and the quota helpers are spies that must stay untouched. Each side is read with
+// its latest analysis's result in one call, so the two-step reads are spies that must stay unused.
 vi.mock("@/lib/server-db", () => ({
+  getContractWithLatestAnalysisResultForUser,
   getContractWithLatestAnalysisForUser,
   getAnalysisForUser,
   listClarifyDecisionsForUser,
@@ -117,7 +121,7 @@ function useDatabase(
       .filter((row) => row.userId === userId && row.contractId === contractId)
       .map(({ userId: _owner, ...row }) => row);
   });
-  getContractWithLatestAnalysisForUser.mockImplementation(
+  getContractWithLatestAnalysisResultForUser.mockImplementation(
     async (userId: string, contractId: string) => {
       const contract = userId === OWNER ? contracts[contractId] : undefined;
       if (!contract) return null;
@@ -133,29 +137,15 @@ function useDatabase(
         revision: "2026-11-20T10:00:00.000000",
         createdAt: "2026-11-01T09:00:00.000Z",
         updatedAt: "2026-11-20T10:00:00.000Z",
-        latestAnalysis: contract.analysis ? { id: contract.analysis.id } : null,
-      };
-    },
-  );
-  getAnalysisForUser.mockImplementation(
-    async (userId: string, contractId: string, analysisId: string) => {
-      const contract = userId === OWNER ? contracts[contractId] : undefined;
-      if (!contract?.analysis || contract.analysis.id !== analysisId) return null;
-      return {
-        ...contract.analysis,
-        contractId,
-        riskBadge: "MEDIUM",
-        llmProvider: null,
-        llmModel: null,
-        llmPromptTokens: null,
-        llmCompletionTokens: null,
-        processingTimeMs: null,
+        latestAnalysis: contract.analysis,
       };
     },
   );
 }
 
 function expectNoModelOrQuota() {
+  expect(getContractWithLatestAnalysisForUser).not.toHaveBeenCalled();
+  expect(getAnalysisForUser).not.toHaveBeenCalled();
   expect(analyzeText).not.toHaveBeenCalled();
   expect(claimGenerationOperation).not.toHaveBeenCalled();
   expect(claimChatAdmission).not.toHaveBeenCalled();
@@ -173,7 +163,8 @@ describe("GET /api/contracts/[id]/compare", () => {
     const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID));
 
     expect(response.status).toBe(401);
-    expect(getContractWithLatestAnalysisForUser).not.toHaveBeenCalled();
+    expect(getContractWithLatestAnalysisResultForUser).not.toHaveBeenCalled();
+    expect(listClarifyDecisionsForUser).not.toHaveBeenCalled();
   });
 
   it("compares the owner's two drafts from their latest analyses, read-only", async () => {
@@ -225,10 +216,10 @@ describe("GET /api/contracts/[id]/compare", () => {
       findings: { notReflagged: [{ type: "Short notice" }] },
       questions: { noLongerAsked: ["Can notice be longer?"] },
     });
-    expect(getContractWithLatestAnalysisForUser).toHaveBeenCalledWith(OWNER, EARLIER_ID);
-    expect(getContractWithLatestAnalysisForUser).toHaveBeenCalledWith(OWNER, LATER_ID);
-    expect(getAnalysisForUser).toHaveBeenCalledWith(OWNER, EARLIER_ID, earlier.analysis!.id);
-    expect(getAnalysisForUser).toHaveBeenCalledWith(OWNER, LATER_ID, later.analysis!.id);
+    expect(getContractWithLatestAnalysisResultForUser.mock.calls).toEqual([
+      [OWNER, EARLIER_ID],
+      [OWNER, LATER_ID],
+    ]);
     expect(listClarifyDecisionsForUser).toHaveBeenCalledWith(OWNER, EARLIER_ID);
     expect(listClarifyDecisionsForUser).toHaveBeenCalledWith(OWNER, LATER_ID);
     expectNoModelOrQuota();
@@ -428,7 +419,7 @@ describe("GET /api/contracts/[id]/compare", () => {
     auth.mockResolvedValue({ userId: OWNER });
     // The foreign contract exists, but only for its own owner.
     useDatabase();
-    getContractWithLatestAnalysisForUser.mockImplementation(
+    getContractWithLatestAnalysisResultForUser.mockImplementation(
       async (userId: string, contractId: string) =>
         contractId === FOREIGN_ID || userId !== OWNER
           ? null
@@ -436,7 +427,7 @@ describe("GET /api/contracts/[id]/compare", () => {
               id: contractId,
               text: stored[contractId]!.text,
               extractionWarning: null,
-              latestAnalysis: { id: stored[contractId]!.analysis!.id },
+              latestAnalysis: stored[contractId]!.analysis,
             },
     );
 
@@ -444,7 +435,7 @@ describe("GET /api/contracts/[id]/compare", () => {
 
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: "Contract not found" });
-    expect(getContractWithLatestAnalysisForUser).toHaveBeenCalledWith(OWNER, FOREIGN_ID);
+    expect(getContractWithLatestAnalysisResultForUser).toHaveBeenCalledWith(OWNER, FOREIGN_ID);
     expectNoModelOrQuota();
   });
 
@@ -484,14 +475,18 @@ describe("GET /api/contracts/[id]/compare", () => {
     expect(response.status).toBe(404);
   });
 
-  it("returns 404 when the latest analysis disappears between the two reads", async () => {
+  it("returns 404 when a contract is deleted after its side is read but before its decisions", async () => {
     auth.mockResolvedValue({ userId: OWNER });
     useDatabase();
-    getAnalysisForUser.mockResolvedValue(null);
+    listClarifyDecisionsForUser.mockImplementation(async (_userId: string, contractId: string) =>
+      contractId === LATER_ID ? null : [],
+    );
 
     const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(LATER_ID));
 
     expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "Contract not found" });
+    expectNoModelOrQuota();
   });
 
   it.each(["not-a-uuid", `${LATER_ID}-extra`, "../../etc/passwd"])(
@@ -502,7 +497,7 @@ describe("GET /api/contracts/[id]/compare", () => {
       const response = await GET(request(LATER_ID, `?earlier=${EARLIER_ID}`), params(id));
 
       expect(response.status).toBe(404);
-      expect(getContractWithLatestAnalysisForUser).not.toHaveBeenCalled();
+      expect(getContractWithLatestAnalysisResultForUser).not.toHaveBeenCalled();
     },
   );
 
@@ -521,8 +516,7 @@ describe("GET /api/contracts/[id]/compare", () => {
 
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: expect.any(String) });
-    expect(getContractWithLatestAnalysisForUser).not.toHaveBeenCalled();
-    expect(getAnalysisForUser).not.toHaveBeenCalled();
+    expect(getContractWithLatestAnalysisResultForUser).not.toHaveBeenCalled();
     expect(listClarifyDecisionsForUser).not.toHaveBeenCalled();
   });
 });

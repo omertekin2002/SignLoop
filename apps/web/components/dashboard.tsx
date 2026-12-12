@@ -1,12 +1,26 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useWorkspaceList } from "@/lib/use-workspace-list";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
+import { prefetchNavigationDestination } from "@/lib/navigation-prefetch";
 import { useNavigationPrefetch } from "@/lib/use-navigation-prefetch";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useAuth } from "@workos-inc/authkit-nextjs/components";
 import {
   Book,
@@ -40,11 +54,15 @@ import {
 import {
   contractAnalysisOptions,
   contractDetailOptions,
+  type ChatThreadDetail,
 } from "@/lib/workspace-query-options";
 import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
 import { clarifyItemDraft, contractChatDraft } from "@/lib/clarify-ask";
-import type { DashboardFocus } from "@/lib/dashboard-focus";
-import { cn } from "@/lib/utils";
+import {
+  dashboardFocusFromSearchParams,
+  type DashboardFocus,
+} from "@/lib/dashboard-focus";
+import { cn, isUuid } from "@/lib/utils";
 import {
   fetchSettings,
   getSettingsErrorMessage,
@@ -90,8 +108,8 @@ import {
   ProjectSearchField,
   ProjectSearchResults,
   useContractFilters,
-  useContractSearch,
-  useWorkspaceSearch,
+  useIsolatedWorkspaceSearch,
+  WorkspaceSearchInput,
 } from "@/components/contract-search";
 import type {
   ChatSearchMatch,
@@ -146,6 +164,58 @@ const sidebarTabs = {
   chat: { icon: MessagesSquare, toggle: "Toggle chat history" },
 };
 
+// Per-tab, per-account memory of the dashboard's view, so returning from a project or contract
+// page lands where the user left. Storage can be unavailable (private modes, blocked site data).
+const tabStorageKey = (userId: string) => `signloop:dashboard-tab:${userId}`;
+const threadStorageKey = (userId: string) => `signloop:dashboard-thread:${userId}`;
+
+function readSession(key: string): string | null {
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeSession(key: string, value: string | null) {
+  try {
+    if (value === null) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, value);
+  } catch {
+    // The view simply isn't remembered.
+  }
+}
+
+/**
+ * After deleting contracts, refresh only the saved chats that may show them: a cached thread whose
+ * focus or messages name one of them, one whose focus is not known yet, or one being read. Same
+ * cancel-then-invalidate order as `invalidateAfterWrite`, so a read from before the deletion is
+ * not kept.
+ */
+async function invalidateChatThreadsShowing(
+  client: QueryClient,
+  contractIds: string[],
+) {
+  const ids = contractIds.map((id) => id.toLowerCase());
+  const affected = new Set(
+    client
+      .getQueryCache()
+      .findAll({ queryKey: ["chat-thread"] })
+      .filter((query) => {
+        // A read in flight may answer with what the deletion just changed.
+        if (query.state.fetchStatus === "fetching") return true;
+        const data = query.state.data as ChatThreadDetail | undefined;
+        if (!data || data.focus === undefined) return true;
+        const text = JSON.stringify(data).toLowerCase();
+        return ids.some((id) => text.includes(id));
+      }),
+  );
+  if (!affected.size) return;
+  const predicate = (query: Query) => affected.has(query);
+  await client.cancelQueries({ predicate });
+  await client.invalidateQueries({ predicate });
+}
+
 type ModelSelectorProps = {
   activeModel: string;
   availableModels: string[];
@@ -161,7 +231,7 @@ type ModelSelectorProps = {
 function SampleContractLink({ label }: { label: string }) {
   return (
     <Button asChild variant="outline">
-      <Link href="/sample" prefetch={false}>
+      <Link href="/sample">
         <FlaskConical className="mr-2 h-4 w-4" aria-hidden="true" />
         {label}
       </Link>
@@ -348,8 +418,48 @@ const Dashboard = ({
   const [confirmNewTemporary, setConfirmNewTemporary] = useState(false);
   const [isRefreshingModels, setIsRefreshingModels] = useState(false);
   const modelRefreshPromiseRef = useRef<Promise<boolean> | null>(null);
+  const userId = canUseSavedWorkspace ? (user?.id ?? null) : null;
+  const urlChoosesView = Boolean(
+    startTemporary || initialFocusThreadId || initialFocusContractId,
+  );
 
-  const contractSearch = useContractSearch();
+  // Return to the tab the user left, but only on an in-app navigation (auth already known when
+  // the dashboard mounts). A page load (reload, a typed or opened URL) starts on Chat, as does a
+  // URL that names what to open.
+  const restoreTabOnMount = useRef(canUseSavedWorkspace && !urlChoosesView);
+  useLayoutEffect(() => {
+    if (!restoreTabOnMount.current || !userId) return;
+    restoreTabOnMount.current = false;
+    const stored = readSession(tabStorageKey(userId));
+    if (stored === "contracts" || stored === "projects") setActiveTab(stored);
+  }, [userId]);
+  useEffect(() => {
+    if (userId) writeSession(tabStorageKey(userId), activeTab);
+  }, [activeTab, userId]);
+
+  // The saved chat a visit opens is usually the one the user had open last. Read it alongside
+  // the thread list instead of after it; if it was deleted or is not the newest, the read is
+  // only cached, and the list's choice opens as before.
+  const prefetchedLastThreadFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!userId || prefetchedLastThreadFor.current === userId) return;
+    prefetchedLastThreadFor.current = userId;
+    if (urlChoosesView) return;
+    const lastThreadId = readSession(threadStorageKey(userId));
+    if (isUuid(lastThreadId)) {
+      void prefetchNavigationDestination(queryClient, {
+        kind: "thread",
+        id: lastThreadId,
+      });
+    }
+  }, [queryClient, urlChoosesView, userId]);
+  useEffect(() => {
+    if (userId && selectedChatThreadId)
+      writeSession(threadStorageKey(userId), selectedChatThreadId);
+  }, [selectedChatThreadId, userId]);
+
+  // Typing re-renders only each search box; the dashboard re-renders when a term settles.
+  const contractSearch = useIsolatedWorkspaceSearch();
   const contractFilters = useContractFilters();
   // A search or a filter swaps the standalone list for results across every contract.
   const contractQueryActive =
@@ -359,8 +469,8 @@ const Dashboard = ({
     contractFilters.clear();
   };
   // Each tab keeps its own term, so switching tabs never carries a search across.
-  const projectSearch = useWorkspaceSearch();
-  const chatSearch = useWorkspaceSearch();
+  const projectSearch = useIsolatedWorkspaceSearch();
+  const chatSearch = useIsolatedWorkspaceSearch();
   const contractList = useWorkspaceList<Contract>(
     "contracts",
     "/contracts?standalone=true",
@@ -465,21 +575,23 @@ const Dashboard = ({
     enabled:
       canUseSavedWorkspace && Boolean(focusContractId) && !focusContractDeleted,
   });
-  const focusContract = focusContractId
-    ? {
-        contractId: focusContractId,
-        // Check local deletion and 404 before cached data: TanStack Query keeps stale `data`
-        // alongside `error` when a refetch fails after the contract was deleted.
-        title:
-          focusContractDeleted ||
-          (focusContractQuery.error as ApiError | null)?.response?.status ===
-            404
-            ? null
-            : focusContractQuery.data
-              ? focusContractQuery.data.title?.trim() || "Untitled contract"
-              : undefined,
-      }
-    : null;
+  // Check local deletion and 404 before cached data: TanStack Query keeps stale `data`
+  // alongside `error` when a refetch fails after the contract was deleted.
+  const focusContractTitle =
+    focusContractDeleted ||
+    (focusContractQuery.error as ApiError | null)?.response?.status === 404
+      ? null
+      : focusContractQuery.data
+        ? focusContractQuery.data.title?.trim() || "Untitled contract"
+        : undefined;
+  // One object per contract and title, so the chat panel sees a new focus only when it changes.
+  const focusContract = useMemo(
+    () =>
+      focusContractId
+        ? { contractId: focusContractId, title: focusContractTitle }
+        : null,
+    [focusContractId, focusContractTitle],
+  );
 
   // An Ask link's item draft, built here from the named stored analysis; the URL held only ids and
   // a key. It applies only while the new chat is still about the linked contract.
@@ -548,14 +660,19 @@ const Dashboard = ({
     setSelectedChatThreadId(threadId);
   };
 
-  const selectNewChatThread = (threadId: string) => {
+  // Stable, so the saved chat panel's model adapter is not rebuilt on every dashboard render.
+  const onSavedThreadSelected = useCallback((threadId: string | null) => {
+    if (!threadId) {
+      setSelectedChatThreadId(null);
+      return;
+    }
     // The chat panel keeps a focused chat's focus with the thread it just created.
     setFocusContractId(null);
     setIsTemporaryChatSelected(false);
     setIsNewSavedChatSelected(false);
     setRecentlyCreatedChatThreadId(threadId);
     setSelectedChatThreadId(threadId);
-  };
+  }, []);
 
   const selectTemporaryChat = () => {
     closeMobileSidebar();
@@ -724,6 +841,8 @@ const Dashboard = ({
         chatThreads?.find((thread) => thread.id !== deletedThreadId)?.id ??
         null;
       setRecentlyDeletedChatThreadId(deletedThreadId);
+      if (userId && readSession(threadStorageKey(userId)) === deletedThreadId)
+        writeSession(threadStorageKey(userId), null);
       // Not awaited: the selection below moves on at once, and this never rejects.
       void invalidateAfterWrite(queryClient, ["chat-threads"]);
       queryClient.removeQueries({ queryKey: ["chat-thread", deletedThreadId] });
@@ -757,11 +876,11 @@ const Dashboard = ({
         queryClient,
         ["contracts"],
         ["contract"],
-        ["chat-thread"],
         ...(contract.projectId
           ? [["project", contract.projectId], ["projects"]]
           : []),
       );
+      void invalidateChatThreadsShowing(queryClient, [contract.id]);
       queryClient.removeQueries({ queryKey: ["contract", contract.id] });
     },
     onError: (error: unknown) => {
@@ -990,7 +1109,8 @@ const Dashboard = ({
       <aside
         aria-hidden={!sidebarOpen}
         className={cn(
-          "flex h-dvh shrink-0 flex-col overflow-hidden border-r bg-card md:motion-safe:transition-[width]",
+          // Contained, so the sidebar's own lists and searches never re-lay out the chat beside it.
+          "flex h-dvh shrink-0 flex-col overflow-hidden border-r bg-card md:motion-safe:transition-[width] [contain:layout_paint]",
           sidebarOpen ? "w-full md:w-72" : "w-0 border-r-0",
         )}
       >
@@ -1146,10 +1266,9 @@ const Dashboard = ({
                       <p className="mt-0.5 text-caption">Not saved</p>
                     </button>
                     {canUseSavedWorkspace ? (
-                      <ChatSearchField
-                        value={chatSearch.input}
-                        onChange={chatSearch.setInput}
-                        onClear={chatSearch.clear}
+                      <WorkspaceSearchInput
+                        search={chatSearch}
+                        field={ChatSearchField}
                       />
                     ) : null}
                     {!canUseSavedWorkspace ? (
@@ -1391,11 +1510,10 @@ const Dashboard = ({
 
           {activeTab === "contracts" && canUseSavedWorkspace ? (
             <div className="relative mb-5 flex flex-wrap items-end gap-3 border-b pb-5">
-              <ContractSearchField
+              <WorkspaceSearchInput
+                search={contractSearch}
+                field={ContractSearchField}
                 className="mb-0 min-w-0 max-w-none flex-[1_1_20rem]"
-                value={contractSearch.input}
-                onChange={contractSearch.setInput}
-                onClear={contractSearch.clear}
               />
               <ContractFilterControls
                 filters={contractFilters.filters}
@@ -1463,10 +1581,9 @@ const Dashboard = ({
           ) : null}
 
           {activeTab === "projects" && canUseSavedWorkspace ? (
-            <ProjectSearchField
-              value={projectSearch.input}
-              onChange={projectSearch.setInput}
-              onClear={projectSearch.clear}
+            <WorkspaceSearchInput
+              search={projectSearch}
+              field={ProjectSearchField}
             />
           ) : null}
 
@@ -1541,10 +1658,7 @@ const Dashboard = ({
                   selectedThreadId={selectedChatThreadId}
                   focusContract={focusContract}
                   focusDraft={focusDraft}
-                  onThreadSelected={(threadId) => {
-                    if (threadId) selectNewChatThread(threadId);
-                    else setSelectedChatThreadId(null);
-                  }}
+                  onThreadSelected={onSavedThreadSelected}
                 />
               </div>
             )}
@@ -1645,5 +1759,26 @@ const Dashboard = ({
     </div>
   );
 };
+
+/**
+ * The dashboard with what its URL asks to open (`?thread=`, or `?contract=` with an Ask link's
+ * `analysis` and `ask`), read on the client so the page can be prerendered. Render it inside a
+ * Suspense boundary whose fallback is a plain `<Dashboard />`: the prerendered HTML is that
+ * dashboard, and the browser renders this one in its place with the URL already read, before the
+ * dashboard's first render. The URL is read once: the dashboard clears it after reading
+ * (`history.replaceState`), which Next mirrors into `useSearchParams`.
+ */
+export function DashboardFromUrl() {
+  const searchParams = useSearchParams();
+  const [focus] = useState(() =>
+    dashboardFocusFromSearchParams({
+      thread: searchParams?.get("thread") ?? undefined,
+      contract: searchParams?.get("contract") ?? undefined,
+      analysis: searchParams?.get("analysis") ?? undefined,
+      ask: searchParams?.get("ask") ?? undefined,
+    }),
+  );
+  return <Dashboard {...focus} />;
+}
 
 export default Dashboard;

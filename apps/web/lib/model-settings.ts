@@ -39,9 +39,11 @@ export const PRIMARY_LLM_BASE_URL =
 const PRIMARY_LLM_API_KEY = process.env.PRIMARY_LLM_API_KEY?.trim() ?? "";
 const MODELS_ENDPOINT_TIMEOUT_MS = 5000;
 const MODELS_CACHE_TTL_MS = 60_000;
-// Generation alone may use the last successful list for one extra minute while refreshing.
-// Failures never move this hard limit; settings and selection validation never use this grace.
-const MODELS_GENERATION_GRACE_MS = 60_000;
+// Generation and the settings page's GET (both pass deferRefresh) may use the last successful list
+// for up to 30 more minutes, answering at once while one shared refresh runs after the response.
+// Failures never move this hard limit; selection validation (settings PUT, ?refreshModels=1) never
+// uses this grace.
+const MODELS_GENERATION_GRACE_MS = 30 * 60_000;
 // Negative cache: when the primary /models lookup fails, remember that briefly so an outage doesn't
 // make every settings request pay the full 5s timeout. Shorter than the success TTL so recovery is
 // picked up quickly.

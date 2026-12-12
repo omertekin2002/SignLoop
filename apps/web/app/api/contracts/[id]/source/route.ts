@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { requireUserId } from "@/lib/api-auth";
-import { getAnalysisForUser, getContractSourceForUser } from "@/lib/server-db";
+import {
+  citationMatchesSourcePage,
+  getAnalysisForUser,
+  getContractSourceForUser,
+} from "@/lib/server-db";
 import {
   citationForReport,
   JURISDICTION_CITATION,
@@ -64,9 +68,24 @@ export async function GET(
     return reply({ error: "Invalid source request" }, 400);
 
   const offset = Number(offsetValue);
+  // The analysis (for the citation) and the source page are read at once. The page is read without
+  // the citation, and the quotation is checked against it here when it lies inside the page, as the
+  // source query would check it; only a citation reaching outside the page needs a second read.
+  // Errors keep their order: analysis, citation, source, revision, quotation, range.
+  const [analysis, source] = await Promise.all([
+    analysisId && flag !== null
+      ? getAnalysisForUser(authed.userId, id, analysisId)
+      : null,
+    getContractSourceForUser({
+      userId: authed.userId,
+      contractId: id,
+      offset,
+      revision,
+      ...(analysisId ? { analysisId } : {}),
+    }),
+  ]);
   let citation = null;
   if (analysisId && flag !== null) {
-    const analysis = await getAnalysisForUser(authed.userId, id, analysisId);
     if (!analysis) return reply({ error: "Analysis no longer available" }, 404);
     citation = citationForReport(
       analysis.resultJson,
@@ -89,31 +108,40 @@ export async function GET(
         422,
       );
   }
-  const source = await getContractSourceForUser({
-    userId: authed.userId,
-    contractId: id,
-    offset,
-    revision,
-    ...(analysisId ? { analysisId } : {}),
-    ...(citation ? { citation } : {}),
-  });
   if (!source) return reply({ error: "Source no longer available" }, 404);
-  if (revision !== null && source.revision !== revision)
-    return reply(
+  const changed = () =>
+    reply(
       {
         error:
           "Source changed. The text used by this analysis is no longer available. Open the current source separately.",
       },
       409,
     );
-  if (citation && !source.highlightMatches)
-    return reply(
-      {
-        error:
-          "This quotation could not be verified against the analyzed contract excerpt",
-      },
-      422,
-    );
+  if (revision !== null && source.revision !== revision) return changed();
+  if (citation) {
+    let matches = citationMatchesSourcePage(citation, revision, offset, source);
+    if (matches === undefined) {
+      const checked = await getContractSourceForUser({
+        userId: authed.userId,
+        contractId: id,
+        offset,
+        revision,
+        ...(analysisId ? { analysisId } : {}),
+        citation,
+      });
+      if (!checked) return reply({ error: "Source no longer available" }, 404);
+      if (checked.revision !== revision) return changed();
+      matches = checked.highlightMatches;
+    }
+    if (!matches)
+      return reply(
+        {
+          error:
+            "This quotation could not be verified against the analyzed contract excerpt",
+        },
+        422,
+      );
+  }
   if (offset > 0 && offset >= source.totalCharacters)
     return reply({ error: "Source page is out of range" }, 416);
   const end = offset + Array.from(source.text ?? "").length;

@@ -8,7 +8,11 @@ import {
   type AnalysisActivityCall,
 } from "./analysis-activity";
 
-const running = (id: string, model: string, attempt = 1): AnalysisActivity => ({
+const running = (
+  id: string,
+  model: string,
+  attempt = 1,
+): Extract<AnalysisActivity, { kind: "call" }> => ({
   kind: "call",
   id,
   label: `Call ${id}`,
@@ -76,6 +80,36 @@ describe("applyAnalysisActivity", () => {
 
   it("ignores reasoning for a call it has not seen", () => {
     expect(apply([{ kind: "reasoning", id: "merge", text: "Combining" }])).toEqual([]);
+  });
+
+  it("returns the same list for an event that changes nothing, so the page skips a render", () => {
+    const calls = apply([running("contract", "m")]);
+    expect(applyAnalysisActivity(calls, { kind: "reasoning", id: "other", text: "x" })).toBe(calls);
+    expect(applyAnalysisActivity(calls, running("contract", "m"))).toBe(calls);
+    // A late event from an earlier attempt changes nothing either.
+    const retried = applyAnalysisActivity(calls, running("contract", "n", 2));
+    expect(applyAnalysisActivity(retried, { ...running("contract", "n"), model: undefined })).toBe(
+      retried,
+    );
+    // A change still makes a new list, keeping the other calls as they were.
+    const two = applyAnalysisActivity(calls, running("merge", "m"));
+    const done = applyAnalysisActivity(two, { ...running("merge", "m"), status: "done" });
+    expect(done).not.toBe(two);
+    expect(done[0]).toBe(two[0]);
+  });
+
+  it("returns the same list once the call list or a call's reasoning is full", () => {
+    const full = apply(Array.from({ length: 50 }, (_, index) => running(`call-${index}`, "m")));
+    expect(applyAnalysisActivity(full, running("one-more", "m"))).toBe(full);
+    const long = "x".repeat(MAX_REASONING_EVENT_TEXT);
+    const capped = apply([
+      running("contract", "m"),
+      ...Array.from({ length: 4 }, () => ({ kind: "reasoning" as const, id: "contract", text: long })),
+    ]);
+    expect(capped[0]!.reasoning).toHaveLength(60_000);
+    expect(applyAnalysisActivity(capped, { kind: "reasoning", id: "contract", text: "more" })).toBe(
+      capped,
+    );
   });
 });
 

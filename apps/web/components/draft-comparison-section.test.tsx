@@ -869,6 +869,43 @@ describe("DraftComparisonSection decisions", () => {
     expect(fetchMock.mock.calls.map(([each]) => each)).toEqual([DECISIONS_URL]);
   });
 
+  it("shows a carried decision at once from the save's answer, and puts it in the checklist's list", async () => {
+    serve({ comparison: decided() });
+    const { client, user } = renderWithClient();
+    await screen.findByText("Late fees");
+    const stored = {
+      id: "carried-1",
+      contractId: LATER_ID,
+      analysisId: ANALYSIS_LATER,
+      itemKey: RENEWAL_KEY,
+      sourceRevision: `sha256:${"c".repeat(64)}`,
+      state: "open",
+      reason: "Ask them to drop the renewal.",
+      itemLabel: "Finding: Auto-renewal",
+      createdAt: "2026-11-22T10:00:00.000Z",
+      updatedAt: "2026-11-22T10:00:00.000Z",
+    };
+    fetchMock.mockResolvedValueOnce(json(stored));
+    // The comparison's refresh never answers: the carried decision shows without it.
+    const before = compareCalls();
+    mocks.get.mockImplementation((url: string) =>
+      String(url).startsWith(`/contracts/${LATER_ID}/compare`)
+        ? new Promise(() => {})
+        : Promise.reject(new Error(`unexpected ${url}`)),
+    );
+
+    await user.click(carryButtons()[0]!);
+
+    await waitFor(() => expect(carryButtons()).toHaveLength(1));
+    const changed = group(/^Changed \(1\)/);
+    expect(changed).toHaveTextContent("Decided on this draft:");
+    expect(client.getQueryData(["clarify-decisions", LATER_ID])).toEqual([stored]);
+    // Written from the answer, so the checklist's list is not read again; the comparison is.
+    expect(client.getQueryState(["clarify-decisions", LATER_ID])?.isInvalidated).toBe(false);
+    await waitFor(() => expect(compareCalls()).toBeGreaterThan(before));
+    expect(fetchMock.mock.calls.map(([each]) => each)).toEqual([DECISIONS_URL]);
+  });
+
   it("carries an unchanged question's decision with the question as its label", async () => {
     serve({ comparison: decided() });
     const { user } = renderWithClient();

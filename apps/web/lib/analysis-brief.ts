@@ -86,11 +86,11 @@ import {
   JURISDICTION_CITATION,
   NOTICE_CITATION,
   PAYMENT_CITATION,
+  isSourceRevision,
   RENEWAL_CITATION,
-  SourceRevisionSchema,
   TERM_CITATION,
   type CitationRef,
-} from "@/lib/source-citations";
+} from "@/lib/source-citation-types";
 import {
   analysisSourceRevision,
   clarifyChecklistKeys,
@@ -101,7 +101,7 @@ import {
 import {
   CLARIFY_DECISION_STATE_LABELS,
   type ClarifyDecisionState,
-} from "@/lib/clarify-decisions";
+} from "@/lib/clarify-decision-constants";
 import type {
   AttributionMove,
   ChecklistItemRef,
@@ -326,7 +326,7 @@ function identitySection(input: AnalysisBriefInput, title: string): string[] {
   const result = input.analysis.resultJson ?? {};
   const risk =
     text(input.analysis.riskBadge) ?? text(result.risk_badge) ?? "UNKNOWN";
-  const revision = SourceRevisionSchema.safeParse(record(result.source).revision);
+  const revision = record(result.source).revision;
   const lines = [
     `# Decision brief: ${inline(title)}`,
     "",
@@ -344,7 +344,7 @@ function identitySection(input: AnalysisBriefInput, title: string): string[] {
     );
   }
   // The schema restricts a revision to "sha256:" and hex digits, so a code span is safe.
-  if (revision.success) lines.push(`- **Source revision:** \`${revision.data}\``);
+  if (isSourceRevision(revision)) lines.push(`- **Source revision:** \`${revision}\``);
   if (input.sample) lines.push("", SAMPLE_BRIEF_NOTICE);
   if (input.contract.status !== "ANALYZED") {
     lines.push(

@@ -338,8 +338,11 @@ function jsonResponse(
   return new Response(JSON.stringify(body), { status, headers });
 }
 
+// Stateless, so one encoder serves every streamed event of every request.
+const ndjsonEncoder = new TextEncoder();
+
 function ndjsonEvent(event: Record<string, unknown>): Uint8Array {
-  return new TextEncoder().encode(`${JSON.stringify(event)}\n`);
+  return ndjsonEncoder.encode(`${JSON.stringify(event)}\n`);
 }
 
 function canonicalMessage(reply: ChatReply): string {

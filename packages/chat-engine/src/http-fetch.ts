@@ -2,6 +2,7 @@ import { getErrorMessage } from "./utils";
 import { validatePublicHttpUrl } from "./url-reader";
 import { withAbort } from "./bounded-response";
 import { createPublicHttpDispatcher } from "./public-http-dispatcher";
+import type { Agent } from "undici/index.js";
 import {
   requestPublicHttp,
   UnsupportedContentEncodingError,
@@ -21,6 +22,80 @@ const MAX_REDIRECTS = 5;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 export const DEFAULT_HTTP_USER_AGENT = "SignLoop/1.0";
+
+// One dispatcher serves every http_get that shares a caller's signal. The chat tool passes its
+// turn's signal, so one turn's calls reuse keep-alive connections (and TLS sessions) to a host
+// instead of opening and closing a dispatcher per call. Every new connection still resolves and
+// checks its addresses at connect time; a reused one stays on the address checked when it opened.
+// The dispatcher closes when that signal aborts or soon after its last request settles, and
+// undici destroys the socket of any request whose body is abandoned (cancelled, redirected,
+// oversized or failed) rather than returning it to the pool.
+export const TURN_DISPATCHER_IDLE_MS = 5_000;
+
+type TurnDispatcher = {
+  agent: Agent;
+  active: number;
+  idle?: ReturnType<typeof setTimeout>;
+  closed: boolean;
+};
+
+const turnDispatchers = new WeakMap<AbortSignal, TurnDispatcher>();
+
+function closeTurnDispatcher(signal: AbortSignal, entry: TurnDispatcher): void {
+  if (entry.closed) return;
+  entry.closed = true;
+  clearTimeout(entry.idle);
+  if (turnDispatchers.get(signal) === entry) turnDispatchers.delete(signal);
+  // Not awaited: a socket that is slow to close must not hold the tool call open.
+  entry.agent.destroy().catch(() => {});
+}
+
+/** Borrow the dispatcher for `signal`'s calls, or a private one without a signal. */
+function acquireDispatcher(signal?: AbortSignal): {
+  dispatcher: Agent;
+  release: () => void;
+} {
+  if (!signal || signal.aborted) {
+    const agent = createPublicHttpDispatcher();
+    return {
+      dispatcher: agent,
+      release: () => void agent.destroy().catch(() => {}),
+    };
+  }
+  let entry = turnDispatchers.get(signal);
+  if (!entry || entry.closed) {
+    const created: TurnDispatcher = {
+      agent: createPublicHttpDispatcher(),
+      active: 0,
+      closed: false,
+    };
+    turnDispatchers.set(signal, created);
+    signal.addEventListener("abort", () => closeTurnDispatcher(signal, created), {
+      once: true,
+    });
+    entry = created;
+  }
+  const current = entry;
+  clearTimeout(current.idle);
+  current.idle = undefined;
+  current.active += 1;
+  let released = false;
+  return {
+    dispatcher: current.agent,
+    release: () => {
+      if (released) return;
+      released = true;
+      current.active -= 1;
+      if (current.active > 0 || current.closed) return;
+      current.idle = setTimeout(
+        () => closeTurnDispatcher(signal, current),
+        TURN_DISPATCHER_IDLE_MS,
+      );
+      // An idle dispatcher must not keep a process (or a test run) alive.
+      (current.idle as { unref?: () => void }).unref?.();
+    },
+  };
+}
 
 export type HttpFetchConfig = {
   /** Identifies the application to the hosts it contacts. */
@@ -127,7 +202,7 @@ export async function httpGet(
     ...(options?.signal ? [options.signal] : []),
   ]);
   let target = validatePublicHttpUrl(input);
-  const dispatcher = createPublicHttpDispatcher();
+  const { dispatcher, release } = acquireDispatcher(options?.signal);
 
   try {
     for (let hop = 0; ; hop++) {
@@ -187,8 +262,6 @@ export async function httpGet(
       { cause: error },
     );
   } finally {
-    // Also close sockets for cancelled, redirected, oversized, or failed responses. Not awaited:
-    // a socket that is slow to close must not hold the tool call open.
-    dispatcher.destroy().catch(() => {});
+    release();
   }
 }

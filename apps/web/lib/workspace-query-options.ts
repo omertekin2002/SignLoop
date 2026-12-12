@@ -119,6 +119,9 @@ export type ChatThreadDetail = {
 export function contractDetailOptions(id: string) {
   return queryOptions({
     queryKey: ["contract", id],
+    // The detail carries the latest analysis's whole report. Every write to it invalidates it
+    // explicitly, so switching back to the tab need not fetch it again.
+    refetchOnWindowFocus: false,
     queryFn: async ({ signal }) =>
       (await apiClient.get<ContractDetail>(`/contracts/${id}`, { signal })).data,
   });

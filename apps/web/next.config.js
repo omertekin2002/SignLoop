@@ -80,6 +80,12 @@ const nextConfig = (phase) => ({
   turbopack: {
     root: path.resolve(__dirname, "../.."),
   },
+  experimental: {
+    // Reuse a dynamic page's server payload for 30s, so going back and forth between a contract
+    // or project and the dashboard does not wait on the server each time. Client data has its own
+    // freshness (React Query), so this only skips the route's RSC round trip.
+    staleTimes: { dynamic: 30 },
+  },
   async headers() {
     return [
       {

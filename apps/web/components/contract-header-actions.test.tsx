@@ -149,11 +149,12 @@ describe("ContractHeaderActions", () => {
     expect(filledControls()).toHaveLength(0);
   });
 
-  it("keeps the printed brief mounted while the Export menu is closed", () => {
+  it("keeps the printed brief mounted while the Export menu is closed", async () => {
     setup();
     const articles = document.body.querySelectorAll(":scope > [data-print-brief]");
     expect(articles).toHaveLength(1);
-    expect(articles[0]).toHaveTextContent("Decision brief: Gym membership");
+    // Its Markdown renderer is a chunk of its own, loaded once the article mounts.
+    await waitFor(() => expect(articles[0]).toHaveTextContent("Decision brief: Gym membership"));
   });
 
   it("downloads and prints the brief from the Export menu, by keyboard", async () => {

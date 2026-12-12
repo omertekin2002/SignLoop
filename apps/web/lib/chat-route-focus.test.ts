@@ -321,7 +321,12 @@ describe.each([false, true])("a saved chat about one contract (stream=%s)", (str
     const response = await send({ focusContractId: otherContractId });
 
     expect(response.status).toBe(409);
-    expect(mocks.getChatFocusContractForUser).not.toHaveBeenCalled();
+    // The requested contract is read alongside the thread's focus, owner-scoped, and never used.
+    expect(mocks.getChatFocusContractForUser).toHaveBeenCalledExactlyOnceWith(
+      "owner",
+      otherContractId,
+    );
+    expect(response.text).not.toContain(otherContractId);
     expectNothingSpent();
   });
 

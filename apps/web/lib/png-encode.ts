@@ -1,4 +1,4 @@
-import { zlibSync } from "fflate";
+import * as zlib from "node:zlib";
 
 /** Raw 8-bit pixels, row-major and unpadded: gray (1), RGB (3) or RGBA (4) channels per pixel. */
 export type RawRaster = {
@@ -11,6 +11,9 @@ export type RawRaster = {
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const COLOR_TYPES = { 1: 0, 3: 2, 4: 6 } as const;
 
+// zlib's own CRC-32 (Node 22.2+, Bun) when the runtime has it; the table below is the fallback.
+const nativeCrc32 = (zlib as { crc32?: (data: Uint8Array) => number }).crc32;
+
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
@@ -21,10 +24,15 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-function crc32(bytes: Uint8Array): number {
+/** The table-driven CRC-32 that `crc32` falls back to; exported so tests can compare the two. */
+export function tableCrc32(bytes: Uint8Array): number {
   let crc = 0xffffffff;
   for (const byte of bytes) crc = CRC_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
   return (crc ^ 0xffffffff) >>> 0;
+}
+
+function crc32(bytes: Uint8Array): number {
+  return nativeCrc32 ? nativeCrc32(bytes) >>> 0 : tableCrc32(bytes);
 }
 
 function chunk(type: string, body: Uint8Array): Uint8Array {
@@ -40,7 +48,8 @@ function chunk(type: string, body: Uint8Array): Uint8Array {
 /**
  * Encode a raw raster as an 8-bit PNG (no interlacing, filter type None on every row) so the OCR
  * engine, which only reads image files, can take pixels decoded from a PDF. Fast compression is
- * enough: the PNG never leaves the process.
+ * enough: the PNG never leaves the process. zlib does the compression natively (a PNG's IDAT is a
+ * zlib stream), off the JavaScript heap.
  */
 export function encodePng(raster: RawRaster): Uint8Array {
   const { data, width, height, channels } = raster;
@@ -78,7 +87,7 @@ export function encodePng(raster: RawRaster): Uint8Array {
   const parts = [
     Uint8Array.from(PNG_SIGNATURE),
     chunk("IHDR", header),
-    chunk("IDAT", zlibSync(scanlines, { level: 1 })),
+    chunk("IDAT", zlib.deflateSync(scanlines, { level: 1 })),
     chunk("IEND", new Uint8Array(0)),
   ];
   const png = new Uint8Array(
