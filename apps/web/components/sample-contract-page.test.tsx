@@ -29,8 +29,10 @@ import {
   SAMPLE_ANALYSIS,
   SAMPLE_CONTRACT_TEXT,
   SAMPLE_EARLIER_CONTRACT_TITLE,
+  SAMPLE_PROJECT_DOCUMENT,
 } from "@/lib/sample-contract";
 import { SAMPLE_COMPARISON } from "@/lib/sample-comparison";
+import { projectDifferencesView } from "@/lib/project-differences-view";
 
 const PROVIDER = "Example Studio Ltd";
 const CLIENT = "The Client";
@@ -59,6 +61,7 @@ describe("SampleContractPage", () => {
     renderPage();
     const banner = region("This is a fictional sample agreement");
     expect(banner).toHaveTextContent("nothing is saved");
+    expect(banner).toHaveTextContent("and so is the client brief it is checked against");
     expect(banner).toHaveTextContent("SignLoop is not legal advice");
     expect(within(banner).queryByRole("button", { name: /dismiss|close/i })).toBeNull();
     // Signed out, the one filled action goes to sign-in, which returns to the dashboard.
@@ -305,6 +308,61 @@ describe("SampleContractPage", () => {
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
+  it("shows Against your project and Project context used for the fictional client brief, collapsed, with no change caution", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    const difference = projectDifferencesView(SAMPLE_ANALYSIS)!.items[0]!.difference;
+    const nav = within(screen.getByRole("navigation", { name: "Contract sections" }));
+    const navNames = nav.getAllByRole("link").map((link) => link.textContent);
+    // Against your project after Findings, then Project context used, as on the contract page.
+    expect(navNames.indexOf("Against your project")).toBeGreaterThan(
+      navNames.indexOf("Findings and draft emails"),
+    );
+    expect(navNames.indexOf("Project context used")).toBe(
+      navNames.indexOf("Against your project") + 1,
+    );
+
+    const differencesToggle = screen.getByRole("button", { name: "Against your project: 1 difference" });
+    const contextToggle = screen.getByRole("button", { name: "Project context used: 1 document" });
+    expect(differencesToggle).toHaveAttribute("aria-expanded", "false");
+    expect(contextToggle).toHaveAttribute("aria-expanded", "false");
+    // A fixed sample: its project never changes, so no caution about its documents.
+    expect(screen.queryByText(/Your project's documents changed after this analysis/)).toBeNull();
+    expect(screen.queryByText(/deleted from the project since/)).toBeNull();
+
+    await user.click(contextToggle);
+    const context = region("Project context used");
+    expect(within(context).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      expect.stringContaining(SAMPLE_PROJECT_DOCUMENT.title),
+    ]);
+
+    await user.click(differencesToggle);
+    const card = region("Against your project");
+    expect(within(card).getByRole("heading", { level: 3, name: difference.topic })).toBeInTheDocument();
+    expect(within(card).getByText(difference.contract_says)).toBeInTheDocument();
+    expect(within(card).getByText(difference.project_says)).toBeInTheDocument();
+    const projectQuote = within(card).getByText(`“${difference.project_citation.quote}”`);
+    expect(
+      within(card).getByRole("figure", {
+        name: `From your project: ${SAMPLE_PROJECT_DOCUMENT.title}`,
+      }),
+    ).toContainElement(projectQuote);
+    expect(within(card).getByText(/it can't show what either document leaves out/)).toBeInTheDocument();
+    // Only the contract side opens the source viewer.
+    expect(within(projectQuote.closest("figure")!).queryByRole("button")).toBeNull();
+    // The card's own toggle, then one View in contract.
+    expect(within(card).getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "1 difference",
+      "View in contract",
+    ]);
+
+    await user.click(within(card).getByRole("button", { name: /^View in contract/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
+    expect(await within(dialog).findByText(/Highlighted below/)).toBeInTheDocument();
+    expect(dialog.querySelector("mark")).toHaveTextContent(difference.contract_citation.quote);
+    expect(mocks.request).not.toHaveBeenCalled();
+  });
+
   it("still opens a quotation where the page has no Web Crypto (a non-secure origin)", async () => {
     vi.stubGlobal("crypto", {});
     try {
@@ -348,6 +406,9 @@ describe("SampleContractPage", () => {
       "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief.",
     );
     expect(printed()).not.toHaveTextContent("Your party");
+    expect(printed()).toHaveTextContent("Against your project");
+    expect(printed()).toHaveTextContent(`From your project: ${SAMPLE_PROJECT_DOCUMENT.title}`);
+    expect(printed()).toHaveTextContent("Project context used");
 
     await user.click(
       within(screen.getByRole("radiogroup", { name: "Which party are you?" })).getByRole("radio", {

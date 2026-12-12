@@ -4,11 +4,14 @@ import sampleAnalysis from "@/lib/sample-analysis.json";
 /**
  * The public `/sample` page's fictional agreement and its analysis. The text is the e2e fixture
  * (`e2e/fixtures/e2e-services-agreement.txt`) with its purpose line reworded; it names only invented
- * parties. The analysis is what the analyze route would store for it: the e2e stub model's
- * `stubAnalysis()` run through `finalizeAnalysisResult` with `SAMPLE_CONTRACT_ID` and this text.
- * App code must not import from `e2e/`, so it is committed as `sample-analysis.json`, and
- * `lib/sample-contract.test.ts` recomputes it, failing when the stub or the stored shape changes
- * (`bun run test lib/sample-contract.test.ts -u` rewrites it).
+ * parties. The analysis is what the analyze route would store for it with one project document, the
+ * fictional client brief `SAMPLE_PROJECT_DOCUMENT`: the e2e stub model's answer to the prompt
+ * `buildAnalysisPrompt` builds from this text and that brief (`stubAnalysis(prompt)`), run through
+ * `finalizeAnalysisResult` with `SAMPLE_CONTRACT_ID`, this text and the project context that same
+ * prompt build records, then given specific difference sentences by
+ * `withSampleProjectDifferenceSentences`. App code must not import from `e2e/`, so it is committed
+ * as `sample-analysis.json`, and `lib/sample-contract.test.ts` recomputes it, failing when the stub
+ * or the stored shape changes (`bun run test lib/sample-contract.test.ts -u` rewrites it).
  */
 
 /** A fixed, obviously fake contract id. Citations name it, and nothing is stored under it. */
@@ -77,6 +80,48 @@ export const SAMPLE_EARLIER_CONTRACT_TEXT = SAMPLE_CONTRACT_TEXT.replace(
   SAMPLE_FEE_LINE,
   SAMPLE_EARLIER_FEE_LINE,
 ).replace(SAMPLE_INTEREST_LINE, "");
+
+/**
+ * The sample's one project document: a fictional client brief, which the sample analysis read in
+ * full as project context. It names only the sample's invented parties. Its first sentence (the
+ * one the e2e stub quotes as the project's side of its one difference) sets a monthly budget that
+ * differs from the agreement's 1,200 GBP fee. A fixed, obviously fake id, like the contracts'.
+ */
+export const SAMPLE_PROJECT_DOCUMENT = {
+  id: "00000000-0000-4000-8000-000000000002",
+  title: "Client brief (fictional sample)",
+  documentType: "other",
+  text: `The Client's budget for website design, hosting and maintenance is 1,000 GBP a month. The Client wants to approve each invoice before paying it.
+Example Studio Ltd should finish the new website within eight weeks of the order form.
+This brief is fictional: SignLoop shows it with the sample agreement, and it names no real person or organisation.`,
+} as const;
+
+/**
+ * The sentences the sample's one project difference states, as a model would write them about
+ * these two texts. The e2e stub's are generic, so `withSampleProjectDifferenceSentences` puts
+ * these in their place.
+ */
+export const SAMPLE_PROJECT_DIFFERENCE_SENTENCES = {
+  contract_says: "The contract sets a monthly fee of 1,200 GBP, invoiced on the first day of each month.",
+  project_says: "The client brief sets a budget of 1,000 GBP a month for design, hosting and maintenance.",
+} as const;
+
+/**
+ * The stored analysis with the sample's specific sentences on its project differences. Only
+ * `contract_says` and `project_says` change: the topic, both quotations and their citations stay
+ * exactly as `finalizeAnalysisResult` verified them.
+ */
+export function withSampleProjectDifferenceSentences<T extends object>(analysis: T): T {
+  const differences: unknown = (analysis as { project_differences?: unknown }).project_differences;
+  if (!Array.isArray(differences)) return analysis;
+  return {
+    ...analysis,
+    project_differences: differences.map((difference: object) => ({
+      ...difference,
+      ...SAMPLE_PROJECT_DIFFERENCE_SENTENCES,
+    })),
+  };
+}
 
 /** The stored-shape analysis of `SAMPLE_CONTRACT_TEXT`, with verified citations of its clauses. */
 export const SAMPLE_ANALYSIS = sampleAnalysis as unknown as Partial<AnalysisResult>;

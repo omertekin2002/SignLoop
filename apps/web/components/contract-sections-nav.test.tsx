@@ -46,6 +46,15 @@ const sampleAnalysis = (party: string | null, result: Partial<AnalysisResult> = 
 
 const ids = (links: ReturnType<typeof contractSectionLinks>) => links.map((link) => link.id);
 
+/** The sample's analysis without its fictional client brief: as a contract in no project is stored. */
+const SAMPLE_WITHOUT_PROJECT: Partial<AnalysisResult> = (() => {
+  const result: Record<string, unknown> = { ...SAMPLE_ANALYSIS };
+  delete result.project_context;
+  delete result.project_differences;
+  delete result.project_differences_unverified;
+  return result as Partial<AnalysisResult>;
+})();
+
 const DECISION_SECTIONS = [
   "before-you-sign",
   "payments-and-fees",
@@ -54,6 +63,8 @@ const DECISION_SECTIONS = [
   "key-dates",
   "red-flags",
 ];
+/** The sample's fictional client brief: its one difference, then the record of what was read. */
+const PROJECT_SECTIONS = ["project-differences", "project-context"];
 
 describe("contractSectionLinks", () => {
   it("gives every section its own id, and keeps red-flags for Before you sign's finding links", () => {
@@ -68,6 +79,7 @@ describe("contractSectionLinks", () => {
       "your-party",
       "jurisdiction",
       ...DECISION_SECTIONS,
+      ...PROJECT_SECTIONS,
     ]);
   });
 
@@ -78,6 +90,7 @@ describe("contractSectionLinks", () => {
       "jurisdiction",
       "your-side",
       ...DECISION_SECTIONS,
+      ...PROJECT_SECTIONS,
     ]);
   });
 
@@ -105,6 +118,7 @@ describe("contractSectionLinks", () => {
       "jurisdiction",
       "your-side",
       ...DECISION_SECTIONS,
+      ...PROJECT_SECTIONS,
       "chats",
       "notes",
       "history",
@@ -124,7 +138,7 @@ describe("contractSectionLinks", () => {
 
   it("links Regional comparisons, after Findings, only when the analysis has a card of them", () => {
     const withComparisons: Partial<AnalysisResult> = {
-      ...SAMPLE_ANALYSIS,
+      ...SAMPLE_WITHOUT_PROJECT,
       comparisons_withheld: false,
       normal_in_region: [
         {
@@ -164,7 +178,7 @@ describe("contractSectionLinks", () => {
       notRead: 0,
     };
     const withContext: Partial<AnalysisResult> = {
-      ...SAMPLE_ANALYSIS,
+      ...SAMPLE_WITHOUT_PROJECT,
       comparisons_withheld: false,
       normal_in_region: [
         {
@@ -188,11 +202,11 @@ describe("contractSectionLinks", () => {
       "notes",
     ]);
     expect(links.find((link) => link.id === "project-context")?.label).toBe("Project context used");
-    // The sample has no project; a project with nothing to read, and an analysis from before the
-    // record, show no card either.
+    // A contract in no project, one in a project with nothing to read, and an analysis from before
+    // the record show no card.
     for (const result of [
-      SAMPLE_ANALYSIS,
-      { ...SAMPLE_ANALYSIS, project_context: { documents: [], notRead: 0 } },
+      SAMPLE_WITHOUT_PROJECT,
+      { ...SAMPLE_WITHOUT_PROJECT, project_context: { documents: [], notRead: 0 } },
     ]) {
       expect(ids(contractSectionLinks({ analysis: sampleAnalysis(null, result) }))).not.toContain(
         "project-context",
@@ -215,7 +229,7 @@ describe("contractSectionLinks", () => {
       notRead: 0,
     };
     const withComparisons: Partial<AnalysisResult> = {
-      ...SAMPLE_ANALYSIS,
+      ...SAMPLE_WITHOUT_PROJECT,
       comparisons_withheld: false,
       normal_in_region: [
         {
@@ -263,7 +277,7 @@ describe("contractSectionLinks", () => {
       "notes",
     ]);
     for (const result of [
-      SAMPLE_ANALYSIS,
+      SAMPLE_WITHOUT_PROJECT,
       { ...withComparisons, project_differences: null },
       { ...withComparisons, project_differences_unverified: 2 },
     ]) {
@@ -271,12 +285,9 @@ describe("contractSectionLinks", () => {
         ids(contractSectionLinks({ analysis: sampleAnalysis(null, result as Partial<AnalysisResult>) })),
       ).not.toContain("project-differences");
     }
-    expect(ids(contractSectionLinks({ analysis: sampleAnalysis(null) }))).toEqual([
-      "overview",
-      "your-party",
-      "jurisdiction",
-      ...DECISION_SECTIONS,
-    ]);
+    expect(
+      ids(contractSectionLinks({ analysis: sampleAnalysis(null, SAMPLE_WITHOUT_PROJECT) })),
+    ).toEqual(["overview", "your-party", "jurisdiction", ...DECISION_SECTIONS]);
   });
 });
 
@@ -341,6 +352,8 @@ describe("ContractSectionsNav", () => {
       "#obligations",
       "#key-dates",
       "#red-flags",
+      "#project-differences",
+      "#project-context",
     ]);
     expect(mocks.request).not.toHaveBeenCalled();
   });

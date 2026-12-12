@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { THEMES, expectNoA11yViolations, startInTheme, waitForAnimations } from "./axe";
@@ -32,6 +33,24 @@ test.beforeEach(async ({ context }) => {
 
 const BANNER = "This is a fictional sample agreement";
 const UNCLEAR_NAME = `Exit right: ${STUB_UNCLEAR_EXIT_RIGHT}`;
+/** `CLIENT_BRIEF` in `lib/sample-contract.ts`: the sample's fictional client brief. */
+const CLIENT_BRIEF = "Client brief (fictional sample)";
+/**
+ * The sample's one stored difference from that brief, read from the committed fixture
+ * (`lib/sample-analysis.json`, which `lib/sample-contract.test.ts` recomputes). Read from disk:
+ * Playwright's loader does not import JSON modules.
+ */
+const SAMPLE_DIFFERENCE = (
+  JSON.parse(readFileSync(new URL("../lib/sample-analysis.json", import.meta.url), "utf8")) as {
+    project_differences: {
+      topic: string;
+      contract_says: string;
+      project_says: string;
+      contract_citation: { quote: string };
+      project_citation: { title: string; quote: string };
+    }[];
+  }
+).project_differences[0]!;
 
 async function openSample(page: Page) {
   const response = await page.goto("/sample");
@@ -57,6 +76,8 @@ const SECTION_IDS = [
   "key-dates",
   "red-flags",
   "regional-comparisons",
+  "project-differences",
+  "project-context",
   "chats",
   "notes",
   "history",
@@ -84,6 +105,9 @@ const COLLAPSED_BY_DEFAULT = [
   ["Obligations in the contract", "Obligations in the contract: 2 obligations"],
   ["Key dates", "Key dates: 1 key date"],
   ["Findings and draft emails", "Findings and draft emails: 3 findings, no draft emails"],
+  // The fictional client brief's difference and the record of it (`SAMPLE_PROJECT_DOCUMENT`).
+  ["Against your project", "Against your project: 1 difference"],
+  ["Project context used", "Project context used: 1 document"],
 ] as const;
 const OPEN_BY_DEFAULT = [
   ["Payments and fees", "Hide Payments and fees"],
@@ -121,6 +145,7 @@ test("the sample shows the analysis, opens quotations, switches party and copies
   await expect(banner).toBeVisible();
   await expect(banner).toContainText("fictional");
   await expect(banner).toContainText("nothing is saved");
+  await expect(banner).toContainText("and so is the client brief it is checked against");
   await expect(banner).toContainText("not legal advice");
   await expect(banner.getByRole("button")).toHaveCount(0);
   await expect(banner.getByRole("link", { name: "Upload your own" })).toHaveAttribute("href", "/sign-in");
@@ -322,6 +347,17 @@ test("the sample downloads and prints its decision brief, marked as a fictional 
   expect(brief.text).toContain("- **Analyzed:** Dec 5, 2026");
   for (const text of ["(confirmed by you)", "stored analysis", "Your party", "## Your side"])
     expect(brief.text).not.toContain(text);
+  // The fictional client brief: what the analysis read, and the one difference with both quotations.
+  const difference = SAMPLE_DIFFERENCE;
+  expect(brief.text).toContain("\n## Project context used\n");
+  expect(brief.text).toContain(CLIENT_BRIEF);
+  const against = brief.text.slice(brief.text.indexOf("\n## Against your project\n"));
+  expect(against).toMatch(/^\n## Against your project\n/);
+  expect(against).toContain(`\n> ${difference.contract_citation.quote}\n`);
+  expect(against).toContain(`**From your project: ${CLIENT_BRIEF}**`);
+  expect(against).toContain(`\n> ${difference.project_citation.quote}\n`);
+  // A fixed sample: nothing was added to or deleted from its project since.
+  expect(brief.text).not.toContain("documents changed after this analysis");
 
   // The printed brief holds the same notice and no party.
   const printed = page.locator("body > [data-print-brief]");
@@ -413,6 +449,8 @@ test("the Contract sections nav links each rendered section in order and moves f
     "#obligations",
     "#key-dates",
     "#red-flags",
+    "#project-differences",
+    "#project-context",
   ]);
   expect(await inOrder(withoutParty)).toBe(true);
   expect(await rendered()).toEqual(withoutParty);
@@ -620,6 +658,7 @@ test("the reference cards load collapsed behind their counts, and Expand all and
 for (const [fragment, card, name] of [
   ["#obligations", "Obligations in the contract", COLLAPSED_BY_DEFAULT[0][1]],
   ["#finding-1", "Findings and draft emails", FINDINGS_TOGGLE],
+  ["#project-differences", "Against your project", COLLAPSED_BY_DEFAULT[3][1]],
 ] as const) {
   test(`loading /sample${fragment} opens the card that holds it`, async ({ page }) => {
     const requests = recordRequests(page);
@@ -656,6 +695,61 @@ for (const [fragment, card, name] of [
     expect(requests.api()).toEqual([]);
   });
 }
+
+test("the sample shows Against your project and Project context used for its fictional client brief", async ({
+  page,
+}) => {
+  const requests = recordRequests(page);
+  await openSample(page);
+  const difference = SAMPLE_DIFFERENCE;
+  const nav = page.getByRole("navigation", { name: "Contract sections" });
+  const differencesToggle = toggle(page, "Against your project", COLLAPSED_BY_DEFAULT[3][1]);
+  const contextToggle = toggle(page, "Project context used", COLLAPSED_BY_DEFAULT[4][1]);
+  await expect(differencesToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(contextToggle).toHaveAttribute("aria-expanded", "false");
+  // A fixed sample: no caution that its project's documents changed after the analysis.
+  await expect(page.getByText(/documents changed after this analysis/)).toHaveCount(0);
+
+  // Project context used opens from its nav link and lists the one document, read in full.
+  await nav.getByRole("link", { name: "Project context used", exact: true }).click();
+  const context = region(page, "Project context used");
+  await expect(context).toBeFocused();
+  await expect(contextToggle).toHaveAttribute("aria-expanded", "true");
+  const documents = context.getByRole("list", { name: "Project documents read" }).getByRole("listitem");
+  await expect(documents).toHaveCount(1);
+  await expect(documents).toContainText(CLIENT_BRIEF);
+
+  // Against your project opens from its nav link: the topic, both sentences and both quotations.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await nav.getByRole("link", { name: "Against your project", exact: true }).click();
+  const card = region(page, "Against your project");
+  await expect(card).toBeFocused();
+  await expect(card).toBeInViewport();
+  await expect(differencesToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(card.getByRole("heading", { level: 3, name: difference.topic, exact: true })).toBeVisible();
+  await expect(card).toContainText(difference.contract_says);
+  await expect(card).toContainText(difference.project_says);
+  await expect(card).toContainText("it can't show what either document leaves out");
+  const projectQuote = card.getByRole("figure", {
+    name: `From your project: ${CLIENT_BRIEF}`,
+    exact: true,
+  });
+  await expect(projectQuote).toContainText(difference.project_citation.quote);
+  // The project quotation is not contract text: nothing opens it in the source viewer.
+  await expect(projectQuote.getByRole("button")).toHaveCount(0);
+
+  // View in contract opens the sample's source text at the fee clause.
+  await card.getByRole("button", { name: /^View in contract/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Extracted contract text" });
+  await expect(dialog.locator("mark")).toHaveText(difference.contract_citation.quote);
+  await expect(dialog.locator("mark")).toHaveText(STUB_PAYMENT_QUOTE);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+
+  await page.waitForLoadState("networkidle");
+  expect(requests.api()).toEqual([]);
+  expect(await requests.writes()).toEqual([]);
+});
 
 test("the sample raises no CSP violations", async ({ page }) => {
   const violations = await recordCspViolations(page);
