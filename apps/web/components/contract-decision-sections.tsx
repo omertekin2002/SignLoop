@@ -7,6 +7,7 @@ import {
   Clock,
   DollarSign,
   FileText,
+  FolderOpen,
   Mail,
   RefreshCw,
   Shield,
@@ -26,6 +27,14 @@ import {
 } from "@/lib/obligation-attribution";
 import { YOUR_SIDE_HEADING, YOUR_SIDE_NOTE, buildYourSide } from "@/lib/your-side";
 import {
+  PROJECT_CONTEXT_HEADING,
+  PROJECT_CONTEXT_NOTE,
+  projectContextNotReadLine,
+  projectContextReadLabel,
+  projectContextTypeLabel,
+  projectContextUsed,
+} from "@/lib/project-context-used";
+import {
   CONTRACT_SECTION_TARGET,
   contractSectionTarget,
   isCollapsibleSection,
@@ -36,6 +45,7 @@ import {
   findingsCountLabel,
   keyDatesCountLabel,
   obligationsCountLabel,
+  projectContextCountLabel,
   regionalComparisonsCountLabel,
 } from "@/lib/contract-section-counts";
 import {
@@ -379,6 +389,44 @@ function RegionalComparisons({ result }: { result: Partial<AnalysisResult> }) {
   );
 }
 
+/**
+ * "Project context used": the project documents the analysis read as background and how much of
+ * each, from the record the analyze route stored with it. Renders nothing for a contract in no
+ * project or an analysis stored before the record.
+ */
+function ProjectContextUsed({ result }: { result: Partial<AnalysisResult> }) {
+  const record = projectContextUsed(result);
+  if (!record) return null;
+  return (
+    <DecisionCard
+      section="projectContext"
+      title={PROJECT_CONTEXT_HEADING}
+      icon={<FolderOpen className={ICON} aria-hidden="true" />}
+      description={PROJECT_CONTEXT_NOTE}
+      toggle={projectContextCountLabel(record.documents.length)}
+    >
+      {record.documents.length > 0 && (
+        <ul aria-label="Project documents read" className="list-disc space-y-2 pl-5">
+          {record.documents.map((document, index) => (
+            <li key={document.id ?? index}>
+              <span className="font-medium">{document.title}</span>{" "}
+              <span className="text-muted-foreground">
+                ({projectContextTypeLabel(document.documentType)}) ·{" "}
+                {projectContextReadLabel(document)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {record.notRead > 0 && (
+        <p className="mt-3 text-muted-foreground">
+          {projectContextNotReadLine(record.notRead)}
+        </p>
+      )}
+    </DecisionCard>
+  );
+}
+
 const YOUR_SIDE_LIST = "list-disc space-y-3 pl-5";
 
 /**
@@ -603,8 +651,8 @@ export function ContractContextCards({
  * party and Jurisdiction cards, passed in, compact once settled); Your side (latest analysis with a
  * confirmed party only) and Before you sign: what to clarify, the two sections that say what the
  * person commits to and what to ask; then the detail groups: Payments and fees, Term, renewal and how
- * it ends, Obligations in the contract, Key dates, Findings and draft emails, and Regional
- * comparisons; then the disclaimer. The page order differs from the decision brief's, which keeps its
+ * it ends, Obligations in the contract, Key dates, Findings and draft emails, Regional comparisons,
+ * and Project context used (only when the analysis recorded project documents); then the disclaimer. The page order differs from the decision brief's, which keeps its
  * own. Every fact appears once, in its group, with the same quotation or marker as its `*Source`
  * component gives it, and every group shows an empty state instead of disappearing. It needs a
  * `ContractSourceProvider` above it.
@@ -866,6 +914,8 @@ export function ContractDecisionSections({
       </DecisionCard>
 
       <RegionalComparisons result={result} />
+
+      <ProjectContextUsed result={result} />
 
       {disclaimer && (
         <p className="text-sm text-muted-foreground">{disclaimer}</p>

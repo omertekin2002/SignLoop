@@ -3444,3 +3444,59 @@ describe("renderAnalysisBriefMarkdown: sample", () => {
     expect(markdown).toContain(`\n\n${NOTICE}\n\n**Earlier analysis.**`);
   });
 });
+
+describe("renderAnalysisBriefMarkdown: Project context used", () => {
+  const PROJECT_CONTEXT = {
+    documents: [
+      {
+        id: "brief-id",
+        title: "Client brief",
+        documentType: "brief",
+        charactersRead: 3_000,
+        charactersTotal: 41_200,
+        truncated: true,
+      },
+      {
+        id: "prior-id",
+        title: "Prior *agreement*",
+        documentType: "prior_contract",
+        charactersRead: 1_234,
+        charactersTotal: 1_234,
+        truncated: false,
+      },
+    ],
+    notRead: 3,
+  };
+
+  it("lists each document and how much of it was read, after Coverage", () => {
+    const { markdown } = brief({ ...FULL_RESULT, project_context: PROJECT_CONTEXT });
+
+    expect(markdown.match(/^## .+$/gm)?.slice(0, 4)).toEqual([
+      "## Overview",
+      "## Coverage",
+      "## Project context used",
+      "## Jurisdiction",
+    ]);
+    expect(section(markdown, "Project context used").trim().split("\n")).toEqual([
+      "## Project context used",
+      "",
+      "Used as background for the analysis. SignLoop doesn't quote project documents as contract evidence.",
+      "",
+      "- **Client brief** (brief): read 3,000 of 41,200 characters",
+      "- **Prior \\*agreement\\*** (prior contract): whole document, 1,234 characters",
+      "- 3 more documents weren't read",
+    ]);
+  });
+
+  it("leaves the brief byte-for-byte unchanged without a record, or with nothing to show", () => {
+    const without = brief(FULL_RESULT).markdown;
+    expect(without).not.toContain("Project context used");
+    for (const project_context of [
+      { documents: [], notRead: 0 },
+      { documents: "not a list", notRead: 1 },
+      null,
+    ]) {
+      expect(brief({ ...FULL_RESULT, project_context }).markdown).toBe(without);
+    }
+  });
+});
