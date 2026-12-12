@@ -8,6 +8,7 @@ import {
   DollarSign,
   FileText,
   FolderOpen,
+  GitCompare,
   Mail,
   RefreshCw,
   Shield,
@@ -39,6 +40,14 @@ import {
   type ProjectContextChange,
 } from "@/lib/project-context-used";
 import {
+  PROJECT_DIFFERENCES_EMPTY,
+  PROJECT_DIFFERENCES_HEADING,
+  PROJECT_DIFFERENCES_NOTE,
+  PROJECT_QUOTATION_LABEL,
+  projectDifferencesUnverifiedLine,
+  projectDifferencesView,
+} from "@/lib/project-differences-view";
+import {
   CONTRACT_SECTION_TARGET,
   contractSectionTarget,
   isCollapsibleSection,
@@ -50,6 +59,7 @@ import {
   keyDatesCountLabel,
   obligationsCountLabel,
   projectContextCountLabel,
+  projectDifferencesCountLabel,
   regionalComparisonsCountLabel,
 } from "@/lib/contract-section-counts";
 import {
@@ -67,6 +77,7 @@ import {
 } from "@/components/ui/card";
 import { BeforeYouSign, findingAnchor } from "@/components/before-you-sign";
 import {
+  DIFFERENCE_QUOTATION,
   ExitRightsSource,
   FeesSource,
   FindingSource,
@@ -75,6 +86,7 @@ import {
   ObligationsSource,
   PaymentSource,
   PenaltiesSource,
+  ProjectDifferenceContractSource,
   RenewalSource,
   SourceQuotationLink,
   TermSource,
@@ -389,6 +401,83 @@ function RegionalComparisons({ result }: { result: Partial<AnalysisResult> }) {
           </section>
         ))}
       </div>
+    </DecisionCard>
+  );
+}
+
+/**
+ * "Against your project": the differences the analysis found between the contract and the project
+ * documents it read, each with the contract's quotation (which opens the source text) and the
+ * project document's, labelled with its title so it is never taken for contract text. Renders
+ * nothing unless the analysis stored a `project_differences` list. Display only: nothing here
+ * counts towards Before you sign, Your side or the risk score. `change` (the latest analysis only)
+ * marks quotations from documents deleted from the project since.
+ */
+function ProjectDifferences({
+  result,
+  change,
+}: {
+  result: Partial<AnalysisResult>;
+  change: ProjectContextChange | null;
+}) {
+  const labelPrefix = useId();
+  const view = projectDifferencesView(result);
+  if (!view) return null;
+  const removed = removedProjectDocumentIds(change);
+  return (
+    <DecisionCard
+      section="projectDifferences"
+      title={PROJECT_DIFFERENCES_HEADING}
+      icon={<GitCompare className={ICON} aria-hidden="true" />}
+      toggle={projectDifferencesCountLabel(view.items.length)}
+    >
+      <p className="mb-4 text-muted-foreground">{PROJECT_DIFFERENCES_NOTE}</p>
+      {view.items.length > 0 ? (
+        <ul aria-label="Differences from your project" className="space-y-4">
+          {view.items.map(({ index, difference }) => {
+            const project = difference.project_citation;
+            const captionId = `${labelPrefix}-project-quote-${index}`;
+            return (
+              <li
+                key={index}
+                className="border-b border-border pb-4 last:border-0 last:pb-0"
+              >
+                <h3 className="font-medium">{difference.topic}</h3>
+                <div className="mt-2 grid gap-4 md:grid-cols-2">
+                  <section className={BOX}>
+                    <h4 className={LABEL}>The contract says</h4>
+                    <p>{difference.contract_says}</p>
+                    <ProjectDifferenceContractSource index={index} topic={difference.topic} />
+                  </section>
+                  <section className={BOX}>
+                    <h4 className={LABEL}>Your project says</h4>
+                    <p>{difference.project_says}</p>
+                    <figure aria-labelledby={captionId} className="mt-3 space-y-1">
+                      <figcaption id={captionId} className="text-xs text-muted-foreground">
+                        {PROJECT_QUOTATION_LABEL} {project.title}
+                        {projectDocumentRemoved(removed, { id: project.document_id }) ? (
+                          <>
+                            {" "}
+                            <span className="text-highlight">{PROJECT_CONTEXT_DELETED_MARKER}</span>
+                          </>
+                        ) : null}
+                      </figcaption>
+                      <blockquote className={DIFFERENCE_QUOTATION}>“{project.quote}”</blockquote>
+                    </figure>
+                  </section>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p>{PROJECT_DIFFERENCES_EMPTY}</p>
+      )}
+      {view.unverified > 0 && (
+        <p className="mt-4 text-muted-foreground">
+          {projectDifferencesUnverifiedLine(view.unverified)}
+        </p>
+      )}
     </DecisionCard>
   );
 }
@@ -722,7 +811,8 @@ export function ContractDecisionSections({
   latest?: boolean;
   /**
    * How the project's documents changed since the latest analysis read them. Used only with
-   * `latest`, to mark deleted documents in "Project context used".
+   * `latest`, to mark deleted documents in "Project context used" and the project quotations from
+   * them in "Against your project".
    */
   projectContextChange?: ProjectContextChange | null;
 }) {
@@ -938,6 +1028,8 @@ export function ContractDecisionSections({
       </DecisionCard>
 
       <RegionalComparisons result={result} />
+
+      <ProjectDifferences result={result} change={latest ? projectContextChange : null} />
 
       <ProjectContextUsed result={result} change={latest ? projectContextChange : null} />
 

@@ -495,6 +495,31 @@ describe("usePrintBrief", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("prints the same brief for a report with project differences (slice 5 adds them)", () => {
+    const { unmount } = render(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} />);
+    const without = printedBrief().innerHTML;
+    unmount();
+    const differences = {
+      project_differences: [
+        {
+          topic: "Renewal",
+          contract_says: "The contract renews automatically.",
+          project_says: "The client brief asks for a fixed term.",
+          contract_citation: RESULT.red_flags![0]!.citation!,
+          project_citation: { document_id: "brief-id", title: "Client brief", quote: "A fixed term." },
+        },
+      ],
+      project_differences_unverified: 1,
+    };
+    render(
+      <PrintBrief
+        contract={CONTRACT}
+        analysis={{ ...ANALYSIS, resultJson: { ...RESULT, ...differences } }}
+      />,
+    );
+    expect(printedBrief().innerHTML).toBe(without);
+  });
+
   it("marks an earlier analysis as historical", () => {
     render(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} historical />);
     expect(printedBrief()).toHaveTextContent(

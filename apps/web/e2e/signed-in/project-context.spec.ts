@@ -8,7 +8,7 @@ import {
   STUB_PAYMENT_QUOTE,
   STUB_PROJECT_DIFFERENCE,
 } from "../stub-model-server";
-import { downloadBrief, sectionToggle } from "./contract-header";
+import { downloadBrief, openSection, sectionToggle } from "./contract-header";
 import { SIGNED_IN_ORIGIN } from "./env";
 
 // Its own project, after the workspace project, because it adds projects with context documents
@@ -213,6 +213,8 @@ test("the project page refuses a context document over the 4 MB limit without se
 const STORED_CONTEXT_MARKER = "\n\n[Context excerpt omitted from the middle]\n\n";
 const PROJECT_CONTEXT_NOTE =
   "Used as background for the analysis. SignLoop doesn't quote project documents as contract evidence.";
+const PROJECT_DIFFERENCES_NOTE =
+  "SignLoop compared the contract with the parts of your project documents it read (see Project context used). It lists differences it could quote on both sides; it doesn't say which version is right, and it can't show what either document leaves out.";
 
 async function addContextDocument(
   page: Page,
@@ -371,11 +373,15 @@ test("a contract analysed in a project shows which context documents it read, an
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await expect(toggle).toHaveAccessibleName("Project context used: 2 documents");
 
-  // The nav lists it last of the detail groups, and its link opens the card.
+  // The nav lists Against your project after Findings, and Project context used last of the detail
+  // groups, after it; the link opens the card.
   const nav = page.getByRole("navigation", { name: "Contract sections" });
   const navLinks = await nav.getByRole("link").allTextContents();
-  expect(navLinks.indexOf("Project context used")).toBe(
+  expect(navLinks.indexOf("Against your project")).toBe(
     navLinks.indexOf("Findings and draft emails") + 1,
+  );
+  expect(navLinks.indexOf("Project context used")).toBe(
+    navLinks.indexOf("Against your project") + 1,
   );
   await nav.getByRole("link", { name: "Project context used", exact: true }).click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -387,6 +393,43 @@ test("a contract analysed in a project shows which context documents it read, an
   ]);
   await expect(usedCard.getByText(/more documents? weren?'?t read/)).toHaveCount(0);
 
+  // Against your project loads collapsed behind its count, and lists the stub's one difference with
+  // both quotations once opened: the contract's, which opens the source text, and the prior
+  // agreement's, labelled with its title.
+  const againstCard = page.getByRole("region", { name: "Against your project" });
+  const againstToggle = sectionToggle(page, "project-differences");
+  await expect(againstToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(againstToggle).toHaveAccessibleName("Against your project: 1 difference");
+  await nav.getByRole("link", { name: "Against your project", exact: true }).click();
+  await expect(againstToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(againstCard).toBeFocused();
+  await expect(againstCard.getByText(PROJECT_DIFFERENCES_NOTE, { exact: true })).toBeVisible();
+  const difference = againstCard
+    .getByRole("list", { name: "Differences from your project" })
+    .getByRole("listitem");
+  await expect(difference).toHaveCount(1);
+  await expect(
+    difference.getByRole("heading", { level: 3, name: STUB_PROJECT_DIFFERENCE.topic }),
+  ).toBeVisible();
+  await expect(difference.getByText(STUB_PROJECT_DIFFERENCE.contract_says, { exact: true })).toBeVisible();
+  await expect(difference.getByText(STUB_PROJECT_DIFFERENCE.project_says, { exact: true })).toBeVisible();
+  await expect(difference.locator("blockquote").first()).toHaveText(`“${STUB_PAYMENT_QUOTE}”`);
+  const projectQuote = difference.getByRole("figure", { name: `From your project: ${priorTitle}` });
+  await expect(projectQuote.locator("blockquote")).toHaveText(
+    `“Prior clause 1 for ${stamp} kept the fee fixed.”`,
+  );
+  await expect(projectQuote.getByRole("button")).toHaveCount(0);
+  await expect(againstCard.getByText(/more possible differences? (wasn|weren)'t shown/)).toHaveCount(0);
+  await difference.getByRole("button", { name: /^View in contract/ }).click();
+  const source = page.getByRole("dialog", { name: "Extracted contract text" });
+  await expect(source.getByText("Quotation matched in the analyzed text. Highlighted below.")).toBeVisible();
+  await expect(source.getByRole("region", { name: "Source passage" }).locator("mark")).toHaveText(
+    STUB_PAYMENT_QUOTE,
+  );
+  await page.keyboard.press("Escape");
+  await expect(source).toBeHidden();
+
+  // Both cards pass axe open in the light theme.
   await waitForAnimations(page);
   await expectNoA11yViolations(page, { theme: "light" });
 
@@ -408,12 +451,21 @@ test("a contract analysed in a project shows which context documents it read, an
       "## Jurisdiction",
     ].join("\n"),
   );
+  // The briefs don't carry the differences yet.
+  expect(brief).not.toContain("Against your project");
+  expect(brief).not.toContain("From your project");
 
-  // The card passes axe in the dark theme too, open.
+  // The cards pass axe in the dark theme too, open; a fragment on load opens Against your project.
+  // The nav click already left this fragment in the address, so a goto to it stays on the same
+  // document, with its cards as they were; the reload makes it a real load.
   await startInTheme(page, "dark");
-  await page.goto(`/contracts/${contractId}`);
-  await expect(usedCard).toBeVisible();
-  await sectionToggle(page, "project-context").click();
+  await page.goto(`/contracts/${contractId}#project-differences`);
+  await page.reload();
+  await expect(againstToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(againstCard.getByRole("list", { name: "Differences from your project" })).toBeVisible();
+  await expect(againstCard).toBeFocused();
+  await expect(sectionToggle(page, "project-context")).toHaveAttribute("aria-expanded", "false");
+  await openSection(page, "project-context");
   await expect(usedCard.getByRole("list", { name: "Project documents read" })).toBeVisible();
   await waitForAnimations(page);
   await expectNoA11yViolations(page, { theme: "dark" });

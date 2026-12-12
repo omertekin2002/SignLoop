@@ -66,6 +66,11 @@ export function projectContextCountLabel(count: number): string {
   return plural(count, "document", "documents");
 }
 
+/** "2 differences", "1 difference", or "No differences found": the Against your project card's toggle. */
+export function projectDifferencesCountLabel(count: number): string {
+  return count ? plural(count, "difference", "differences") : "No differences found";
+}
+
 /** "2 comparisons", "1 comparison", or "None identified". */
 export function regionalComparisonsCountLabel(count: number): string {
   return count ? plural(count, "comparison", "comparisons") : NONE_IDENTIFIED_COUNT;
