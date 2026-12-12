@@ -1353,7 +1353,12 @@ export async function getContractByIdForUser(
       : null;
   const projectContextChange =
     contract.projectId && latestRecord?.success
-      ? await getProjectContextChange(userId, contract.projectId, latestRecord.data)
+      ? await getProjectContextChange(
+          userId,
+          contract.projectId,
+          latestRecord.data,
+          analyses[0]?.createdAt ?? null,
+        )
       : null;
 
   return {
@@ -1376,25 +1381,34 @@ export async function getContractByIdForUser(
  *   record doesn't list that sort ahead of its oldest listed document still in the project, in the
  *   prompt's order (`created_at desc, id desc`). The listed documents were a prefix of that order,
  *   so this skips the ones counted in `notRead` and catches one added while the analysis ran. When
- *   none of the listed documents is left (or it listed none), it can't tell those apart by
- *   position: every readable unlisted document beyond the `notRead` count is counted as added.
+ *   none of the listed documents is left (or it listed none), position can't tell those apart:
+ *   every readable unlisted document created after the analysis (`analyzedAt`) is added, and of the
+ *   older ones, those beyond the `notRead` count.
  *
- * One owner-scoped query. It reads only ids, dates and whether each text is blank, never the text
- * itself.
+ * One owner-scoped query. It reads only ids, dates and whether each text is blank, never returning
+ * the text. Listed documents were read, so their text isn't checked; any other is checked on its
+ * first 256 characters, and trimmed whole only when those are all spaces.
  */
 export async function getProjectContextChange(
   userId: string,
   projectId: string,
   record: ProjectContextRecord,
+  analyzedAt: string | Date | null,
 ): Promise<ProjectContextChange | null> {
   // Only an id shaped like one of ours can name a document; anything else is left out of both counts.
   const listed = record.documents.filter((document) => isUuid(document.id));
   // A uuid[] literal: the template takes only primitives, and the ids are checked UUIDs.
   const listedIds = `{${[...new Set(listed.map((document) => document.id!.toLowerCase()))].join(",")}}`;
+  const analyzedAtDate = analyzedAt ? new Date(analyzedAt) : null;
+  const after =
+    analyzedAtDate && !Number.isNaN(analyzedAtDate.getTime())
+      ? analyzedAtDate.toISOString()
+      : null;
   const { rows } = await sql<{
     presentIds: string[];
     addedAhead: number;
-    unlisted: number;
+    unlistedAfter: number;
+    unlistedBefore: number;
     hasBoundary: boolean;
   }>`
     with docs as (
@@ -1402,7 +1416,13 @@ export async function getProjectContextChange(
         cd.id,
         cd.created_at,
         cd.id = any(${listedIds}::uuid[]) as listed,
-        nullif(btrim(cd.extracted_text), '') is not null as readable
+        -- Readable as getProjectContextForAnalysis reads it (btrim strips spaces only). left() fetches
+        -- just the start of a long stored text, so the whole text is trimmed only when that is blank.
+        case
+          when cd.id = any(${listedIds}::uuid[]) then true
+          when left(cd.extracted_text, 256) ~ '[^ ]' then true
+          else nullif(btrim(cd.extracted_text), '') is not null
+        end as readable
       from context_documents cd
       inner join projects p on p.id = cd.project_id
       where cd.project_id = ${projectId}
@@ -1421,7 +1441,14 @@ export async function getProjectContextChange(
         where d.readable and not d.listed
           and (b.id is null or (d.created_at, d.id) > (b.created_at, b.id))
       ))::integer as "addedAhead",
-      (count(*) filter (where d.readable and not d.listed))::integer as "unlisted",
+      (count(*) filter (
+        where d.readable and not d.listed
+          and ${after}::timestamptz is not null and d.created_at > ${after}::timestamptz
+      ))::integer as "unlistedAfter",
+      (count(*) filter (
+        where d.readable and not d.listed
+          and (${after}::timestamptz is null or d.created_at <= ${after}::timestamptz)
+      ))::integer as "unlistedBefore",
       coalesce(bool_or(b.id is not null), false) as "hasBoundary"
     from docs d
     left join boundary b on true
@@ -1436,7 +1463,7 @@ export async function getProjectContextChange(
   const added = row
     ? row.hasBoundary
       ? row.addedAhead
-      : Math.max(0, row.unlisted - record.notRead)
+      : row.unlistedAfter + Math.max(0, row.unlistedBefore - record.notRead)
     : 0;
   return added > 0 || removed.length > 0 ? { added, removed } : null;
 }

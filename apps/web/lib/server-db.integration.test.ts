@@ -2038,6 +2038,37 @@ describe.skipIf(!connectionString)("database integration", () => {
         added: 1,
         removed: [{ id: only, title: "Only" }],
       });
+
+      // Every document it read and every one it skipped deleted, then a replacement uploaded: created
+      // after the analysis, the replacement is added whatever notRead says.
+      const replaced = await createProjectForUser({ userId: "owner", title: "All replaced" });
+      const skipped = await contextDocument(replaced.id, "Skipped", "Past the budget", 1);
+      const readOnly = await contextDocument(replaced.id, "Read", "Read", 2);
+      const replacedContract = await analysed(
+        "owner",
+        replaced.id,
+        { documents: [read(readOnly, "Read")], notRead: 1 },
+      );
+      await pool.current!.query("DELETE FROM context_documents WHERE id = ANY($1::uuid[])", [
+        [skipped, readOnly],
+      ]);
+      await contextDocument(replaced.id, "Replacement", "New", 200);
+      expect((await getContractByIdForUser("owner", replacedContract))?.projectContextChange).toEqual({
+        added: 1,
+        removed: [{ id: readOnly, title: "Read" }],
+      });
+    });
+
+    it("tells a blank document from a readable one past a long run of spaces", async () => {
+      const project = await createProjectForUser({ userId: "owner", title: "Spaces" });
+      const contractId = await analysed("owner", project.id, { documents: [], notRead: 0 });
+      await contextDocument(project.id, "All spaces", " ".repeat(5_000), 200);
+      expect((await getContractByIdForUser("owner", contractId))?.projectContextChange).toBeNull();
+      await contextDocument(project.id, "Late text", `${" ".repeat(5_000)}Evidence`, 201);
+      expect((await getContractByIdForUser("owner", contractId))?.projectContextChange).toEqual({
+        added: 1,
+        removed: [],
+      });
     });
 
     it("is null without a project, a record, or a valid one, and never counts another owner's documents", async () => {
@@ -2054,8 +2085,10 @@ describe.skipIf(!connectionString)("database integration", () => {
       const noAnalysis = await createContractForUser({ userId: "owner", title: "Unanalysed", projectId: project.id });
       expect((await getContractByIdForUser("owner", noAnalysis.id))?.projectContextChange).toBeNull();
       // Read as another user, the owner's project shows no documents to count.
-      expect(await getProjectContextChange("intruder", project.id, { documents: [], notRead: 0 })).toBeNull();
-      expect(await getProjectContextChange("owner", project.id, { documents: [], notRead: 0 })).toEqual({
+      expect(
+        await getProjectContextChange("intruder", project.id, { documents: [], notRead: 0 }, null),
+      ).toBeNull();
+      expect(await getProjectContextChange("owner", project.id, { documents: [], notRead: 0 }, null)).toEqual({
         added: 1,
         removed: [],
       });
