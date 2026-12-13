@@ -38,3 +38,6 @@ next-env.d.ts
 
 # Local object-storage fallback (including generated *.meta.json sidecars)
 /uploads/
+
+# Parse benchmark results (bun run bench:parse)
+/.bench/

@@ -90,3 +90,19 @@ black-and-white scans.
 ```sh
 bun --no-env-file run test lib/image-extraction.integration.test.ts lib/pdf-extraction.integration.test.ts
 ```
+
+## Generated parse benchmark fixtures
+
+`../parse-bench/fixtures.ts` builds the parse benchmark's documents in memory
+when `bun run bench:parse` or `../parse-bench/vector-only-gap.test.ts` runs;
+none is committed. They are built with pdf-lib 1.17.1 (no metadata, dates or
+document ID, saved with `useObjectStreams: false`, so each PDF is
+byte-for-byte repeatable) and the docx package (whose timestamps make DOCX
+bytes differ between builds, never its text), from fixed clause text. The
+scanned pages are copies of `pdf-ocr-raster-page.pdf`, each with its own
+raster. The mixed PDF's pages 5 and 6 are vector-only: 30 lines of clause text
+in DejaVu Sans (`../fonts/DejaVuSans.ttf`) at 10 pt, laid out with
+`@pdf-lib/fontkit` and drawn as filled paths with `drawSvgPath`, with no text
+operators, fonts or images. The near-limit PDF's pages each carry a 415×415
+grayscale image of seeded noise (Mulberry32), which keeps the file at about
+9.65 MiB.
