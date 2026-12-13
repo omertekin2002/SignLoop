@@ -9,6 +9,10 @@ import {
   PARSE_TIME_BUDGET_MS,
   type ParseBenchResult,
 } from "@/lib/parse-bench/budgets";
+import {
+  DRAWN_PAGE_RENDER_BENCH,
+  MIXED_PDF_LAYOUT,
+} from "@/lib/parse-bench/fixtures";
 import { PARSE_DEADLINE_MS } from "@/lib/parse-deadline";
 
 const MIB = 1024 * 1024;
@@ -160,5 +164,45 @@ describe("parse benchmark table", () => {
     expect(row).toMatch(
       /^mixed-pdf\s+0\.50 MiB\s+0\.81 s\s+224 MiB\s+pdf_ocr\s+\[5, 6\]\s+\[4\]\s+19,261$/,
     );
+  });
+
+  it("prints each page's characters for the drawn-page render entry", () => {
+    const table = formatResultsTable([
+      result({
+        fixture: "vector-pages-render-ocr",
+        method: "path_raster_ocr",
+        ocrPages: [5, 6],
+        textLength: 4_775,
+        pageTextLengths: [
+          { page: 5, chars: 2_387 },
+          { page: 6, chars: 2_388 },
+        ],
+      }),
+    ]);
+    expect(table.split("\n")[2]).toMatch(
+      /\s+\[5, 6\]\s+4,775 \(p5 2,387, p6 2,388\)$/,
+    );
+  });
+});
+
+describe("drawn-page render entry", () => {
+  it("expects every vector-only page of the mixed PDF to be rendered and read", () => {
+    expect(DRAWN_PAGE_RENDER_BENCH.pages).toEqual(MIXED_PDF_LAYOUT.vectorOnlyPages);
+    expect(DRAWN_PAGE_RENDER_BENCH.description).toContain(
+      "not yet part of parseDocument",
+    );
+    expect(
+      expectationMismatches(
+        result({
+          method: "path_raster_ocr",
+          ocrPages: [5],
+          sparseTextPages: [6],
+        }),
+        DRAWN_PAGE_RENDER_BENCH.expected,
+      ),
+    ).toEqual([
+      "sample: sparseTextPages [6], expected none",
+      "sample: ocrPages [5], expected [5, 6]",
+    ]);
   });
 });
