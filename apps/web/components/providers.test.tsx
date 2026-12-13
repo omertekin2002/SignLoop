@@ -2,7 +2,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import Providers, { WorkspaceBoundary } from "@/components/providers";
+import Providers, { useNavigatedInApp, WorkspaceBoundary } from "@/components/providers";
 
 const session = vi.hoisted(() => ({
   path: "/dashboard",
@@ -95,6 +95,27 @@ it("keeps a workspace boundary's state on a public page when the session first l
   Object.assign(session, { loading: false, user: { id: "first" } });
   rerender();
   expect(result.current[0]).toBe("Early draft");
+});
+
+it("reports an in-app navigation from the render that moves routes on, and keeps it", () => {
+  Object.assign(session, { path: "/dashboard", loading: false, user: { id: "first" } });
+  const seen: boolean[] = [];
+  function Page() {
+    seen.push(useNavigatedInApp());
+    return null;
+  }
+  const { rerender } = render(<Providers><Page /></Providers>);
+  // A page load, whenever auth answers.
+  expect(seen.at(-1)).toBe(false);
+
+  session.path = "/contracts/example";
+  rerender(<Providers><Page /></Providers>);
+  expect(seen.at(-1)).toBe(true);
+
+  // Back where the document loaded, still reached in the app.
+  session.path = "/dashboard";
+  rerender(<Providers><Page /></Providers>);
+  expect(seen.at(-1)).toBe(true);
 });
 
 describe("Providers", () => {

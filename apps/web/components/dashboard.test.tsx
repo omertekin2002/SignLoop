@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import Dashboard, { DashboardFromUrl } from "@/components/dashboard";
+import { NavigatedInAppProvider } from "@/components/providers";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -1048,9 +1049,13 @@ describe("returning to the dashboard", () => {
     });
   }
 
-  function renderDashboard(element = <Dashboard />) {
+  function renderDashboard(element = <Dashboard />, { navigatedInApp = true } = {}) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    return render(<QueryClientProvider client={client}>{element}</QueryClientProvider>);
+    return render(
+      <QueryClientProvider client={client}>
+        <NavigatedInAppProvider value={navigatedInApp}>{element}</NavigatedInAppProvider>
+      </QueryClientProvider>,
+    );
   }
 
   it("reopens the tab the user left when the dashboard is reached within the app", async () => {
@@ -1065,6 +1070,17 @@ describe("returning to the dashboard", () => {
     expect(
       await screen.findByRole("heading", { level: 1, name: "Projects" }),
     ).toBeInTheDocument();
+  });
+
+  it("starts on Chat on a page load even when auth is known before the dashboard mounts", async () => {
+    serveEmpty();
+    window.sessionStorage.setItem("signloop:dashboard-tab:user", "projects");
+    renderDashboard(<Dashboard />, { navigatedInApp: false });
+    await waitFor(() =>
+      expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/^\/chat\/threads/), expect.anything()),
+    );
+    expect(screen.queryByRole("heading", { level: 1, name: "Projects" })).toBeNull();
+    expect(window.sessionStorage.getItem("signloop:dashboard-tab:user")).toBe("chat");
   });
 
   it("starts on Chat when the URL names a contract to ask about", async () => {

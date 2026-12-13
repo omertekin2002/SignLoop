@@ -46,6 +46,7 @@ import {
 import { toast } from "sonner";
 import { SignLoopWordmark } from "@/components/brand";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { useNavigatedInApp } from "@/components/providers";
 import {
   apiClient,
   getApiErrorMessage,
@@ -423,10 +424,13 @@ const Dashboard = ({
     startTemporary || initialFocusThreadId || initialFocusContractId,
   );
 
-  // Return to the tab the user left, but only on an in-app navigation (auth already known when
-  // the dashboard mounts). A page load (reload, a typed or opened URL) starts on Chat, as does a
-  // URL that names what to open.
-  const restoreTabOnMount = useRef(canUseSavedWorkspace && !urlChoosesView);
+  // Return to the tab the user left, but only on an in-app navigation (with auth already known
+  // when the dashboard mounts). A page load (reload, a typed or opened URL) starts on Chat even
+  // when auth answers before the dashboard mounts, as does a URL that names what to open.
+  const navigatedInApp = useNavigatedInApp();
+  const restoreTabOnMount = useRef(
+    navigatedInApp && canUseSavedWorkspace && !urlChoosesView,
+  );
   useLayoutEffect(() => {
     if (!restoreTabOnMount.current || !userId) return;
     restoreTabOnMount.current = false;

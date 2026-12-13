@@ -55,6 +55,18 @@ function nextClientState(state: ClientState, identity: string): ClientState {
 }
 
 const IdentityGenerationContext = createContext(0);
+const NavigatedInAppContext = createContext(false);
+
+/**
+ * True once this document has moved between routes without a page load, so a page that mounts
+ * now was reached in the app rather than loaded (reloaded, typed or opened in a new tab).
+ */
+export function useNavigatedInApp() {
+  return useContext(NavigatedInAppContext);
+}
+
+/** For tests of a page reached in the app. */
+export const NavigatedInAppProvider = NavigatedInAppContext.Provider;
 
 /** Keep account-specific UI isolated even when mounted on a public page. */
 export function WorkspaceBoundary({ children }: { children: React.ReactNode }) {
@@ -76,6 +88,12 @@ export default function Providers({ children }: { children: React.ReactNode }) {
   // The session read can finish after a visitor has already picked a chapter or a sample party.
   // Keep those public pages mounted. Home wraps its chat branch in WorkspaceBoundary separately.
   const publicPage = pathname === "/" || pathname === "/sample" || pathname === "/privacy";
+  // Sticky, and known in the render that mounts the next route. Not tied to when auth answers,
+  // which can come before or after a loaded page's first render.
+  const [firstPathname] = useState(pathname);
+  const [navigated, setNavigated] = useState(false);
+  const navigatedInApp = navigated || pathname !== firstPathname;
+  if (navigatedInApp && !navigated) setNavigated(true);
 
   // Adjusted during render, so no child renders the next identity against the previous client.
   let current = state;
@@ -100,8 +118,10 @@ export default function Providers({ children }: { children: React.ReactNode }) {
     <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
       <QueryClientProvider client={queryClient}>
         <IdentityGenerationContext.Provider value={current.generation}>
-          {/* Remount local component/runtime state as well as replacing the query cache. */}
-          <Fragment key={publicPage ? "public" : current.generation}>{children}</Fragment>
+          <NavigatedInAppContext.Provider value={navigatedInApp}>
+            {/* Remount local component/runtime state as well as replacing the query cache. */}
+            <Fragment key={publicPage ? "public" : current.generation}>{children}</Fragment>
+          </NavigatedInAppContext.Provider>
         </IdentityGenerationContext.Provider>
       </QueryClientProvider>
     </ThemeProvider>
