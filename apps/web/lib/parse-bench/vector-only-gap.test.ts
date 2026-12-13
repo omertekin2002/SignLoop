@@ -1,6 +1,7 @@
 import { getDocumentProxy, getResolvedPDFJS } from "unpdf";
 import { describe, expect, it } from "vitest";
 import { parseDocument } from "@/lib/document-parser";
+import { classifyUnreadPage } from "@/lib/pdf-rasters";
 import {
   buildMixedPdf,
   MIXED_PDF_LAYOUT,
@@ -34,6 +35,8 @@ describe("vector-only PDF pages (known gap)", () => {
           expect(paintsImage).toBe(false);
           // PDF.js folds each path and its fill into one constructPath operation.
           expect(fnArray).toContain(OPS.constructPath);
+          // What a later slice can tell the user: the page is drawn as vector paths, not blank.
+          expect(await classifyUnreadPage(pdf, number)).toBe("drawn");
         } else if (number === scannedPage) {
           expect(text.items).toHaveLength(0);
           expect(paintsImage).toBe(true);

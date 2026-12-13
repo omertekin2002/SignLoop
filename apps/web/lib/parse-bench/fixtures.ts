@@ -149,7 +149,7 @@ async function addScannedPage(document: PDFDocument): Promise<void> {
 
 let outlineFont: Promise<Font> | null = null;
 
-function dejaVuSans(): Promise<Font> {
+export function dejaVuSans(): Promise<Font> {
   outlineFont ??= readFile(
     new URL("../fonts/DejaVuSans.ttf", import.meta.url),
   ).then((bytes) => fontkit.create(bytes));
@@ -161,7 +161,7 @@ function dejaVuSans(): Promise<Font> {
  * moved along the pen position, with y negated because pdf-lib reads SVG paths with y pointing
  * down while font outlines point up.
  */
-function lineOutline(font: Font, text: string): string {
+export function lineOutline(font: Font, text: string): string {
   const run = font.layout(text);
   let pen = 0;
   const parts: string[] = [];
