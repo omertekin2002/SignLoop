@@ -48,26 +48,32 @@ const childPath = path.join(
 // Time past the parse deadline before a child that never finishes is killed.
 const CHILD_GRACE_MS = 30_000;
 
-/** Run a command with the output passed through; resolves with its exit code (null if killed). */
+type Exit = { code: number | null; timedOut: boolean };
+
+/** Run a command with the output passed through; SIGKILLed when it outlives `timeoutMs`. */
 function run(
   command: string,
   args: string[],
   timeoutMs?: number,
-): Promise<number | null> {
+): Promise<Exit> {
+  let timedOut = false;
   return new Promise((resolve, reject) => {
     // stdout and stderr pass through: parser warnings stay visible in the run's log.
     const child = spawn(command, args, { stdio: "inherit" });
     const timer =
       timeoutMs === undefined
         ? undefined
-        : setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+        : setTimeout(() => {
+            timedOut = true;
+            child.kill("SIGKILL");
+          }, timeoutMs);
     child.once("error", (error) => {
       clearTimeout(timer);
       reject(error);
     });
     child.once("exit", (code) => {
       clearTimeout(timer);
-      resolve(code);
+      resolve({ code, timedOut });
     });
   });
 }
@@ -77,7 +83,7 @@ async function bundleChild(): Promise<void> {
   if (!process.versions.bun) {
     throw new Error("Run the parse benchmark with Bun: bun run bench:parse");
   }
-  const code = await run(process.execPath, [
+  const { code } = await run(process.execPath, [
     "build",
     path.join(appDir, "scripts", "bench-parse-child.ts"),
     "--target=node",
@@ -112,16 +118,26 @@ try {
     const resultPath = `${file}.result.json`;
     await writeFile(file, bytes);
     console.log(`Parsing ${fixture.name} (${fixture.description})…`);
-    const code = await run(
+    const childTimeoutMs = PARSE_DEADLINE_MS + CHILD_GRACE_MS;
+    const exit = await run(
       "node",
       [childPath, fixture.name, file, fixture.mimeType, resultPath],
-      PARSE_DEADLINE_MS + CHILD_GRACE_MS,
+      childTimeoutMs,
     );
+    if (exit.timedOut) {
+      // Stop here: each further hang would add as long again, and CI should still get the summary.
+      failures.push(
+        `${fixture.name}: killed after ${childTimeoutMs / 1000} s without a result; later fixtures were not run`,
+      );
+      break;
+    }
     let result: ParseBenchResult;
     try {
       result = JSON.parse(await readFile(resultPath, "utf8"));
     } catch {
-      failures.push(`${fixture.name}: its process exited with ${code} and no result`);
+      failures.push(
+        `${fixture.name}: its process exited with code ${exit.code} and no result`,
+      );
       continue;
     }
     results.push(result);

@@ -2,8 +2,9 @@ import { PARSE_DEADLINE_MS } from "@/lib/parse-deadline";
 import type { ParseBenchExpectation } from "@/lib/parse-bench/fixtures";
 
 // Regression budgets for the parse benchmark (`bun run bench:parse`). Each fixture runs in its own
-// process, so its peak RSS is that one parse's, as in the parse-only function, which handles one
-// upload per invocation.
+// process, so its peak RSS is that one parse's alone. The numbers are a baseline, not Vercel's: the
+// benchmark machine has more than Vercel's 1 vCPU, and the scanned fixture's pages hold one short
+// block of text, so its OCR time is a lower bound (a dense scan can use the whole 70 s OCR budget).
 
 /**
  * A fixture fails when it takes more than 80% of the parse function's own deadline (150 s): past
@@ -21,8 +22,10 @@ export const VERCEL_FUNCTION_MEMORY_BYTES = 2048 * 1024 * 1024;
 
 /**
  * A fixture fails when its process's peak RSS passes 80% of that memory, the same headroom as the
- * time budget: the function also holds the request, the response and the runtime's own overhead,
- * and a larger real document can use more than these fixtures do.
+ * time budget. The deployed function also holds the Next.js server runtime (the benchmark's child
+ * runs only a bundle of the parser), the request and the response; with Fluid compute an instance
+ * can serve more than one invocation within its 2 GB; and a larger real document can use more than
+ * these fixtures do.
  */
 export const PARSE_MEMORY_BUDGET_BYTES = Math.floor(
   VERCEL_FUNCTION_MEMORY_BYTES * 0.8,
