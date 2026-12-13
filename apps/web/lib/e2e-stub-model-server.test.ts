@@ -37,8 +37,16 @@ import {
   STUB_REVISED_PAYMENT_QUOTE,
   STUB_REVISED_QUESTION,
   STUB_TERM_QUOTE,
+  STUB_LONG_DIFFERENCE_COUNT,
+  STUB_LONG_MARKER,
+  STUB_LONG_PROJECT_DOCUMENTS,
+  STUB_LONG_SCHEDULE_COUNT,
+  STUB_LONG_SUMMARY,
   startStubModelServer,
   stubAnalysis,
+  stubLongAnalysis,
+  stubLongContract,
+  stubProjectDifference,
   stubRevisedAnalysis,
   stubReply,
   stubTitle,
@@ -167,6 +175,18 @@ describe("the end-to-end stub model", () => {
     const { AnalysisResultSchema } = await import("@/lib/schemas");
     const parsed = AnalysisResultSchema.safeParse(stubAnalysis());
     expect(parsed.error?.issues ?? []).toEqual([]);
+    // So does the long fixture's analysis, as the merge and as one section answer it.
+    const { buildAnalysisPrompt } = await import("@/lib/analysis");
+    const { contractAnalysisSegments } = await import("@/lib/source-citations");
+    const text = stubLongContract();
+    const segments = contractAnalysisSegments(text);
+    const { prompt } = buildAnalysisPrompt(text, undefined, STUB_LONG_PROJECT_DOCUMENTS, {
+      segment: segments[1]!,
+      count: segments.length,
+    });
+    for (const answer of [stubLongAnalysis(), stubLongAnalysis(prompt)]) {
+      expect(AnalysisResultSchema.safeParse(answer).error?.issues ?? []).toEqual([]);
+    }
   });
 
   it("analyses the fixture contract through analyzeText, with quotations the app verifies", async () => {
@@ -393,6 +413,125 @@ describe("the end-to-end stub model", () => {
     expect(stubAnalysis(stub.requests()[0]!.question)).toHaveProperty("project_differences");
     expect(stubAnalysis(text)).toEqual(stubAnalysis());
     expect(stubAnalysis()).not.toHaveProperty("project_differences");
+  });
+
+  it("analyses the long fixture in sections and a merge, with every quotation verified and 12 differences from 8 project documents", async () => {
+    const { analyzeText } = await import("@/lib/analysis");
+    const { finalizeAnalysisResult } = await import("@/lib/analysis-sources");
+    const { contractAnalysisSegments, CONTRACT_ANALYSIS_LIMIT } = await import("@/lib/source-citations");
+    const { MAX_PROJECT_DIFFERENCES } = await import("@/lib/project-differences");
+    const text = stubLongContract();
+    const contractId = "0b6f3a52-5d1e-4c7a-9f1e-2a8d6c4b1e90";
+    // Long enough to be analysed in sections, and every section holds the marker.
+    expect(Array.from(text).length).toBeGreaterThan(CONTRACT_ANALYSIS_LIMIT);
+    const segments = contractAnalysisSegments(text);
+    expect(segments.map((segment) => segment.label)).toEqual(["section-1", "section-2"]);
+    for (const segment of segments) expect(segment.text).toContain(STUB_LONG_MARKER);
+    expect(STUB_LONG_DIFFERENCE_COUNT).toBe(MAX_PROJECT_DIFFERENCES);
+
+    // The documents as the signed-in spec adds them, each with an id, in the prompt's order.
+    const contextDocuments = STUB_LONG_PROJECT_DOCUMENTS.map((document, index) => ({
+      id: `doc-${index + 1}`,
+      ...document,
+    }));
+    const analysed = await analyzeText(text, undefined, { primaryModel: STUB_MODEL, contextDocuments });
+
+    // Two section calls, each with the project context, and the merge, which holds neither.
+    const requests = stub.requests();
+    expect(requests.map((request) => request.kind)).toEqual(["analysis", "analysis", "analysis"]);
+    const [first, second, merge] = [...requests].sort(
+      (a, b) => Number(a.question.includes(STUB_LONG_SUMMARY)) - Number(b.question.includes(STUB_LONG_SUMMARY)),
+    );
+    for (const section of [first!, second!]) {
+      expect(section.question).toContain(STUB_LONG_MARKER);
+      expect(section.question).toContain("--- BEGIN UNTRUSTED PROJECT CONTEXT 8 ---");
+    }
+    expect(merge!.question).toContain(STUB_LONG_SUMMARY);
+    expect(merge!.question).not.toContain(STUB_LONG_MARKER);
+
+    // The prompt held all 8 documents: the first two cut to the per-document budget, the five short
+    // ones whole, and the last cut to what the 8,000-character total budget left.
+    const shortLength = contextDocuments
+      .slice(2, 7)
+      .reduce((total, document) => total + document.text.length, 0);
+    expect(analysed.projectContext).toEqual({
+      documents: contextDocuments.map((document, index) => ({
+        id: document.id,
+        title: document.title,
+        documentType: document.documentType,
+        charactersRead: index < 2 ? 3_000 : index < 7 ? document.text.length : 8_000 - 6_000 - shortLength,
+        charactersTotal: document.text.length,
+        truncated: index < 2 || index === 7,
+      })),
+      notRead: 0,
+    });
+
+    const stored = finalizeAnalysisResult(analysed.result, {
+      id: contractId,
+      text,
+      projectContext: analysed.projectContext,
+      projectDocuments: analysed.projectDocuments,
+    });
+    const verified = expect.objectContaining({ status: "verified", contract_id: contractId });
+
+    // 12 differences, both quotations verified, from every one of the 8 documents.
+    expect(stored.project_differences).toHaveLength(STUB_LONG_DIFFERENCE_COUNT);
+    expect(stored.project_differences_unverified).toBe(0);
+    expect(stored.project_differences).toEqual(
+      STUB_LONG_PROJECT_DOCUMENTS.flatMap((document, index) =>
+        document.text
+          .split(" Nothing else")[0]!
+          .split(/(?<=days\.) /)
+          .filter((sentence) => sentence.endsWith("business days."))
+          .map((quote) =>
+            expect.objectContaining({
+              contract_citation: verified,
+              project_citation: { document_id: `doc-${index + 1}`, title: document.title, quote },
+            }),
+          ),
+      ),
+    );
+
+    // Every list item the stub states, from the fixture contract and from each schedule, is stored
+    // with a verified quotation; only the fixture's unquoted obligation has none.
+    const schedules = STUB_LONG_SCHEDULE_COUNT;
+    expect(stored.summary.what_it_is).toBe(STUB_LONG_SUMMARY);
+    expect(stored.red_flags).toHaveLength(STUB_ANALYSIS_FLAGS.length + schedules);
+    expect(stored.red_flags.every((flag) => flag.citation?.status === "verified")).toBe(true);
+    expect(stored.obligations).toHaveLength(2 + schedules);
+    expect(stored.obligation_citations).toHaveLength(1 + schedules);
+    expect(stored.obligation_citations).toEqual(
+      stored.obligation_citations!.map(() => expect.objectContaining({ citation: verified })),
+    );
+    expect(stored.key_dates).toHaveLength(1 + 15);
+    expect(stored.key_date_citations).toHaveLength(1 + 15);
+    expect(stored.summary.payments.fees).toHaveLength(1 + 10);
+    expect(stored.summary.payments.fee_citations).toHaveLength(1 + 10);
+    expect(stored.summary.cancellation.exit_rights).toHaveLength(3 + 6);
+    expect(stored.summary.cancellation.exit_right_citations).toHaveLength(3 + 6);
+    expect(stored.next_actions.questions_to_ask).toHaveLength(1 + 10);
+    // The fixture's facts keep their quotations from the first section.
+    expect(stored.summary.payments.payment_citation).toEqual(
+      expect.objectContaining({ status: "verified", contract_id: contractId, quote: STUB_PAYMENT_QUOTE }),
+    );
+    expect(stored.summary.cancellation.notice_citation).toEqual(
+      expect.objectContaining({ status: "verified", contract_id: contractId, quote: STUB_NOTICE_QUOTE }),
+    );
+
+    // The other fixtures' prompts are answered exactly as before: the fixture alone, the fixture with
+    // project context (one stubProjectDifference), and the revised draft.
+    const { buildAnalysisPrompt } = await import("@/lib/analysis");
+    const fixtureText = readFileSync(STUB_CONTRACT_FIXTURE, "utf8").trim();
+    expect(stubAnalysis(buildAnalysisPrompt(fixtureText).prompt)).toEqual(stubAnalysis());
+    const { prompt: withContext } = buildAnalysisPrompt(fixtureText, undefined, [
+      { title: "Client brief", text: "The client wants thirty days notice." },
+    ]);
+    expect(stubAnalysis(withContext)).toEqual({
+      ...stubAnalysis(),
+      project_differences: [stubProjectDifference(withContext)],
+    });
+    const revisedText = readFileSync(STUB_REVISED_CONTRACT_FIXTURE, "utf8").trim();
+    expect(stubAnalysis(buildAnalysisPrompt(revisedText).prompt)).toEqual(stubRevisedAnalysis());
   });
 
   it("answers the revised draft with its own analysis, which compares with the fixture's as the draft-comparison spec expects", async () => {
