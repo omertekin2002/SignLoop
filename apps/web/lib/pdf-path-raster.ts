@@ -68,6 +68,11 @@ const SUBSAMPLES = 4;
 const MAX_CURVE_SEGMENTS = 256;
 /** Corners of the polygon a round join or cap is drawn as. */
 const ROUND_CORNERS = 12;
+/**
+ * The most dashes and gaps one stroke operation may be cut into: a 2,000-pixel line with 1-pixel
+ * dashes is 2,000. A finer pattern makes the page unrenderable instead of using unbounded time.
+ */
+const MAX_DASHES_PER_STROKE = 50_000;
 /** How long to compute before letting timers (an abort) run. */
 const YIELD_EVERY_MS = 25;
 
@@ -264,12 +269,27 @@ async function renderPage(
           if (args?.[0] === "OC") throw new Unrenderable("optional content");
           break;
         case ops.beginGroup: {
-          const group = args?.[0] as { smask?: unknown } | null | undefined;
+          const group = args?.[0] as
+            | { smask?: unknown; matrix?: unknown; bbox?: unknown }
+            | null
+            | undefined;
           // A soft mask, or a group composited as a whole at an opacity, is not modelled.
           if (group?.smask || state.fillAlpha < 1 || state.strokeAlpha < 1) {
             throw new Unrenderable("transparency group");
           }
           save();
+          // A form with a group gets its bounding box here, under the form's matrix; PDF.js then
+          // passes paintFormXObjectBegin no box, so this is the form's clip.
+          if (group?.bbox) {
+            const matrix = group.matrix ?? [1, 0, 0, 1, 0, 0];
+            if (!isNumberList(matrix, 6))
+              throw new Unrenderable("group matrix");
+            clipToRectangle(
+              state,
+              isNumberList(group.bbox, 4) ? group.bbox : null,
+              concatenate(state.matrix, matrix),
+            );
+          }
           break;
         }
         case ops.endGroup:
@@ -414,15 +434,17 @@ function setGState(state: GraphicsState, entries: unknown): void {
 }
 
 /**
- * Narrow the clip to `box`, a rectangle in the current coordinates, or fail when `box` is null (a
- * clip path that is not a rectangle) or the transform is rotated or skewed by other than a
- * quarter turn, so the rectangle is no longer upright on the page.
+ * Narrow the clip to `box`, a rectangle in the coordinates `matrix` (by default the current
+ * transform) maps to the page, or fail when `box` is null (a clip path that is not a rectangle) or
+ * the transform is rotated or skewed by other than a quarter turn, so the rectangle is no longer
+ * upright on the page.
  */
 function clipToRectangle(
   state: GraphicsState,
   box: ArrayLike<number> | null,
+  matrix: Matrix = state.matrix,
 ): void {
-  const [a, b, c, d, e, f] = state.matrix;
+  const [a, b, c, d, e, f] = matrix;
   const upright = (b === 0 && c === 0) || (a === 0 && d === 0);
   if (!box || !upright) throw new Unrenderable("clip");
   const x1 = a * box[0]! + c * box[1]! + e;
@@ -597,12 +619,13 @@ function strokeShape(
   const scale = stretch(state.matrix);
   const half = Math.max(1, Math.abs(state.lineWidth) * scale) / 2;
   const dash = state.dash.map((length) => length * scale);
+  const budget = { dashes: MAX_DASHES_PER_STROKE };
   const polygons: number[][] = [];
   for (const subpath of subpaths) {
     const points = [...subpath.points];
     if (subpath.closed) points.push(points[0]!, points[1]!);
     const pieces = dash.length
-      ? dashed(points, dash, state.dashPhase * scale)
+      ? dashed(points, dash, state.dashPhase * scale, budget)
       : [points];
     for (const piece of pieces) {
       strokeOutline(
@@ -624,14 +647,39 @@ function strokeShape(
   );
 }
 
-/** Split a polyline into the pieces a dash pattern draws, starting `phase` pixels into it. */
-function dashed(points: number[], dash: number[], phase: number): number[][] {
+/**
+ * Split a polyline into the pieces a dash pattern draws, starting `phase` pixels into it. Each dash
+ * or gap ended spends one of `budget.dashes`; a pattern too fine to draw within it (or too fine for
+ * floating point to step along the line) makes the page unrenderable rather than looping on.
+ */
+function dashed(
+  points: number[],
+  dash: number[],
+  phase: number,
+  budget: { dashes: number },
+): number[][] {
   const cycle = dash.reduce((total, length) => total + length, 0);
+  if (!(cycle > 0) || !Number.isFinite(cycle)) throw new Unrenderable("dash");
+  let lineLength = 0;
+  for (let index = 2; index < points.length; index += 2) {
+    lineLength += Math.hypot(
+      points[index]! - points[index - 2]!,
+      points[index + 1]! - points[index - 1]!,
+    );
+  }
+  // Fail early, before any work, when the line holds more dashes than the budget.
+  if ((lineLength / cycle) * dash.length > budget.dashes) {
+    throw new Unrenderable("dash pattern too fine");
+  }
+  const spend = () => {
+    if (--budget.dashes < 0) throw new Unrenderable("dash pattern too fine");
+  };
   let dashIndex = 0;
   let remaining = dash[0]!;
   // Skip `phase` into the pattern.
   let skip = ((phase % cycle) + cycle) % cycle;
   while (skip > 0) {
+    spend();
     if (skip >= remaining) {
       skip -= remaining;
       dashIndex = (dashIndex + 1) % dash.length;
@@ -651,6 +699,7 @@ function dashed(points: number[], dash: number[], phase: number): number[][] {
     const y1 = points[index + 1]!;
     let length = Math.hypot(x1 - x0, y1 - y0);
     while (length > remaining) {
+      spend();
       // The dash or gap ends inside this segment.
       const t = remaining / length;
       x0 += (x1 - x0) * t;

@@ -4,11 +4,13 @@ import {
   clip,
   concatTransformationMatrix,
   degrees,
+  drawObject,
   endPath,
   fill,
   lineTo,
   moveTo,
   PDFDocument,
+  PDFName,
   PDFOperator,
   PDFOperatorNames,
   popGraphicsState,
@@ -385,6 +387,31 @@ describe("renderDrawnPage", () => {
     expect(darkPixels(raster!)).toBe(40 * 30 + 80 * 30);
   });
 
+  it("clips a form to its bounding box, with or without a transparency group", async () => {
+    for (const group of [false, true]) {
+      const raster = await render((page, document) => {
+        // A 100 × 100 square in a form whose box is 20 × 20, moved to (30, 30).
+        const form = document.context.formXObject(
+          [rectangle(0, 0, 100, 100), fill()],
+          {
+            BBox: [0, 0, 20, 20],
+            Matrix: [1, 0, 0, 1, 30, 30],
+            ...(group ? { Group: { Type: "Group", S: "Transparency" } } : {}),
+          },
+        );
+        page.node.setXObject(
+          PDFName.of("Fm0"),
+          document.context.register(form),
+        );
+        page.pushOperators(drawObject("Fm0"));
+      });
+
+      expect(darkPixels(raster!)).toBe(400);
+      expect(at(raster!, 40, 40)).toBe(0);
+      expect(at(raster!, 60, 60)).toBe(255);
+    }
+  });
+
   it("renders the page as it is shown: crop box and rotation", async () => {
     const bytes = await onePagePdf(
       (page) => {
@@ -460,6 +487,16 @@ describe("renderDrawnPage", () => {
           fill(),
         );
       },
+    ],
+    [
+      "a dash pattern too fine to draw",
+      (page: PDFPage) =>
+        page.pushOperators(
+          setDashPattern([0.0001, 0.0001], 0),
+          moveTo(0, 50),
+          lineTo(100, 50),
+          stroke(),
+        ),
     ],
     [
       "a soft mask or blend mode",
