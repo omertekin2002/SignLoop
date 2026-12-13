@@ -58,6 +58,11 @@ export type ParseBenchResult = {
   sparseTextPages: number[];
   ocrPages: number[];
   textLength: number;
+  /**
+   * Characters read from each page, for an entry that reads pages one by one (the drawn-page
+   * render and OCR entry, see DRAWN_PAGE_RENDER_BENCH in fixtures.ts).
+   */
+  pageTextLengths?: { page: number; chars: number }[];
 };
 
 const mib = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(0)} MiB`;
@@ -117,6 +122,16 @@ export function expectationMismatches(
   return mismatches;
 }
 
+/** A result's text length, followed by each page's when it has them: "2,400 (p5 1,200, p6 1,200)". */
+function textChars(result: ParseBenchResult): string {
+  const total = result.textLength.toLocaleString("en-US");
+  if (!result.pageTextLengths?.length) return total;
+  const perPage = result.pageTextLengths
+    .map(({ page, chars }) => `p${page} ${chars.toLocaleString("en-US")}`)
+    .join(", ");
+  return `${total} (${perPage})`;
+}
+
 /** The results as a fixed-width table, one fixture per row. */
 export function formatResultsTable(
   results: readonly ParseBenchResult[],
@@ -139,7 +154,7 @@ export function formatResultsTable(
     result.method,
     pages(result.sparseTextPages),
     pages(result.ocrPages),
-    result.textLength.toLocaleString("en-US"),
+    textChars(result),
   ]);
   const widths = header.map((title, column) =>
     Math.max(title.length, ...rows.map((row) => row[column]!.length)),

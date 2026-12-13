@@ -9,6 +9,9 @@
 // tesseract.js and its English model unbundled as next.config.js does, so OCR finds its worker,
 // cores and model where they are installed. No network is used.
 //
+// After the fixtures it runs one more entry the same way, DRAWN_PAGE_RENDER_BENCH: the mixed PDF's
+// vector-only pages rendered by renderDrawnPage and OCR'd, which is not yet part of parseDocument.
+//
 // It prints a table and writes the results as JSON to .bench/parse-results.json (git-ignored), or
 // to PARSE_BENCH_OUTPUT. In GitHub Actions the table is also added to the job summary. It exits
 // non-zero when a fixture is over a budget, reports something other than what it was built to
@@ -26,7 +29,11 @@ import {
   PARSE_BENCH_BUDGETS,
   type ParseBenchResult,
 } from "@/lib/parse-bench/budgets";
-import { PARSE_BENCH_FIXTURES } from "@/lib/parse-bench/fixtures";
+import {
+  DRAWN_PAGE_RENDER_BENCH,
+  PARSE_BENCH_FIXTURES,
+  type ParseBenchFixture,
+} from "@/lib/parse-bench/fixtures";
 import { PARSE_DEADLINE_MS } from "@/lib/parse-deadline";
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -99,12 +106,29 @@ async function bundleChild(): Promise<void> {
   }
 }
 
+/** A fixture to parse, or the drawn-page entry, with the child's extra arguments. */
+type BenchEntry = ParseBenchFixture & { childArgs: string[] };
+const entries: BenchEntry[] = [
+  ...PARSE_BENCH_FIXTURES.map((fixture) => ({ ...fixture, childArgs: [] })),
+  {
+    name: DRAWN_PAGE_RENDER_BENCH.name,
+    description: DRAWN_PAGE_RENDER_BENCH.description,
+    mimeType: DRAWN_PAGE_RENDER_BENCH.mimeType,
+    expected: DRAWN_PAGE_RENDER_BENCH.expected,
+    build: DRAWN_PAGE_RENDER_BENCH.build,
+    childArgs: [`--render-drawn=${DRAWN_PAGE_RENDER_BENCH.pages.join(",")}`],
+  },
+];
+const renderNote =
+  `${DRAWN_PAGE_RENDER_BENCH.name}: renderDrawnPage + OCR of the mixed PDF's vector-only pages ` +
+  "(characters read per page in brackets); not yet part of parseDocument.";
+
 await bundleChild();
 const workDir = await mkdtemp(path.join(tmpdir(), "signloop-bench-parse-"));
 const results: ParseBenchResult[] = [];
 const failures: string[] = [];
 try {
-  for (const fixture of PARSE_BENCH_FIXTURES) {
+  for (const fixture of entries) {
     const bytes = await fixture.build();
     if (fixture.bytesRange) {
       const [min, max] = fixture.bytesRange;
@@ -117,11 +141,19 @@ try {
     const file = path.join(workDir, fixture.name);
     const resultPath = `${file}.result.json`;
     await writeFile(file, bytes);
-    console.log(`Parsing ${fixture.name} (${fixture.description})…`);
+    const action = fixture.childArgs.length ? "Rendering" : "Parsing";
+    console.log(`${action} ${fixture.name} (${fixture.description})…`);
     const childTimeoutMs = PARSE_DEADLINE_MS + CHILD_GRACE_MS;
     const exit = await run(
       "node",
-      [childPath, fixture.name, file, fixture.mimeType, resultPath],
+      [
+        childPath,
+        fixture.name,
+        file,
+        fixture.mimeType,
+        resultPath,
+        ...fixture.childArgs,
+      ],
       childTimeoutMs,
     );
     if (exit.timedOut) {
@@ -149,7 +181,7 @@ try {
 failures.push(...budgetViolations(results));
 
 const table = formatResultsTable(results);
-console.log(`\n${table}\n`);
+console.log(`\n${table}\n\n${renderNote}\n`);
 console.log(
   `Budgets: ${(PARSE_BENCH_BUDGETS.timeMs / 1000).toFixed(0)} s wall time, ` +
     `${(PARSE_BENCH_BUDGETS.memoryBytes / 1024 / 1024).toFixed(0)} MiB peak RSS per fixture.`,
@@ -176,7 +208,7 @@ console.log(`Results written to ${path.relative(process.cwd(), outputPath)}`);
 if (stepSummaryPath) {
   await appendFile(
     stepSummaryPath,
-    `### Parse benchmark\n\n\`\`\`\n${table}\n\`\`\`\n\n` +
+    `### Parse benchmark\n\n\`\`\`\n${table}\n\`\`\`\n\n${renderNote}\n\n` +
       (failures.length
         ? failures.map((failure) => `- ❌ ${failure}`).join("\n")
         : "Every fixture is within budget.") +
