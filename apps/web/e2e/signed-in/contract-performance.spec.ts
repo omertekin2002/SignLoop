@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { devices, expect, test, type BrowserContext, type Page } from "@playwright/test";
 import {
   CPU_THROTTLE_RATE,
   expectThrottled,
@@ -22,7 +22,7 @@ import {
   type StubModelRequest,
 } from "../stub-model-server";
 import { headerMenuTrigger, sectionToggle } from "./contract-header";
-import { E2E_MODEL_STUB_URL, SIGNED_IN_ORIGIN } from "./env";
+import { AUTH_STATE_PATH, E2E_MODEL_STUB_URL, SIGNED_IN_ORIGIN } from "./env";
 
 // Load and interaction performance of the signed-in contract page (app/contracts/[id]/page.tsx) on
 // a long analysis at the caps, in Desktop Chrome with the CPU throttled 4× (the same throttle,
@@ -35,7 +35,9 @@ import { E2E_MODEL_STUB_URL, SIGNED_IN_ORIGIN } from "./env";
 // merge) in a project holding STUB_LONG_PROJECT_DOCUMENTS (8 documents, three of them cut), which
 // stores 12 verified differences (MAX_PROJECT_DIFFERENCES). The contract is created and uploaded
 // through the API in that project, as project-context.spec.ts does, since the dashboard's upload
-// dialog doesn't put a contract in a project, and analysed with the page's Start Analysis.
+// dialog doesn't put a contract in a project, and analysed with the page's Start Analysis. The load
+// is measured in a new browser context with the same session, so its scripts come from the server
+// and not the cache the setup's visit filled, as /sample's first visit does.
 
 // The budgets sit at the Core Web Vitals "poor" boundaries, as /sample's do, as a guard against
 // regressions on shared CI runners rather than a target. If one flakes on CI, raise the measured
@@ -45,7 +47,8 @@ const LCP_BUDGET_MS = 4_000;
 /**
  * From navigation until the analysis has rendered: the page renders on the client after
  * `GET /api/contracts/<id>` returns, so LCP alone can come before it. It has rendered once the
- * **Against your project** toggle reads "12 differences" and **Project context used** "8 documents".
+ * **Against your project** toggle reads "12 differences" and **Project context used** "8 documents"
+ * and the frame showing them has been painted (a task after the next animation frame).
  */
 const ANALYSIS_RENDERED_BUDGET_MS = 4_000;
 /** Cumulative Layout Shift (largest session window), before the first input. */
@@ -54,21 +57,24 @@ const CLS_BUDGET = 0.25;
 const INTERACTION_BUDGET_MS = 500;
 /**
  * JavaScript transferred for the page at load (scripts' `encodedBodySize`, as `next start` serves
- * them). Measured baseline: 600,000 bytes, a provisional value until the first CI run measures it.
- * The budget allows 20% growth; when a change grows the page's scripts on purpose, measure again
- * and move it here.
+ * them). Measured baseline: 401,161 bytes (391.8 KiB in 18 files), in CI on 2026-12-13. The budget
+ * allows 20% growth; when a change grows the page's scripts on purpose, measure again and move it
+ * here.
  */
-const SCRIPT_BYTES_BASELINE = 600_000;
+const SCRIPT_BYTES_BASELINE = 401_161;
 const SCRIPT_BYTES_BUDGET = Math.round(SCRIPT_BYTES_BASELINE * 1.2);
 
 const DIFFERENCES_TOGGLE = `Against your project: ${STUB_LONG_DIFFERENCE_COUNT} differences`;
 const CONTEXT_TOGGLE = `Project context used: ${STUB_LONG_PROJECT_DOCUMENTS.length} documents`;
 
-test.beforeEach(async ({ context }) => {
-  await context.route(
+const blockOtherOrigins = (context: BrowserContext) =>
+  context.route(
     (url) => url.origin !== SIGNED_IN_ORIGIN,
     (route) => route.abort("blockedbyclient"),
   );
+
+test.beforeEach(async ({ context }) => {
+  await blockOtherOrigins(context);
 });
 
 async function stubRequests(page: Page): Promise<StubModelRequest[]> {
@@ -80,7 +86,8 @@ async function stubRequests(page: Page): Promise<StubModelRequest[]> {
 
 /**
  * Records, from the document's start, when the analysis has rendered: the first time both toggles'
- * labels are in the document. Runs in the page before its own scripts (plain browser code).
+ * labels are in the document, stamped a task after the next animation frame, so after the frame
+ * that paints them. Runs in the page before its own scripts (plain browser code).
  */
 function observeAnalysisRendered(labels: string[]) {
   const target = window as unknown as { __signloopAnalysisRenderedMs: number | null };
@@ -88,9 +95,13 @@ function observeAnalysisRendered(labels: string[]) {
   const rendered = () =>
     labels.every((label) => document.querySelector(`button[aria-label="${CSS.escape(label)}"]`) !== null);
   const observer = new MutationObserver(() => {
-    if (target.__signloopAnalysisRenderedMs !== null || !rendered()) return;
-    target.__signloopAnalysisRenderedMs = performance.now();
+    if (!rendered()) return;
     observer.disconnect();
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        target.__signloopAnalysisRenderedMs = performance.now();
+      }),
+    );
   });
   observer.observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-label"] });
 }
@@ -115,7 +126,7 @@ type StoredDetail = {
 
 test(`the contract page loads a long analysis with 8 project documents and 12 differences, and responds, within budget with the CPU throttled ${CPU_THROTTLE_RATE}×`, async ({
   page,
-  context,
+  browser,
 }, testInfo) => {
   test.setTimeout(240_000);
   const pageErrors: string[] = [];
@@ -203,128 +214,143 @@ test(`the contract page loads a long analysis with 8 project documents and 12 di
     contractId: string;
     load?: LoadMetrics & { analysisRenderedMs: number | null };
     /** `GET /api/contracts/<id>` on the measured load, from its resource timing; recorded only. */
-    detailRequest?: { serverMs: number; durationMs: number; transferBytes: number } | null;
+    detailRequest?: { serverMs: number; durationMs: number; encodedBodyBytes: number } | null;
     interactions: Record<string, InteractionResult>;
     throttle?: ThrottleCheck;
   } = { cpuThrottleRate: CPU_THROTTLE_RATE, contractId, interactions: {} };
-  const measure = interactionMeter(page, results.interactions, INTERACTION_BUDGET_MS);
-
+  // The measured load: a new context with the same session and an empty cache, and a new page
+  // with the CPU throttled from its start.
+  const measured = await browser.newContext({
+    ...devices["Desktop Chrome"],
+    baseURL: SIGNED_IN_ORIGIN,
+    storageState: AUTH_STATE_PATH,
+  });
   try {
-    // The measured load: a fresh navigation with the CPU throttled from its start.
-    await page.goto("about:blank");
-    const cdp = await throttleAndObserve(context, page);
-    await page.addInitScript(observeAnalysisRendered, [DIFFERENCES_TOGGLE, CONTEXT_TOGGLE]);
-
-    await test.step("load", async () => {
-      const response = await page.goto(`/contracts/${contractId}`);
-      expect(response?.status()).toBe(200);
-      await expect(page.getByRole("button", { name: DIFFERENCES_TOGGLE })).toBeVisible({ timeout: 30_000 });
-      await expect(page.getByRole("button", { name: CONTEXT_TOGGLE })).toBeVisible();
-      await page.waitForLoadState("networkidle");
-      await settle(page);
-      // Read before the first input: an input ends LCP.
-      const load = await readLoadMetrics(page);
-      const analysisRenderedMs = await page.evaluate(
-        () => (window as unknown as { __signloopAnalysisRenderedMs: number | null }).__signloopAnalysisRenderedMs,
-      );
-      results.load = { ...load, analysisRenderedMs };
-      results.detailRequest = await page.evaluate((path) => {
-        const entry = (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).find(
-          (resource) => new URL(resource.name).pathname === path,
-        );
-        return entry
-          ? {
-              serverMs: entry.responseStart - entry.requestStart,
-              durationMs: entry.duration,
-              transferBytes: entry.encodedBodySize,
-            }
-          : null;
-      }, `/api/contracts/${contractId}`);
-
-      expect.soft(load.lcpMs, "load: no largest-contentful-paint entry").not.toBeNull();
-      if (load.lcpMs !== null) expect.soft(load.lcpMs, `load: LCP over ${LCP_BUDGET_MS} ms`).toBeLessThan(LCP_BUDGET_MS);
-      expect.soft(analysisRenderedMs, "load: the analysis-rendered time was not recorded").not.toBeNull();
-      if (analysisRenderedMs !== null)
-        expect
-          .soft(analysisRenderedMs, `load: the analysis rendered after ${ANALYSIS_RENDERED_BUDGET_MS} ms`)
-          .toBeLessThan(ANALYSIS_RENDERED_BUDGET_MS);
-      expect.soft(load.cls, `load: CLS over ${CLS_BUDGET}`).toBeLessThan(CLS_BUDGET);
-      expect.soft(load.scriptFiles, "load: no script resource recorded").toBeGreaterThan(0);
-      expect
-        .soft(load.scriptBytes, `load: scripts over ${SCRIPT_BYTES_BUDGET} bytes (baseline ${SCRIPT_BYTES_BASELINE} + 20%)`)
-        .toBeLessThanOrEqual(SCRIPT_BYTES_BUDGET);
-      expect.soft(results.detailRequest, `load: no resource timing for GET /api/contracts/${contractId}`).not.toBeNull();
-    });
-
-    await measure("Expand all", async () => {
-      await page.getByRole("button", { name: "Expand all", exact: true }).click();
-      await expect(page.getByRole("button", { name: "Collapse all", exact: true })).toBeVisible();
-    });
-    await measure("Collapse all", async () => {
-      await page.getByRole("button", { name: "Collapse all", exact: true }).click();
-      await expect(page.getByRole("button", { name: "Expand all", exact: true })).toBeVisible();
-    });
-
-    const againstCard = page.getByRole("region", { name: "Against your project" });
-    await measure("open Against your project from the nav", async () => {
-      await page
-        .getByRole("navigation", { name: "Contract sections" })
-        .getByRole("link", { name: "Against your project", exact: true })
-        .click();
-      await expect(sectionToggle(page, "project-differences")).toHaveAttribute("aria-expanded", "true");
-      await expect(againstCard).toBeFocused();
-    });
-
-    const source = page.getByRole("dialog", { name: "Extracted contract text" });
-    await measure("open a difference's View in contract", async () => {
-      await againstCard
-        .getByRole("list", { name: "Differences from your project" })
-        .getByRole("listitem")
-        .first()
-        .getByRole("button", { name: /^View in contract/ })
-        .click();
-      await expect(source).toBeVisible();
-    });
-    await expect(source.getByRole("region", { name: "Source passage" }).locator("mark")).toBeVisible();
-    await page.keyboard.press("Escape");
-    await expect(source).toBeHidden();
-
-    const partyCard = page.getByRole("region", { name: "Which party are you?" });
-    await measure("pick a party", async () => {
-      await partyCard
-        .getByRole("group", { name: "Which party are you?" })
-        .getByRole("button")
-        .filter({ hasText: STUB_OBLIGATION_OWNER })
-        .click();
-      await expect(partyCard.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
-    });
-
-    await measure("open the Export menu", async () => {
-      await headerMenuTrigger(page, "Export").click();
-      await expect(page.getByRole("menu")).toBeVisible();
-    });
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
-
-    results.throttle = await expectThrottled(page, cdp);
-    expect(pageErrors).toEqual([]);
+    await blockOtherOrigins(measured);
+    await measurePage(await measured.newPage());
   } finally {
-    await testInfo.attach("contract-performance.json", {
-      body: JSON.stringify(results, null, 2),
-      contentType: "application/json",
-    });
-    const load = results.load;
-    const detailRequest = results.detailRequest;
-    console.log(
-      [
-        `[perf /contracts/<id>, CPU ${CPU_THROTTLE_RATE}×] LCP ${formatMs(load?.lcpMs)} (${load?.lcpElement ?? "n/a"})`,
-        `analysis rendered ${formatMs(load?.analysisRenderedMs)}`,
-        `CLS ${load ? load.cls.toFixed(3) : "n/a"}`,
-        `scripts ${load ? `${load.scriptBytes} bytes (${(load.scriptBytes / 1024).toFixed(1)} KiB) in ${load.scriptFiles} files` : "n/a"}`,
-        `GET /api/contracts/<id> server ${formatMs(detailRequest?.serverMs)}`,
-        ...interactionSummary(results.interactions),
-        `throttle check ${results.throttle ? `${results.throttle.ratio.toFixed(1)}× slower` : "n/a"}`,
-      ].join(" · "),
-    );
+    await measured.close();
+  }
+  expect(pageErrors).toEqual([]);
+
+  async function measurePage(page: Page) {
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    const measure = interactionMeter(page, results.interactions, INTERACTION_BUDGET_MS);
+
+    try {
+      const cdp = await throttleAndObserve(measured, page);
+      await page.addInitScript(observeAnalysisRendered, [DIFFERENCES_TOGGLE, CONTEXT_TOGGLE]);
+
+      await test.step("load", async () => {
+        const response = await page.goto(`/contracts/${contractId}`);
+        expect(response?.status()).toBe(200);
+        await expect(page.getByRole("button", { name: DIFFERENCES_TOGGLE })).toBeVisible({ timeout: 30_000 });
+        await expect(page.getByRole("button", { name: CONTEXT_TOGGLE })).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        await settle(page);
+        // Read before the first input: an input ends LCP.
+        const load = await readLoadMetrics(page);
+        const analysisRenderedMs = await page.evaluate(
+          () => (window as unknown as { __signloopAnalysisRenderedMs: number | null }).__signloopAnalysisRenderedMs,
+        );
+        results.load = { ...load, analysisRenderedMs };
+        results.detailRequest = await page.evaluate((path) => {
+          const entry = (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).find(
+            (resource) => new URL(resource.name).pathname === path,
+          );
+          return entry
+            ? {
+                serverMs: entry.responseStart - entry.requestStart,
+                durationMs: entry.duration,
+                encodedBodyBytes: entry.encodedBodySize,
+              }
+            : null;
+        }, `/api/contracts/${contractId}`);
+
+        expect.soft(load.lcpMs, "load: no largest-contentful-paint entry").not.toBeNull();
+        if (load.lcpMs !== null) expect.soft(load.lcpMs, `load: LCP over ${LCP_BUDGET_MS} ms`).toBeLessThan(LCP_BUDGET_MS);
+        expect.soft(analysisRenderedMs, "load: the analysis-rendered time was not recorded").not.toBeNull();
+        if (analysisRenderedMs !== null)
+          expect
+            .soft(analysisRenderedMs, `load: the analysis rendered after ${ANALYSIS_RENDERED_BUDGET_MS} ms`)
+            .toBeLessThan(ANALYSIS_RENDERED_BUDGET_MS);
+        expect.soft(load.cls, `load: CLS over ${CLS_BUDGET}`).toBeLessThan(CLS_BUDGET);
+        expect.soft(load.scriptFiles, "load: no script resource recorded").toBeGreaterThan(0);
+        expect
+          .soft(load.scriptBytes, `load: scripts over ${SCRIPT_BYTES_BUDGET} bytes (baseline ${SCRIPT_BYTES_BASELINE} + 20%)`)
+          .toBeLessThanOrEqual(SCRIPT_BYTES_BUDGET);
+        expect.soft(results.detailRequest, `load: no resource timing for GET /api/contracts/${contractId}`).not.toBeNull();
+      });
+
+      await measure("Expand all", async () => {
+        await page.getByRole("button", { name: "Expand all", exact: true }).click();
+        await expect(page.getByRole("button", { name: "Collapse all", exact: true })).toBeVisible();
+      });
+      await measure("Collapse all", async () => {
+        await page.getByRole("button", { name: "Collapse all", exact: true }).click();
+        await expect(page.getByRole("button", { name: "Expand all", exact: true })).toBeVisible();
+      });
+
+      const againstCard = page.getByRole("region", { name: "Against your project" });
+      await measure("open Against your project from the nav", async () => {
+        await page
+          .getByRole("navigation", { name: "Contract sections" })
+          .getByRole("link", { name: "Against your project", exact: true })
+          .click();
+        await expect(sectionToggle(page, "project-differences")).toHaveAttribute("aria-expanded", "true");
+        await expect(againstCard).toBeFocused();
+      });
+
+      const source = page.getByRole("dialog", { name: "Extracted contract text" });
+      await measure("open a difference's View in contract", async () => {
+        await againstCard
+          .getByRole("list", { name: "Differences from your project" })
+          .getByRole("listitem")
+          .first()
+          .getByRole("button", { name: /^View in contract/ })
+          .click();
+        await expect(source).toBeVisible();
+      });
+      await expect(source.getByRole("region", { name: "Source passage" }).locator("mark")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(source).toBeHidden();
+
+      const partyCard = page.getByRole("region", { name: "Which party are you?" });
+      await measure("pick a party", async () => {
+        await partyCard
+          .getByRole("group", { name: "Which party are you?" })
+          .getByRole("button")
+          .filter({ hasText: STUB_OBLIGATION_OWNER })
+          .click();
+        await expect(partyCard.getByRole("status")).toHaveText(`You are ${STUB_OBLIGATION_OWNER}.`);
+      });
+
+      await measure("open the Export menu", async () => {
+        await headerMenuTrigger(page, "Export").click();
+        await expect(page.getByRole("menu")).toBeVisible();
+      });
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+
+      results.throttle = await expectThrottled(page, cdp);
+    } finally {
+      await testInfo.attach("contract-performance.json", {
+        body: JSON.stringify(results, null, 2),
+        contentType: "application/json",
+      });
+      const load = results.load;
+      const detailRequest = results.detailRequest;
+      console.log(
+        [
+          `[perf /contracts/<id>, CPU ${CPU_THROTTLE_RATE}×] LCP ${formatMs(load?.lcpMs)} (${load?.lcpElement ?? "n/a"})`,
+          `analysis rendered ${formatMs(load?.analysisRenderedMs)}`,
+          `CLS ${load ? load.cls.toFixed(3) : "n/a"}`,
+          `scripts ${load ? `${load.scriptBytes} bytes (${(load.scriptBytes / 1024).toFixed(1)} KiB) in ${load.scriptFiles} files` : "n/a"}`,
+          `GET /api/contracts/<id> server ${formatMs(detailRequest?.serverMs)}`,
+          ...interactionSummary(results.interactions),
+          `throttle check ${results.throttle ? `${results.throttle.ratio.toFixed(1)}× slower` : "n/a"}`,
+        ].join(" · "),
+      );
+    }
   }
 });

@@ -46,6 +46,7 @@ import {
   stubAnalysis,
   stubLongAnalysis,
   stubLongContract,
+  stubProjectDifference,
   stubRevisedAnalysis,
   stubReply,
   stubTitle,
@@ -517,8 +518,20 @@ describe("the end-to-end stub model", () => {
       expect.objectContaining({ status: "verified", contract_id: contractId, quote: STUB_NOTICE_QUOTE }),
     );
 
-    // The fixture contract alone is answered exactly as before.
-    expect(stubAnalysis(readFileSync(STUB_CONTRACT_FIXTURE, "utf8"))).toEqual(stubAnalysis());
+    // The other fixtures' prompts are answered exactly as before: the fixture alone, the fixture with
+    // project context (one stubProjectDifference), and the revised draft.
+    const { buildAnalysisPrompt } = await import("@/lib/analysis");
+    const fixtureText = readFileSync(STUB_CONTRACT_FIXTURE, "utf8").trim();
+    expect(stubAnalysis(buildAnalysisPrompt(fixtureText).prompt)).toEqual(stubAnalysis());
+    const { prompt: withContext } = buildAnalysisPrompt(fixtureText, undefined, [
+      { title: "Client brief", text: "The client wants thirty days notice." },
+    ]);
+    expect(stubAnalysis(withContext)).toEqual({
+      ...stubAnalysis(),
+      project_differences: [stubProjectDifference(withContext)],
+    });
+    const revisedText = readFileSync(STUB_REVISED_CONTRACT_FIXTURE, "utf8").trim();
+    expect(stubAnalysis(buildAnalysisPrompt(revisedText).prompt)).toEqual(stubRevisedAnalysis());
   });
 
   it("answers the revised draft with its own analysis, which compares with the fixture's as the draft-comparison spec expects", async () => {
