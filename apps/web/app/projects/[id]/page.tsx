@@ -1,5 +1,7 @@
 "use client";
 
+import { DocumentPicker } from "@/components/document-picker";
+import { PageNav } from "@/components/page-nav";
 import { useOperationProgress, isOperationCanceled } from "@/lib/use-operation-progress";
 import { OperationStatus } from "@/components/operation-status";
 import { isContextUploadResult } from "@/lib/operation-progress";
@@ -9,10 +11,16 @@ import { uploadContract } from "@/lib/upload-contract";
 import { useState, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { apiClient, getApiErrorMessage } from "@/lib/api-client";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
-import { formatDate, formatFileSize, getRiskColor } from "@/lib/utils";
+import { formatDate, getRiskColor } from "@/lib/utils";
 import {
   formatUploadLimit,
   sendUpload,
@@ -27,7 +35,6 @@ import {
   CardTitle,
   CardDescription,
 } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -48,12 +55,10 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
-  ArrowLeft,
   Plus,
   FileText,
   Book,
   Scale,
-  Upload,
   Trash2,
   Loader2,
   Play,
@@ -61,8 +66,42 @@ import {
   File,
 } from "lucide-react";
 import { toast } from "sonner";
-import { projectDetailOptions } from "@/lib/workspace-query-options";
+import {
+  projectDetailOptions,
+  type ChatThreadDetail,
+} from "@/lib/workspace-query-options";
 import { useNavigationPrefetch } from "@/lib/use-navigation-prefetch";
+import ProjectLoading from "./loading";
+
+/**
+ * After deleting contracts, refresh only the saved chats that may show them: a cached thread whose
+ * focus or messages name one of them, one whose focus is not known yet, or one being read (the
+ * dashboard's contract deletion does the same). Cancels before invalidating, as
+ * `invalidateAfterWrite` does.
+ */
+async function invalidateChatThreadsShowing(
+  client: QueryClient,
+  contractIds: string[],
+) {
+  const ids = contractIds.map((contractId) => contractId.toLowerCase());
+  const affected = new Set(
+    client
+      .getQueryCache()
+      .findAll({ queryKey: ["chat-thread"] })
+      .filter((query) => {
+        // A read in flight may answer with what the deletion just changed.
+        if (query.state.fetchStatus === "fetching") return true;
+        const data = query.state.data as ChatThreadDetail | undefined;
+        if (!data || data.focus === undefined) return true;
+        const text = JSON.stringify(data).toLowerCase();
+        return ids.some((contractId) => text.includes(contractId));
+      }),
+  );
+  if (!affected.size) return;
+  const predicate = (query: Query) => affected.has(query);
+  await client.cancelQueries({ predicate });
+  await client.invalidateQueries({ predicate });
+}
 
 const ProjectDetails = () => {
   const params = useParams<{ id: string }>();
@@ -115,8 +154,17 @@ const ProjectDetails = () => {
         ["contracts"],
         ["contract"],
         ["projects"],
-        ["chat-thread"],
       );
+      // The project's contracts went with it. Chats are narrowed to those that may show them when
+      // the page lists every one; otherwise every cached chat is refreshed.
+      if (project && contractsOffset === 0 && !project.contractsHasMore) {
+        void invalidateChatThreadsShowing(
+          queryClient,
+          project.contracts.map((contract) => contract.id),
+        );
+      } else {
+        void invalidateAfterWrite(queryClient, ["chat-thread"]);
+      }
       for (const contract of project?.contracts ?? []) {
         queryClient.removeQueries({ queryKey: ["contract", contract.id] });
         queryClient.removeQueries({ queryKey: ["analysis", contract.id] });
@@ -273,16 +321,8 @@ const ProjectDetails = () => {
     }
   };
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen bg-transparent">
-        <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-          <Skeleton className="h-8 w-64 mb-4" />
-          <Skeleton className="h-96 w-full" />
-        </div>
-      </div>
-    );
-  }
+  // The route's loading.tsx shows the same skeleton while the page itself loads.
+  if (isLoading) return <ProjectLoading />;
 
   if (isError) {
     return (
@@ -332,18 +372,11 @@ const ProjectDetails = () => {
     <div className="app-page">
       {/* Header */}
       <div className="app-header">
-        <div className="mx-auto max-w-7xl px-4 pb-6 pt-10 sm:px-6 lg:px-8">
-          <div className="mb-6 flex items-center gap-2">
-            <Link
-              href="/dashboard"
-              className="flex items-center gap-2 text-nav-label font-semibold uppercase text-muted-foreground transition-colors hover:text-foreground"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              Back to Dashboard
-            </Link>
-          </div>
-          <div className="flex items-start justify-between gap-6">
-            <div>
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          {/* The dashboard opens on its saved chat list (or the tab left for this project). */}
+          <PageNav backLinkProps={navigationIntent({ kind: "list", list: "chat" })} />
+          <div className="flex flex-col items-start justify-between gap-5 sm:flex-row sm:items-center">
+            <div className="min-w-0">
               <p className="app-eyebrow">Project</p>
               <h1 className="app-title mt-3">{project.title}</h1>
               {project.description && (
@@ -381,7 +414,7 @@ const ProjectDetails = () => {
                   Contract to Analyze
                 </CardTitle>
                 <CardDescription>
-                  Upload the contract you want to analyze with legal context
+                  Choose the agreement you want to review.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -393,10 +426,10 @@ const ProjectDetails = () => {
                         key={contract.id}
                         href={`/contracts/${contract.id}`}
                         {...navigationIntent({ kind: "contract", id: contract.id })}
-                        className="flex items-center justify-between rounded-card border px-4 py-3 transition-colors hover:border-input hover:bg-foreground/[0.03]"
+                        className="flex items-center justify-between gap-3 rounded-lg border px-3 py-3 [overflow-wrap:anywhere] transition-colors hover:border-input hover:bg-foreground/[0.03]"
                       >
-                        <div className="flex items-center gap-3">
-                          <FileText className="h-5 w-5 text-primary" />
+                        <div className="flex min-w-0 items-center gap-3">
+                          <FileText className="size-5 shrink-0 text-muted-foreground" />
                           <div>
                             <p className="font-medium">{contract.title}</p>
                             <p className="text-xs text-muted-foreground">
@@ -457,7 +490,7 @@ const ProjectDetails = () => {
                   </nav>
                 )}
                 {/* Upload New Contract */}
-                <div className="rounded-card border p-4">
+                <div className="space-y-3 [&:not(:first-child)]:border-t [&:not(:first-child)]:pt-5">
                   <div className="space-y-3">
                     <div>
                       <Label htmlFor="contract-name">Contract Name</Label>
@@ -468,37 +501,13 @@ const ProjectDetails = () => {
                         placeholder="e.g., Vendor Agreement Q1"
                       />
                     </div>
-                    <button
-                      type="button"
-                      className="w-full cursor-pointer rounded-card border border-dashed border-input p-5 text-center transition-colors hover:border-primary/60 hover:bg-foreground/[0.03]"
-                      onClick={() => contractFileRef.current?.click()}
-                    >
-                      {selectedContractFile ? (
-                        <div>
-                          <File className="h-8 w-8 mx-auto text-primary mb-2" />
-                          <p className="text-sm font-medium">
-                            <span className="sr-only">Change selected contract file: </span>
-                            {selectedContractFile.name}
-                          </p>
-                          <p className="text-xs text-muted-foreground">
-                            {formatFileSize(selectedContractFile.size)}
-                          </p>
-                        </div>
-                      ) : (
-                        <div>
-                          <Upload className="h-8 w-8 mx-auto text-muted-foreground mb-2" />
-                          <p className="text-sm">
-                            Click to select contract file
-                          </p>
-                          <p className="text-xs text-muted-foreground">
-                            PDF, DOC, DOCX, TXT, Markdown, or images
-                            {uploadConfig
-                              ? ` up to ${formatUploadLimit(uploadConfig)}`
-                              : ""}
-                          </p>
-                        </div>
-                      )}
-                    </button>
+                    <DocumentPicker
+                      kind="contract"
+                      file={selectedContractFile}
+                      config={uploadConfig}
+                      disabled={uploadContractMutation.isPending}
+                      onBrowse={() => contractFileRef.current?.click()}
+                    />
                     <input
                       ref={contractFileRef}
                       type="file"
@@ -543,8 +552,7 @@ const ProjectDetails = () => {
                   Legal Context
                 </CardTitle>
                 <CardDescription>
-                  Upload reference documents: governing laws, regulations, prior
-                  contracts, or other legal context
+                  Add a law, a prior contract or a brief to compare against.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -554,9 +562,9 @@ const ProjectDetails = () => {
                     {project.contextDocuments.map((doc) => (
                       <div
                         key={doc.id}
-                        className="flex items-center justify-between rounded-card border px-4 py-3"
+                        className="flex items-center justify-between gap-3 rounded-lg border px-3 py-3 [overflow-wrap:anywhere]"
                       >
-                        <div className="flex items-center gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
                           {getDocTypeIcon(doc.documentType)}
                           <div>
                             <p className="font-medium text-sm">{doc.title}</p>
@@ -611,9 +619,9 @@ const ProjectDetails = () => {
                   </nav>
                 )}
                 {/* Upload New Context */}
-                <div className="rounded-card border p-4">
+                <div className="space-y-3 [&:not(:first-child)]:border-t [&:not(:first-child)]:pt-5">
                   <div className="space-y-3">
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid gap-3 sm:grid-cols-2">
                       <div>
                         <Label htmlFor="context-title">Title</Label>
                         <Input
@@ -647,34 +655,13 @@ const ProjectDetails = () => {
                         </Select>
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      className="w-full cursor-pointer rounded-card border border-dashed border-input p-5 text-center transition-colors hover:border-primary/60 hover:bg-foreground/[0.03]"
-                      onClick={() => contextFileRef.current?.click()}
-                    >
-                      {selectedContextFile ? (
-                        <div>
-                          <File className="h-8 w-8 mx-auto text-primary mb-2" />
-                          <p className="text-sm font-medium">
-                            <span className="sr-only">Change selected context file: </span>
-                            {selectedContextFile.name}
-                          </p>
-                        </div>
-                      ) : (
-                        <div>
-                          <Upload className="h-8 w-8 mx-auto text-muted-foreground mb-2" />
-                          <p className="text-sm">
-                            Click to select context file
-                          </p>
-                          <p className="text-xs text-muted-foreground">
-                            PDF, DOC, DOCX, TXT, or Markdown
-                            {uploadConfig
-                              ? ` up to ${formatUploadLimit(uploadConfig)}`
-                              : ""}
-                          </p>
-                        </div>
-                      )}
-                    </button>
+                    <DocumentPicker
+                      kind="context"
+                      file={selectedContextFile}
+                      config={uploadConfig}
+                      disabled={uploadContextMutation.isPending}
+                      onBrowse={() => contextFileRef.current?.click()}
+                    />
                     <input
                       ref={contextFileRef}
                       type="file"
@@ -712,9 +699,9 @@ const ProjectDetails = () => {
 
             {/* Run Analysis CTA */}
             {firstProjectContract && (
-              <Card className="mt-4 border-primary/40">
-                <CardContent className="py-4">
-                  <div className="flex items-center justify-between">
+              <Card className="mt-4">
+                <CardContent className="py-4 sm:py-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <p className="font-medium">Ready to analyze?</p>
                       <p className="text-sm text-muted-foreground">

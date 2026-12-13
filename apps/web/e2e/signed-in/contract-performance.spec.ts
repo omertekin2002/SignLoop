@@ -57,11 +57,13 @@ const CLS_BUDGET = 0.25;
 const INTERACTION_BUDGET_MS = 500;
 /**
  * JavaScript transferred for the page at load (scripts' `encodedBodySize`, as `next start` serves
- * them). Measured baseline: 401,161 bytes (391.8 KiB in 18 files), in CI on 2026-12-13. The budget
- * allows 20% growth; when a change grows the page's scripts on purpose, measure again and move it
- * here.
+ * them). Measured baseline: 503,293 bytes (491.5 KiB in 22 files), in CI on 2026-12-13. Since
+ * `/dashboard` became static, that includes its chunks (about 92 KB compressed), which Next
+ * prefetches in full once the page's "Back to Dashboard" link is in view, so going back is
+ * instant; the contract page's own scripts got smaller. The budget allows 20% growth; when a
+ * change grows the page's scripts on purpose, measure again and move it here.
  */
-const SCRIPT_BYTES_BASELINE = 401_161;
+const SCRIPT_BYTES_BASELINE = 503_293;
 const SCRIPT_BYTES_BUDGET = Math.round(SCRIPT_BYTES_BASELINE * 1.2);
 
 const DIFFERENCES_TOGGLE = `Against your project: ${STUB_LONG_DIFFERENCE_COUNT} differences`;

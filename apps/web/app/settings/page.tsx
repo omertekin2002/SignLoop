@@ -1,10 +1,20 @@
 "use client";
 
-import Link from "next/link";
+import { PageNav } from "@/components/page-nav";
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@workos-inc/authkit-nextjs/components";
-import { ArrowLeft, Loader2, Settings as SettingsIcon } from "lucide-react";
+import {
+  Boxes,
+  Gauge,
+  Loader2,
+  LogOut,
+  MessageSquareText,
+  Monitor,
+  Moon,
+  Palette,
+  Sun,
+} from "lucide-react";
 import { apiClient, getApiErrorMessage } from "@/lib/api-client";
 import {
   fetchSettings,
@@ -40,7 +50,7 @@ const PERSONALITY_LABELS: Record<string, string> = {
   "signloop-assistant": "SignLoop Assistant",
 };
 
-// A neutral fill, Saffron when 20% or less remains, Signal Red at zero; never Iris or a gradient.
+// The meter changes tone at 20% remaining and again at zero.
 const USAGE_METER_FILL = {
   normal: "bg-foreground/60",
   low: "bg-highlight",
@@ -64,12 +74,13 @@ export default function SettingsPage() {
   const { theme, setTheme } = useTheme();
   const isClient = useIsClient();
 
-  const { data, isLoading, isFetching, isLoadingError, error, refetch } = useQuery({
-    queryKey: ["settings"],
-    queryFn: ({ signal }) => fetchSettings({ signal }),
-    enabled: isLoaded && isSignedIn,
-    staleTime: 60_000,
-  });
+  const { data, isLoading, isFetching, isLoadingError, error, refetch } =
+    useQuery({
+      queryKey: ["settings"],
+      queryFn: ({ signal }) => fetchSettings({ signal }),
+      enabled: isLoaded && isSignedIn,
+      staleTime: 60_000,
+    });
   const usageQuery = useUsage(isLoaded && isSignedIn);
   const usage = usageQuery.data?.account;
   const usedRequests = usage ? Math.min(usage.used, usage.limit) : 0;
@@ -163,317 +174,355 @@ export default function SettingsPage() {
   return (
     <div className="app-page">
       <header className="app-header">
-        <div className="mx-auto flex max-w-4xl items-end justify-between gap-4 px-4 pb-6 pt-10 sm:px-6 lg:px-8">
+        <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
+          <PageNav />
+        </div>
+        <div className="mx-auto flex max-w-5xl items-end justify-between gap-4 px-4 pb-6 sm:px-6 lg:px-8">
           <div className="space-y-3">
             <p className="app-eyebrow">Workspace</p>
             <h1 className="app-title">Settings</h1>
           </div>
           <div className="flex items-center gap-4">
             <span className="hidden text-sm text-muted-foreground sm:block">
-              Welcome, {user?.firstName?.trim() || "there"}
+              {user?.firstName?.trim()}
             </span>
-            <Button variant="outline" onClick={() => signOut({ returnTo: `${window.location.origin}/` })}>
-              Sign out
+            <Button
+              variant="outline"
+              onClick={() =>
+                signOut({ returnTo: `${window.location.origin}/` })
+              }
+            >
+              <LogOut aria-hidden /> Sign out
             </Button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-4xl space-y-6 px-4 pb-16 pt-2 sm:px-6 lg:px-8">
-        <Link
-          href="/dashboard"
-          className="mb-6 inline-flex items-center text-nav-label font-semibold uppercase text-muted-foreground transition-colors hover:text-foreground"
-        >
-          <ArrowLeft className="mr-2 h-4 w-4" />
-          Back to Dashboard
-        </Link>
+      <main className="mx-auto max-w-5xl space-y-6 px-4 pb-16 pt-2 sm:px-6 lg:px-8">
+        <div className="settings-group">
+          {isLoadingError ? (
+            <Card role="alert" className="settings-row">
+              <CardHeader>
+                <CardTitle as="h2">Unable to load settings</CardTitle>
+                <CardDescription>
+                  {getApiErrorMessage(
+                    error,
+                    "Check your connection and try again.",
+                  )}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Button
+                  variant="outline"
+                  disabled={isFetching}
+                  onClick={() => void refetch()}
+                >
+                  {isFetching ? "Loading…" : "Try again"}
+                </Button>
+              </CardContent>
+            </Card>
+          ) : (
+            <>
+              <Card className="settings-row">
+                <CardHeader>
+                  <CardTitle as="h2">
+                    <Boxes aria-hidden /> Analysis model
+                  </CardTitle>
+                  <CardDescription>
+                    Used for reviews and chat. SignLoop switches to OpenRouter
+                    if the primary model fails. You can also choose an
+                    OpenRouter model directly.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {isLoading ? (
+                    <div className="text-sm text-muted-foreground">
+                      Loading settings...
+                    </div>
+                  ) : availableModels.length === 0 ? (
+                    <div className="grid min-w-0 gap-2">
+                      <label className="sr-only" htmlFor="primary-model">
+                        Primary model
+                      </label>
+                      <Select value="openrouter" disabled>
+                        <SelectTrigger id="primary-model">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="openrouter">OpenRouter</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Button
+                        variant="outline"
+                        disabled={isFetching}
+                        onClick={() => void refetch()}
+                      >
+                        {isFetching ? "Loading…" : "Reload model options"}
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid min-w-0 gap-2">
+                        <label className="sr-only" htmlFor="primary-model">
+                          Primary model
+                        </label>
+                        <Select
+                          value={effectiveModel}
+                          open={modelSelectOpen}
+                          onOpenChange={handleModelSelectOpenChange}
+                          onValueChange={setSelectedModel}
+                          disabled={isFetching || saveModelMutation.isPending}
+                        >
+                          <SelectTrigger id="primary-model">
+                            <SelectValue placeholder="Automatic fallback" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {availableModels.map((model) => (
+                              <SelectItem key={model} value={model}>
+                                {fallbackModels.includes(model)
+                                  ? `${model} (OpenRouter)`
+                                  : model}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        {isFetching ? (
+                          <p
+                            className="text-xs text-muted-foreground"
+                            aria-live="polite"
+                          >
+                            Refreshing available models...
+                          </p>
+                        ) : null}
+                      </div>
 
-        {isLoadingError ? (
-          <Card role="alert">
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          disabled={
+                            !hasModelChanges || saveModelMutation.isPending
+                          }
+                          onClick={() => {
+                            if (!effectiveModel) return;
+                            saveModelMutation.mutate(effectiveModel);
+                          }}
+                        >
+                          {saveModelMutation.isPending ? (
+                            <>
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                              Saving...
+                            </>
+                          ) : (
+                            "Save model"
+                          )}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={
+                            !hasModelChanges || saveModelMutation.isPending
+                          }
+                          onClick={() => setSelectedModel("")}
+                        >
+                          Reset
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card className="settings-row">
+                <CardHeader>
+                  <CardTitle as="h2">
+                    <Gauge aria-hidden />
+                    Usage
+                  </CardTitle>
+                  <CardDescription>
+                    Reviews and chat share your hourly allowance.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {usage ? (
+                    <>
+                      <p className="text-sm text-foreground">
+                        {describeUsage(usage)}
+                      </p>
+                      <div
+                        role="meter"
+                        aria-label="Requests used this hour"
+                        aria-valuemin={0}
+                        aria-valuemax={usage.limit}
+                        aria-valuenow={usedRequests}
+                        aria-valuetext={`${usedRequests} of ${usage.limit} requests used`}
+                        className="h-1.5 w-full overflow-hidden rounded-sm bg-secondary"
+                      >
+                        <div
+                          className={cn(
+                            "h-full rounded-sm",
+                            USAGE_METER_FILL[usageMeterTone(usage)],
+                          )}
+                          style={{
+                            width: `${(usedRequests / usage.limit) * 100}%`,
+                          }}
+                        />
+                      </div>
+                      {serviceNote ? (
+                        <p className="text-caption text-muted-foreground">
+                          {serviceNote}
+                        </p>
+                      ) : null}
+                    </>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      {usageQuery.isError
+                        ? "Usage is unavailable right now."
+                        : "Loading usage..."}
+                    </p>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card className="settings-row">
+                <CardHeader>
+                  <CardTitle as="h2">
+                    <MessageSquareText aria-hidden />
+                    Personality
+                  </CardTitle>
+                  <CardDescription>
+                    Use SignLoop’s legal assistant or chat directly with the
+                    model.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {isLoading ? (
+                    <div className="text-sm text-muted-foreground">
+                      Loading settings...
+                    </div>
+                  ) : availablePersonalities.length === 0 ? (
+                    <div className="text-sm text-destructive">
+                      No personality options are available.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid min-w-0 gap-2">
+                        <label className="sr-only" htmlFor="personality">
+                          Chat personality
+                        </label>
+                        <Select
+                          value={effectivePersonality}
+                          onValueChange={setSelectedPersonality}
+                        >
+                          <SelectTrigger id="personality">
+                            <SelectValue placeholder="Select personality" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {availablePersonalities.map((personalityOption) => (
+                              <SelectItem
+                                key={personalityOption}
+                                value={personalityOption}
+                              >
+                                {PERSONALITY_LABELS[personalityOption] ??
+                                  personalityOption}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          size="sm"
+                          disabled={
+                            !hasPersonalityChanges ||
+                            savePersonalityMutation.isPending
+                          }
+                          onClick={() => {
+                            if (!effectivePersonality) return;
+                            savePersonalityMutation.mutate(
+                              effectivePersonality,
+                            );
+                          }}
+                        >
+                          {savePersonalityMutation.isPending ? (
+                            <>
+                              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                              Saving...
+                            </>
+                          ) : (
+                            "Save personality"
+                          )}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={
+                            !hasPersonalityChanges ||
+                            savePersonalityMutation.isPending
+                          }
+                          onClick={() =>
+                            setSelectedPersonality(initialPersonality)
+                          }
+                        >
+                          Reset
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            </>
+          )}
+
+          <Card className="settings-row">
             <CardHeader>
-              <CardTitle>Unable to load settings</CardTitle>
+              <CardTitle as="h2">
+                <Palette aria-hidden />
+                Appearance
+              </CardTitle>
               <CardDescription>
-                {getApiErrorMessage(error, "Check your connection and try again.")}
+                Set a theme or match your device.
               </CardDescription>
             </CardHeader>
             <CardContent>
-              <Button variant="outline" disabled={isFetching} onClick={() => void refetch()}>
-                {isFetching ? "Loading…" : "Try again"}
-              </Button>
-            </CardContent>
-          </Card>
-        ) : <>
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <SettingsIcon className="h-5 w-5" />
-              Analysis Model
-            </CardTitle>
-            <CardDescription>
-              Choose which model SignLoop should use first for analysis and
-              chat. If a primary model fails, SignLoop falls back to OpenRouter
-              automatically. Pick an OpenRouter model to skip the primary
-              endpoint entirely.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {isLoading ? (
-              <div className="text-sm text-muted-foreground">
-                Loading settings...
-              </div>
-            ) : availableModels.length === 0 ? (
-              <div className="space-y-2">
-                <label
-                  className="text-sm text-foreground"
-                  htmlFor="primary-model"
-                >
-                  Primary model
+              <div className="grid min-w-0 gap-2">
+                <label className="sr-only" htmlFor="theme">
+                  Theme
                 </label>
-                <Select value="openrouter" disabled>
-                  <SelectTrigger id="primary-model">
-                    <SelectValue />
+                <Select
+                  value={isClient ? theme : undefined}
+                  onValueChange={setTheme}
+                  disabled={!isClient}
+                >
+                  <SelectTrigger id="theme">
+                    <SelectValue placeholder="Loading theme..." />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="openrouter">OpenRouter</SelectItem>
+                    <SelectItem value="dark">
+                      <span className="flex items-center gap-2">
+                        <Moon className="size-4" aria-hidden /> Dark
+                      </span>
+                    </SelectItem>
+                    <SelectItem value="light">
+                      <span className="flex items-center gap-2">
+                        <Sun className="size-4" aria-hidden /> Light
+                      </span>
+                    </SelectItem>
+                    <SelectItem value="system">
+                      <span className="flex items-center gap-2">
+                        <Monitor className="size-4" aria-hidden /> System
+                      </span>
+                    </SelectItem>
                   </SelectContent>
                 </Select>
-                <Button variant="outline" disabled={isFetching} onClick={() => void refetch()}>
-                  {isFetching ? "Loading…" : "Reload model options"}
-                </Button>
               </div>
-            ) : (
-              <>
-                <div className="space-y-2">
-                  <label
-                    className="text-sm text-foreground"
-                    htmlFor="primary-model"
-                  >
-                    Primary model
-                  </label>
-                  <Select
-                    value={effectiveModel}
-                    open={modelSelectOpen}
-                    onOpenChange={handleModelSelectOpenChange}
-                    onValueChange={setSelectedModel}
-                    disabled={isFetching || saveModelMutation.isPending}
-                  >
-                    <SelectTrigger id="primary-model">
-                      <SelectValue placeholder="Automatic fallback" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {availableModels.map((model) => (
-                        <SelectItem key={model} value={model}>
-                          {fallbackModels.includes(model)
-                            ? `${model} (OpenRouter)`
-                            : model}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {isFetching ? (
-                    <p
-                      className="text-xs text-muted-foreground"
-                      aria-live="polite"
-                    >
-                      Refreshing available models...
-                    </p>
-                  ) : null}
-                </div>
-
-                <div className="flex gap-2">
-                  <Button
-                    disabled={!hasModelChanges || saveModelMutation.isPending}
-                    onClick={() => {
-                      if (!effectiveModel) return;
-                      saveModelMutation.mutate(effectiveModel);
-                    }}
-                  >
-                    {saveModelMutation.isPending ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Saving...
-                      </>
-                    ) : (
-                      "Save Settings"
-                    )}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    disabled={saveModelMutation.isPending}
-                    onClick={() => setSelectedModel("")}
-                  >
-                    Reset
-                  </Button>
-                </div>
-              </>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Usage</CardTitle>
-            <CardDescription>
-              Chat replies and contract analyses draw on one hourly request
-              allowance.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-3">
-            {usage ? (
-              <>
-                <p className="text-sm text-foreground">
-                  {describeUsage(usage)}
-                </p>
-                <div
-                  role="meter"
-                  aria-label="Requests used this hour"
-                  aria-valuemin={0}
-                  aria-valuemax={usage.limit}
-                  aria-valuenow={usedRequests}
-                  aria-valuetext={`${usedRequests} of ${usage.limit} requests used`}
-                  className="h-1 w-full overflow-hidden rounded-full bg-secondary"
-                >
-                  <div
-                    className={cn(
-                      "h-full rounded-full",
-                      USAGE_METER_FILL[usageMeterTone(usage)],
-                    )}
-                    style={{
-                      width: `${(usedRequests / usage.limit) * 100}%`,
-                    }}
-                  />
-                </div>
-                {serviceNote ? (
-                  <p className="text-caption text-muted-foreground">
-                    {serviceNote}
-                  </p>
-                ) : null}
-              </>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                {usageQuery.isError
-                  ? "Usage is unavailable right now."
-                  : "Loading usage..."}
-              </p>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Personality</CardTitle>
-            <CardDescription>
-              Choose whether chat replies should use SignLoop&apos;s
-              legal-assistant persona or respond as a bare model.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {isLoading ? (
-              <div className="text-sm text-muted-foreground">
-                Loading settings...
-              </div>
-            ) : availablePersonalities.length === 0 ? (
-              <div className="text-sm text-destructive">
-                No personality options are available.
-              </div>
-            ) : (
-              <>
-                <div className="space-y-2">
-                  <label
-                    className="text-sm text-foreground"
-                    htmlFor="personality"
-                  >
-                    Chat personality
-                  </label>
-                  <Select
-                    value={effectivePersonality}
-                    onValueChange={setSelectedPersonality}
-                  >
-                    <SelectTrigger id="personality">
-                      <SelectValue placeholder="Select personality" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {availablePersonalities.map((personalityOption) => (
-                        <SelectItem
-                          key={personalityOption}
-                          value={personalityOption}
-                        >
-                          {PERSONALITY_LABELS[personalityOption] ??
-                            personalityOption}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="flex gap-2">
-                  <Button
-                    disabled={
-                      !hasPersonalityChanges ||
-                      savePersonalityMutation.isPending
-                    }
-                    onClick={() => {
-                      if (!effectivePersonality) return;
-                      savePersonalityMutation.mutate(effectivePersonality);
-                    }}
-                  >
-                    {savePersonalityMutation.isPending ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Saving...
-                      </>
-                    ) : (
-                      "Save Settings"
-                    )}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    disabled={savePersonalityMutation.isPending}
-                    onClick={() => setSelectedPersonality(initialPersonality)}
-                  >
-                    Reset
-                  </Button>
-                </div>
-              </>
-            )}
-          </CardContent>
-        </Card>
-
-        </>}
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Appearance</CardTitle>
-            <CardDescription>
-              Choose a light or dark canvas, or follow your system setting.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-2">
-              <label className="text-sm text-foreground" htmlFor="theme">
-                Theme
-              </label>
-              <Select
-                value={isClient ? theme : undefined}
-                onValueChange={setTheme}
-                disabled={!isClient}
-              >
-                <SelectTrigger id="theme">
-                  <SelectValue placeholder="Loading theme..." />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="dark">Dark</SelectItem>
-                  <SelectItem value="light">Light</SelectItem>
-                  <SelectItem value="system">System</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </CardContent>
-        </Card>
-
-        <ExportDataCard />
-
-        <DeleteAccountCard />
+            </CardContent>
+          </Card>
+        </div>
+        <div className="settings-group">
+          <ExportDataCard />
+          <DeleteAccountCard />
+        </div>
       </main>
     </div>
   );

@@ -1,10 +1,10 @@
 import { marked, type Token } from "marked";
 import {
   createQuoteMatcher,
+  isSourceRevision,
   MAX_EVIDENCE_QUOTE,
   normalizeQuotation,
-  SourceRevisionSchema,
-} from "@/lib/source-citations";
+} from "@/lib/source-citation-types";
 import { isRecord, isUuid } from "@/lib/utils";
 
 /**
@@ -288,7 +288,7 @@ export function parseChatQuoteChecks(value: unknown): ChatQuoteChecks | null {
   if (
     !isRecord(value) ||
     !isUuid(value.contractId) ||
-    !SourceRevisionSchema.safeParse(value.revision).success ||
+    !isSourceRevision(value.revision) ||
     !Array.isArray(value.checks)
   )
     return null;

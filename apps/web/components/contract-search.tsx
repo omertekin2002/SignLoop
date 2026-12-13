@@ -6,10 +6,13 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
+  useSyncExternalStore,
+  type ComponentType,
   type ReactNode,
 } from "react";
-import { Bot, ClipboardCheck, MessageSquare, NotebookPen, Search, X } from "lucide-react";
+import { Bot, ClipboardCheck, MessageSquare, NotebookPen, Search, SlidersHorizontal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -33,8 +36,8 @@ import {
   type ContractSearchMatch,
   type ContractStatusFilter,
 } from "@/lib/contract-search";
-import { CLARIFY_DECISION_STATE_LABELS } from "@/lib/clarify-decisions";
-import { CONTRACT_NOTE_FIELD_LABELS } from "@/lib/contract-notes";
+import { CLARIFY_DECISION_STATE_LABELS } from "@/lib/clarify-decision-constants";
+import { CONTRACT_NOTE_FIELD_LABELS } from "@/lib/contract-notes-constants";
 import { cn } from "@/lib/utils";
 import {
   useWorkspaceList,
@@ -87,11 +90,103 @@ export function useWorkspaceSearch(delay = CONTRACT_SEARCH_DEBOUNCE_MS) {
 
 export const useContractSearch = useWorkspaceSearch;
 
+/** A search box's text, held outside React state so typing re-renders only the field reading it. */
+export type SearchInputStore = {
+  get: () => string;
+  set: (value: string) => void;
+  subscribe: (listener: () => void) => () => void;
+};
+
+function createSearchInputStore(): SearchInputStore {
+  let value = "";
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set: (next) => {
+      if (next === value) return;
+      value = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+export type IsolatedWorkspaceSearch = {
+  /** The box's text; render it with `WorkspaceSearchInput`. */
+  input: SearchInputStore;
+  /** The trimmed term, settled after typing pauses. */
+  search: string;
+  clear: () => void;
+};
+
+/**
+ * `useWorkspaceSearch` for a large owner: the owner re-renders only when the term settles or is
+ * cleared, not on every keystroke, because the typed text lives in a store that only
+ * `WorkspaceSearchInput` reads. Same debounce, and clearing is immediate.
+ */
+export function useIsolatedWorkspaceSearch(
+  delay = CONTRACT_SEARCH_DEBOUNCE_MS,
+): IsolatedWorkspaceSearch {
+  const [input] = useState(createSearchInputStore);
+  const [search, setSearch] = useState("");
+  const settled = useRef("");
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = input.subscribe(() => {
+      clearTimeout(timer);
+      const next = input.get().trim();
+      if (next === settled.current) return;
+      timer = setTimeout(() => {
+        settled.current = next;
+        setSearch(next);
+      }, delay);
+    });
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [delay, input]);
+
+  const clear = useCallback(() => {
+    settled.current = "";
+    setSearch("");
+    input.set("");
+  }, [input]);
+
+  return useMemo(() => ({ input, search, clear }), [clear, input, search]);
+}
+
 type SearchFieldProps = {
   value: string;
   onChange: (value: string) => void;
   onClear: () => void;
 };
+
+/** One of the search fields below, showing what is typed into an isolated search. */
+export function WorkspaceSearchInput({
+  search,
+  field: Field,
+  className,
+}: {
+  search: Pick<IsolatedWorkspaceSearch, "input" | "clear">;
+  field: ComponentType<SearchFieldProps & { className?: string }>;
+  className?: string;
+}) {
+  const { input, clear } = search;
+  const value = useSyncExternalStore(input.subscribe, input.get, input.get);
+  return (
+    <Field
+      value={value}
+      onChange={input.set}
+      onClear={clear}
+      className={className}
+    />
+  );
+}
 
 /** A labelled search box, capped at the length the API accepts: Escape or the clear button empties it at once. */
 export function WorkspaceSearchField({
@@ -132,7 +227,8 @@ export function WorkspaceSearchField({
           autoComplete="off"
           className={cn(
             "[&::-webkit-search-cancel-button]:hidden",
-            compact ? "h-8 pl-8 pr-8 md:text-xs" : "pl-10 pr-10",
+            compact ? "h-8 pl-8 pr-8 md:text-xs" : "bg-card pl-10 pr-10",
+            !value && "text-ellipsis pr-3",
           )}
           // Capped here as the API counts, in code points after trimming; a native maxLength counts
           // UTF-16 code units, and leading spaces too.
@@ -176,7 +272,9 @@ export function ContractSearchField(
   );
 }
 
-export function ProjectSearchField(props: SearchFieldProps) {
+export function ProjectSearchField(
+  props: SearchFieldProps & { className?: string },
+) {
   return (
     <WorkspaceSearchField
       label="Search projects"
@@ -186,11 +284,13 @@ export function ProjectSearchField(props: SearchFieldProps) {
   );
 }
 
-export function ChatSearchField(props: SearchFieldProps) {
+export function ChatSearchField(
+  props: SearchFieldProps & { className?: string },
+) {
   return (
     <WorkspaceSearchField
       label="Search chats"
-      placeholder="Search chat titles and messages"
+      placeholder="Search titles and messages"
       compact
       {...props}
     />
@@ -232,7 +332,7 @@ export function useContractFilters() {
 const ANY_FILTER = "";
 
 const filterSelectClassName =
-  "h-10 w-full rounded-button border border-input bg-background px-4 py-2 text-sm text-foreground ring-offset-background focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring";
+  "filter-field mt-2 h-10 w-full rounded-button border border-input bg-card px-3 py-2 text-[14px] text-foreground transition-colors hover:border-foreground/40 focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring";
 
 /** Labelled status, added-date and decision selects, with an action that clears them all. */
 export function ContractFilterControls({
@@ -251,75 +351,101 @@ export function ContractFilterControls({
   const statusId = useId();
   const addedId = useId();
   const decisionsId = useId();
+  const panelId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const count = Object.values(filters).filter(Boolean).length;
 
   return (
-    <div className="flex flex-wrap items-end gap-3">
-      <div className="w-full sm:w-48">
-        <Label htmlFor={statusId}>Status</Label>
-        <select
-          id={statusId}
-          className={cn(filterSelectClassName, "mt-2")}
-          value={filters.status ?? ANY_FILTER}
-          onChange={(event) => {
-            const value = event.target.value;
-            onStatusChange(isContractStatusFilter(value) ? value : null);
-          }}
-        >
-          <option value={ANY_FILTER}>Any status</option>
-          {Object.entries(CONTRACT_STATUS_FILTERS).map(([value, { label }]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="w-full sm:w-48">
-        <Label htmlFor={addedId}>Added</Label>
-        <select
-          id={addedId}
-          className={cn(filterSelectClassName, "mt-2")}
-          value={filters.added ?? ANY_FILTER}
-          onChange={(event) => {
-            const value = event.target.value;
-            onAddedChange(isContractAddedFilter(value) ? value : null);
-          }}
-        >
-          <option value={ANY_FILTER}>Any time</option>
-          {Object.entries(CONTRACT_ADDED_FILTERS).map(([value, { label }]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </div>
-      <div className="w-full sm:w-56">
-        <Label htmlFor={decisionsId}>Decisions</Label>
-        <select
-          id={decisionsId}
-          className={cn(filterSelectClassName, "mt-2")}
-          value={filters.decisions ?? ANY_FILTER}
-          onChange={(event) => {
-            const value = event.target.value;
-            onDecisionsChange(isContractDecisionFilter(value) ? value : null);
-          }}
-        >
-          <option value={ANY_FILTER}>Any decisions</option>
-          {Object.entries(CONTRACT_DECISION_FILTERS).map(
-            ([value, { label }]) => (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="absolute -top-1 right-0 gap-1.5 px-2 text-primary-text sm:hidden"
+        aria-expanded={expanded}
+        aria-controls={panelId}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <SlidersHorizontal /> Filters{count ? ` (${count})` : ""}
+      </Button>
+      <div
+        id={panelId}
+        className={cn(
+          "flex min-w-0 flex-[1_1_37.5rem] flex-wrap items-end gap-3",
+          !expanded && "max-sm:hidden",
+        )}
+      >
+        <div className="min-w-0 flex-[1_1_11.5rem]">
+          <Label htmlFor={statusId}>Status</Label>
+          <select
+            id={statusId}
+            className={cn(filterSelectClassName, filters.status && "border-foreground/50 bg-secondary font-medium")}
+            value={filters.status ?? ANY_FILTER}
+            onChange={(event) => {
+              const value = event.target.value;
+              onStatusChange(isContractStatusFilter(value) ? value : null);
+            }}
+          >
+            <option value={ANY_FILTER}>Any status</option>
+            {Object.entries(CONTRACT_STATUS_FILTERS).map(([value, { label }]) => (
               <option key={value} value={value}>
                 {label}
               </option>
-            ),
+            ))}
+          </select>
+        </div>
+        <div className="min-w-0 flex-[1_1_11rem]">
+          <Label htmlFor={addedId}>Added</Label>
+          <select
+            id={addedId}
+            className={cn(filterSelectClassName, filters.added && "border-foreground/50 bg-secondary font-medium")}
+            value={filters.added ?? ANY_FILTER}
+            onChange={(event) => {
+              const value = event.target.value;
+              onAddedChange(isContractAddedFilter(value) ? value : null);
+            }}
+          >
+            <option value={ANY_FILTER}>Any time</option>
+            {Object.entries(CONTRACT_ADDED_FILTERS).map(([value, { label }]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="relative min-w-0 flex-[1.2_1_13rem]">
+          <Label htmlFor={decisionsId}>Decisions</Label>
+          <select
+            id={decisionsId}
+            className={cn(filterSelectClassName, filters.decisions && "border-foreground/50 bg-secondary font-medium")}
+            value={filters.decisions ?? ANY_FILTER}
+            onChange={(event) => {
+              const value = event.target.value;
+              onDecisionsChange(isContractDecisionFilter(value) ? value : null);
+            }}
+          >
+            <option value={ANY_FILTER}>Any decisions</option>
+            {Object.entries(CONTRACT_DECISION_FILTERS).map(
+              ([value, { label }]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ),
+            )}
+          </select>
+          {count > 0 && (
+            <Button
+              type="button"
+              variant="ghost"
+              className="absolute -top-0.5 right-0 h-7 gap-1 px-1.5 text-xs text-primary-text"
+              onClick={onClear}
+            >
+              <X /> Clear filters
+            </Button>
           )}
-        </select>
+        </div>
       </div>
-      {hasContractListFilters(filters) ? (
-        <Button type="button" variant="ghost" onClick={onClear}>
-          <X className="mr-2 h-4 w-4" />
-          Clear filters
-        </Button>
-      ) : null}
-    </div>
+    </>
   );
 }
 
@@ -438,7 +564,7 @@ export function WorkspaceSearchResults<T>({
 
   if (list.isLoading) {
     return (
-      <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="workspace-grid">
         {[1, 2, 3].map((item) => (
           <Skeleton key={item} className="h-44 w-full" />
         ))}

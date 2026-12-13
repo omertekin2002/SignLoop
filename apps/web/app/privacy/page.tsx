@@ -1,3 +1,4 @@
+import { PageNav } from "@/components/page-nav";
 import type { Metadata } from "next";
 import Link from "next/link";
 
@@ -13,8 +14,8 @@ export default function PrivacyPage() {
   return (
     <div className="app-page">
       <header className="app-header">
-        <div className="mx-auto max-w-3xl space-y-3 px-4 pb-6 pt-10 sm:px-6 lg:px-8">
-          <p className="app-eyebrow">SignLoop</p>
+        <div className="mx-auto max-w-3xl space-y-3 px-4 pb-6 sm:px-6 lg:px-8">
+          <PageNav home />
           <h1 className="app-title">Privacy Policy</h1>
           <p className="app-lede">Last updated October 26, 2026</p>
         </div>

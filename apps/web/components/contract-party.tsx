@@ -54,6 +54,7 @@ export function ContractParty({
   const choices = orderPartyChoices(partyChoices(latestParties), earlierParty);
   const listed = confirmed !== null && choices.includes(confirmed);
 
+  const detailKey = ["contract", contractId] as const;
   const save = useMutation({
     mutationFn: async (party: string | null) =>
       (
@@ -61,10 +62,30 @@ export function ContractParty({
           party,
         })
       ).data,
-    onMutate: (party) => setPendingParty(party),
-    onSuccess: (saved, party) => {
-      const currentDetail = queryClient.getQueryData<ContractDetail>(["contract", contractId]);
-      queryClient.setQueryData<ContractDetail>(["contract", contractId], (current) =>
+    // The page reads the party from the contract's cached detail, so writing it there first regroups
+    // the report at once; the server's answer then replaces it, and a refusal puts it back.
+    onMutate: async (party) => {
+      setPendingParty(party);
+      const wasChanging = changing;
+      focusAfterSave.current = party === null ? "first-choice" : "change";
+      setChanging(false);
+      // A detail read already on its way would land over the choice.
+      await queryClient.cancelQueries({ queryKey: detailKey, exact: true });
+      const previous = queryClient.getQueryData<ContractDetail>(detailKey);
+      queryClient.setQueryData<ContractDetail>(detailKey, (current) =>
+        current
+          ? {
+              ...current,
+              confirmedParty: party,
+              partyConfirmedAt: party === null ? null : new Date().toISOString(),
+            }
+          : current,
+      );
+      return { previous, wasChanging };
+    },
+    onSuccess: (saved) => {
+      const currentDetail = queryClient.getQueryData<ContractDetail>(detailKey);
+      queryClient.setQueryData<ContractDetail>(detailKey, (current) =>
         current ? { ...current, ...saved } : current,
       );
       // Revised drafts display this contract's confirmed party as a hint; mark cached revisions stale.
@@ -86,21 +107,26 @@ export function ContractParty({
           ...[...revisionIds].map((revisionId) => ["contract", revisionId] as const),
         );
       }
-      focusAfterSave.current = party === null ? "first-choice" : "change";
-      setChanging(false);
     },
-    onError: (error: ApiError) => {
+    onError: (error: ApiError, _party, context) => {
       toast.error(getApiErrorMessage(error, "Could not save which party you are"));
-      // A 409 means the latest analysis changed under the page: show its parties.
-      if (error.response?.status === 409) {
-        void invalidateAfterWrite(queryClient, ["contract", contractId]);
+      // Put back what the page showed before the click, and where the person was.
+      if (context) {
+        queryClient.setQueryData<ContractDetail>(detailKey, context.previous);
+        setChanging(context.wasChanging);
       }
+      focusAfterSave.current = null;
+      // Then read the contract again: a 409 means the latest analysis changed under the page, so
+      // this shows its parties, and any other failure may still have saved.
+      void invalidateAfterWrite(queryClient, detailKey);
     },
     onSettled: () => setPendingParty(undefined),
   });
 
+  // The controls stay disabled until the save is answered, and a disabled button can't take focus,
+  // so focus moves once it is enabled.
   const focusWhen = (target: "change" | "first-choice") => (button: HTMLButtonElement | null) => {
-    if (button && focusAfterSave.current === target) {
+    if (button && !button.disabled && focusAfterSave.current === target) {
       focusAfterSave.current = null;
       button.focus();
     }

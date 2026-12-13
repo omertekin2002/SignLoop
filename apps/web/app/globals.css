@@ -2,20 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
-/*
- * Design language: Dala — "constellation floating on black velvet". See /DESIGN.md.
- * The first block mirrors DESIGN.md "Quick Start" verbatim; everything after it is the
- * SignLoop mapping onto the shadcn semantic tokens that the components consume.
- * Dark is the reference theme; `.light` (set by next-themes) re-points the semantic tokens at a
- * paper-white canvas while keeping the same single violet accent.
- */
+/* Shared colour, type and spacing tokens. See the SignLoop section of DESIGN.md. */
 @layer base {
   :root {
     /* Colors */
     --color-void: #000000;
     --color-bone-white: #ffffff;
-    --color-ash-gray: #9a9a9a;
-    --color-silver-mist: #bdbdbd;
+    --color-ash-gray: #a3a2b2;
+    --color-silver-mist: #c1c0cf;
     --color-electric-iris: #8052ff;
     --color-saffron-spark: #ffb829;
     --color-deep-verdant: #15846e;
@@ -79,103 +73,64 @@
     --element-gap-min: 6px;
     --element-gap-max: 18px;
 
-    /* Border Radius */
-    --radius-3xl: 24px;
-    --radius-full: 9999px;
+    /* Small controls sit inside cards, rows sit inside menus. */
+    --radius: 9px;
+    --radius-3xl: 16px;
+    --radius-nav: 7px;
+    --radius-tags: 4px;
+    --radius-cards: 12px;
+    --radius-buttons: 7px;
 
-    /* Named Radii */
-    --radius-nav: 24px;
-    --radius-tags: 9999px;
-    --radius-cards: 24px;
-    --radius-buttons: 24px;
-
-    /* Surfaces */
-    --surface-void-canvas: #000000;
-    --surface-deep-verdant-tint: #15846e;
-    --surface-electric-iris: #8052ff;
-
-    /*
-     * SignLoop product extensions — not in the Dala source. A working app needs overlays,
-     * form wells, structural separators, and risk semantics that a marketing site does not.
-     * Neutrals stay achromatic so the violet accent keeps its monopoly on colour.
-     */
-    --color-void-raised: #0c0c0c; /* menus, dialogs: the only layer allowed above the void */
-    --color-graphite: #171717; /* hover and selected fills */
-    --color-hairline: #1f1f1f; /* structural separators only, never decoration */
-    --color-hairline-strong: #333333; /* form-control outlines */
-    --color-signal-red: #ff5c5c; /* destructive + high risk (6.9:1 on void) */
-    --color-verdant-glow: #3fc9a6; /* readable Deep Verdant for low-risk text on void */
-
-    /* Semantic tokens consumed by Tailwind (tailwind.config.ts) and shadcn components */
-    --background: var(--color-void);
-    --foreground: var(--color-bone-white);
-    --card: var(--color-void);
-    --card-foreground: var(--color-bone-white);
-    --popover: var(--color-void-raised);
-    --popover-foreground: var(--color-bone-white);
-    --primary: var(--color-electric-iris);
-    --primary-foreground: var(--color-bone-white);
-    /*
-     * Iris as text (small labels, badge text, link hovers). Electric Iris itself is only 4.6:1 on the
-     * void and falls under 4.5:1 on the hover tint (4.4:1), Graphite (3.9:1) and its own 15% tint (4.1:1),
-     * so text uses a lifted iris: 6.0:1 on the void, 5.7:1 on the 3% hover tint, 5.6:1 on Void Raised,
-     * 5.1:1 on Graphite, 5.4:1 on the 15% iris tint (the default badge). --primary stays Electric Iris.
-     * lib/theme-contrast.test.ts checks these ratios.
-     */
-    --primary-text: #9370ff;
-    --secondary: var(--color-graphite);
-    --secondary-foreground: var(--color-bone-white);
-    --muted: var(--color-graphite);
-    --muted-foreground: var(--color-ash-gray);
-    --subtle-foreground: var(--color-silver-mist);
-    --accent: var(--color-graphite);
-    --accent-foreground: var(--color-bone-white);
-    --highlight: var(--color-saffron-spark);
-    --destructive: var(--color-signal-red);
-    --destructive-foreground: var(--color-bone-white);
-    --success: var(--color-verdant-glow);
-    --code-background: var(--color-void-raised);
-    --border: var(--color-hairline);
-    --input: var(--color-hairline-strong);
-    --ring: var(--color-electric-iris);
-    --radius: var(--radius-3xl);
-
+    /* Graphite, paper and a copper detail shared with the tour. */
+    --background: #141516;
+    --foreground: #f3f2ee;
+    --card: #1c1d1f;
+    --card-foreground: var(--foreground);
+    --popover: #232426;
+    --popover-foreground: var(--foreground);
+    --primary: #f1efe9;
+    --primary-foreground: #17181a;
+    --primary-text: #efc29b;
+    --secondary: #2c2d30;
+    --secondary-foreground: var(--foreground);
+    --muted: #28292b;
+    --muted-foreground: #acaeaf;
+    --subtle-foreground: #cccdcc;
+    --accent: #333437;
+    --accent-foreground: var(--foreground);
+    --highlight: #f5c470;
+    --destructive: #ff938a;
+    --destructive-foreground: #271716;
+    --success: #83cfaf;
+    --code-background: #191a1c;
+    --border: #333437;
+    --input: #47494c;
+    --ring: #d9ae89;
+    --overlay-shadow: 0 2px 5px #00000024, 0 12px 32px #00000040;
     color-scheme: dark;
   }
 
-  /*
-   * Light mode — a SignLoop extension, not in the Dala source. Only semantic tokens move; the Dala
-   * palette keeps its literal names. Greys and Saffron are darkened because the dark-theme values
-   * fall below 4.5:1 on white (Ash Gray 2.8:1, Saffron 1.6:1). Iris text is deepened too: Electric
-   * Iris is 4.6:1 on white but 4.3:1 on the hover tint and 3.8:1 on its 15% badge tint.
-   */
   .light {
-    --background: #ffffff;
-    --foreground: #0a0a0a;
+    --background: #f7f7f4;
+    --foreground: #202123;
     --card: #ffffff;
-    --card-foreground: #0a0a0a;
     --popover: #ffffff;
-    --popover-foreground: #0a0a0a;
-    --primary: var(--color-electric-iris); /* white on iris 4.9:1 */
+    --primary: #222325;
     --primary-foreground: #ffffff;
-    /* Iris as text, deepened: 6.3:1 on white, 5.9:1 on the 3% hover tint, 5.6:1 on muted, 5.2:1 on the 15% iris tint (the default badge) */
-    --primary-text: #6538eb;
-    --secondary: #f2f2f2;
-    --secondary-foreground: #0a0a0a;
-    --muted: #f2f2f2;
-    --muted-foreground: #6b6b6b; /* 5.3:1 on white */
-    --subtle-foreground: #4d4d4d;
-    --accent: #f2f2f2;
-    --accent-foreground: #0a0a0a;
-    --highlight: #8f5300; /* Saffron, deepened to 6.2:1 on white, 4.9:1 on its 15% tint (the medium-risk badge) */
-    --destructive: #b42318; /* 6.6:1 on white, 5.1:1 on its 15% tint (the high-risk badge) */
-    --destructive-foreground: #ffffff;
-    --success: #106f5c; /* Deep Verdant, deepened to 6.1:1 on white, 4.9:1 on its 15% tint (the low-risk badge) */
-    --code-background: #f5f5f5;
-    --border: #e6e6e6;
-    --input: #cfcfcf;
-    --ring: var(--color-electric-iris);
-
+    --primary-text: #814821;
+    --secondary: #eaeae6;
+    --muted: #f1f1ed;
+    --muted-foreground: #616363;
+    --subtle-foreground: #4b4d4f;
+    --accent: #e9eae6;
+    --highlight: #834c00;
+    --destructive: #ab291f;
+    --success: #11624e;
+    --code-background: #f4f4f1;
+    --border: #e0e1dc;
+    --input: #cccdc7;
+    --ring: #975526;
+    --overlay-shadow: 0 2px 5px #1a1b1c08, 0 12px 32px #1a1b1c14;
     color-scheme: light;
   }
 }
@@ -190,51 +145,182 @@
     font-feature-settings: "ss01" 1, "rlig" 1, "calt" 1;
   }
 
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 4px;
+  }
+
   ::selection {
-    background-color: color-mix(in srgb, var(--color-electric-iris) 45%, transparent);
+    background-color: color-mix(in srgb, var(--primary-text) 20%, transparent);
     color: var(--foreground);
   }
 }
 
 @layer components {
+  .signature {
+    font-family: var(--font-signature), Georgia, serif;
+    font-style: italic;
+    font-weight: 400;
+    letter-spacing: -0.015em;
+  }
+
+  .menu-surface {
+    @apply z-50 overflow-hidden rounded-lg border border-input bg-popover text-popover-foreground;
+    box-shadow: var(--overlay-shadow);
+  }
+
+  .menu-row {
+    @apply relative flex min-h-9 cursor-pointer select-none items-center gap-2.5 rounded-sm px-2.5 py-2 text-[14px] leading-5 outline-none focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50;
+  }
+
+  .menu-row > svg {
+    @apply size-4 shrink-0;
+  }
+
+  .dialog-surface {
+    @apply fixed left-1/2 top-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-5 overflow-y-auto overscroll-contain rounded-card border border-input bg-popover p-5 text-popover-foreground sm:p-6;
+    grid-template-columns: minmax(0, 1fr);
+    box-shadow: var(--overlay-shadow);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .menu-surface[data-state="open"],
+    .dialog-surface[data-state="open"] {
+      animation: show-overlay 130ms ease-out;
+    }
+
+    @keyframes show-overlay {
+      from { opacity: 0; translate: 0 3px; }
+      to { opacity: 1; translate: 0; }
+    }
+  }
+
+  @media (pointer: coarse) {
+    .menu-row {
+      min-height: 44px;
+    }
+  }
+
+  /* Opening the sidebar changes the available width without resizing the window. */
+  .workspace-grid {
+    @apply grid gap-4;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 18.5rem), 1fr));
+  }
+
+  .collection-list {
+    container-type: inline-size;
+  }
+
+  /* The name must keep its own line, even with the workspace sidebar open. */
+  @container (max-width: 36rem) {
+    .collection-list .collection-row {
+      grid-template-columns: auto minmax(0, 1fr);
+      row-gap: 0.5rem;
+      padding-right: 3rem;
+    }
+
+    .collection-row .entry-details {
+      grid-column: 2;
+      flex-wrap: wrap;
+      gap: 0.375rem 0.75rem;
+    }
+  }
+
+  /* Retain the platform picker on touch devices and in older browsers. */
+  @supports (appearance: base-select) {
+    @media (pointer: fine) {
+      .filter-field, .filter-field::picker(select) {
+        appearance: base-select;
+      }
+
+      .filter-field {
+        align-items: center;
+      }
+
+      .filter-field::picker-icon {
+        content: "";
+        width: 7px;
+        height: 7px;
+        border: solid var(--muted-foreground);
+        border-width: 0 1.5px 1.5px 0;
+        transform: rotate(45deg);
+        margin-right: 4px;
+        margin-top: -3px;
+      }
+
+      .filter-field::picker(select) {
+        @apply mt-1 rounded-lg border border-solid border-input bg-popover p-1 text-[14px] text-popover-foreground;
+        box-shadow: var(--overlay-shadow);
+      }
+
+      .filter-field option {
+        @apply flex min-h-9 cursor-pointer justify-between rounded-sm px-2.5 py-2;
+      }
+
+      .filter-field option::checkmark {
+        order: 1;
+      }
+
+      .filter-field option:is(:hover, :focus-visible) {
+        @apply bg-accent text-accent-foreground outline-none;
+      }
+    }
+  }
+
+  .settings-group {
+    @apply divide-y rounded-card border bg-card px-5 sm:px-6;
+  }
+
+  .settings-group > .settings-row {
+    @apply grid min-w-0 grid-cols-1 gap-4 rounded-none border-x-0 border-b-0 bg-transparent py-5 sm:py-6 md:grid-cols-2 md:items-start md:gap-12;
+  }
+
+  .settings-group > .settings-row:first-child {
+    border-top: 0;
+  }
+
+  .settings-row > div {
+    @apply min-w-0 p-0;
+  }
+
+  .settings-row h2 {
+    @apply flex items-center gap-2 text-[16px] tracking-[-0.02em];
+  }
+
+  .settings-row h2 svg {
+    @apply size-4 text-subtle-foreground;
+  }
+
+  .contract-layout {
+    @apply mx-auto flex max-w-7xl flex-col gap-5 px-4 sm:px-6 lg:grid lg:grid-cols-[240px_minmax(0,1fr)] lg:gap-9 lg:px-8;
+  }
+
+  /* Leave the jump target and its focus ring below the sticky section menu. */
+  .contract-layout [id][tabindex="-1"] {
+    @apply max-lg:scroll-mt-20;
+  }
+
   .app-page {
     @apply relative min-h-screen bg-background;
   }
 
-  /* Dala nav: transparent on the void — no border, no backdrop blur. */
   .app-header {
     @apply bg-transparent;
   }
 
-  /* Hierarchy through scale and tracking, never weight. */
   .app-title {
-    @apply text-subheading font-normal text-foreground md:text-heading-sm;
+    @apply text-subheading font-medium text-foreground md:text-heading-sm;
+    letter-spacing: -0.045em;
+    overflow-wrap: anywhere;
   }
 
-  /* Small uppercase Saffron label that sits above body copy. */
   .app-eyebrow {
-    @apply text-nav-label font-semibold uppercase text-highlight;
+    @apply text-caption font-medium uppercase tracking-[0.12em] text-muted-foreground;
   }
 
-  /* Long-form body copy: the signature ultra-light 18px weight. */
   .app-lede {
-    @apply text-body font-extralight text-subtle-foreground;
+    @apply text-base leading-relaxed text-subtle-foreground;
   }
-}
-
-@keyframes fade-in-up {
-  0% {
-    opacity: 0;
-    transform: translateY(20px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.animate-fade-in-up {
-  animation: fade-in-up 1s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 /* Landing sections (components/landing-hero.tsx): blur-lift reveal, lit copy, and touch snapping. */
@@ -302,34 +388,7 @@
   animation: landing-scroll-cue 1.8s cubic-bezier(0.65, 0, 0.35, 1) infinite;
 }
 
-@keyframes typingCursorBlink {
-  0%,
-  49% {
-    opacity: 1;
-  }
-
-  50%,
-  100% {
-    opacity: 0;
-  }
-}
-
-.typing-cursor {
-  display: inline-block;
-  min-width: 0.6ch;
-  animation: typingCursorBlink 1s steps(1, end) infinite;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .typing-cursor {
-    animation: none;
-  }
-
-  .animate-fade-in-up {
-    animation: none;
-    opacity: 1;
-  }
-
   .landing-reveal {
     opacity: 1;
     transform: none;

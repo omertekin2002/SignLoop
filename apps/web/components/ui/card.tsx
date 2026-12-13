@@ -41,7 +41,10 @@ const CardTitle = React.forwardRef<
 >(({ className, children, as: Heading = "h3", ...props }, ref) => (
   <Heading
     ref={ref}
-    className={cn("text-heading-2xs font-normal text-foreground", className)}
+    className={cn(
+      "text-[18px] font-semibold leading-6 tracking-[-0.025em] text-foreground",
+      className,
+    )}
     {...props}
   >
     {children}
@@ -55,7 +58,10 @@ const CardDescription = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <p
     ref={ref}
-    className={cn("text-sm text-muted-foreground", className)}
+    className={cn(
+      "text-[14px] leading-[1.55] text-muted-foreground",
+      className,
+    )}
     {...props}
   />
 ));

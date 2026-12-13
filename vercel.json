@@ -3,6 +3,7 @@
   "installCommand": "bun install --frozen-lockfile --linker hoisted",
   "buildCommand": "bunx turbo build --filter=web",
   "outputDirectory": "apps/web/.next",
+  "regions": ["fra1"],
   "ignoreCommand": "git diff --quiet HEAD^ HEAD -- apps/web/ packages/ package.json bun.lock turbo.json vercel.json",
   "crons": [
     { "path": "/api/cron/storage-cleanup", "schedule": "0 3 * * *" }

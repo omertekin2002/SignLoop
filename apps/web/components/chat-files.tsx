@@ -11,7 +11,7 @@ import {
   parseChatDownloads,
   isChatImage,
   type ChatDownloadFile,
-} from "@/lib/chat-files-shared";
+} from "@/lib/chat-files-constants";
 import { Button } from "@/components/ui/button";
 
 /** Keep a local download URL alive only while its blob is mounted. */

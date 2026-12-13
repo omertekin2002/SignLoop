@@ -1,7 +1,10 @@
+import { LandingHero } from "@/components/landing-hero";
 import Dashboard from "@/components/dashboard";
+import { WorkspaceBoundary } from "@/components/providers";
 
 type HomeProps = {
   searchParams?: Promise<{
+    chat?: string | string[];
     q?: string | string[];
   }>;
 };
@@ -16,12 +19,13 @@ function normalizeInitialPrompt(value: string | string[] | undefined): string | 
 
 export default async function Home({ searchParams }: HomeProps) {
   const params = await searchParams;
+  const prompt = normalizeInitialPrompt(params?.q);
+  const chat = Array.isArray(params?.chat) ? params.chat[0] : params?.chat;
+  if (!prompt && chat !== "1") return <LandingHero />;
 
   return (
-    <Dashboard
-      landingHero
-      startTemporary
-      initialTemporaryPrompt={normalizeInitialPrompt(params?.q)}
-    />
+    <WorkspaceBoundary>
+      <Dashboard startTemporary initialTemporaryPrompt={prompt} />
+    </WorkspaceBoundary>
   );
 }

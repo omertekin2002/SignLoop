@@ -17,9 +17,35 @@ async function withMigrationLock(client, work) {
   }
 }
 
+const migrationsDirectory = () => path.join(process.cwd(), "db", "migrations");
+
+/** The migration files in the order they apply. */
+export async function listMigrationFiles() {
+  return (await readdir(migrationsDirectory()))
+    .filter((file) => /^\d+_.+\.sql$/.test(file))
+    .sort();
+}
+
+/**
+ * How many of `files` schema_migrations records. `query` runs one plain statement with no
+ * transaction or lock (`SELECT count(*)::integer AS applied_count FROM schema_migrations WHERE
+ * filename = ANY($1::text[])` with `files` as $1), over whichever transport the caller prefers. A
+ * database without the table yet (undefined_table) has applied none. A caller that finds fewer
+ * than `files.length` runs `runMigrations`, which rechecks each file under the migration lock.
+ */
+export async function countAppliedMigrations(query, files) {
+  try {
+    const { rows } = await query(files);
+    return Number(rows[0]?.applied_count ?? 0);
+  } catch (error) {
+    if (error?.code === "42P01") return 0;
+    throw error;
+  }
+}
+
 export async function runMigrations(client) {
-  const directory = path.join(process.cwd(), "db", "migrations");
-  const files = (await readdir(directory)).filter((file) => /^\d+_.+\.sql$/.test(file)).sort();
+  const directory = migrationsDirectory();
+  const files = await listMigrationFiles();
   const applied = await withMigrationLock(client, async () => {
     await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
       filename text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()

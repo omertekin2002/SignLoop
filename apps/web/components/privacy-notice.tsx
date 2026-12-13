@@ -1,12 +1,14 @@
 "use client";
 
+import { ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useAuth } from "@workos-inc/authkit-nextjs/components";
 import {
   AlertDialog,
   AlertDialogAction,
+  AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -18,28 +20,31 @@ import {
   hasPrivacyConsent,
 } from "@/lib/privacy-consent";
 
-const NOTICE_TEXT =
-  "SignLoop works with Third-Party Large Language Model Providers, your data may be stored and processed for analysis. Providers may use your prompts, completions and responses to train new models. Providers may also publish your prompts, responses completions publicly. Use extreme discretion not to reveal sensitive information, we recommend completely redacting all personal information prior to using SignLoop";
-
 export function PrivacyNotice() {
   const { loading, user } = useAuth();
   const isLoaded = !loading;
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
-  // The policy page must stay readable before the notice is accepted.
-  const isAuthPage =
+  // Reading the tour, sample or policy sends nothing to a model. Ask before entering
+  // the workspace, including a temporary chat opened directly from a shared draft.
+  const params = useSearchParams();
+  const isPublicReading =
+    (pathname === "/" &&
+      params.get("chat") !== "1" &&
+      !params.get("q")?.trim()) ||
+    pathname === "/sample" ||
     pathname.startsWith("/sign-in") ||
     pathname.startsWith("/sign-up") ||
     pathname === "/privacy";
 
   useEffect(() => {
-    if (!isLoaded || isAuthPage) {
+    if (!isLoaded || isPublicReading) {
       setOpen(false);
       return;
     }
 
     setOpen(!hasPrivacyConsent(user?.id));
-  }, [isAuthPage, isLoaded, user?.id]);
+  }, [isPublicReading, isLoaded, user?.id]);
 
   const handleAcknowledge = () => {
     acknowledgePrivacyConsent(user?.id);
@@ -50,17 +55,42 @@ export function PrivacyNotice() {
 
   return (
     <AlertDialog open={open}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>SignLoop Privacy Notice</AlertDialogTitle>
-          <AlertDialogDescription>
-            {NOTICE_TEXT}{" "}
-            <Link href="/privacy" className="text-highlight underline underline-offset-4">
-              Read the privacy policy
-            </Link>
+      <AlertDialogContent className="gap-6">
+        <AlertDialogHeader className="space-y-3 text-left">
+          <AlertDialogTitle className="flex items-center gap-2.5">
+            <ShieldCheck
+              className="size-5 shrink-0 text-primary-text"
+              aria-hidden
+            />
+            SignLoop Privacy Notice
+          </AlertDialogTitle>
+          <AlertDialogDescription asChild>
+            <div className="space-y-3">
+              <p>
+                SignLoop sends your messages and document content to third-party
+                AI providers. This includes temporary chats.
+              </p>
+              <p>
+                Providers may store, process or publish your prompts and
+                responses, or use them to train models.
+              </p>
+              <p className="rounded-md bg-muted px-3 py-2.5 font-medium text-foreground">
+                Remove personal and sensitive information before sharing
+                anything.
+              </p>
+              <Link
+                href="/privacy"
+                className="inline-block text-[13px] text-subtle-foreground underline underline-offset-4 hover:text-foreground"
+              >
+                Read the privacy policy
+              </Link>
+            </div>
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
+        <AlertDialogFooter className="gap-y-2">
+          <AlertDialogCancel asChild>
+            <Link href="/">Back to home</Link>
+          </AlertDialogCancel>
           <AlertDialogAction onClick={handleAcknowledge}>
             I Understand and Accept
           </AlertDialogAction>

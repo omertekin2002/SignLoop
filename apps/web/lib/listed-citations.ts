@@ -131,13 +131,25 @@ export function listedCitationPattern(fact: ListedFact): RegExp {
   return new RegExp(`^${fact.prefix}-(\\d{1,3})$`);
 }
 
+// One compiled pattern per prefix: a page looks quotations up many times per render, and each
+// lookup tries every list. The patterns have no global flag, so sharing them keeps no state.
+const compiledPatterns = new Map<string, RegExp>();
+
+function compiledPattern(fact: ListedFact): RegExp {
+  let pattern = compiledPatterns.get(fact.prefix);
+  if (!pattern) {
+    pattern = listedCitationPattern(fact);
+    compiledPatterns.set(fact.prefix, pattern);
+  }
+  return pattern;
+}
+
 /** The index a reference names in this list, or null when it is not a reference to this list. */
 export function listedCitationIndex(
   fact: ListedFact,
   ref: unknown,
 ): number | null {
-  const match =
-    typeof ref === "string" ? listedCitationPattern(fact).exec(ref) : null;
+  const match = typeof ref === "string" ? compiledPattern(fact).exec(ref) : null;
   return match ? Number(match[1]) : null;
 }
 

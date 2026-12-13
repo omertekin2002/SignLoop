@@ -93,18 +93,18 @@ export const STUB_CONTRACT_FIXTURE = new URL("./fixtures/e2e-services-agreement.
 export const STUB_ANALYSIS_FLAGS = [
   {
     type: "Automatic renewal",
-    explanation: "Stub finding: the agreement renews for another year unless notice is given 60 days before the term ends.",
+    explanation: "The agreement renews for another year unless notice is given 60 days before the term ends.",
     quote:
       "This agreement renews automatically for successive twelve-month terms unless either party gives 60 days' written notice before the end of the current term.",
   },
   {
     type: "Late payment interest",
-    explanation: "Stub finding: unpaid invoices accrue interest at 4% a month, which compounds quickly.",
+    explanation: "Unpaid invoices accrue interest at 4% a month, which compounds quickly.",
     quote: "Late payments accrue interest at 4% per month until paid in full.",
   },
   {
     type: "Liability cap",
-    explanation: "Stub finding: the Provider's liability is capped at one month of fees.",
+    explanation: "The Provider's liability is capped at one month of fees.",
     quote: "The Provider's total liability under this agreement is limited to the fees paid in the previous month.",
   },
 ] as const;
@@ -245,12 +245,12 @@ export const STUB_KEY_DATE_DERIVED_FROM = "The yearly fee review in the Fees cla
 export const STUB_KEY_DATE_QUOTE = "The Provider may review the monthly fee once a year, on 1 April.";
 
 /** The stub's one question to ask, which the page lists only under Before you sign. */
-export const STUB_QUESTION = "Stub question: can the late-payment interest be reduced?";
+export const STUB_QUESTION = "Can the late-payment interest be reduced?";
 
 /** The fixture analysis's risk badge, as the Analysis History card shows it. */
 export const STUB_RISK_BADGE = "MEDIUM";
 
-export const STUB_ANALYSIS_SUMMARY = "Stub analysis: a twelve-month website services agreement.";
+export const STUB_ANALYSIS_SUMMARY = "A twelve-month agreement for website design, hosting and maintenance.";
 
 /**
  * A revised draft of the fixture contract (e2e/fixtures/e2e-services-agreement-revised.txt): the
@@ -270,7 +270,7 @@ export const STUB_REVISED_PAYMENT_QUOTE =
   "The Client will pay the Provider a monthly fee of 1,500 GBP, invoiced on the first day of each month.";
 
 /** The revised draft's one question to ask, in place of STUB_QUESTION. */
-export const STUB_REVISED_QUESTION = "Stub question: why did the monthly fee rise to 1,500 GBP?";
+export const STUB_REVISED_QUESTION = "Why did the monthly fee rise to 1,500 GBP?";
 
 /** The topic and sentences of the stub's one project difference (stubProjectDifference). */
 export const STUB_PROJECT_DIFFERENCE = {
@@ -327,8 +327,8 @@ function fixtureAnalysis() {
   return {
     risk_badge: STUB_RISK_BADGE,
     key_points: [
-      "Stub key point: the agreement renews automatically each year.",
-      "Stub key point: late payments accrue interest every month.",
+      "The agreement renews automatically each year.",
+      "Late payments accrue interest every month.",
     ],
     summary: {
       what_it_is: STUB_ANALYSIS_SUMMARY,

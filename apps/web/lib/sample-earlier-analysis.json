@@ -2,11 +2,11 @@
   "proposed_jurisdiction": null,
   "risk_badge": "MEDIUM",
   "key_points": [
-    "Stub key point: the agreement renews automatically each year.",
-    "Stub key point: late payments accrue interest every month."
+    "The agreement renews automatically each year.",
+    "Late payments accrue interest every month."
   ],
   "summary": {
-    "what_it_is": "Stub analysis: a twelve-month website services agreement.",
+    "what_it_is": "A twelve-month agreement for website design, hosting and maintenance.",
     "payments": {
       "amount": "1,500 GBP",
       "frequency": "Monthly",
@@ -171,7 +171,7 @@
     {
       "type": "Automatic renewal",
       "severity": 7,
-      "explanation": "Stub finding: the agreement renews for another year unless notice is given 60 days before the term ends.",
+      "explanation": "The agreement renews for another year unless notice is given 60 days before the term ends.",
       "where": null,
       "confidence": 90,
       "citation": {
@@ -187,7 +187,7 @@
     {
       "type": "Liability cap",
       "severity": 5,
-      "explanation": "Stub finding: the Provider's liability is capped at one month of fees.",
+      "explanation": "The Provider's liability is capped at one month of fees.",
       "where": null,
       "confidence": 90,
       "citation": {
@@ -204,7 +204,7 @@
   "normal_in_region": [],
   "next_actions": {
     "questions_to_ask": [
-      "Stub question: why did the monthly fee rise to 1,500 GBP?"
+      "Why did the monthly fee rise to 1,500 GBP?"
     ],
     "email_templates": []
   },

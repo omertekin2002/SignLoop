@@ -103,7 +103,7 @@ describe("chat search", () => {
     const field = screen.getByRole("searchbox", { name: "Search chats" });
     expect(field).toHaveAttribute(
       "placeholder",
-      "Search chat titles and messages",
+      "Search titles and messages",
     );
     // The field caps its value in code points itself; a native maxLength counts UTF-16 code units.
     expect(field).not.toHaveAttribute("maxLength");

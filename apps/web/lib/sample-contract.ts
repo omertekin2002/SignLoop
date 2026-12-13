@@ -28,9 +28,6 @@ export const SAMPLE_ANALYZED_ON = "Dec 5, 2026 (sample)";
  */
 export const SAMPLE_ANALYSIS_CREATED_AT = "2026-12-05";
 
-/** The Overview's model line, which says that no model ran for this page. */
-export const SAMPLE_MODEL_LINE = "Sample analysis, fixed for this page (no model ran)";
-
 export const SAMPLE_CONTRACT_TEXT = `WEBSITE SERVICES AGREEMENT
 
 This agreement is between Example Studio Ltd (the "Provider") and the client named in the order form (the "Client"). It is a fictional contract that SignLoop shows as a sample; it names no real person or organisation.

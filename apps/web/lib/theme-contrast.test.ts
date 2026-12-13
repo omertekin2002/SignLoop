@@ -3,25 +3,32 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-// Reads the theme tokens from app/globals.css and checks that iris used as text (`--primary-text`)
+// Reads the theme tokens from app/globals.css and checks that accent text (`--primary-text`)
 // keeps WCAG AA (4.5:1) on every surface it sits on, in both themes, so a palette edit cannot
 // silently regress it. Colours mix the way Tailwind's opacity modifiers do (color-mix in sRGB).
 
 const CSS = readFileSync(
-  path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../app/globals.css"),
+  path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../app/globals.css",
+  ),
   "utf8",
 );
 
 type Rgb = [number, number, number];
 
 function declarations(selector: string): Map<string, string> {
-  const start = CSS.search(new RegExp(`^\\s*${selector.replace(".", "\\.")}\\s*\\{`, "m"));
+  const start = CSS.search(
+    new RegExp(`^\\s*${selector.replace(".", "\\.")}\\s*\\{`, "m"),
+  );
   if (start < 0) throw new Error(`No ${selector} block in globals.css`);
   const open = CSS.indexOf("{", start);
   const close = CSS.indexOf("}", open);
   const body = CSS.slice(open + 1, close).replace(/\/\*[\s\S]*?\*\//g, "");
   const tokens = new Map<string, string>();
-  for (const [, name = "", value = ""] of body.matchAll(/(--[\w-]+)\s*:\s*([^;]+);/g)) {
+  for (const [, name = "", value = ""] of body.matchAll(
+    /(--[\w-]+)\s*:\s*([^;]+);/g,
+  )) {
     tokens.set(name, value.trim());
   }
   return tokens;
@@ -50,7 +57,9 @@ function hexRgb(hex: string): Rgb {
 
 /** `color-mix(in srgb, top <alpha>, transparent)` painted over `under`. */
 function over(top: Rgb, alpha: number, under: Rgb): Rgb {
-  return top.map((channel, i) => channel * alpha + (under[i] ?? 0) * (1 - alpha)) as Rgb;
+  return top.map(
+    (channel, i) => channel * alpha + (under[i] ?? 0) * (1 - alpha),
+  ) as Rgb;
 }
 
 function luminance(rgb: Rgb): number {
@@ -74,11 +83,19 @@ function surfaces(tokens: Map<string, string>): Record<string, Rgb> {
     popover: resolve(tokens, "--popover"),
     muted: resolve(tokens, "--muted"),
     // PICKER_ITEM_CLASS and similar rows: `hover:bg-foreground/[0.03]` on a card.
-    "3% foreground hover tint": over(resolve(tokens, "--foreground"), 0.03, card),
-    // The default Badge: `bg-primary/15`.
-    "15% primary tint (default badge)": over(resolve(tokens, "--primary"), 0.15, card),
+    "3% foreground hover tint": over(
+      resolve(tokens, "--foreground"),
+      0.03,
+      card,
+    ),
+    // Selection tint, including a margin for hover.
+    "15% primary tint": over(resolve(tokens, "--primary"), 0.15, card),
     // Its own tint, in case a badge or chip is tinted with the text colour.
-    "15% primary-text tint": over(resolve(tokens, "--primary-text"), 0.15, card),
+    "15% primary-text tint": over(
+      resolve(tokens, "--primary-text"),
+      0.15,
+      card,
+    ),
   };
 }
 
@@ -87,23 +104,55 @@ describe("theme contrast", () => {
     const iris = hexRgb("#8052ff");
     expect(contrast(iris, hexRgb("#ffffff"))).toBeCloseTo(4.6, 1);
     expect(contrast(hexRgb("#ffffff"), iris)).toBeCloseTo(4.6, 1);
-    expect(contrast(iris, over(hexRgb("#0a0a0a"), 0.03, hexRgb("#ffffff")))).toBeLessThan(4.5);
+    expect(
+      contrast(iris, over(hexRgb("#0a0a0a"), 0.03, hexRgb("#ffffff"))),
+    ).toBeLessThan(4.5);
   });
 
   for (const [theme, tokens] of Object.entries(THEMES)) {
     describe(`${theme} theme`, () => {
       for (const [surface, background] of Object.entries(surfaces(tokens))) {
         it(`keeps --primary-text at 4.5:1 or more on ${surface}`, () => {
-          expect(contrast(resolve(tokens, "--primary-text"), background)).toBeGreaterThanOrEqual(4.5);
+          expect(
+            contrast(resolve(tokens, "--primary-text"), background),
+          ).toBeGreaterThanOrEqual(4.5);
         });
       }
 
-      it("keeps --primary and --ring at Electric Iris for buttons, rings and the quote rule", () => {
-        const iris = resolve(tokens, "--color-electric-iris");
-        expect(iris).toEqual(hexRgb("#8052ff"));
-        expect(resolve(tokens, "--primary")).toEqual(iris);
-        expect(resolve(tokens, "--ring")).toEqual(iris);
+      it("keeps filled buttons legible at rest, on hover and while pressed", () => {
+        const ink = resolve(tokens, "--primary-foreground");
+        for (const opacity of [1, 0.9, 0.8]) {
+          for (const surface of Object.values(surfaces(tokens))) {
+            const fill = over(resolve(tokens, "--primary"), opacity, surface);
+            expect(contrast(ink, fill)).toBeGreaterThanOrEqual(4.5);
+          }
+        }
       });
+
+      for (const surface of [
+        "--background",
+        "--card",
+        "--popover",
+        "--muted",
+        "--accent",
+      ]) {
+        it(`keeps labels and keyboard focus visible on ${surface}`, () => {
+          const base = resolve(tokens, surface);
+          expect(
+            contrast(resolve(tokens, "--ring"), base),
+          ).toBeGreaterThanOrEqual(3);
+          for (const text of [
+            "--foreground",
+            "--muted-foreground",
+            "--subtle-foreground",
+            "--primary-text",
+          ]) {
+            expect(
+              contrast(resolve(tokens, text), base),
+            ).toBeGreaterThanOrEqual(4.5);
+          }
+        });
+      }
     });
   }
 });

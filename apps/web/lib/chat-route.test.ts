@@ -14,6 +14,7 @@ const {
   generateChatReply,
   generateChatReplyStream,
   hasImageInputProvider,
+  updateChatThreadTitleForUser,
   after,
 } = vi.hoisted(() => ({
   auth: vi.fn(),
@@ -29,6 +30,7 @@ const {
   generateChatReply: vi.fn(),
   generateChatReplyStream: vi.fn(),
   hasImageInputProvider: vi.fn(),
+  updateChatThreadTitleForUser: vi.fn(),
   after: vi.fn(),
 }));
 
@@ -44,6 +46,7 @@ vi.mock("@/lib/server-db", () => ({
   getRecentChatMessagesForThreadForUser,
   getUserSettingsByUserId,
   getChatDocumentsForUser,
+  updateChatThreadTitleForUser,
   // No thread in these tests is about a contract (see chat-route-focus.test.ts).
   getChatThreadFocusForUser: vi.fn().mockResolvedValue(null),
   getChatFocusContractForUser: vi.fn().mockResolvedValue(null),
@@ -580,7 +583,7 @@ describe.each([false, true])("automatic chat titles (stream=%s)", (stream) => {
     );
   });
 
-  it("saves the finished reply when the real title generator reaches its independent deadline", async () => {
+  it("saves the finished reply without waiting for the real title generator's deadline", async () => {
     const titles = await vi.importActual<typeof import("./chat-title")>("./chat-title");
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -596,13 +599,182 @@ describe.each([false, true])("automatic chat titles (stream=%s)", (stream) => {
     const result = POST(request()).then(completion);
     await vi.waitFor(() => expect(titleSignal).toBeDefined());
     expect(appendChatMessagesToThread).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(titles.CHAT_TITLE_TIMEOUT_MS);
-    expect((await result).persisted).toBe(true);
-    expect(titleSignal?.aborted).toBe(true);
+    // The finished turn waits a short grace period for its title, never the title's deadline.
+    await vi.advanceTimersByTimeAsync(1_500);
+    const done = await result;
+    expect(done.persisted).toBe(true);
+    expect(done.titlePending).toBe(true);
+    expect(titleSignal?.aborted).toBe(false);
     expect(appendChatMessagesToThread).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ generatedTitle: null }),
     );
+    // The title, still bounded by its own deadline after the response, ends with no title to store.
+    const deferred = runAfterTasks();
+    await vi.advanceTimersByTimeAsync(titles.CHAT_TITLE_TIMEOUT_MS);
+    await deferred;
+    expect(titleSignal?.aborted).toBe(true);
+    expect(updateChatThreadTitleForUser).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ["stores it once ready", "Lease Renewal Terms"],
+    ["stores nothing when it fails", null],
+  ])("saves the turn before a slow title, and %s", async (_case, finalTitle) => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    let titleSignal: AbortSignal | undefined;
+    let finishTitle!: (title: string | null) => void;
+    generateChatTitle.mockImplementation(
+      (_message, { signal }: { signal: AbortSignal }) => {
+        titleSignal = signal;
+        return new Promise((resolve) => {
+          finishTitle = resolve;
+        });
+      },
+    );
+    updateChatThreadTitleForUser.mockResolvedValue(true);
+    const result = POST(
+      new Request(request(), { signal: controller.signal }),
+    ).then(completion);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(titleSignal).toBeDefined();
+    expect(appendChatMessagesToThread).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    const done = await result;
+    expect(done.persisted).toBe(true);
+    expect(done.titlePending).toBe(true);
+    expect(appendChatMessagesToThread).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ userId: "owner", threadId, generatedTitle: null }),
+    );
+    // The request ending (or a client closing its finished stream) no longer cancels the title.
+    controller.abort();
+    expect(titleSignal?.aborted).toBe(false);
+    expect(updateChatThreadTitleForUser).not.toHaveBeenCalled();
+    const deferred = runAfterTasks();
+    finishTitle(finalTitle);
+    await deferred;
+    if (finalTitle)
+      // Only while the thread still has the title it was created with, so a rename is kept.
+      expect(updateChatThreadTitleForUser).toHaveBeenCalledExactlyOnceWith(
+        "owner",
+        threadId,
+        finalTitle,
+        "New chat",
+      );
+    else expect(updateChatThreadTitleForUser).not.toHaveBeenCalled();
+  });
+
+  it("cancels a slow title when the finished turn could not be saved", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let titleSignal: AbortSignal | undefined;
+    generateChatTitle.mockImplementation(
+      (_message, { signal }: { signal: AbortSignal }) => {
+        titleSignal = signal;
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      },
+    );
+    appendChatMessagesToThread.mockRejectedValue(new Error("Database unavailable"));
+    const result = POST(request()).then(completion);
+    await vi.advanceTimersByTimeAsync(1_500);
+    const done = await result;
+    expect(done.persisted).toBe(false);
+    expect(done).not.toHaveProperty("titlePending");
+    expect(titleSignal?.aborted).toBe(true);
+    await runAfterTasks();
+    expect(updateChatThreadTitleForUser).not.toHaveBeenCalled();
+  });
+
+  it("reads settings and model availability while the thread is still loading", async () => {
+    let finishHistory!: (rows: unknown[]) => void;
+    getRecentChatMessagesForThreadForUser.mockReturnValue(
+      new Promise((resolve) => {
+        finishHistory = resolve;
+      }),
+    );
+    const result = POST(request()).then(completion);
+    await vi.waitFor(() =>
+      expect(getRecentChatMessagesForThreadForUser).toHaveBeenCalled(),
+    );
+    expect(getUserSettingsByUserId).toHaveBeenCalledExactlyOnceWith("owner");
+    expect(getModelAvailabilitySnapshot).toHaveBeenCalledOnce();
+    expect(admitChat).not.toHaveBeenCalled();
+    finishHistory([]);
+    expect((await result).persisted).toBe(true);
+  });
+
+  it("does not leave an early settings failure unhandled when the thread is missing", async () => {
+    getUserSettingsByUserId.mockRejectedValue(new Error("db down"));
+    getRecentChatMessagesForThreadForUser.mockResolvedValue(null);
+    expect((await POST(request())).status).toBe(404);
+  });
+
+  it("loads the new message's files together with the earlier files it reads", async () => {
+    const earlier = { id: "abcdef01-2345-4678-9abc-def012345670", name: "old.txt", mediaType: "text/plain", size: 3, text: "Old" };
+    const current = { id: "abcdef01-2345-4678-9abc-def012345671", name: "new.txt", mediaType: "text/plain", size: 3, text: "New" };
+    getRecentChatMessagesForThreadForUser.mockResolvedValue([
+      { role: "user", content: "Read this", files: [savedChatFile(earlier, threadId)] },
+      { role: "assistant", content: "Read it." },
+    ]);
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    getChatDocumentsForUser.mockImplementation(
+      async (_userId: string, _threadId: string, ids: string[]) => {
+        await gate;
+        return [earlier, current].filter((file) => ids.includes(file.id));
+      },
+    );
+    const result = POST(
+      request({ messages: [{ role: "user", content: "Compare them", fileIds: [current.id] }] }),
+    ).then(completion);
+    // Both reads start before either answers.
+    await vi.waitFor(() => expect(getChatDocumentsForUser).toHaveBeenCalledTimes(2));
+    expect(getChatDocumentsForUser.mock.calls.map((call) => call[2])).toEqual([
+      [current.id],
+      [earlier.id],
+    ]);
+    open();
+    expect((await result).persisted).toBe(true);
+    expect(getChatDocumentsForUser).toHaveBeenCalledTimes(2);
+    expect(stream ? generateChatReplyStream : generateChatReply).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({ documents: [current, earlier] }),
+    );
+  });
+
+  it("loads an earlier image that a new document leaves room for once the new files are known", async () => {
+    const uploads = Array.from({ length: 4 }, (_, index) => ({ ...chatImage, id: `abcdef01-2345-4678-9abc-def01234567${index}` }));
+    const document = { id: "abcdef01-2345-4678-9abc-def012345679", name: "new.txt", mediaType: "text/plain", size: 3, text: "New" };
+    getRecentChatMessagesForThreadForUser.mockResolvedValue(
+      uploads.map((image) => ({ role: "user", content: "Describe", files: [savedChatFile(image, threadId)] })),
+    );
+    getChatDocumentsForUser.mockImplementation(
+      async (_userId: string, _threadId: string, ids: string[]) =>
+        [...uploads, document].filter((file) => ids.includes(file.id)),
+    );
+    await completion(
+      await POST(request({ messages: [{ role: "user", content: "And this?", fileIds: [document.id] }] })),
+    );
+    // Until the new file was known, it might have been an image, so only three earlier images were
+    // read with it; the fourth is read once it is known to be a document.
+    expect(getChatDocumentsForUser.mock.calls.map((call) => call[2])).toEqual([
+      [document.id],
+      uploads.slice(1).map((image) => image.id),
+      [uploads[0]!.id],
+    ]);
+    const messages = (stream ? generateChatReplyStream : generateChatReply).mock.calls[0]![0];
+    expect(messages.flatMap((message: { images?: unknown[] }) => message.images ?? [])).toHaveLength(4);
+    expect(stream ? generateChatReplyStream : generateChatReply).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({ documents: [document] }),
+    );
   });
 
   describe("usage reporting", () => {
@@ -911,6 +1083,28 @@ describe.each([false, true])("saved chat turn retries (stream=%s)", (stream) => 
     expect(appendChatMessagesToThread).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ userId: "owner", threadId, turnId }),
     );
+  });
+
+  it("reads a named turn's saved answer alongside the thread", async () => {
+    let finishHistory!: (rows: unknown[]) => void;
+    getRecentChatMessagesForThreadForUser.mockReturnValue(
+      new Promise((resolve) => {
+        finishHistory = resolve;
+      }),
+    );
+    const result = POST(request({ turnId })).then(completion);
+    await vi.waitFor(() =>
+      expect(getChatTurnByTurnId).toHaveBeenCalledExactlyOnceWith("owner", threadId, turnId),
+    );
+    expect(admitChat).not.toHaveBeenCalled();
+    finishHistory([]);
+    expect((await result).message).toBe(reply.message);
+  });
+
+  it("does not replay a saved turn from a thread that is missing", async () => {
+    getChatTurnByTurnId.mockResolvedValue(savedTurn);
+    getRecentChatMessagesForThreadForUser.mockResolvedValue(null);
+    expect((await POST(request({ turnId }))).status).toBe(404);
   });
 
   it("keeps today's path for a request without a turn id", async () => {

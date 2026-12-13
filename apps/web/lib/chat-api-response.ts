@@ -15,7 +15,7 @@ import {
   parseChatDocuments,
   type ChatDownloadFile,
   type ChatDocument,
-} from "@/lib/chat-files-shared";
+} from "@/lib/chat-files-constants";
 
 type ChatApiSuccess = {
   files?: ChatDownloadFile[];
@@ -33,6 +33,8 @@ type ChatApiSuccess = {
   quota?: AccountQuota;
   /** A reply about one contract: its quotations, each checked against the contract's text. */
   quoteChecks?: ChatQuoteChecks;
+  /** The saved thread's first title was still being written; the server stores it shortly. */
+  titlePending?: true;
 };
 
 type ChatApiStreamEvent =
@@ -98,6 +100,7 @@ function parseSuccess(payload: unknown): ChatApiSuccess {
       typeof payload.persisted === "boolean" ? payload.persisted : undefined,
     quota: parseAccountQuota(payload.quota) ?? undefined,
     quoteChecks: parseChatQuoteChecks(payload.quoteChecks) ?? undefined,
+    ...(payload.titlePending === true ? { titlePending: true as const } : {}),
   };
 }
 
@@ -220,6 +223,140 @@ function parseJsonPayload(rawPayload: string): unknown {
   }
 }
 
+/**
+ * Object URLs for generated images, owned by one chat panel. A generated image arrives as a
+ * `data:image/...;base64,...` Markdown destination of up to 8 MB inside the reply text; once
+ * complete it becomes a short `blob:` URL, so later snapshots, the Markdown splitter, quote
+ * checks and copy never re-scan its base64.
+ */
+export type ChatImageUrls = {
+  /** Make an object URL for decoded image bytes, or null outside a browser or on bad base64. */
+  create(mediaType: string, base64: string): string | null;
+  /** Revoke every URL that none of `retainedTexts` still shows. */
+  release(retainedTexts?: readonly string[]): void;
+};
+
+export function createChatImageUrls(): ChatImageUrls {
+  const urls = new Set<string>();
+  return {
+    create(mediaType, base64) {
+      if (
+        typeof window === "undefined" ||
+        typeof URL.createObjectURL !== "function" ||
+        typeof Blob !== "function" ||
+        typeof atob !== "function"
+      )
+        return null;
+      try {
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index += 1)
+          bytes[index] = binary.charCodeAt(index);
+        const url = URL.createObjectURL(new Blob([bytes], { type: mediaType }));
+        urls.add(url);
+        return url;
+      } catch {
+        return null;
+      }
+    },
+    release(retainedTexts = []) {
+      for (const url of urls) {
+        if (retainedTexts.some((text) => text.includes(url))) continue;
+        URL.revokeObjectURL(url);
+        urls.delete(url);
+      }
+    },
+  };
+}
+
+const INLINE_IMAGE_PREFIX = "data:image/";
+// The image types the Markdown renderer shows inline; anything else stays as text.
+const INLINE_IMAGE_HEADER = /data:image\/(png|jpe?g|gif|webp|avif);base64,/iy;
+const LONGEST_INLINE_IMAGE_HEADER = "data:image/jpeg;base64,".length;
+// Short payloads cost nothing to keep inline.
+const MIN_INLINE_IMAGE_BASE64 = 1024;
+
+function isMarkdownSpace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13;
+}
+
+function isBase64Character(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 43 ||
+    code === 47 ||
+    code === 61
+  );
+}
+
+/**
+ * Replace each complete Markdown link or image destination `](data:image/...;base64,...)` in
+ * append-only text with an object URL, scanning only text that arrived since the last call.
+ */
+export function createInlineImageConverter(
+  imageUrls: ChatImageUrls,
+): (message: string) => string {
+  let converted = "";
+  let committed = 0;
+  let scanFrom = 0;
+  let run = { start: -1, end: 0 };
+  return (message) => {
+    while (scanFrom < message.length) {
+      const start = message.indexOf(INLINE_IMAGE_PREFIX, scanFrom);
+      if (start < 0) {
+        // Keep a partial prefix at the end for the next call.
+        scanFrom = Math.max(
+          scanFrom,
+          message.length - INLINE_IMAGE_PREFIX.length + 1,
+        );
+        break;
+      }
+      let before = start - 1;
+      while (before >= 0 && isMarkdownSpace(message.charCodeAt(before)))
+        before -= 1;
+      if (message[before] !== "(" || message[before - 1] !== "]") {
+        scanFrom = start + 1;
+        continue;
+      }
+      INLINE_IMAGE_HEADER.lastIndex = start;
+      const header = INLINE_IMAGE_HEADER.exec(message);
+      if (!header) {
+        if (message.length - start < LONGEST_INLINE_IMAGE_HEADER) break;
+        scanFrom = start + 1;
+        continue;
+      }
+      const dataStart = start + header[0].length;
+      // Resume a payload that was still arriving instead of re-reading its base64.
+      let end = run.start === start ? run.end : dataStart;
+      while (end < message.length && isBase64Character(message.charCodeAt(end)))
+        end += 1;
+      let after = end;
+      while (after < message.length && isMarkdownSpace(message.charCodeAt(after)))
+        after += 1;
+      if (after >= message.length) {
+        run = { start, end };
+        break;
+      }
+      run = { start: -1, end: 0 };
+      const url =
+        message[after] === ")" && end - dataStart >= MIN_INLINE_IMAGE_BASE64
+          ? imageUrls.create(
+              `image/${header[1]!.toLowerCase().replace("jpg", "jpeg")}`,
+              message.slice(dataStart, end),
+            )
+          : null;
+      if (url) {
+        converted += message.slice(committed, start) + url;
+        committed = end;
+      }
+      scanFrom = end;
+    }
+    return committed ? converted + message.slice(committed) : message;
+  };
+}
+
 /** Subsequent text paints at most once per 40 ms burst; first text/tools/done bypass the timer. */
 export const CHAT_STREAM_UPDATE_MS = 40;
 
@@ -230,9 +367,15 @@ export const CHAT_STREAM_UPDATE_MS = 40;
 export function readChatApiResponse(
   response: Response,
   abortSignal?: AbortSignal,
+  imageUrls?: ChatImageUrls,
 ): AsyncGenerator<ChatApiStreamSnapshot> {
   const cancellation = new AbortController();
-  const iterator = consumeChatApiResponse(response, cancellation, abortSignal);
+  const iterator = consumeChatApiResponse(
+    response,
+    cancellation,
+    abortSignal,
+    imageUrls,
+  );
   const next = iterator.next.bind(iterator);
   const finish = iterator.return.bind(iterator);
   const fail = iterator.throw.bind(iterator);
@@ -261,6 +404,7 @@ async function* consumeChatApiResponse(
   response: Response,
   cancellation: AbortController,
   abortSignal?: AbortSignal,
+  imageUrls?: ChatImageUrls,
 ): AsyncGenerator<ChatApiStreamSnapshot> {
   const signal = cancellation.signal;
   const reader = response.body?.getReader();
@@ -284,8 +428,18 @@ async function* consumeChatApiResponse(
   const toolActivity = new Map<string, ChatToolActivity>();
   // Text snapshots share the same array until a tool actually changes.
   let toolActivitySnapshot: ChatToolActivity[] = [];
+  // With a panel's image URLs, complete inline images become object URLs as they arrive.
+  const convertImages = imageUrls
+    ? createInlineImageConverter(imageUrls)
+    : (message: string) => message;
+  const finalMessage = (message: string) =>
+    !imageUrls
+      ? message
+      : message === accumulatedMessage
+        ? convertImages(message)
+        : createInlineImageConverter(imageUrls)(message);
   const snapshot = (): ChatApiStreamSnapshot => ({
-    message: accumulatedMessage,
+    message: convertImages(accumulatedMessage),
     toolActivity: toolActivitySnapshot,
     done: false,
   });
@@ -336,7 +490,7 @@ async function* consumeChatApiResponse(
           if (event.type === "error") throw new Error(event.error);
           if (event.type === "done") {
             cleanup();
-            yield { ...event, done: true };
+            yield { ...event, message: finalMessage(event.message), done: true };
             return;
           }
           if (event.type === "tool") {
@@ -376,7 +530,7 @@ async function* consumeChatApiResponse(
           throw new Error(parseError(parsedPayload, response.status));
         const success = parseSuccess(parsedPayload);
         cleanup();
-        yield { ...success, done: true };
+        yield { ...success, message: finalMessage(success.message), done: true };
         return;
       }
 

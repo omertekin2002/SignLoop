@@ -149,4 +149,98 @@ describe("primary model discovery", () => {
       }),
     ).rejects.toBe(reason);
   });
+
+  it("shares one /models request between models and concurrent callers of an endpoint", async () => {
+    let finish!: () => void;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = () =>
+            resolve(
+              Response.json({ data: [{ id: primary.model }, { id: "image-model" }] }),
+            );
+        }),
+    );
+    const checks = [
+      discoverPrimaryModelAvailability(primary, { fetch: fetchMock }),
+      discoverPrimaryModelAvailability(
+        { ...primary, model: "image-model" },
+        { fetch: fetchMock },
+      ),
+      discoverPrimaryModelAvailability(
+        { ...primary, model: "missing-model" },
+        { fetch: fetchMock },
+      ),
+    ];
+    finish();
+    await expect(Promise.all(checks)).resolves.toEqual([
+      "available",
+      "available",
+      "unavailable",
+    ]);
+    expect(fetchMock).toHaveBeenCalledOnce();
+
+    // Another credential for the same address is a separate list.
+    const otherCredential = discoverPrimaryModelAvailability(
+      { ...primary, apiKey: "other-secret" },
+      { fetch: fetchMock },
+    );
+    finish();
+    await expect(otherCredential).resolves.toBe("available");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers from an expired result while one background request refreshes it", async () => {
+    let finish!: (response: Response) => void;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ data: [{ id: primary.model }] }))
+      .mockImplementation(
+        () => new Promise<Response>((resolve) => (finish = resolve)),
+      );
+    const discoverAt = (now: number) =>
+      discoverPrimaryModelAvailability(primary, {
+        fetch: fetchMock,
+        now: () => now,
+        cacheTtlMs: 100,
+      });
+
+    await expect(discoverAt(1_000)).resolves.toBe("available");
+    // Expired: the stale answer comes back at once, and only one refresh starts.
+    await expect(discoverAt(1_100)).resolves.toBe("available");
+    await expect(discoverAt(1_150)).resolves.toBe("available");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    finish(Response.json({ data: [{ id: "provider/other" }] }));
+    await vi.waitFor(() =>
+      expect(discoverAt(1_160)).resolves.toBe("unavailable"),
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a shared check running when the caller who started it cancels", async () => {
+    let finish!: () => void;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = () => resolve(Response.json({ data: [{ id: primary.model }] }));
+        }),
+    );
+    const controller = new AbortController();
+    const reason = new DOMException("request cancelled", "AbortError");
+    const cancelled = discoverPrimaryModelAvailability(primary, {
+      fetch: fetchMock,
+      signal: controller.signal,
+    });
+    const other = discoverPrimaryModelAvailability(primary, { fetch: fetchMock });
+    controller.abort(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    finish();
+    await expect(other).resolves.toBe("available");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(
+      (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].signal
+        ?.aborted,
+    ).toBe(false);
+  });
 });

@@ -1,28 +1,39 @@
 import { z } from "zod";
 
-export const CHAT_FILE_ACCEPT = ".pdf,.txt,.md,.markdown,.docx,.png,.jpg,.jpeg,.webp";
-export const MAX_CHAT_FILES_PER_MESSAGE = 4;
-// Four inline images leave room for text/documents under the 3 MiB temporary request limit.
-export const MAX_CHAT_IMAGE_BYTES = 384 * 1024;
-export const MAX_CHAT_IMAGE_CONTEXT = 4;
-export const CHAT_IMAGE_TYPES = [
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-] as const;
-export function isChatImage(mediaType: string): boolean {
-  return (CHAT_IMAGE_TYPES as readonly string[]).includes(mediaType);
-}
-export const MAX_CHAT_FILE_TEXT = 200_000;
-export const MAX_CHAT_DOCUMENT_CONTEXT = 400_000;
-// Two base64 downloads plus reply text must fit beneath Vercel's 4.5 MB response limit.
-export const MAX_CHAT_GENERATED_FILE_BYTES = 1024 * 1024;
-export const CHAT_FILE_TYPES = {
-  pdf: "application/pdf",
-  txt: "text/plain",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-} as const;
-export type ChatFileFormat = keyof typeof CHAT_FILE_TYPES;
+import {
+  CHAT_FILE_TYPES,
+  CHAT_IMAGE_TYPES,
+  MAX_CHAT_FILE_TEXT,
+  MAX_CHAT_FILES_PER_MESSAGE,
+  MAX_CHAT_GENERATED_FILE_BYTES,
+  MAX_CHAT_IMAGE_BYTES,
+  type ChatDocument,
+  type ChatDownloadFile,
+  type ChatFileInfo,
+  type ChatImage,
+  type ChatUpload,
+} from "@/lib/chat-files-constants";
+
+// Client code imports these from `chat-files-constants.ts` so zod stays out of its bundle.
+export {
+  CHAT_FILE_ACCEPT,
+  CHAT_FILE_TYPES,
+  CHAT_IMAGE_TYPES,
+  MAX_CHAT_DOCUMENT_CONTEXT,
+  MAX_CHAT_FILE_TEXT,
+  MAX_CHAT_FILES_PER_MESSAGE,
+  MAX_CHAT_GENERATED_FILE_BYTES,
+  MAX_CHAT_IMAGE_BYTES,
+  MAX_CHAT_IMAGE_CONTEXT,
+  isChatImage,
+  savedChatFile,
+  type ChatDownloadFile,
+  type ChatDocument,
+  type ChatFileFormat,
+  type ChatFileInfo,
+  type ChatImage,
+  type ChatUpload,
+} from "@/lib/chat-files-constants";
 
 const fileInfoSchema = z.object({
   id: z.uuid(),
@@ -43,13 +54,10 @@ const fileInfoSchema = z.object({
     .optional(),
   warning: z.string().max(2000).optional(),
 });
-export type ChatFileInfo = z.infer<typeof fileInfoSchema>;
-export type ChatDownloadFile = ChatFileInfo & { data?: string };
 export const chatDocumentSchema = fileInfoSchema.omit({ url: true }).extend({
   mediaType: z.enum(Object.values(CHAT_FILE_TYPES) as [string, ...string[]]),
   text: z.string().min(1).max(MAX_CHAT_FILE_TEXT),
 });
-export type ChatDocument = z.infer<typeof chatDocumentSchema>;
 export const chatImageSchema = fileInfoSchema.omit({ url: true }).extend({
   mediaType: z.enum(CHAT_IMAGE_TYPES),
   size: z.number().int().positive().max(MAX_CHAT_IMAGE_BYTES),
@@ -59,9 +67,16 @@ export const chatImageSchema = fileInfoSchema.omit({ url: true }).extend({
     .max(Math.ceil(MAX_CHAT_IMAGE_BYTES / 3) * 4)
     .regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
 });
-export type ChatImage = z.infer<typeof chatImageSchema>;
 export const chatUploadSchema = z.union([chatDocumentSchema, chatImageSchema]);
-export type ChatUpload = z.infer<typeof chatUploadSchema>;
+
+// The zod-free types in `chat-files-constants.ts` must describe what these schemas return.
+type Assignable<T extends U, U> = T;
+export type ChatSchemaOutputs = [
+  Assignable<z.output<typeof fileInfoSchema>, ChatFileInfo>,
+  Assignable<z.output<typeof chatDocumentSchema>, ChatDocument>,
+  Assignable<z.output<typeof chatImageSchema>, ChatImage>,
+  Assignable<z.output<typeof chatUploadSchema>, ChatUpload>,
+];
 
 /** Accept a bounded document batch; reject the entire batch if any item is malformed. */
 export function parseChatDocuments(value: unknown): ChatDocument[] {
@@ -103,19 +118,4 @@ export function chatFileName(name: string): string {
     new TextDecoder().decode(new TextEncoder().encode(bounded)).trim() ||
     "document"
   );
-}
-
-/** Publish a saved file's owner-checked download URL without its bytes or extracted text. */
-export function savedChatFile(
-  file: ChatFileInfo,
-  threadId: string,
-): ChatFileInfo {
-  return {
-    id: file.id,
-    name: file.name,
-    mediaType: file.mediaType,
-    size: file.size,
-    ...(file.warning ? { warning: file.warning } : {}),
-    url: `/api/chat/threads/${threadId}/files/${file.id}`,
-  };
 }

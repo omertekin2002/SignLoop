@@ -16,19 +16,42 @@ export class DeletedAuthIdentityError extends AuthIdentityError {
   }
 }
 
+// Mapping reads for a subject that are still running. A request that arrives while one runs
+// shares its answer instead of asking again; nothing is kept once it settles, so the next request
+// reads the database. A request that starts just after an account deletion commits can therefore
+// at most share a read that began before it, an outcome the deletion's write fence already allows
+// for (see below). Only the read is shared: a first login still provisions in its own transaction.
+const pendingLookups = new Map<string, Promise<string | null>>();
+
+/** The owner mapped to a WorkOS subject, or null: one stateless HTTP query, shared while it runs. */
+function lookUpSubject(subject: string): Promise<string | null> {
+  const pending = pendingLookups.get(subject);
+  if (pending) return pending;
+  const lookup = (async () => {
+    await ensureSchema();
+    const { rows } = await sql<{
+      user_id: string;
+    }>`SELECT user_id FROM auth_identities WHERE provider = 'workos' AND subject = ${subject}`;
+    return rows[0]?.user_id ?? null;
+  })().finally(() => {
+    if (pendingLookups.get(subject) === lookup) pendingLookups.delete(subject);
+  });
+  pendingLookups.set(subject, lookup);
+  return lookup;
+}
+
 /** Resolve a server-side WorkOS SDK user. Only the opaque subject establishes identity. */
 export async function resolveWorkOSUserId(user: {
   id: string;
   externalId?: string | null;
 }): Promise<string> {
   if (!user.id) throw new AuthIdentityError("WorkOS user ID is required");
-  await ensureSchema();
-  const { rows } = await sql.query<{ user_id: string }>(
-    "SELECT user_id FROM auth_identities WHERE provider = 'workos' AND subject = $1",
-    [user.id],
-  );
-  if (rows[0]) return rows[0].user_id;
+  // The usual case, an existing mapping, is that one read rather than a pooled connection; only a
+  // first login opens a transaction.
+  return (await lookUpSubject(user.id)) ?? provisionSubject(user.id);
+}
 
+async function provisionSubject(subject: string): Promise<string> {
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
@@ -36,12 +59,12 @@ export async function resolveWorkOSUserId(user: {
     // Hash collisions merely serialize unrelated logins; IDs remain exact text.
     await client.query(
       "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-      [JSON.stringify(["workos", user.id])],
+      [JSON.stringify(["workos", subject])],
     );
     const existing = (
       await client.query<{ user_id: string }>(
         "SELECT user_id FROM auth_identities WHERE provider = 'workos' AND subject = $1",
-        [user.id],
+        [subject],
       )
     ).rows[0];
 
@@ -53,7 +76,7 @@ export async function resolveWorkOSUserId(user: {
       const revoked = await client.query(
         `SELECT 1 FROM revoked_auth_identities
          WHERE provider = 'workos' AND subject_hash = sha256(convert_to($1, 'UTF8'))`,
-        [user.id],
+        [subject],
       );
       if (revoked.rows.length) throw new DeletedAuthIdentityError();
 
@@ -76,7 +99,7 @@ export async function resolveWorkOSUserId(user: {
       const linked = await client.query<{ user_id: string }>(
         `INSERT INTO auth_identities(provider, subject, user_id)
          VALUES ('workos', $1, $2) ON CONFLICT DO NOTHING RETURNING user_id`,
-        [user.id, userId],
+        [subject, userId],
       );
       if (!linked.rows.length) {
         throw new AuthIdentityError(

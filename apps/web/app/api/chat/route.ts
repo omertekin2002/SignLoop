@@ -47,6 +47,7 @@ import {
   getChatFocusContractForUser,
   getChatThreadFocusForUser,
   getContractTextForUser,
+  updateChatThreadTitleForUser,
 } from "@/lib/server-db";
 import {
   checkQuotations,
@@ -113,6 +114,12 @@ const INTERRUPTED_TURN_SAVE_TIMEOUT_MS = 10_000;
 // Later turns read a partial reply as history; label it so the model never takes it as finished.
 const INTERRUPTED_REPLY_NOTE =
   "[This reply was interrupted before it finished.]";
+// Naming runs alongside the answer, so a first turn's title is usually ready when the answer is.
+// A finished turn waits this much longer for it at most; a slower title is stored after the
+// response (CHAT_TITLE_TIMEOUT_MS bounds it), so it never holds up the done event or the lease.
+const TITLE_GRACE_MS = 1_500;
+// The title a saved thread is created with (createChatThreadForUser), and keeps until named.
+const UNTITLED_THREAD_TITLE = "New chat";
 const ADMISSION_REJECTIONS: Record<AdmissionReason, string> = {
   busy: "Chat is busy with other replies. Please try again shortly.",
   hourly: "Chat is at its hourly request limit. Please try again later.",
@@ -134,6 +141,56 @@ function isAbortError(error: unknown): boolean {
 }
 
 const streamEncoder = new TextEncoder();
+
+/** The title when it is ready within `ms`; `undefined` while it is still being written. */
+async function titleWithin(
+  title: Promise<string | null>,
+  ms: number,
+): Promise<string | null | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      title,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Abort `target` when `source` aborts, until the returned function detaches it. */
+function abortWith(source: AbortSignal, target: AbortController): () => void {
+  if (source.aborted) {
+    target.abort(source.reason);
+    return () => {};
+  }
+  const abort = () => target.abort(source.reason);
+  source.addEventListener("abort", abort, { once: true });
+  return () => source.removeEventListener("abort", abort);
+}
+
+/**
+ * The files a saved turn's context reads besides the current message's own: every earlier
+ * document, and the newest earlier images while fewer than MAX_CHAT_IMAGE_CONTEXT images (the
+ * current message's first) have been counted. `isImage` decides what counts as an image.
+ */
+function earlierContextFileIds(
+  conversationMessages: readonly ChatMessage[],
+  currentIds: ReadonlySet<string>,
+  isImage: (id: string) => boolean,
+): string[] {
+  const imageIds = new Set<string>();
+  for (const message of [...conversationMessages].reverse()) {
+    if (message.role !== "user") continue;
+    for (const id of message.fileIds ?? [])
+      if (isImage(id) && imageIds.size < MAX_CHAT_IMAGE_CONTEXT) imageIds.add(id);
+  }
+  return conversationMessages
+    .flatMap((message) => message.fileIds ?? [])
+    .filter((id) => !currentIds.has(id) && (!isImage(id) || imageIds.has(id)));
+}
 
 function streamEvent(event: Record<string, unknown>): Uint8Array {
   return streamEncoder.encode(`${JSON.stringify(event)}\n`);
@@ -394,6 +451,8 @@ function toDoneStreamEvent(input: {
   storedMessages: ChatMessageRecord[];
   quota?: AccountQuota;
   quoteChecks?: ChatQuoteChecks | null;
+  /** The thread's title is still being written and is stored after the response. */
+  titlePending?: boolean;
 }): Record<string, unknown> {
   const { reply, message, temporary, persisted = true } = input;
 
@@ -414,6 +473,7 @@ function toDoneStreamEvent(input: {
     // The account quota as of this request's admission, so the client can update without a refetch.
     quota: input.quota,
     ...(input.quoteChecks ? { quoteChecks: input.quoteChecks } : {}),
+    ...(input.titlePending ? { titlePending: true } : {}),
     ...(temporary && reply.files?.length
       ? {
           documents: reply.files.map(
@@ -490,7 +550,12 @@ export async function POST(req: Request) {
   let endGeneration = () => {};
   let storedMessages: ChatMessageRecord[] = [];
   const disconnect = new AbortController();
+  // Naming follows the turn until the turn is saved. A title still being written then is left to
+  // finish after the response, detached from the turn, so the client closing its finished stream
+  // does not cancel it.
   const titleController = new AbortController();
+  let detachTitle = () => {};
+  let titleScheduled = false;
   const operationSignal = AbortSignal.any([
     req.signal,
     disconnect.signal,
@@ -524,6 +589,31 @@ export async function POST(req: Request) {
         { error: "Chat request body is too large." },
         { status: 413 },
       );
+
+    // Settings and model discovery depend only on who is asking, so they are read while the body,
+    // thread and admission are checked, and awaited once the turn needs them. A request turned
+    // away first never awaits them; the catches keep their failure from going unhandled then.
+    const settingsRead = userId
+      ? timings.measure("settings", () => getUserSettingsByUserId(userId))
+      : Promise.resolve(null);
+    // Anonymous chat uses the configured default model and gets no image tool, so it skips the
+    // upstream /models round-trip rather than blocking on a 5s timeout for nothing.
+    const modelSnapshotRead = userId
+      ? timings.measure("model_discovery", () =>
+          getModelAvailabilitySnapshot({
+            deferRefresh: (refresh) => after(refresh),
+            onSource: (source) => {
+              timings.discoverySource = source;
+            },
+          }),
+        )
+      : Promise.resolve({
+          availablePrimaryModels: [],
+          availableImageInputModels: [],
+          imageGenerationAvailable: false,
+        });
+    void settingsRead.catch(() => {});
+    void modelSnapshotRead.catch(() => {});
 
     const parsedBody = await parseBoundedJsonRequest<unknown>(
       req,
@@ -620,6 +710,8 @@ export async function POST(req: Request) {
       );
     let inputFiles: ChatFileInfo[] = [];
     let currentDocuments: ChatUpload[] = [];
+    // Files from earlier saved turns that this turn's context reads.
+    let earlierDocuments: ChatUpload[] = [];
     let persistedMessages: ChatMessageRecord[] = [];
     // The contract this turn is about, owned by the user as of this request; null when unfocused.
     let focusContract: ChatFocusContractRecord | null = null;
@@ -634,20 +726,23 @@ export async function POST(req: Request) {
       // contract is deleted, the thread's later turns go unfocused.
       let requestedContract: ChatFocusContractRecord | null = null;
       if (requestedFocusId) {
-        const earlyFocus = await timings.measure("history", () =>
-          getChatThreadFocusForUser(userId, threadId),
+        // Both reads are owner-scoped, so the requested contract is read alongside the thread's
+        // focus rather than after it; it is only used when the thread has no focus yet.
+        const [earlyFocus, contract] = await timings.measure("history", () =>
+          Promise.all([
+            getChatThreadFocusForUser(userId, threadId),
+            getChatFocusContractForUser(userId, requestedFocusId),
+          ]),
         );
         if (earlyFocus && earlyFocus.contractId !== requestedFocusId)
           return NextResponse.json({ error: FOCUS_CONFLICT }, { status: 409 });
         if (!earlyFocus) {
-          requestedContract = await timings.measure("history", () =>
-            getChatFocusContractForUser(userId, requestedFocusId),
-          );
-          if (!requestedContract)
+          if (!contract)
             return NextResponse.json(
               { error: FOCUS_CONTRACT_NOT_FOUND },
               { status: 404 },
             );
+          requestedContract = contract;
         }
       }
       release = await timings.measure("lease", () =>
@@ -660,8 +755,9 @@ export async function POST(req: Request) {
         );
       // Read the owner-scoped thread before admission, so a missing or foreign thread costs no quota.
       // Its focus is read again under the lease, so it describes the same turns as the history: a
-      // request that overlapped the turn that stored the focus sees that turn here.
-      const [recentMessages, threadFocus] = await timings.measure(
+      // request that overlapped the turn that stored the focus sees that turn here. A named turn's
+      // saved answer is read with them; it is used only once the thread and focus checks pass.
+      const [recentMessages, threadFocus, savedTurn] = await timings.measure(
         "history",
         () =>
           Promise.all([
@@ -671,6 +767,7 @@ export async function POST(req: Request) {
               MAX_CHAT_MESSAGES - 1,
             ),
             getChatThreadFocusForUser(userId, threadId),
+            turnId ? getChatTurnByTurnId(userId, threadId, turnId) : null,
           ]),
       );
       if (!recentMessages)
@@ -704,11 +801,6 @@ export async function POST(req: Request) {
         : recentMessages;
       // A retry of a turn that is already saved gets the saved answer back, before admission, so
       // it neither calls the model nor spends quota again.
-      const savedTurn = turnId
-        ? await timings.measure("history", () =>
-            getChatTurnByTurnId(userId, threadId, turnId),
-          )
-        : null;
       if (savedTurn) {
         timings.outcome = "reused";
         const result = toReplayedTurnResult(savedTurn);
@@ -721,21 +813,79 @@ export async function POST(req: Request) {
           });
         return NextResponse.json(result);
       }
-      if (latestUserMessage.fileIds?.length) {
-        currentDocuments = await getChatDocumentsForUser(
-          userId,
-          threadId,
-          latestUserMessage.fileIds,
+
+      const canonicalMessages = boundCanonicalChatHistory(
+        persistedMessages
+          .filter(
+            (message) =>
+              message.role === "user" || message.role === "assistant",
+          )
+          .map((message): ChatMessage => ({
+            role: message.role,
+            content:
+              message.role === "assistant" && message.interrupted
+                ? `${message.content}\n\n${INTERRUPTED_REPLY_NOTE}`
+                : message.content,
+            agentMessages: message.agentMessages,
+            contractEvidence: message.contractEvidence,
+            webSources: message.webSources,
+            ...(message.files?.length
+              ? { fileIds: message.files.map((file) => file.id) }
+              : {}),
+          })),
+        latestUserMessage.content.length,
+      );
+      conversationMessages = [...canonicalMessages, latestUserMessage];
+
+      // Load the current message's files and the earlier files its context reads in one round
+      // trip. Until the current files are loaded each counts as an image, which leaves the fewest
+      // image slots to earlier files; an earlier image that a current document turns out to leave
+      // room for is loaded once the current files are known.
+      const currentFileIds = latestUserMessage.fileIds ?? [];
+      const earlierFiles = new Map(
+        persistedMessages
+          .flatMap((message) => message.files ?? [])
+          .map((file) => [file.id, file]),
+      );
+      const isEarlierImage = (id: string) =>
+        isChatImage(earlierFiles.get(id)?.mediaType ?? "");
+      const loadingIds = new Set(currentFileIds);
+      const earlierIds = earlierContextFileIds(
+        conversationMessages,
+        loadingIds,
+        (id) => loadingIds.has(id) || isEarlierImage(id),
+      );
+      const [current, earlier] = await Promise.all([
+        currentFileIds.length
+          ? getChatDocumentsForUser(userId, threadId, currentFileIds)
+          : [],
+        earlierIds.length
+          ? getChatDocumentsForUser(userId, threadId, earlierIds)
+          : [],
+      ]);
+      if (loadingIds.size !== current.length)
+        return NextResponse.json(
+          { error: "An attached file was not found in this chat." },
+          { status: 400 },
         );
-        if (new Set(latestUserMessage.fileIds).size !== currentDocuments.length)
-          return NextResponse.json(
-            { error: "An attached file was not found in this chat." },
-            { status: 400 },
-          );
-        inputFiles = currentDocuments.map((file) =>
-          savedChatFile(file, threadId),
-        );
-      }
+      currentDocuments = current;
+      inputFiles = current.map((file) => savedChatFile(file, threadId));
+      const currentFiles = new Map(inputFiles.map((file) => [file.id, file]));
+      const loadedIds = new Set(earlierIds);
+      const missingIds = earlierContextFileIds(
+        conversationMessages,
+        new Set(currentFiles.keys()),
+        (id) =>
+          currentFiles.has(id)
+            ? isChatImage(currentFiles.get(id)!.mediaType)
+            : isEarlierImage(id),
+      ).filter((id) => !loadedIds.has(id));
+      earlierDocuments = missingIds.length
+        ? [
+            ...earlier,
+            ...(await getChatDocumentsForUser(userId, threadId, missingIds)),
+          ]
+        : earlier;
     }
 
     if (
@@ -769,25 +919,8 @@ export async function POST(req: Request) {
     }
 
     const [settings, modelSnapshot] = await Promise.all([
-      userId
-        ? timings.measure("settings", () => getUserSettingsByUserId(userId))
-        : Promise.resolve(null),
-      // Anonymous chat uses the configured default model and gets no image tool, so it skips the
-      // upstream /models round-trip rather than blocking on a 5s timeout for nothing.
-      userId
-        ? timings.measure("model_discovery", () =>
-            getModelAvailabilitySnapshot({
-              deferRefresh: (refresh) => after(refresh),
-              onSource: (source) => {
-                timings.discoverySource = source;
-              },
-            }),
-          )
-        : Promise.resolve({
-            availablePrimaryModels: [],
-            availableImageInputModels: [],
-            imageGenerationAvailable: false,
-          }),
+      settingsRead,
+      modelSnapshotRead,
     ]);
 
     const selectedPrimaryModel = userId
@@ -799,63 +932,13 @@ export async function POST(req: Request) {
     const primaryImageInputSupported = Boolean(selectedPrimaryModel &&
       modelSnapshot.availableImageInputModels?.includes(selectedPrimaryModel));
 
-    if (!isTemporaryChat) {
-      const canonicalMessages = boundCanonicalChatHistory(
-        persistedMessages
-          .filter(
-            (message) =>
-              message.role === "user" || message.role === "assistant",
-          )
-          .map((message): ChatMessage => ({
-            role: message.role,
-            content:
-              message.role === "assistant" && message.interrupted
-                ? `${message.content}\n\n${INTERRUPTED_REPLY_NOTE}`
-                : message.content,
-            agentMessages: message.agentMessages,
-            contractEvidence: message.contractEvidence,
-            webSources: message.webSources,
-            ...(message.files?.length
-              ? { fileIds: message.files.map((file) => file.id) }
-              : {}),
-          })),
-        latestUserMessage.content.length,
-      );
-      conversationMessages = [...canonicalMessages, latestUserMessage];
-    }
-
-    const requestedFileIds = conversationMessages.flatMap(
-      (message) => message.fileIds ?? [],
-    );
-    // Load at most four recent images, rather than base64-encoding every image in the thread.
-    const fileInfos = new Map(
-      [...persistedMessages.flatMap((message) => message.files ?? []), ...inputFiles]
-        .map((file) => [file.id, file]),
-    );
-    const imageIds = new Set<string>();
-    for (const message of [...conversationMessages].reverse()) {
-      if (message.role !== "user") continue;
-      for (const id of message.fileIds ?? [])
-        if (
-          isChatImage(fileInfos.get(id)?.mediaType ?? "") &&
-          imageIds.size < MAX_CHAT_IMAGE_CONTEXT
-        ) imageIds.add(id);
-    }
-    const currentIds = new Set(currentDocuments.map((file) => file.id));
-    const priorFileIds = requestedFileIds.filter(
-      (id) => !currentIds.has(id) &&
-        (!isChatImage(fileInfos.get(id)?.mediaType ?? "") || imageIds.has(id)),
-    );
+    // Saved chats loaded their files with the thread, at most four recent images among them,
+    // rather than base64-encoding every image in the thread.
     const allDocuments = isTemporaryChat
       ? conversationMessages.flatMap((message): ChatUpload[] => [
           ...(message.documents ?? []), ...(message.images ?? []),
         ])
-      : [
-          ...currentDocuments,
-          ...(priorFileIds.length
-            ? await getChatDocumentsForUser(userId!, threadId, priorFileIds)
-            : []),
-        ];
+      : [...currentDocuments, ...earlierDocuments];
     let documentCharacters = 0;
     const documents: ChatDocument[] = [];
     const images: ChatImage[] = [];
@@ -912,21 +995,45 @@ export async function POST(req: Request) {
             ...conversationMessages,
           ];
 
-    // Start naming alongside the answer. Persist both in the first-turn transaction so the
-    // client's existing thread-list refresh sees the title immediately after completion.
+    // Start naming alongside the answer. A title ready by the time the turn is saved (within
+    // TITLE_GRACE_MS of the answer) is saved in the first-turn transaction, so the client's
+    // thread-list refresh sees it immediately; a later one is stored by scheduleTitle.
     // Catch here so a title failure never rejects (or creates an unhandled rejection during)
     // an otherwise successful reply.
-    const generatedTitle =
-      !isTemporaryChat && persistedMessages.length === 0
-        ? generateChatTitle(latestUserMessage.content, {
-            primaryModel: selectedPrimaryModel,
-            signal: AbortSignal.any([operationSignal, titleController.signal]),
-          }).catch((error) => {
-            if (!operationSignal.aborted && !titleController.signal.aborted)
-              console.error("Chat title generation failed:", error);
-            return null;
-          })
-        : Promise.resolve(null);
+    const namesThread = !isTemporaryChat && persistedMessages.length === 0;
+    if (namesThread) detachTitle = abortWith(operationSignal, titleController);
+    const generatedTitle = namesThread
+      ? generateChatTitle(latestUserMessage.content, {
+          primaryModel: selectedPrimaryModel,
+          signal: titleController.signal,
+        }).catch((error) => {
+          if (!titleController.signal.aborted)
+            console.error("Chat title generation failed:", error);
+          return null;
+        })
+      : Promise.resolve(null);
+    /**
+     * The turn was saved before its title was ready: let the title finish on its own deadline
+     * after the response, and store it unless the thread was renamed meanwhile.
+     */
+    const scheduleTitle = (owner: string) => {
+      detachTitle();
+      titleScheduled = true;
+      after(async () => {
+        const title = (await generatedTitle)?.trim();
+        if (!title) return;
+        try {
+          await updateChatThreadTitleForUser(
+            owner,
+            threadId,
+            title,
+            UNTITLED_THREAD_TITLE,
+          );
+        } catch (error) {
+          console.error("Chat title save failed:", error);
+        }
+      });
+    };
 
     // Only a saved chat about one of the user's contracts has its reply's quotations checked.
     const checksQuotations = Boolean(userId && !isTemporaryChat && focusContract);
@@ -1014,21 +1121,22 @@ export async function POST(req: Request) {
               // The full answer has already been streamed to (and rendered by) the client, so a
               // persistence failure here must NOT flip the visible message to an error state.
               // Log it, mark the done event as unpersisted, and still finalize the turn.
-              // Checked from the model's own text, before web sources are appended to it. An
-              // unfocused turn never awaits it, so its save starts exactly as before.
-              const quoteChecks = checksQuotations
-                ? await checkReplyQuotations({
-                    userId,
-                    focusContract,
-                    reply: chunk.reply.message,
-                  })
-                : null;
+              // Quotations are checked from the model's own text, before web sources are appended
+              // to it, while the title gets its short grace period; neither ever rejects.
+              const [quoteChecks, title] = await Promise.all([
+                checksQuotations
+                  ? checkReplyQuotations({
+                      userId,
+                      focusContract,
+                      reply: chunk.reply.message,
+                    })
+                  : null,
+                timings.measure("title_wait", () =>
+                  titleWithin(generatedTitle, TITLE_GRACE_MS),
+                ),
+              ]);
               let persisted = true;
               try {
-                const title = await timings.measure(
-                  "title_wait",
-                  () => generatedTitle,
-                );
                 storedMessages = await timings.measure(
                   "persistence",
                   async () =>
@@ -1048,7 +1156,7 @@ export async function POST(req: Request) {
                       assistantModel: chunk.reply.model ?? null,
                       assistantProvider: chunk.reply.provider ?? null,
                       temporary: isTemporaryChat,
-                      generatedTitle: title,
+                      generatedTitle: title ?? null,
                       inputFiles,
                       generatedFiles: chunk.reply.files,
                       focusContractId: focusContractIdToPersist,
@@ -1057,6 +1165,8 @@ export async function POST(req: Request) {
                     }),
                 );
                 turnSaved = !isTemporaryChat;
+                if (turnSaved && title === undefined && userId)
+                  scheduleTitle(userId);
               } catch (persistError) {
                 if (
                   req.signal.aborted ||
@@ -1083,6 +1193,7 @@ export async function POST(req: Request) {
                     storedMessages,
                     quota,
                     quoteChecks,
+                    titlePending: titleScheduled,
                   }),
                 ),
               );
@@ -1122,7 +1233,8 @@ export async function POST(req: Request) {
             );
           } finally {
             endGeneration();
-            titleController.abort();
+            detachTitle();
+            if (!titleScheduled) titleController.abort();
             // Save what the user would otherwise lose, while this request still holds the thread's
             // lease, so a retry cannot start until the interrupted turn is on record.
             if (!sentDone && !turnSaved && userId && !isTemporaryChat) {
@@ -1205,9 +1317,14 @@ export async function POST(req: Request) {
       { readThisTurn: readSources, figures },
     );
 
-    const quoteChecks = checksQuotations
-      ? await checkReplyQuotations({ userId, focusContract, reply: message })
-      : null;
+    const [quoteChecks, title] = await Promise.all([
+      checksQuotations
+        ? checkReplyQuotations({ userId, focusContract, reply: message })
+        : null,
+      timings.measure("title_wait", () =>
+        titleWithin(generatedTitle, TITLE_GRACE_MS),
+      ),
+    ]);
     let persisted = true;
     if (!isTemporaryChat) {
       if (!userId) {
@@ -1215,7 +1332,6 @@ export async function POST(req: Request) {
       }
 
       try {
-        const title = await timings.measure("title_wait", () => generatedTitle);
         storedMessages = await timings.measure("persistence", async () =>
           persistChatMessages({
             userId,
@@ -1233,7 +1349,7 @@ export async function POST(req: Request) {
             assistantModel: model ?? null,
             assistantProvider: provider ?? null,
             temporary: false,
-            generatedTitle: title,
+            generatedTitle: title ?? null,
             inputFiles,
             generatedFiles: files,
             focusContractId: focusContractIdToPersist,
@@ -1241,6 +1357,7 @@ export async function POST(req: Request) {
             signal: operationSignal,
           }),
         );
+        if (title === undefined) scheduleTitle(userId);
       } catch (persistError) {
         // Match the streaming path: inference already succeeded, so keep the useful reply while
         // clearly telling the client not to treat the in-memory turn as canonical history.
@@ -1274,6 +1391,7 @@ export async function POST(req: Request) {
         webSources: webSearch?.sources ?? [],
         quota,
         ...(quoteChecks ? { quoteChecks } : {}),
+        ...(titleScheduled ? { titlePending: true } : {}),
         ...(isTemporaryChat && files?.length
           ? { documents: files.map(({ data: _data, ...document }) => document) }
           : {}),
@@ -1300,7 +1418,10 @@ export async function POST(req: Request) {
   } finally {
     if (!streaming) endGeneration();
     const endRelease = timings.start("release");
-    if (!streaming) titleController.abort();
+    if (!streaming) {
+      detachTitle();
+      if (!titleScheduled) titleController.abort();
+    }
     if (!streaming)
       await release?.().catch((error) =>
         console.error("Chat lease release failed", error),

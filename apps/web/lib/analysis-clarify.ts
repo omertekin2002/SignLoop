@@ -35,7 +35,7 @@ import {
   RENEWAL_CITATION,
   TERM_CITATION,
   type CitationRef,
-} from "@/lib/source-citations";
+} from "@/lib/source-citation-types";
 import { isSubstantiveText } from "@/lib/substantive-text";
 import { isRecord } from "@/lib/utils";
 

@@ -11,7 +11,7 @@ import {
   isChatImage,
   type ChatUpload,
   type ChatFileInfo,
-} from "@/lib/chat-files-shared";
+} from "@/lib/chat-files-constants";
 import {
   ComposerFile,
   UploadedFile,
@@ -22,6 +22,7 @@ import { MessageQuoteChecks } from "@/components/chat-quote-checks";
 import { toast } from "sonner";
 import { chatRequestFailure } from "@/lib/chat-request-error";
 import {
+  createChatImageUrls,
   readChatApiResponse,
   parseToolActivity,
   TOOL_ACTIVITY_LABELS,
@@ -39,6 +40,7 @@ import {
   Component,
   createContext,
   forwardRef,
+  memo,
   type ComponentPropsWithoutRef,
   type ReactNode,
   useContext,
@@ -50,7 +52,11 @@ import {
 } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useAuth } from "@workos-inc/authkit-nextjs/components";
 import {
   AssistantRuntimeProvider,
@@ -68,20 +74,23 @@ import {
   type ThreadMessageLike,
 } from "@assistant-ui/react";
 import {
-  Bot,
+  ArrowUp,
+  ArrowUpRight,
+  CalendarClock,
+  Clock,
+  MessageSquareText,
   Check,
   Copy,
   FileText,
   Loader2,
   Paperclip,
-  Send,
-  Sparkles,
+  ShieldAlert,
   Square,
 } from "lucide-react";
-import { LandingHero } from "@/components/landing-hero";
 import { Button } from "@/components/ui/button";
+import { SignLoopMark } from "@/components/brand";
 import { Card, CardContent } from "@/components/ui/card";
-import { cn } from "@/lib/utils";
+import { cn, isRecord } from "@/lib/utils";
 import { createOperationGuard } from "@/lib/operation-guard";
 import { createSavedChatSession } from "@/lib/saved-chat-session";
 import { refreshWorkspaceList } from "@/lib/use-workspace-list";
@@ -346,6 +355,22 @@ class MarkdownChunkBoundary extends Component<
   }
 }
 
+// Hoisted so every streamed text part does not rebuild and re-merge the same class list.
+const MARKDOWN_MESSAGE_CLASSES = cn(
+  "text-sm leading-relaxed prose prose-sm prose-dala max-w-none text-foreground",
+  "prose-headings:font-normal prose-headings:tracking-tight",
+  "prose-h1:text-xl prose-h2:text-lg prose-h3:text-base",
+  "prose-a:underline-offset-4 hover:prose-a:text-highlight/80",
+  "prose-code:px-1.5 prose-code:py-0.5 prose-code:rounded-md prose-code:bg-muted prose-code:text-subtle-foreground prose-code:font-mono prose-code:text-[0.85em]",
+  "prose-pre:border prose-pre:rounded-card prose-pre:p-4",
+  "prose-blockquote:border-l-2 prose-blockquote:border-primary prose-blockquote:pl-4 prose-blockquote:font-extralight prose-blockquote:not-italic",
+  "prose-table:border-collapse prose-table:w-full",
+  "prose-th:border-b prose-th:px-4 prose-th:py-2 prose-th:text-left",
+  "prose-td:border-b prose-td:border-border/50 prose-td:px-4 prose-td:py-2",
+  "prose-hr:my-8 prose-hr:border-border/50",
+  "[&_.katex-display>.katex]:inline-block [&_.katex-display>.katex]:min-w-full [&_.katex-display]:my-4 [&_.katex-display]:overflow-x-auto",
+);
+
 /** Style assistant Markdown and retain a plain-text fallback across lazy chunk failures. */
 const MarkdownMessage = forwardRef<
   HTMLDivElement,
@@ -357,21 +382,11 @@ const MarkdownMessage = forwardRef<
   return (
     <div
       ref={ref}
-      className={cn(
-        "text-sm leading-relaxed prose prose-sm prose-dala max-w-none text-foreground",
-        "prose-headings:font-normal prose-headings:tracking-tight",
-        "prose-h1:text-xl prose-h2:text-lg prose-h3:text-base",
-        "prose-a:underline-offset-4 hover:prose-a:text-highlight/80",
-        "prose-code:px-1.5 prose-code:py-0.5 prose-code:rounded-md prose-code:bg-muted prose-code:text-subtle-foreground prose-code:font-mono prose-code:text-[0.85em]",
-        "prose-pre:border prose-pre:rounded-card prose-pre:p-4",
-        "prose-blockquote:border-l-2 prose-blockquote:border-primary prose-blockquote:pl-4 prose-blockquote:font-extralight prose-blockquote:not-italic",
-        "prose-table:border-collapse prose-table:w-full",
-        "prose-th:border-b prose-th:px-4 prose-th:py-2 prose-th:text-left",
-        "prose-td:border-b prose-td:border-border/50 prose-td:px-4 prose-td:py-2",
-        "prose-hr:my-8 prose-hr:border-border/50",
-        "[&_.katex-display>.katex]:inline-block [&_.katex-display>.katex]:min-w-full [&_.katex-display]:my-4 [&_.katex-display]:overflow-x-auto",
-        className,
-      )}
+      className={
+        className
+          ? cn(MARKDOWN_MESSAGE_CLASSES, className)
+          : MARKDOWN_MESSAGE_CLASSES
+      }
       {...props}
     >
       <MarkdownSourceContext.Provider value={markdown}>
@@ -475,7 +490,7 @@ const MessageCopyButton = ({ className }: { className?: string }) => {
       aria-label={copied ? "Copied to clipboard" : "Copy message"}
       title={copied ? "Copied" : "Copy"}
       className={cn(
-        "inline-flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "inline-flex h-7 w-7 items-center justify-center rounded-button text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
     >
@@ -509,13 +524,11 @@ const ChatMessage = () => {
       <MessagePrimitive.If assistant>
         <div className="mr-auto relative flex w-full flex-col gap-2">
           <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 select-none items-center justify-center rounded-full border">
-              <Bot className="h-4 w-4 text-primary" />
-            </div>
+            <SignLoopMark className="size-7" />
             <AssistantModelLabel />
           </div>
           {/* Dala: assistant copy floats on the void — no bubble, border, or shadow. */}
-          <div className="flex w-full flex-col gap-1 py-1 pl-10">
+          <div className="flex w-full flex-col gap-1 py-1 sm:pl-9">
             <SearchActivity />
             <MessagePrimitive.Content
               components={{
@@ -537,7 +550,28 @@ const ChatMessage = () => {
   );
 };
 
-/** Start the landing composition at the top and follow new content only for conversations. */
+const REVIEW_STARTERS = [
+  {
+    title: "Spot risks",
+    icon: ShieldAlert,
+    hint: "Flag terms to question",
+    question: "Which terms could put me at risk? Quote the relevant clauses and suggest questions to ask before signing.",
+  },
+  {
+    title: "Find deadlines",
+    icon: CalendarClock,
+    hint: "Track payments and renewals",
+    question: "List the payment dates, renewal deadlines and notice periods, and explain who needs to act on each one.",
+  },
+  {
+    title: "Explain a clause",
+    icon: MessageSquareText,
+    hint: "Get a plain-English example",
+    question: "Explain this clause in plain English and give an example of when it would apply.",
+  },
+];
+
+/** Follow new content only for conversations. */
 function ChatViewport({ children }: { children: ReactNode }) {
   const hasMessages = useThread((state) => state.messages.length > 0);
 
@@ -546,7 +580,9 @@ function ChatViewport({ children }: { children: ReactNode }) {
       autoScroll={hasMessages}
       scrollToBottomOnInitialize={hasMessages}
       scrollToBottomOnThreadSwitch={hasMessages}
-      className="flex-1 overflow-y-auto px-4 py-6 scroll-smooth"
+      // No `scroll-smooth`: an animated scroll fights the viewport's own follow-the-stream and
+      // scroll-to-bottom on thread switches, which then land short of the newest message.
+      className="min-h-0 flex-1 overflow-y-auto px-4 py-6 has-[[data-chat-intro]]:flex-none [@media(max-height:600px)]:py-3"
     >
       {children}
     </ThreadPrimitive.Viewport>
@@ -643,7 +679,6 @@ type ChatPanelProps = {
   onThreadSelected?: (threadId: string | null) => void;
   temporary?: boolean;
   temporarySessionKey?: number;
-  landingHero?: boolean;
   initialPrompt?: string;
   active?: boolean;
   onContentChange?: (hasContent: boolean) => void;
@@ -676,13 +711,80 @@ function isPendingInterruptedFirstTurn(threadId: string | null): boolean {
   return true;
 }
 
+// A first turn can finish before its title does; the server then stores the title within its
+// deadline (20s from the turn's start). Refresh the chat list until it shows one, at these gaps.
+const PENDING_TITLE_REFRESH_GAPS_MS = [2_000, 3_000, 5_000, 10_000];
+const UNTITLED_THREAD_TITLE = "New chat";
+const threadsAwaitingTitles = new Set<string>();
+
+async function refreshUntilTitled(queryClient: QueryClient, threadId: string) {
+  if (threadsAwaitingTitles.has(threadId)) return;
+  threadsAwaitingTitles.add(threadId);
+  try {
+    for (const gap of PENDING_TITLE_REFRESH_GAPS_MS) {
+      await new Promise((resolve) => setTimeout(resolve, gap));
+      const list = await refreshWorkspaceList(
+        queryClient,
+        "chat-threads",
+        "/chat/threads",
+      ).catch(() => null);
+      if (!list) continue;
+      const thread = list.pages[0]?.data.find(
+        (item) => isRecord(item) && item.id === threadId,
+      );
+      // Named, renamed, deleted, or no longer among the newest chats: nothing left to wait for.
+      if (!isRecord(thread) || thread.title !== UNTITLED_THREAD_TITLE) return;
+    }
+  } finally {
+    threadsAwaitingTitles.delete(threadId);
+  }
+}
+
+// Shared by every streamed snapshot, so unchanged metadata keeps one identity.
+const NO_TOOL_ACTIVITY: readonly ChatToolActivity[] = Object.freeze([]);
+const NO_AGENT_MESSAGES: readonly unknown[] = Object.freeze([]);
+const NO_WEB_SOURCES: readonly unknown[] = Object.freeze([]);
+const NO_FILES: readonly unknown[] = Object.freeze([]);
+const NO_DOCUMENTS: readonly unknown[] = Object.freeze([]);
+// Uploads sent at once; more would compete with each other for a slow connection.
+const ATTACHMENT_UPLOAD_CONCURRENCY = 3;
+
+/**
+ * Run `task` over `items` with at most `limit` in flight, keeping results in input order. The
+ * first failure rejects at once and stops new tasks from starting.
+ */
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const index = next;
+      next += 1;
+      try {
+        results[index] = await task(items[index]!, index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, worker),
+  );
+  return results;
+}
+
 /** Manage saved and temporary chat lifecycles, authenticated attachments, streaming, and cancellation. */
-export function ChatPanel({
+export const ChatPanel = memo(function ChatPanel({
   selectedThreadId = null,
   onThreadSelected,
   temporary = false,
   temporarySessionKey = 0,
-  landingHero = false,
   initialPrompt,
   active = true,
   onContentChange,
@@ -697,9 +799,6 @@ export function ChatPanel({
   const usageNote = composerUsageNote(usageQuery.data?.account);
   const quotaExhausted = usageQuery.data?.account.remaining === 0;
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const [landingBackdrop, setLandingBackdrop] = useState<HTMLDivElement | null>(
-    null,
-  );
   const [persistenceWarning, setPersistenceWarning] = useState(false);
   const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
@@ -732,6 +831,8 @@ export function ChatPanel({
   const newlyCreatedThreadIdsRef = useRef<Set<string>>(new Set());
   const previousActiveThreadIdRef = useRef<string | null>(null);
   const [attachmentAdapter] = useState(chatAttachmentAdapter);
+  // Object URLs for streamed generated images, revoked once no message in this panel shows them.
+  const [imageUrls] = useState(createChatImageUrls);
   // A function as state needs the initializer form, which also creates the map only once.
   const [turnIdFor] = useState(() => createChatTurnIds());
   const preparedFilesRef = useRef(
@@ -929,21 +1030,30 @@ export function ChatPanel({
           throw new Error("Attach at most four files per message.");
         if (attachments.length && !user)
           throw new Error("Sign in to attach files.");
-        for (const attachment of attachments) {
-          assertCurrent();
-          const key = `${scope}:${attachment.id}`;
-          if (!preparedFilesRef.current.has(key)) {
-            if (!attachment.file)
-              throw new Error("Reattach the file before sending it again.");
+        const pendingUploads = attachments.filter(
+          (attachment) =>
+            !preparedFilesRef.current.has(`${scope}:${attachment.id}`),
+        );
+        // Check every attachment can be sent before starting any upload.
+        if (pendingUploads.some((attachment) => !attachment.file))
+          throw new Error("Reattach the file before sending it again.");
+        assertCurrent();
+        // Upload a few at once. Each finished upload is remembered right away, as one at a time
+        // did, so a retry after a failure re-sends only the files that never arrived.
+        await mapWithConcurrency(
+          pendingUploads,
+          ATTACHMENT_UPLOAD_CONCURRENCY,
+          async (attachment) => {
+            assertCurrent();
             const file = await uploadChatFile(
-              attachment.file,
+              attachment.file!,
               temporary ? null : threadId,
               abortSignal,
             );
             assertCurrent();
-            preparedFilesRef.current.set(key, file);
-          }
-        }
+            preparedFilesRef.current.set(`${scope}:${attachment.id}`, file);
+          },
+        );
         const attachedText = attachments.reduce((total, attachment) => {
           const file = preparedFilesRef.current.get(
             `${scope}:${attachment.id}`,
@@ -1010,6 +1120,7 @@ export function ChatPanel({
           for await (const snapshot of readChatApiResponse(
             response,
             abortSignal,
+            imageUrls,
           )) {
             assertCurrent();
             completedSnapshot = snapshot.done ? snapshot : completedSnapshot;
@@ -1022,12 +1133,12 @@ export function ChatPanel({
                 custom: {
                   provider: snapshot.provider ?? null,
                   model: snapshot.model ?? null,
-                  toolActivity: snapshot.toolActivity ?? [],
+                  toolActivity: snapshot.toolActivity ?? NO_TOOL_ACTIVITY,
                   // Retained so the next temporary turn can replay this turn's tool exchange.
-                  agentMessages: snapshot.agentMessages ?? [],
-                  webSources: snapshot.webSources ?? [],
-                  files: snapshot.files ?? [],
-                  documents: snapshot.documents ?? [],
+                  agentMessages: snapshot.agentMessages ?? NO_AGENT_MESSAGES,
+                  webSources: snapshot.webSources ?? NO_WEB_SOURCES,
+                  files: snapshot.files ?? NO_FILES,
+                  documents: snapshot.documents ?? NO_DOCUMENTS,
                   quoteChecks: snapshot.quoteChecks ?? null,
                 },
               },
@@ -1076,6 +1187,8 @@ export function ChatPanel({
               "chat-threads",
               "/chat/threads",
             ).catch(() => {});
+            if (completedSnapshot.titlePending && threadId)
+              void refreshUntilTitled(queryClient, threadId);
           }
           if (
             completedSnapshot.persisted !== false &&
@@ -1123,6 +1236,7 @@ export function ChatPanel({
       privacyAcknowledged,
       queryClient,
       savedChatSession,
+      imageUrls,
       temporary,
       temporarySessionKey,
       turnIdFor,
@@ -1138,12 +1252,17 @@ export function ChatPanel({
   }, [active, runtime]);
   useEffect(() => {
     if (!onContentChange) return;
-    const update = () =>
-      onContentChange(
+    // Thread state changes on every streamed flush; tell the parent only when the answer flips.
+    let reported: boolean | undefined;
+    const update = () => {
+      const hasContent =
         runtime.thread.getState().messages.length > 0 ||
-          Boolean(runtime.thread.composer.getState().text.trim()) ||
-          runtime.thread.composer.getState().attachments.length > 0,
-      );
+        Boolean(runtime.thread.composer.getState().text.trim()) ||
+        runtime.thread.composer.getState().attachments.length > 0;
+      if (hasContent === reported) return;
+      reported = hasContent;
+      onContentChange(hasContent);
+    };
     update();
     const stopThread = runtime.thread.subscribe(update);
     const stopComposer = runtime.thread.composer.subscribe(update);
@@ -1272,7 +1391,11 @@ export function ChatPanel({
       (thread.messages.length === 0 || runtime.thread.getState().isRunning)
     ) {
       // The local first turn (including its retry/error state) owns the runtime until it finishes.
-      hydratedSignatureRef.current = `${thread.id}:pending`;
+      // The finished turn records the stored thread's signature itself while the run is still
+      // winding down; keep it, or the next refetch of that same thread would reset and re-parse
+      // every message.
+      if (hydratedSignatureRef.current !== signature)
+        hydratedSignatureRef.current = `${thread.id}:pending`;
       return;
     }
 
@@ -1307,6 +1430,27 @@ export function ChatPanel({
     },
     [runtime],
   );
+
+  // A thread switch or reset replaces the messages that showed streamed images, so free their
+  // object URLs; the panel leaving frees the rest.
+  useEffect(() => {
+    const shown = runtime.thread
+      .getState()
+      .messages.flatMap((message) =>
+        message.content.flatMap((part) =>
+          part.type === "text" ? [part.text] : [],
+        ),
+      );
+    imageUrls.release(shown);
+  }, [
+    activeThreadId,
+    activeThreadQuery.data,
+    imageUrls,
+    runtime,
+    temporary,
+    temporarySessionKey,
+  ]);
+  useEffect(() => () => imageUrls.release(), [imageUrls]);
 
   const loadOlderMessages = async () => {
     const first = activeThreadQuery.data?.messages[0];
@@ -1387,6 +1531,14 @@ export function ChatPanel({
     }
   };
 
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const addQuestion = (question: string) => {
+    const composer = runtime.thread.composer;
+    const draft = composer.getState().text;
+    // A starter only edits the draft. Keep anything the person has already pasted.
+    composer.setText(draft.trim() ? `${draft}\n\n${question}` : `${question}\n\n`);
+    inputRef.current?.focus();
+  };
   const composerDisabled =
     !privacyAcknowledged ||
     isLoadingOlder ||
@@ -1400,14 +1552,6 @@ export function ChatPanel({
         "relative isolate flex h-full min-h-0 w-full flex-col overflow-hidden rounded-none border-0 bg-transparent",
       )}
     >
-      {landingHero ? (
-        // Landing constellation layer: spans the slides and the composer, behind both.
-        <div
-          ref={setLandingBackdrop}
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 -z-10"
-        />
-      ) : null}
       <CardContent className="flex h-full min-h-0 flex-1 flex-col p-0 sm:p-0">
         <AssistantRuntimeProvider runtime={runtime}>
           {!temporary && activeThreadQuery.data?.hasMore && (
@@ -1420,7 +1564,7 @@ export function ChatPanel({
               {isLoadingOlder ? "Loading…" : "Load older messages"}
             </Button>
           )}
-          <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col overflow-hidden">
+          <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col overflow-hidden has-[[data-chat-intro]]:overflow-y-auto has-[[data-chat-intro]]:before:my-auto has-[[data-chat-intro]]:after:my-auto has-[[data-chat-intro]]:after:pb-8">
             <ReplyStatusAnnouncer />
             <ChatViewport>
               {isHydratingThread ? (
@@ -1460,32 +1604,25 @@ export function ChatPanel({
               ) : (
                 <>
                   <ThreadPrimitive.Empty>
-                    {temporary && landingHero ? (
-                      <LandingHero backdrop={landingBackdrop} />
-                    ) : (
-                      <div className="flex h-full flex-col items-center justify-center space-y-4 text-center pb-20">
-                        <Sparkles className="h-6 w-6 text-primary" />
-                        <div className="space-y-2 max-w-[400px]">
-                          <h2 className="text-heading-2xs">
-                            How can I help you today?
-                          </h2>
-                          {!temporary ? (
-                            <p className="text-sm text-muted-foreground leading-relaxed">
-                              Start a conversation about reviewing your
-                              contracts, spotting clauses, or navigating
-                              negotiation points.
-                            </p>
-                          ) : (
-                            <p className="text-sm text-muted-foreground leading-relaxed">
-                              Temporary chat is not saved to your history.
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    )}
+                    <div data-chat-intro="" className="mx-auto max-w-3xl space-y-3 text-center">
+                      <h1 className="text-balance text-[clamp(32px,6vw,48px)] font-medium leading-[1.12] tracking-[-0.05em]">
+                        {scopeFocus ? (
+                          "Ask about this contract"
+                        ) : (
+                          <>What are you <em className="signature text-[1.17em] leading-none text-primary-text">reviewing?</em></>
+                        )}
+                      </h1>
+                      <p className="mx-auto max-w-xl text-pretty text-[14px] leading-relaxed text-muted-foreground sm:text-sm">
+                        {scopeFocus
+                          ? "Ask about a payment, deadline or clause in the contract below."
+                          : user
+                            ? "Paste a clause, attach a file or ask a question about your terms."
+                            : "Paste a clause or ask a question. Remove sensitive details first."}
+                      </p>
+                    </div>
                   </ThreadPrimitive.Empty>
 
-                  <div className="mx-auto w-full max-w-4xl">
+                  <div className="mx-auto w-full max-w-3xl">
                     <ThreadPrimitive.Messages
                       components={{ Message: ChatMessage }}
                     />
@@ -1526,24 +1663,7 @@ export function ChatPanel({
                   </div>
                 </div>
               ) : null}
-              <div className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-card border border-input bg-popover p-2 transition-colors focus-within:border-primary/70">
-                <ComposerPrimitive.AddAttachment asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-9 w-9 shrink-0"
-                    disabled={composerDisabled || !user}
-                    title={
-                      user
-                        ? "Attach PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP (4 MB each)"
-                        : "Sign in to attach files"
-                    }
-                  >
-                    <Paperclip className="h-4 w-4" />
-                    <span className="sr-only">Attach files</span>
-                  </Button>
-                </ComposerPrimitive.AddAttachment>
+              <div className="mx-auto w-full max-w-3xl rounded-card border border-input bg-card p-2.5 transition-colors focus-within:border-ring sm:p-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap gap-2 px-2">
                     <ComposerPrimitive.Attachments
@@ -1551,8 +1671,9 @@ export function ChatPanel({
                     />
                   </div>
                   <ComposerPrimitive.Input
+                    ref={inputRef}
                     className={cn(
-                      "block min-h-9 max-h-60 w-full resize-none bg-transparent px-2 py-[7px] text-[15px] leading-[22px] text-foreground outline-none",
+                      "block min-h-16 max-h-[min(30dvh,16rem)] w-full resize-none bg-transparent px-2 py-1 text-base leading-6 text-foreground outline-none",
                       "placeholder:text-muted-foreground",
                       "composer-input-no-scrollbar",
                     )}
@@ -1569,23 +1690,51 @@ export function ChatPanel({
                         ? "Loading conversation..."
                         : isThreadUnavailable
                           ? "Conversation unavailable"
-                          : "Ask SignLoop..."
+                          : "Ask SignLoop or paste contract text…"
                     }
                     submitMode="enter"
                     rows={1}
                   />
                 </div>
 
-                <div className="flex shrink-0">
+                <div className="mt-2 flex items-center gap-2">
+                  {user ? (
+                    <ComposerPrimitive.AddAttachment asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-9 px-2 text-subtle-foreground"
+                        disabled={composerDisabled}
+                        title="Attach PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP (4 MB each)"
+                      >
+                        <Paperclip />
+                        Attach files
+                      </Button>
+                    </ComposerPrimitive.AddAttachment>
+                  ) : (
+                    <a
+                      href="/sign-in"
+                      className="inline-flex h-9 items-center gap-2 rounded-button px-2 text-xs font-medium text-subtle-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <Paperclip className="size-4" aria-hidden="true" />
+                      Sign in to attach files
+                    </a>
+                  )}
+                  {temporary && (
+                    <span className="hidden items-center gap-1.5 border-l pl-4 text-xs text-muted-foreground sm:inline-flex">
+                      <Clock className="size-3.5" aria-hidden="true" /> Temporary chat
+                    </span>
+                  )}
+                  <span className="flex-1" />
                   <ThreadPrimitive.If running={false}>
-                    <ComposerPrimitive.Send asChild>
+                    <ComposerPrimitive.Send asChild disabled={composerDisabled || quotaExhausted}>
                       <Button
                         type="button"
                         size="icon"
-                        disabled={composerDisabled || quotaExhausted}
-                        className="h-9 w-9 shrink-0"
+                        className="size-9 shrink-0 [&_svg]:size-[18px]"
                       >
-                        <Send className="h-4 w-4" />
+                        <ArrowUp />
                         <span className="sr-only">Send message</span>
                       </Button>
                     </ComposerPrimitive.Send>
@@ -1606,7 +1755,7 @@ export function ChatPanel({
                   </ThreadPrimitive.If>
                 </div>
               </div>
-              <div className="mx-auto mt-2 max-w-3xl text-center text-caption text-muted-foreground">
+              <div className="mx-auto mt-3 max-w-3xl text-center text-caption text-muted-foreground">
                 {isHydratingThread
                   ? "Conversation history is loading. Sending is disabled until it finishes."
                   : temporary
@@ -1617,9 +1766,31 @@ export function ChatPanel({
                 <span aria-live="polite">{usageNote}</span>
               </div>
             </ComposerPrimitive.Root>
+            {!scopeFocus && !isHydratingThread && !isThreadUnavailable && (
+              <ThreadPrimitive.Empty>
+                <div className="shrink-0 px-4 pt-4 sm:px-6 sm:pt-5">
+                  <div className="mx-auto grid max-w-3xl gap-2 sm:grid-cols-3 sm:gap-3">
+                    {REVIEW_STARTERS.map(({ title, hint, icon: Icon, question }) => (
+                      <button
+                        key={title}
+                        type="button"
+                        disabled={composerDisabled}
+                        onClick={() => addQuestion(question)}
+                        className="group flex min-h-12 items-center gap-3 rounded-lg border px-4 py-3 text-left transition-colors hover:border-input hover:bg-card disabled:opacity-50 sm:grid sm:grid-cols-[1fr_auto] sm:gap-0 sm:py-4"
+                      >
+                        <Icon aria-hidden className="size-[17px] text-primary-text" />
+                        <ArrowUpRight aria-hidden className="ml-auto size-4 text-muted-foreground transition-colors group-hover:text-foreground max-sm:order-last" />
+                        <span className="col-span-2 text-[14px] font-medium sm:mt-4">{title}</span>
+                        <span className="col-span-2 mt-0.5 hidden text-xs text-muted-foreground sm:block">{hint}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </ThreadPrimitive.Empty>
+            )}
           </ThreadPrimitive.Root>
         </AssistantRuntimeProvider>
       </CardContent>
     </Card>
   );
-}
+});

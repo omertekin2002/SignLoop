@@ -1,19 +1,39 @@
 import { z } from "zod";
 import {
-  isListedCitationRef,
-  storedListedCitation,
-  type ListedCitationRef,
-} from "@/lib/listed-citations";
-import {
-  isKeyDateCitationRef,
-  storedKeyDateCitation,
-  type KeyDateCitationRef,
-} from "@/lib/key-date-citations";
-import {
-  isProjectDifferenceCitationRef,
-  storedProjectDifferenceCitation,
-  type ProjectDifferenceCitationRef,
-} from "@/lib/project-difference-citations";
+  isQuotable,
+  MAX_EVIDENCE_QUOTE,
+  SOURCE_PAGE_SIZE,
+  type AnalysisCoverage,
+  type SegmentLabel,
+  type SourceCitation,
+  type SourceIdentity,
+  type SourcePage,
+} from "@/lib/source-citation-types";
+
+// The checks the browser uses, without zod, live in `lib/source-citation-types.ts`; every name it
+// exports is exported here too, so server code keeps one import for the schemas and the checks.
+export {
+  citationForReport,
+  createQuoteMatcher,
+  isSourceRevision,
+  JURISDICTION_CITATION,
+  MAX_EVIDENCE_QUOTE,
+  normalizeQuotation,
+  NOTICE_CITATION,
+  parseSourceCitation,
+  parseSourceIdentity,
+  parseSourcePage,
+  PAYMENT_CITATION,
+  RENEWAL_CITATION,
+  SOURCE_PAGE_SIZE,
+  TERM_CITATION,
+  type AnalysisCoverage,
+  type CitationRef,
+  type SegmentLabel,
+  type SourceCitation,
+  type SourceIdentity,
+  type SourcePage,
+} from "@/lib/source-citation-types";
 
 /**
  * Code points one analysis call reads. A longer contract is split into consecutive sections of at
@@ -28,16 +48,12 @@ export const CONTRACT_ANALYSIS_LIMIT = 15000;
 export const MAX_ANALYSED_SECTIONS = 16;
 /** Shorter passages, such as a section heading, join the passage that follows them. */
 const PASSAGE_MIN_LENGTH = 80;
-/** "full" for a contract within CONTRACT_ANALYSIS_LIMIT, otherwise "section-1" to "section-N". */
-export type SegmentLabel = "full" | `section-${number}`;
 export const SegmentLabelSchema = z.custom<SegmentLabel>(
   (value) =>
     typeof value === "string" && /^(?:full|section-[1-9]\d*)$/.test(value),
 );
 export const sectionLabel = (index: number): SegmentLabel =>
   `section-${index + 1}`;
-export const SOURCE_PAGE_SIZE = 6000;
-export const MAX_EVIDENCE_QUOTE = 2000;
 export const SourceRevisionSchema = z.string().regex(/^sha256:[a-f0-9]{64}$/);
 export const SourceIdentitySchema = z.object({
   contract_id: z.string().uuid(),
@@ -59,7 +75,6 @@ export const CitationSchema = SourceIdentitySchema.extend({
     value.end - value.start === Array.from(value.quote).length &&
     value.end - value.start <= MAX_EVIDENCE_QUOTE,
 );
-export type SourceCitation = z.infer<typeof CitationSchema>;
 
 // Only this proposal is requested from the model. Identity, revision, and offsets are server-owned.
 export const EvidenceProposalSchema = z.object({
@@ -96,18 +111,6 @@ export function contractAnalysisSegments(text: string): ContractSegment[] {
     text: chars.slice(start, end).join(""),
   }));
 }
-
-/**
- * How much of a contract one analysis reads, without any of its text: the contract detail page
- * shows it before analysis, and analyzeText uses the same count, so the two cannot disagree.
- * Offsets are Unicode code points; uncoveredFrom is where the unanalysed text starts, or null.
- */
-export type AnalysisCoverage = {
-  characterCount: number;
-  sectionCount: number;
-  analysedSectionCount: number;
-  uncoveredFrom: number | null;
-};
 
 export function analysisCoverageOf(
   segments: readonly Pick<ContractSegment, "start" | "end">[],
@@ -200,11 +203,6 @@ function capPassage(
   return pieces;
 }
 
-/** A quotation either check accepts: some non-space text, at most MAX_EVIDENCE_QUOTE code points. */
-function isQuotable(quote: string): boolean {
-  return Boolean(quote.trim()) && Array.from(quote).length <= MAX_EVIDENCE_QUOTE;
-}
-
 export function verifyQuote(
   proposal: unknown,
   segments: readonly ContractSegment[],
@@ -232,162 +230,6 @@ export function verifyQuote(
   return { quote, start, end };
 }
 
-// A lone surrogate could match half of a pair, so a quotation holding one is never found.
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const WORD_CHAR = /[\p{L}\p{N}]/u;
-const DIGIT_CHAR = /\p{N}/u;
-const ATTACHED_SIGN = /[-+−]/;
-const ATTACHED_NUMBER_PREFIX = /(?:[-+−.]|(?:\p{N}|[-+−]),)$/u;
-const NUMBER_SEP_DIGIT = /^[.,]\p{N}/u;
-const DIGIT_NUMBER_SEP = /\p{N}[.,]$/u;
-
-/** True when a match does not start or end inside a word or number (e.g. "0" in "30", "5%" in "−5%" or ".5%", ".5%" in "1.5%" or "−.5%", "200" in "1,200"). */
-function atQuotationBoundary(
-  haystack: string,
-  start: number,
-  end: number,
-  needle: string,
-  first: string,
-  last: string,
-): boolean {
-  if (start > 0) {
-    const before = haystack.slice(Math.max(0, start - 3), start);
-    const prev = Array.from(before).at(-1);
-    if (WORD_CHAR.test(first)) {
-      if (prev && WORD_CHAR.test(prev)) return false;
-      if (DIGIT_CHAR.test(first) && ATTACHED_NUMBER_PREFIX.test(before)) {
-        return false;
-      }
-    } else if (
-      NUMBER_SEP_DIGIT.test(needle) &&
-      prev &&
-      (DIGIT_CHAR.test(prev) || ATTACHED_SIGN.test(prev))
-    ) {
-      return false;
-    }
-  }
-  if (end < haystack.length) {
-    const after = haystack.slice(end, end + 3);
-    const next = Array.from(after)[0];
-    if (WORD_CHAR.test(last)) {
-      if (next && WORD_CHAR.test(next)) return false;
-      if (DIGIT_CHAR.test(last) && NUMBER_SEP_DIGIT.test(after)) return false;
-    } else if (DIGIT_NUMBER_SEP.test(needle) && next && DIGIT_CHAR.test(next)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
- * The only differences the whole-text check forgives, applied alike to both sides: every run of
- * whitespace becomes one space, and curly double and single quotation marks and apostrophes become
- * straight ones. Nothing fuzzier.
- */
-export function normalizeQuotation(text: string): string {
-  return text
-    .replace(/[“”„‟]/g, '"')
-    .replace(/[‘’‚‛]/g, "'")
-    .replace(/\s+/g, " ");
-}
-
-/**
- * verifyQuote's exact match over the whole text rather than one labelled segment, for checking
- * where a quotation came from rather than where it sits: a quotation that appears more than once
- * still matches, as long as an occurrence sits on word and number boundaries (so "0 days" never
- * matches "30 days"). The text is normalised once, so one matcher can check many quotations. A
- * well-formed quotation can only match whole code points, so this agrees with a code-point search.
- */
-export function createQuoteMatcher(text: string): (quote: string) => boolean {
-  const haystack = normalizeQuotation(text);
-  return (quote) => {
-    const needle = normalizeQuotation(quote).trim();
-    if (!isQuotable(needle) || LONE_SURROGATE.test(needle)) return false;
-    const chars = Array.from(needle);
-    const first = chars[0]!;
-    const last = chars.at(-1)!;
-    let at = haystack.indexOf(needle);
-    while (at >= 0) {
-      if (
-        atQuotationBoundary(haystack, at, at + needle.length, needle, first, last)
-      ) {
-        return true;
-      }
-      at = haystack.indexOf(needle, at + 1);
-    }
-    return false;
-  };
-}
-
-/**
- * A cited passage in a stored report: a red flag by index, the jurisdiction proposal, the
- * cancellation notice period, renewal, the payment amount and frequency, the term, or a cancellation
- * penalty, an extra fee, an obligation or an exit right by its index in the stored `penalties`
- * (`penalty-<n>`), `fees` (`fee-<n>`), `obligations` (`obligation-<n>`) or `exit_rights`
- * (`exit-right-<n>`), a key date by its index in the stored `key_dates` (`key-date-<n>`), or the
- * contract quotation of a project difference by its index in the stored `project_differences`
- * (`project-difference-<n>`; never its project quotation).
- */
-export type CitationRef =
-  | number
-  | "jurisdiction"
-  | "notice"
-  | "renewal"
-  | "payment"
-  | "term"
-  | ListedCitationRef
-  | KeyDateCitationRef
-  | ProjectDifferenceCitationRef;
-export const JURISDICTION_CITATION = "jurisdiction";
-export const NOTICE_CITATION = "notice";
-export const RENEWAL_CITATION = "renewal";
-export const PAYMENT_CITATION = "payment";
-export const TERM_CITATION = "term";
-
-function storedCitation(report: Record<string, unknown>, ref: CitationRef): unknown {
-  const field = (value: unknown, key: string) =>
-    value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)[key]
-      : null;
-  if (ref === JURISDICTION_CITATION)
-    return field(report.proposed_jurisdiction, "citation");
-  if (ref === NOTICE_CITATION)
-    return field(field(report.summary, "cancellation"), "notice_citation");
-  if (ref === RENEWAL_CITATION)
-    return field(field(report.summary, "renewal"), "renewal_citation");
-  if (ref === PAYMENT_CITATION)
-    return field(field(report.summary, "payments"), "payment_citation");
-  if (ref === TERM_CITATION)
-    return field(field(report.summary, "term"), "term_citation");
-  if (isListedCitationRef(ref)) return storedListedCitation(report, ref);
-  if (isKeyDateCitationRef(ref)) return storedKeyDateCitation(report, ref);
-  if (isProjectDifferenceCitationRef(ref))
-    return storedProjectDifferenceCitation(report, ref);
-  return Array.isArray(report.red_flags)
-    ? field(report.red_flags[ref], "citation")
-    : null;
-}
-
-export function citationForReport(
-  result: unknown,
-  contractId: string,
-  ref: CitationRef,
-): SourceCitation | null {
-  if (!result || typeof result !== "object") return null;
-  const report = result as Record<string, unknown>;
-  const source = SourceIdentitySchema.safeParse(report.source);
-  const parsed = CitationSchema.safeParse(storedCitation(report, ref));
-  if (
-    !source.success ||
-    !parsed.success ||
-    source.data.contract_id.toLowerCase() !== contractId.toLowerCase() ||
-    parsed.data.contract_id.toLowerCase() !== contractId.toLowerCase() ||
-    source.data.revision !== parsed.data.revision
-  )
-    return null;
-  return parsed.data;
-}
-
 export const SourcePageSchema = z.object({
   contractId: z.string().uuid(),
   revision: SourceRevisionSchema,
@@ -399,4 +241,12 @@ export const SourcePageSchema = z.object({
   extractionWarning: z.string().nullable(),
   highlight: CitationSchema.nullable(),
 });
-export type SourcePage = z.infer<typeof SourcePageSchema>;
+
+// The zod-free types are exactly the shapes the schemas parse to; this fails to compile otherwise.
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type Assert<T extends true> = T;
+export type SourceSchemasMatchTypes = [
+  Assert<Same<z.infer<typeof SourceIdentitySchema>, SourceIdentity>>,
+  Assert<Same<z.infer<typeof CitationSchema>, SourceCitation>>,
+  Assert<Same<z.infer<typeof SourcePageSchema>, SourcePage>>,
+];

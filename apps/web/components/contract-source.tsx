@@ -2,25 +2,28 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
+  useMemo,
   useState,
   useRef,
   type ReactNode,
 } from "react";
+import { BookOpenText } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { apiClient, getApiErrorMessage, type ApiError } from "@/lib/api-client";
 import {
   citationForReport,
   JURISDICTION_CITATION,
   NOTICE_CITATION,
+  parseSourceIdentity,
+  parseSourcePage,
   PAYMENT_CITATION,
   RENEWAL_CITATION,
-  SourceIdentitySchema,
-  SourcePageSchema,
   TERM_CITATION,
   type CitationRef,
   type SourceCitation,
-} from "@/lib/source-citations";
+} from "@/lib/source-citation-types";
 import { localSourcePage, sourceTextRevision } from "@/lib/local-source-page";
 import { formatNoticePeriod, isNoticePeriodStated } from "@/lib/notice-period";
 import { formatAutoRenew, isRenewalStated } from "@/lib/renewal";
@@ -66,10 +69,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 
-const SourceContext = createContext<{
+type SourceContextValue = {
   open: (ref?: CitationRef) => void;
   citation: (ref: CitationRef) => SourceCitation | null;
-} | null>(null);
+};
+
+const SourceContext = createContext<SourceContextValue | null>(null);
 
 type SourceRequest = { offset: number; revision?: string; flag?: CitationRef };
 
@@ -93,28 +98,41 @@ export function ContractSourceProvider({
   localText?: string;
   children: ReactNode;
 }) {
-  const [request, setRequest] = useState<SourceRequest | null>(null);
+  const [request, setRequestState] = useState<SourceRequest | null>(null);
+  // Read by `open` without making it depend on `request`, so opening or closing a quotation never
+  // changes the context value and re-renders every section that shows one.
+  const requestRef = useRef<SourceRequest | null>(null);
+  const setRequest = useCallback((next: SourceRequest | null) => {
+    requestRef.current = next;
+    setRequestState(next);
+  }, []);
   const opener = useRef<HTMLElement | null>(null);
-  const citation = (ref: CitationRef) =>
-    citationForReport(result, contractId, ref);
-  const open = (ref?: CitationRef) => {
-    const match = ref === undefined ? null : citation(ref);
-    if (ref !== undefined && !match) return;
-    if (request === null)
-      opener.current =
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
-    setRequest(
-      match
-        ? {
-            offset: Math.max(0, match.start - 250),
-            revision: match.revision,
-            flag: ref,
-          }
-        : { offset: 0 },
-    );
-  };
+  const citation = useCallback(
+    (ref: CitationRef) => citationForReport(result, contractId, ref),
+    [result, contractId],
+  );
+  const open = useCallback(
+    (ref?: CitationRef) => {
+      const match = ref === undefined ? null : citation(ref);
+      if (ref !== undefined && !match) return;
+      if (requestRef.current === null)
+        opener.current =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+      setRequest(
+        match
+          ? {
+              offset: Math.max(0, match.start - 250),
+              revision: match.revision,
+              flag: ref,
+            }
+          : { offset: 0 },
+      );
+    },
+    [citation, setRequest],
+  );
+  const context = useMemo<SourceContextValue>(() => ({ open, citation }), [open, citation]);
   const local = localText !== undefined;
   const sourceQuery = useQuery({
     queryKey: ["contract-source", contractId, analysisId, request, ...(local ? ["local"] : [])],
@@ -122,6 +140,8 @@ export function ContractSourceProvider({
     staleTime: 0,
     gcTime: 0,
     retry: false,
+    // A tab switch while reading a quotation must not blank the passage to fetch it again.
+    refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
       if (localText !== undefined) {
         const flagged = request!.flag !== undefined ? citation(request!.flag) : null;
@@ -133,8 +153,7 @@ export function ContractSourceProvider({
         const revision =
           typeof crypto !== "undefined" && crypto.subtle
             ? await sourceTextRevision(localText)
-            : SourceIdentitySchema.safeParse(isRecord(result) ? result.source : null).data
-                ?.revision;
+            : parseSourceIdentity(isRecord(result) ? result.source : null)?.revision;
         if (!revision) throw new Error("Could not load source text. Please try again.");
         return localSourcePage({
           contractId,
@@ -155,7 +174,8 @@ export function ContractSourceProvider({
             : {}),
         },
       });
-      const page = SourcePageSchema.parse(response.data);
+      const page = parseSourcePage(response.data);
+      if (!page) throw new Error("Source response is not a source page");
       if (
         page.contractId.toLowerCase() !== contractId.toLowerCase() ||
         (request?.revision && request.revision !== page.revision)
@@ -188,7 +208,7 @@ export function ContractSourceProvider({
   };
 
   return (
-    <SourceContext.Provider value={{ open, citation }}>
+    <SourceContext.Provider value={context}>
       {children}
       <Dialog
         open={request !== null}
@@ -268,7 +288,7 @@ export function ContractSourceProvider({
                 <>
                   <nav
                     aria-label="Source text pages"
-                    className="flex flex-wrap items-center justify-between gap-3 text-sm"
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs max-sm:[&>button]:flex-1 max-sm:[&>button]:px-1"
                   >
                     <Button
                       variant="outline"
@@ -278,7 +298,7 @@ export function ContractSourceProvider({
                     >
                       Previous passage
                     </Button>
-                    <p className="text-muted-foreground">
+                    <p className="text-muted-foreground max-sm:order-first max-sm:basis-full">
                       Characters {page.offset + 1}–{page.offset + chars.length}{" "}
                       of {page.totalCharacters}
                     </p>
@@ -298,7 +318,7 @@ export function ContractSourceProvider({
                     tabIndex={0}
                     role="region"
                     aria-label="Source passage"
-                    className="max-h-[50dvh] overflow-y-auto whitespace-pre-wrap break-words rounded-card border p-4 text-sm leading-relaxed [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="max-h-[50dvh] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border bg-background p-4 text-sm leading-7 sm:p-6 [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {canHighlight ? (
                       <>
@@ -326,7 +346,7 @@ export function OpenContractSource() {
   const source = useContext(SourceContext);
   return (
     <Button variant="outline" onClick={() => source?.open()}>
-      View source text
+      <BookOpenText aria-hidden /> View source text
     </Button>
   );
 }
@@ -342,7 +362,7 @@ function QuotedSource({
   const citation = source?.citation(citationRef);
   return citation ? (
     <div className="mt-3 space-y-2">
-      <blockquote className="whitespace-pre-wrap break-words text-sm text-subtle-foreground">
+      <blockquote className="whitespace-pre-wrap break-words border-l-2 border-input pl-3 text-sm leading-relaxed text-subtle-foreground">
         “{citation.quote}”
       </blockquote>
       <Button
@@ -785,6 +805,30 @@ export function FeesSource({
 
 const OBLIGATION_LIST = "list-disc space-y-3 pl-5";
 
+type ObligationGroups = ReturnType<typeof groupObligationsByParty>;
+const obligationGroupsCache = new WeakMap<object, Map<string | null, ObligationGroups>>();
+
+/**
+ * `groupObligationsByParty`, worked out once per stored report and party: the Obligations section
+ * asks for it twice per render (its note and its list), and a report on screen never changes.
+ */
+export function obligationGroupsFor(
+  report: unknown,
+  party: string | null | undefined,
+): ObligationGroups {
+  if (!report || typeof report !== "object") return groupObligationsByParty(report, party ?? null);
+  const key = party ?? null;
+  let byParty = obligationGroupsCache.get(report);
+  if (byParty?.has(key)) return byParty.get(key)!;
+  const groups = groupObligationsByParty(report, key);
+  if (!byParty) {
+    byParty = new Map();
+    obligationGroupsCache.set(report, byParty);
+  }
+  byParty.set(key, groups);
+  return groups;
+}
+
 /**
  * A report's obligations, each with its own quotation (`ListedSources`) and, when the report records
  * who owes its obligations, "Owed by ‹party›" or "Unclear who owes this" beside it. A report stored
@@ -802,7 +846,7 @@ export function ObligationsSource({
 }) {
   const obligations = isRecord(report) ? report.obligations : undefined;
   const attributed = recordsObligationOwners(report);
-  const groups = groupObligationsByParty(report, party);
+  const groups = obligationGroupsFor(report, party);
   if (groups) {
     return (
       <div className="space-y-5">
@@ -893,7 +937,7 @@ export function KeyDateSource({ index }: { index: number }) {
 
 /** The blockquote of either side of a project difference, so the two read as a pair. */
 export const DIFFERENCE_QUOTATION =
-  "whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-subtle-foreground";
+  "whitespace-pre-wrap break-words border-l-2 border-input pl-3 text-sm leading-relaxed text-subtle-foreground";
 
 /**
  * A project difference's contract side: the verified contract quotation stored with the difference

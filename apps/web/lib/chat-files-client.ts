@@ -4,12 +4,12 @@ import type { AttachmentAdapter } from "@assistant-ui/react";
 import { toast } from "sonner";
 import {
   CHAT_FILE_ACCEPT,
-  chatUploadSchema,
   isChatImage,
   parseChatFileInfos,
+  parseChatUpload,
   type ChatUpload,
   type ChatFileInfo,
-} from "@/lib/chat-files-shared";
+} from "@/lib/chat-files-constants";
 import { MAX_MULTIPART_UPLOAD_FILE_SIZE } from "@/lib/upload-constants";
 
 const IMAGE_CONTENT_TYPES: Record<string, string> = {
@@ -89,7 +89,7 @@ export async function uploadChatFile(
     );
   const parsed = threadId
     ? parseChatFileInfos([payload.file])[0]
-    : chatUploadSchema.parse(payload.file);
+    : parseChatUpload(payload.file);
   if (!parsed)
     throw new Error("The upload response did not include a valid file.");
   if (parsed.warning) toast.warning(parsed.warning);

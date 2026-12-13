@@ -76,7 +76,9 @@ export async function* generateChatReplyStream(
   };
   let providerConfig = options.providerConfig;
   const imagePrimary = options.providerConfig.primary;
-  // Independent checks against the same endpoint: run them together so a slow /models is paid once.
+  // Both checks read the same endpoint's model list, which discovery fetches once (shared with
+  // concurrent requests) and afterwards refreshes in the background, so a slow /models endpoint
+  // delays only the first request that ever needs it.
   const [textAvailability, imageAvailability] = await Promise.all([
     providerConfig.primary
       ? discover(providerConfig.primary, discoveryOptions)

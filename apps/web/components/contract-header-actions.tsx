@@ -3,11 +3,10 @@
 import { useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
-  ChevronDown,
   GitCompareArrows,
   MessagesSquare,
   MoreHorizontal,
-  Play,
+  RefreshCw,
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -15,6 +14,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -106,7 +106,6 @@ export function ContractHeaderActions({
           <Button ref={moreTrigger} variant="outline" aria-label="More actions">
             <MoreHorizontal className="mr-2 h-4 w-4" aria-hidden="true" />
             More
-            <ChevronDown className="ml-2 h-4 w-4" aria-hidden="true" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent
@@ -118,10 +117,11 @@ export function ContractHeaderActions({
             if (deleteOpen) event.preventDefault();
           }}
         >
+          <DropdownMenuLabel>Manage contract</DropdownMenuLabel>
           {hasAnalysis ? (
             <>
               <DropdownMenuItem disabled={rerunPending} onSelect={onRerun}>
-                <Play className="mr-2 h-4 w-4" aria-hidden="true" />
+                <RefreshCw aria-hidden />
                 Re-run Analysis
               </DropdownMenuItem>
               <DropdownMenuSeparator />
@@ -131,7 +131,7 @@ export function ContractHeaderActions({
             className="text-destructive focus:bg-destructive/10 focus:text-destructive"
             onSelect={() => setDeleteOpen(true)}
           >
-            <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />
+            <Trash2 aria-hidden />
             Delete Contract
           </DropdownMenuItem>
         </DropdownMenuContent>

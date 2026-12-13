@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { marked, type Tokens } from "marked";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -109,6 +109,13 @@ function printedBrief(): HTMLElement {
   return articles[0]!;
 }
 
+// The Markdown renderer is a chunk of its own (`next/dynamic`): the article is there at once, and its
+// content once that chunk has loaded.
+async function loadedBrief(): Promise<HTMLElement> {
+  await waitFor(() => expect(printedBrief().querySelector("h1")).not.toBeNull());
+  return printedBrief();
+}
+
 function headingsOf(element: HTMLElement): string[] {
   return Array.from(element.querySelectorAll("h1, h2, h3, h4, h5, h6")).map(
     (heading) => `${heading.tagName.toLowerCase()} ${heading.textContent}`,
@@ -162,9 +169,9 @@ describe("usePrintBrief", () => {
     expect(brief).toHaveClass("hidden", "print:block", "print-brief");
   });
 
-  it("prints the same sections as the Markdown brief", () => {
+  it("prints the same sections as the Markdown brief", async () => {
     render(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} />);
-    const brief = printedBrief();
+    const brief = await loadedBrief();
 
     const { markdown } = renderAnalysisBriefMarkdown({ contract: CONTRACT, analysis: ANALYSIS });
     const expected = marked
@@ -219,7 +226,7 @@ describe("usePrintBrief", () => {
     expect(brief).not.toHaveTextContent("Earlier analysis.");
   });
 
-  it("prints each fee under Payments and fees with its own quotation, or marks it", () => {
+  it("prints each fee under Payments and fees with its own quotation, or marks it", async () => {
     const lateClause = "A late fee of £10 applies to payments made after the 5th.";
     const withFees = {
       ...ANALYSIS,
@@ -242,7 +249,7 @@ describe("usePrintBrief", () => {
       },
     };
     render(<PrintBrief contract={CONTRACT} analysis={withFees} />);
-    const brief = printedBrief();
+    const brief = await loadedBrief();
     const fees = Array.from(brief.querySelectorAll("li")).find((item) =>
       item.firstChild?.textContent?.startsWith("Fees:"),
     );
@@ -254,7 +261,7 @@ describe("usePrintBrief", () => {
     expect(joining!.querySelector("blockquote")).toBeNull();
   });
 
-  it("prints SignLoop's template question under each Unclear item in Before you sign", () => {
+  it("prints SignLoop's template question under each Unclear item in Before you sign", async () => {
     const exitRight = "End the membership on one month's notice";
     const exitClause = "This membership may be ended on one month's notice.";
     const withUnclear = {
@@ -279,7 +286,7 @@ describe("usePrintBrief", () => {
       } as Partial<AnalysisResult>,
     };
     render(<PrintBrief contract={CONTRACT} analysis={withUnclear} />);
-    const heading = Array.from(printedBrief().querySelectorAll("h3")).find(
+    const heading = Array.from((await loadedBrief()).querySelectorAll("h3")).find(
       (item) => item.textContent === "Unclear who owes, pays or holds this",
     );
     const [item] = Array.from(heading!.nextElementSibling!.querySelectorAll(":scope > li"));
@@ -292,7 +299,7 @@ describe("usePrintBrief", () => {
     expect(printedBrief().querySelector("pre")).toHaveTextContent("Dear club, I wish to cancel.");
   });
 
-  it("prints each obligation with its own quotation, or marks it", () => {
+  it("prints each obligation with its own quotation, or marks it", async () => {
     const payClause = "The Member pays the monthly dues by direct debit.";
     const withObligations = {
       ...ANALYSIS,
@@ -308,7 +315,7 @@ describe("usePrintBrief", () => {
       },
     };
     render(<PrintBrief contract={CONTRACT} analysis={withObligations} />);
-    const heading = Array.from(printedBrief().querySelectorAll("h2")).find(
+    const heading = Array.from((await loadedBrief()).querySelectorAll("h2")).find(
       (item) => item.textContent === "Obligations in the contract",
     );
     // A note that the analysis does not say who owes each obligation, then the list.
@@ -322,7 +329,7 @@ describe("usePrintBrief", () => {
     expect(kit!.querySelector("blockquote")).toBeNull();
   });
 
-  it("prints each key date with its own quotation, or marks it", () => {
+  it("prints each key date with its own quotation, or marks it", async () => {
     const renewalClause = "The membership renews on 31 December 2026 for a further year.";
     const withDates = {
       ...ANALYSIS,
@@ -342,7 +349,7 @@ describe("usePrintBrief", () => {
       },
     };
     render(<PrintBrief contract={CONTRACT} analysis={withDates} />);
-    const heading = Array.from(printedBrief().querySelectorAll("h2")).find(
+    const heading = Array.from((await loadedBrief()).querySelectorAll("h2")).find(
       (item) => item.textContent === "Key dates",
     );
     expect(heading?.nextElementSibling?.tagName).toBe("UL");
@@ -355,7 +362,7 @@ describe("usePrintBrief", () => {
     expect(cutoff!.querySelector("blockquote")).toBeNull();
   });
 
-  it("prints the term's quotation under Term, or marks a stated term without one", () => {
+  it("prints the term's quotation under Term, or marks a stated term without one", async () => {
     const termClause = "This membership starts on joining and lasts at least 12 months.";
     const withTerm = (term: AnalysisResult["summary"]["term"]) => ({
       ...ANALYSIS,
@@ -380,6 +387,7 @@ describe("usePrintBrief", () => {
         })}
       />,
     );
+    await loadedBrief();
     const quoted = termItem();
     expect(quoted).toBeDefined();
     const minimum = Array.from(quoted!.querySelectorAll(":scope > ul > li")).find((item) =>
@@ -392,11 +400,12 @@ describe("usePrintBrief", () => {
 
     // A report stored before term quotations.
     render(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} />);
+    await loadedBrief();
     expect(termItem()).toHaveTextContent("Minimum term: 12 months (No verified quotation)");
     expect(termItem()!.querySelector("blockquote")).toBeNull();
   });
 
-  it("prints Changes from the earlier draft with a comparison, and leaves it out without one", () => {
+  it("prints Changes from the earlier draft with a comparison, and leaves it out without one", async () => {
     const side = (contractId: string) => ({
       contractId,
       analysisId: `analysis-${contractId.slice(0, 4)}`,
@@ -454,7 +463,7 @@ describe("usePrintBrief", () => {
         comparison={{ status: "loaded", earlierTitle: "Gym membership v1", comparison }}
       />,
     );
-    const headings = headingsOf(printedBrief());
+    const headings = headingsOf(await loadedBrief());
     const sections = headings.filter((heading) => heading.startsWith("h2 "));
     expect(sections.indexOf("h2 Changes from the earlier draft")).toBe(
       sections.indexOf("h2 Before you sign: what to clarify") + 1,
@@ -495,7 +504,7 @@ describe("usePrintBrief", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("prints Against your project for a report with project differences", () => {
+  it("prints Against your project for a report with project differences", async () => {
     const differences = {
       project_differences: [
         {
@@ -517,7 +526,7 @@ describe("usePrintBrief", () => {
         projectContextChange={{ added: 0, removed: [{ id: "brief-id", title: "Client brief" }] }}
       />,
     );
-    const brief = printedBrief();
+    const brief = await loadedBrief();
     const headings = headingsOf(brief);
     expect(headings.slice(-2)).toEqual(["h2 Against your project", "h3 Renewal"]);
     expect(headings.indexOf("h2 Against your project")).toBeGreaterThan(
@@ -545,18 +554,18 @@ describe("usePrintBrief", () => {
     expect(headingsOf(printedBrief())).toContain("h2 Against your project");
   });
 
-  it("marks an earlier analysis as historical", () => {
+  it("marks an earlier analysis as historical", async () => {
     render(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} historical />);
-    expect(printedBrief()).toHaveTextContent(
+    expect(await loadedBrief()).toHaveTextContent(
       "Earlier analysis. A newer analysis of this contract exists.",
     );
   });
 
-  it("marks a sample brief as a fictional sample, with the party as chosen on the sample page", () => {
+  it("marks a sample brief as a fictional sample, with the party as chosen on the sample page", async () => {
     const { rerender } = render(
       <PrintBrief contract={CONTRACT} analysis={ANALYSIS} party="The Member" latest sample />,
     );
-    const brief = printedBrief();
+    const brief = await loadedBrief();
     expect(brief).toHaveTextContent(
       "Fictional sample. Every name and clause is invented. This brief was built in your browser from SignLoop's fixed sample analysis; nothing was uploaded or saved, and no model ran. It is not legal advice.",
     );
@@ -577,7 +586,7 @@ describe("usePrintBrief", () => {
     expect(printedBrief()).toHaveTextContent("Your party: The Member (confirmed by you)");
   });
 
-  it("renders contract and model text as text, never as HTML, links or images", () => {
+  it("renders contract and model text as text, never as HTML, links or images", async () => {
     const hostileImage = "<img src=x onerror=alert(1)>";
     const hostileLink = "[click me](javascript:alert(1))";
     const hostileScript = "<script>alert(1)</script>";
@@ -604,7 +613,7 @@ describe("usePrintBrief", () => {
         }}
       />,
     );
-    const brief = printedBrief();
+    const brief = await loadedBrief();
 
     expect(brief.querySelector("img, script, a, iframe, strong > strong")).toBeNull();
     expect(brief.querySelector("[onerror], [href], [src]")).toBeNull();
@@ -627,7 +636,31 @@ describe("usePrintBrief", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.toast.error).not.toHaveBeenCalled();
   });
-  it("prints the person's decisions right after Before you sign, with hostile reasons as plain text", () => {
+
+  it("has the latest brief in the article when the print dialog opens, from either print path", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} />);
+    await loadedBrief();
+    let printed = "";
+    printMock.mockImplementation(() => {
+      printed = printedBrief().textContent ?? "";
+    });
+
+    rerender(
+      <PrintBrief contract={CONTRACT} analysis={ANALYSIS} decisions={{ status: "loaded", decisions: [] }} />,
+    );
+    await user.click(screen.getByRole("button", BUTTON));
+    expect(printMock).toHaveBeenCalledTimes(1);
+    expect(printed).toContain("You haven't recorded any decisions.");
+
+    // Ctrl/Cmd+P: the browser's own beforeprint, with no click on the page.
+    rerender(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} historical />);
+    window.dispatchEvent(new Event("beforeprint"));
+    expect(printedBrief()).toHaveTextContent("Earlier analysis. A newer analysis of this contract exists.");
+    window.dispatchEvent(new Event("afterprint"));
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("prints the person's decisions right after Before you sign, with hostile reasons as plain text", async () => {
     const keys = clarifyChecklistKeys(
       clarifyBeforeSigning({ contractId: CONTRACT_ID, resultJson: RESULT }),
       { contractId: CONTRACT_ID, resultJson: RESULT },
@@ -668,7 +701,7 @@ describe("usePrintBrief", () => {
         }}
       />,
     );
-    const brief = printedBrief();
+    const brief = await loadedBrief();
 
     const headings = headingsOf(brief);
     const sections = headings.filter((heading) => heading.startsWith("h2 "));
@@ -703,11 +736,11 @@ describe("usePrintBrief", () => {
     expect(listItems.some((text) => text?.startsWith("not an item"))).toBe(false);
   });
 
-  it("states that decisions are not included while they load, and prints no section without them", () => {
+  it("states that decisions are not included while they load, and prints no section without them", async () => {
     const { rerender } = render(
       <PrintBrief contract={CONTRACT} analysis={ANALYSIS} decisions={{ status: "loading" }} />,
     );
-    expect(headingsOf(printedBrief())).toContain("h2 Your decisions");
+    expect(headingsOf(await loadedBrief())).toContain("h2 Your decisions");
     expect(printedBrief()).toHaveTextContent(
       "Your decisions are not included: they had not finished loading when this brief was made.",
     );

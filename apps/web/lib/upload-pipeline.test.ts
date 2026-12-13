@@ -1,3 +1,4 @@
+import { existsSync, readdirSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -10,11 +11,14 @@ import {
   parseUpload,
   prepareDirectUpload,
   prepareUpload,
+  storeAndParseUpload,
   storeUploadedFile,
   toExtractedText,
 } from "./upload-pipeline";
 import { MAX_DIRECT_UPLOAD_FILE_SIZE } from "./upload-constants";
-import { parseStoredDocument } from "./document-parser";
+import { parseDocument, parseStoredDocument } from "./document-parser";
+import { MAX_PARSE_BYTES } from "./parse-protocol";
+import { createUploadCleanupIntent } from "@/lib/server-db";
 import type { ReportProgress } from "./operation-progress";
 
 const { findDirectUploadIntent, blobGet, blobDel, requestParse } = vi.hoisted(() => ({
@@ -33,8 +37,8 @@ vi.mock("@vercel/blob", async (importOriginal) => ({
   get: blobGet,
   del: blobDel,
 }));
-// The parse-only function is reached over HTTP; here the call parses the stored object in-process
-// with the same code the function runs.
+// The parse-only function is reached over HTTP; here the call parses the sent bytes, or the stored
+// object, in-process with the same code the function runs.
 vi.mock("@/lib/parse-client", () => ({ requestParse }));
 
 const temporaryDirectories: string[] = [];
@@ -42,8 +46,15 @@ const temporaryDirectories: string[] = [];
 beforeEach(() => {
   requestParse.mockReset();
   requestParse.mockImplementation(
-    (input: { storageKey: string; mimeType: string; signal: AbortSignal }) =>
-      parseStoredDocument(input.storageKey, input.mimeType, input.signal),
+    (
+      input: { mimeType: string; signal: AbortSignal } & (
+        | { storageKey: string }
+        | { buffer: Buffer }
+      ),
+    ) =>
+      "buffer" in input
+        ? parseDocument(input.buffer, input.mimeType, input.signal)
+        : parseStoredDocument(input.storageKey, input.mimeType, input.signal),
   );
 });
 
@@ -619,7 +630,7 @@ describe("parseUpload", () => {
     expect(requestParse).not.toHaveBeenCalled();
   });
 
-  it("hands the request, stored key, validated type and signal to the parse call", async () => {
+  it("hands the request, stored key, validated type and signal to the parse call without bytes", async () => {
     requestParse.mockResolvedValue({
       ok: true,
       text: "Signed agreement",
@@ -639,6 +650,148 @@ describe("parseUpload", () => {
       signal,
     });
     expect(result).toMatchObject({ ok: true, text: "Signed agreement" });
+  });
+
+  it("sends bytes that fit the parse call's limit instead of the stored key", async () => {
+    const request = new Request("http://localhost/upload");
+    const signal = new AbortController().signal;
+    const buffer = Buffer.from("Signed agreement");
+
+    const result = await parseUpload(request, { signal, mimeType: "text/plain", buffer }, stored);
+
+    expect(requestParse).toHaveBeenCalledExactlyOnceWith({
+      req: request,
+      buffer,
+      mimeType: "text/plain",
+      signal,
+    });
+    expect(result).toMatchObject({ ok: true, text: "Signed agreement" });
+  });
+
+  it("names the stored object for bytes over the parse call's limit", async () => {
+    requestParse.mockResolvedValue({
+      ok: true,
+      text: "Signed agreement",
+      method: "plain_text",
+      confidence: null,
+      sparseTextPages: [],
+    });
+    const request = new Request("http://localhost/upload");
+    const signal = new AbortController().signal;
+    const buffer = Buffer.alloc(MAX_PARSE_BYTES + 1);
+
+    await parseUpload(request, { signal, mimeType: "text/plain", buffer }, stored);
+
+    expect(requestParse).toHaveBeenCalledExactlyOnceWith({
+      req: request,
+      storageKey: stored.storageKey,
+      mimeType: "text/plain",
+      signal,
+    });
+  });
+});
+
+describe("storeAndParseUpload", () => {
+  const signal = () => new AbortController().signal;
+
+  it("parses the received bytes while the file is being stored, and returns both", async () => {
+    const storageRoot = await useLocalStorage();
+    const buffer = Buffer.from("Signed agreement");
+    let storedWhenParsed: string[] | null = null;
+    const parse = requestParse.getMockImplementation()!;
+    requestParse.mockImplementation((input) => {
+      // Read synchronously, at the moment the parse is asked for.
+      const uploads = path.join(storageRoot, "uploads");
+      storedWhenParsed = existsSync(uploads) ? readdirSync(uploads) : [];
+      return parse(input);
+    });
+    const onStage = vi.fn();
+
+    const { stored, extracted } = await storeAndParseUpload(
+      new Request("http://localhost/upload"),
+      { signal: signal(), mimeType: "text/plain", buffer, stored: null },
+      onStage,
+    );
+
+    // The parse was asked for with the bytes before the object was written.
+    expect(requestParse).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ buffer, mimeType: "text/plain" }),
+    );
+    expect(storedWhenParsed).toEqual([]);
+    expect(extracted).toMatchObject({ ok: true, text: "Signed agreement" });
+    expect(stored).toEqual({
+      storageKey: expect.stringMatching(/^uploads\//),
+      bucket: expect.any(String),
+      storageIntentId: "intent",
+    });
+    await expect(fs.readFile(path.join(storageRoot, stored.storageKey), "utf8")).resolves.toBe(
+      "Signed agreement",
+    );
+    expect(onStage).toHaveBeenCalledExactlyOnceWith("extracting");
+  });
+
+  it("throws a storage failure, after the parse it started has settled", async () => {
+    await useLocalStorage();
+    const failure = new Error("storage unavailable");
+    vi.mocked(createUploadCleanupIntent).mockRejectedValueOnce(failure);
+    let parseSettled = false;
+    const parse = requestParse.getMockImplementation()!;
+    requestParse.mockImplementation(async (input) => {
+      const outcome = await parse(input);
+      parseSettled = true;
+      return outcome;
+    });
+
+    await expect(
+      storeAndParseUpload(new Request("http://localhost/upload"), {
+        signal: signal(),
+        mimeType: "text/plain",
+        buffer: Buffer.from("Signed agreement"),
+        stored: null,
+      }),
+    ).rejects.toBe(failure);
+    expect(parseSettled).toBe(true);
+  });
+
+  it("returns a parse failure with the stored object, which its cleanup intent still covers", async () => {
+    await useLocalStorage();
+    requestParse.mockResolvedValue({ ok: false, kind: "content", message: "Unreadable file" });
+
+    const { stored, extracted } = await storeAndParseUpload(new Request("http://localhost/upload"), {
+      signal: signal(),
+      mimeType: "text/plain",
+      buffer: Buffer.from("Signed agreement"),
+      stored: null,
+    });
+
+    expect(extracted).toEqual({ ok: false, status: 422, error: "Unreadable file" });
+    expect(stored.storageIntentId).toBe("intent");
+  });
+
+  it("parses an already stored direct upload without storing it again", async () => {
+    await useLocalStorage();
+    requestParse.mockResolvedValue({
+      ok: true,
+      text: "Signed agreement",
+      method: "plain_text",
+      confidence: null,
+      sparseTextPages: [],
+    });
+    const already = { storageKey: "https://blob.example/x", bucket: "blob", storageIntentId: "claimed" };
+    vi.mocked(createUploadCleanupIntent).mockClear();
+
+    const { stored } = await storeAndParseUpload(new Request("http://localhost/upload"), {
+      signal: signal(),
+      mimeType: "text/plain",
+      buffer: Buffer.alloc(MAX_PARSE_BYTES + 1),
+      stored: already,
+    });
+
+    expect(stored).toBe(already);
+    expect(createUploadCleanupIntent).not.toHaveBeenCalled();
+    expect(requestParse).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ storageKey: already.storageKey }),
+    );
   });
 });
 

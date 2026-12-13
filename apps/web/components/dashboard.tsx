@@ -1,18 +1,32 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useWorkspaceList } from "@/lib/use-workspace-list";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
+import { prefetchNavigationDestination } from "@/lib/navigation-prefetch";
 import { useNavigationPrefetch } from "@/lib/use-navigation-prefetch";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { useAuth } from "@workos-inc/authkit-nextjs/components";
 import {
   Book,
-  Calendar,
+  Boxes,
   Check,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   Clock,
   FileText,
@@ -27,9 +41,12 @@ import {
   Plus,
   Settings,
   Trash2,
+  Upload,
 } from "lucide-react";
 import { toast } from "sonner";
+import { SignLoopWordmark } from "@/components/brand";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { useNavigatedInApp } from "@/components/providers";
 import {
   apiClient,
   getApiErrorMessage,
@@ -38,17 +55,21 @@ import {
 import {
   contractAnalysisOptions,
   contractDetailOptions,
+  type ChatThreadDetail,
 } from "@/lib/workspace-query-options";
 import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
 import { clarifyItemDraft, contractChatDraft } from "@/lib/clarify-ask";
-import type { DashboardFocus } from "@/lib/dashboard-focus";
-import { cn, formatDate } from "@/lib/utils";
+import {
+  dashboardFocusFromSearchParams,
+  type DashboardFocus,
+} from "@/lib/dashboard-focus";
+import { cn, isUuid } from "@/lib/utils";
 import {
   fetchSettings,
   getSettingsErrorMessage,
 } from "@/lib/settings";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Collection, CollectionEntry, ViewPicker, type CollectionView } from "@/components/workspace-collection";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -60,6 +81,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -86,8 +109,8 @@ import {
   ProjectSearchField,
   ProjectSearchResults,
   useContractFilters,
-  useContractSearch,
-  useWorkspaceSearch,
+  useIsolatedWorkspaceSearch,
+  WorkspaceSearchInput,
 } from "@/components/contract-search";
 import type {
   ChatSearchMatch,
@@ -136,6 +159,64 @@ const tabLabels: Record<DashboardTab, string> = {
   chat: "Chat",
 };
 
+const sidebarTabs = {
+  contracts: { icon: FileText, toggle: "Toggle contract list" },
+  projects: { icon: FolderOpen, toggle: "Toggle project list" },
+  chat: { icon: MessagesSquare, toggle: "Toggle chat history" },
+};
+
+// Per-tab, per-account memory of the dashboard's view, so returning from a project or contract
+// page lands where the user left. Storage can be unavailable (private modes, blocked site data).
+const tabStorageKey = (userId: string) => `signloop:dashboard-tab:${userId}`;
+const threadStorageKey = (userId: string) => `signloop:dashboard-thread:${userId}`;
+
+function readSession(key: string): string | null {
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeSession(key: string, value: string | null) {
+  try {
+    if (value === null) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, value);
+  } catch {
+    // The view simply isn't remembered.
+  }
+}
+
+/**
+ * After deleting contracts, refresh only the saved chats that may show them: a cached thread whose
+ * focus or messages name one of them, one whose focus is not known yet, or one being read. Same
+ * cancel-then-invalidate order as `invalidateAfterWrite`, so a read from before the deletion is
+ * not kept.
+ */
+async function invalidateChatThreadsShowing(
+  client: QueryClient,
+  contractIds: string[],
+) {
+  const ids = contractIds.map((id) => id.toLowerCase());
+  const affected = new Set(
+    client
+      .getQueryCache()
+      .findAll({ queryKey: ["chat-thread"] })
+      .filter((query) => {
+        // A read in flight may answer with what the deletion just changed.
+        if (query.state.fetchStatus === "fetching") return true;
+        const data = query.state.data as ChatThreadDetail | undefined;
+        if (!data || data.focus === undefined) return true;
+        const text = JSON.stringify(data).toLowerCase();
+        return ids.some((id) => text.includes(id));
+      }),
+  );
+  if (!affected.size) return;
+  const predicate = (query: Query) => affected.has(query);
+  await client.cancelQueries({ predicate });
+  await client.invalidateQueries({ predicate });
+}
+
 type ModelSelectorProps = {
   activeModel: string;
   availableModels: string[];
@@ -145,14 +226,13 @@ type ModelSelectorProps = {
   failed: boolean;
   onOpen: () => Promise<boolean>;
   onSelect: (model: string) => void;
-  showBrand?: boolean;
 };
 
-// A way into the public /sample page, kept a hairline pill so the view's filled primary stays the only one.
+// A way into the public /sample page, kept secondary so the view's filled primary stays the only one.
 function SampleContractLink({ label }: { label: string }) {
   return (
     <Button asChild variant="outline">
-      <Link href="/sample" prefetch={false}>
+      <Link href="/sample">
         <FlaskConical className="mr-2 h-4 w-4" aria-hidden="true" />
         {label}
       </Link>
@@ -169,45 +249,6 @@ function SampleContractNote() {
   );
 }
 
-// Dala logo lockup: a sharp Electric Iris fragment fading to Deep Verdant, then a white wordmark.
-// The logo is the one UI element allowed a gradient. Same mark as app/icon.svg (the favicon).
-function SignLoopWordmark({ className }: { className?: string }) {
-  const gradientId = useId();
-
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-2 font-normal tracking-[-0.01em] text-foreground",
-        className,
-      )}
-    >
-      <svg
-        viewBox="0 0 20 20"
-        aria-hidden="true"
-        className="h-[18px] w-[18px] shrink-0"
-      >
-        <defs>
-          <linearGradient id={gradientId} x1="0" y1="0" x2="1" y2="1">
-            <stop
-              offset="0.35"
-              style={{ stopColor: "var(--color-electric-iris)" }}
-            />
-            <stop
-              offset="1"
-              style={{ stopColor: "var(--color-deep-verdant)" }}
-            />
-          </linearGradient>
-        </defs>
-        <path
-          d="M10 1.5 18.5 18.5 10 13.4 1.5 18.5Z"
-          fill={`url(#${gradientId})`}
-        />
-      </svg>
-      SignLoop
-    </span>
-  );
-}
-
 function ModelSelector({
   activeModel,
   availableModels,
@@ -217,7 +258,6 @@ function ModelSelector({
   failed,
   onOpen,
   onSelect,
-  showBrand = false,
 }: ModelSelectorProps) {
   const [open, setOpen] = useState(false);
   const hasModels = availableModels.length > 0 || fallbackModels.length > 0;
@@ -230,41 +270,42 @@ function ModelSelector({
   const renderModelItem = (model: string) => (
     <DropdownMenuItem
       key={model}
-      onClick={() => onSelect(model)}
+      onSelect={() => onSelect(model)}
+      aria-current={activeModel === model ? "true" : undefined}
       disabled={disabled}
-      className="flex items-center justify-between"
+      className="justify-between aria-[current]:bg-muted aria-[current]:focus:bg-accent"
     >
-      <span className="truncate pr-4">{model}</span>
+      <span className="min-w-0 [overflow-wrap:anywhere]">{model}</span>
       {activeModel === model ? (
-        <Check className="h-4 w-4 shrink-0 text-primary" />
+        <Check className="text-primary-text" aria-hidden />
       ) : null}
     </DropdownMenuItem>
   );
 
   return (
-    <DropdownMenu open={open} onOpenChange={handleOpenChange}>
+    <DropdownMenu modal={false} open={open} onOpenChange={handleOpenChange}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
           disabled={disabled}
           className={cn(
-            "group flex min-w-0 items-center gap-2 rounded-full px-2 py-2 text-[17px] transition-colors hover:bg-accent sm:px-3",
-            !showBrand && "text-base",
+            "group flex h-9 min-w-0 items-center gap-2 rounded-button px-2 text-[14px] font-medium transition-colors hover:bg-accent data-[state=open]:bg-accent sm:px-3",
             disabled && "cursor-default opacity-80 hover:bg-transparent",
           )}
         >
-          {showBrand ? <SignLoopWordmark className="hidden sm:inline-flex" /> : null}
-          <span className="max-w-[96px] truncate text-sm text-muted-foreground sm:max-w-[180px]">
+          <Boxes aria-hidden className="hidden size-4 shrink-0 text-muted-foreground sm:block" />
+          <span className="max-w-28 truncate sm:max-w-[200px]">
             {activeModel}
           </span>
           {refreshing ? (
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground/50" />
           ) : (
-            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground/50 transition-colors group-hover:text-muted-foreground" />
+            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
           )}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="mt-1 w-64">
+      <DropdownMenuContent align="end" className="w-72">
+        <DropdownMenuLabel>Analysis and chat model</DropdownMenuLabel>
         {refreshing ? (
           <p role="status" className="px-3 py-2 text-sm text-muted-foreground">
             {hasModels ? "Refreshing models…" : "Loading models…"}
@@ -274,12 +315,10 @@ function ModelSelector({
           <>
             {availableModels.map(renderModelItem)}
             {fallbackModels.length > 0 ? (
-              <DropdownMenuItem
-                disabled
-                className="px-3 pb-1 pt-2 text-caption font-semibold uppercase tracking-[0.04em] text-muted-foreground"
-              >
-                OpenRouter
-              </DropdownMenuItem>
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>OpenRouter</DropdownMenuLabel>
+              </>
             ) : null}
             {fallbackModels.map(renderModelItem)}
           </>
@@ -296,7 +335,6 @@ function ModelSelector({
 }
 
 type DashboardProps = {
-  landingHero?: boolean;
   startTemporary?: boolean;
   initialTemporaryPrompt?: string;
   /** Open this saved chat (from a contract page's list of its chats). */
@@ -311,7 +349,6 @@ type DashboardProps = {
 };
 
 const Dashboard = ({
-  landingHero = false,
   startTemporary = false,
   initialTemporaryPrompt,
   focusThreadId: initialFocusThreadId,
@@ -326,6 +363,7 @@ const Dashboard = ({
   const isLoaded = !loading;
   const isSignedIn = !!user;
   const queryClient = useQueryClient();
+  const router = useRouter();
   const canUseSavedWorkspace = isLoaded && isSignedIn;
   const navigationIntent = useNavigationPrefetch();
   const [contractToDelete, setContractToDelete] = useState<Contract | null>(
@@ -334,7 +372,20 @@ const Dashboard = ({
   const [chatThreadToDelete, setChatThreadToDelete] =
     useState<ChatThreadSummary | null>(null);
   const [activeTab, setActiveTab] = useState<DashboardTab>("chat");
+  const [view, setView] = useState<CollectionView>("grid");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const closeMobileSidebar = () => {
+    if (window.innerWidth < 768) setSidebarOpen(false);
+  };
+  // Picking Contracts or Projects closes the full-screen phone sidebar, which unmounts the focused
+  // button; move focus to the heading of the view it opened rather than the page body.
+  const workspaceHeading = useRef<HTMLHeadingElement>(null);
+  const focusHeadingOnClose = useRef(false);
+  useEffect(() => {
+    if (sidebarOpen || !focusHeadingOnClose.current) return;
+    focusHeadingOnClose.current = false;
+    workspaceHeading.current?.focus();
+  }, [sidebarOpen]);
   const [openSections, setOpenSections] = useState<SidebarOpenState>({
     contracts: false,
     projects: false,
@@ -368,8 +419,51 @@ const Dashboard = ({
   const [confirmNewTemporary, setConfirmNewTemporary] = useState(false);
   const [isRefreshingModels, setIsRefreshingModels] = useState(false);
   const modelRefreshPromiseRef = useRef<Promise<boolean> | null>(null);
+  const userId = canUseSavedWorkspace ? (user?.id ?? null) : null;
+  const urlChoosesView = Boolean(
+    startTemporary || initialFocusThreadId || initialFocusContractId,
+  );
 
-  const contractSearch = useContractSearch();
+  // Return to the tab the user left, but only on an in-app navigation (with auth already known
+  // when the dashboard mounts). A page load (reload, a typed or opened URL) starts on Chat even
+  // when auth answers before the dashboard mounts, as does a URL that names what to open.
+  const navigatedInApp = useNavigatedInApp();
+  const restoreTabOnMount = useRef(
+    navigatedInApp && canUseSavedWorkspace && !urlChoosesView,
+  );
+  useLayoutEffect(() => {
+    if (!restoreTabOnMount.current || !userId) return;
+    restoreTabOnMount.current = false;
+    const stored = readSession(tabStorageKey(userId));
+    if (stored === "contracts" || stored === "projects") setActiveTab(stored);
+  }, [userId]);
+  useEffect(() => {
+    if (userId) writeSession(tabStorageKey(userId), activeTab);
+  }, [activeTab, userId]);
+
+  // The saved chat a visit opens is usually the one the user had open last. Read it alongside
+  // the thread list instead of after it; if it was deleted or is not the newest, the read is
+  // only cached, and the list's choice opens as before.
+  const prefetchedLastThreadFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!userId || prefetchedLastThreadFor.current === userId) return;
+    prefetchedLastThreadFor.current = userId;
+    if (urlChoosesView) return;
+    const lastThreadId = readSession(threadStorageKey(userId));
+    if (isUuid(lastThreadId)) {
+      void prefetchNavigationDestination(queryClient, {
+        kind: "thread",
+        id: lastThreadId,
+      });
+    }
+  }, [queryClient, urlChoosesView, userId]);
+  useEffect(() => {
+    if (userId && selectedChatThreadId)
+      writeSession(threadStorageKey(userId), selectedChatThreadId);
+  }, [selectedChatThreadId, userId]);
+
+  // Typing re-renders only each search box; the dashboard re-renders when a term settles.
+  const contractSearch = useIsolatedWorkspaceSearch();
   const contractFilters = useContractFilters();
   // A search or a filter swaps the standalone list for results across every contract.
   const contractQueryActive =
@@ -379,8 +473,8 @@ const Dashboard = ({
     contractFilters.clear();
   };
   // Each tab keeps its own term, so switching tabs never carries a search across.
-  const projectSearch = useWorkspaceSearch();
-  const chatSearch = useWorkspaceSearch();
+  const projectSearch = useIsolatedWorkspaceSearch();
+  const chatSearch = useIsolatedWorkspaceSearch();
   const contractList = useWorkspaceList<Contract>(
     "contracts",
     "/contracts?standalone=true",
@@ -485,21 +579,23 @@ const Dashboard = ({
     enabled:
       canUseSavedWorkspace && Boolean(focusContractId) && !focusContractDeleted,
   });
-  const focusContract = focusContractId
-    ? {
-        contractId: focusContractId,
-        // Check local deletion and 404 before cached data: TanStack Query keeps stale `data`
-        // alongside `error` when a refetch fails after the contract was deleted.
-        title:
-          focusContractDeleted ||
-          (focusContractQuery.error as ApiError | null)?.response?.status ===
-            404
-            ? null
-            : focusContractQuery.data
-              ? focusContractQuery.data.title?.trim() || "Untitled contract"
-              : undefined,
-      }
-    : null;
+  // Check local deletion and 404 before cached data: TanStack Query keeps stale `data`
+  // alongside `error` when a refetch fails after the contract was deleted.
+  const focusContractTitle =
+    focusContractDeleted ||
+    (focusContractQuery.error as ApiError | null)?.response?.status === 404
+      ? null
+      : focusContractQuery.data
+        ? focusContractQuery.data.title?.trim() || "Untitled contract"
+        : undefined;
+  // One object per contract and title, so the chat panel sees a new focus only when it changes.
+  const focusContract = useMemo(
+    () =>
+      focusContractId
+        ? { contractId: focusContractId, title: focusContractTitle }
+        : null,
+    [focusContractId, focusContractTitle],
+  );
 
   // An Ask link's item draft, built here from the named stored analysis; the URL held only ids and
   // a key. It applies only while the new chat is still about the linked contract.
@@ -561,22 +657,29 @@ const Dashboard = ({
   }, [initialFocusContractId, initialFocusThreadId]);
 
   const selectSavedChatThread = (threadId: string) => {
+    closeMobileSidebar();
     setFocusContractId(null);
     setIsTemporaryChatSelected(false);
     setIsNewSavedChatSelected(false);
     setSelectedChatThreadId(threadId);
   };
 
-  const selectNewChatThread = (threadId: string) => {
+  // Stable, so the saved chat panel's model adapter is not rebuilt on every dashboard render.
+  const onSavedThreadSelected = useCallback((threadId: string | null) => {
+    if (!threadId) {
+      setSelectedChatThreadId(null);
+      return;
+    }
     // The chat panel keeps a focused chat's focus with the thread it just created.
     setFocusContractId(null);
     setIsTemporaryChatSelected(false);
     setIsNewSavedChatSelected(false);
     setRecentlyCreatedChatThreadId(threadId);
     setSelectedChatThreadId(threadId);
-  };
+  }, []);
 
   const selectTemporaryChat = () => {
+    closeMobileSidebar();
     setFocusContractId(null);
     setActiveTab("chat");
     setOpenSections((previous) => ({ ...previous, chat: true }));
@@ -601,7 +704,7 @@ const Dashboard = ({
     const isContracts = resource === "contracts";
 
     return (
-      <div className="flex min-h-[400px] max-w-xl flex-col items-start justify-center">
+      <div className="flex min-h-[360px] w-full flex-col items-center justify-center rounded-card border bg-card px-5 py-10 text-center">
         <p className="app-eyebrow flex items-center gap-2">
           {isContracts ? (
             <FileText className="h-4 w-4" />
@@ -614,11 +717,11 @@ const Dashboard = ({
           Log in to use {isContracts ? "contracts" : "projects"}
         </h3>
         <p className="app-lede mt-4 max-w-md">
-          Temporary chat works without an account. Saved{" "}
-          {isContracts ? "contract analysis" : "project workspaces"} require
-          login.
+          {isContracts
+            ? "Sign in to upload and save contracts, or use temporary chat without an account."
+            : "Sign in to organize contracts and review them alongside your reference documents."}
         </p>
-        <div className="mt-8 flex flex-wrap gap-3">
+        <div className="mt-8 flex flex-wrap justify-center gap-3">
           {/* Auth endpoints set PKCE cookies and redirect across origins; use document navigation. */}
           <Button asChild>
             <a href="/sign-in">
@@ -638,7 +741,7 @@ const Dashboard = ({
     retry: () => void,
   ) => (
     <div
-      className="flex min-h-[400px] max-w-xl flex-col items-start justify-center"
+      className="flex min-h-[360px] w-full flex-col items-center justify-center rounded-card border bg-card px-5 py-10 text-center"
       role="alert"
     >
       <p className="text-nav-label font-semibold uppercase text-destructive">
@@ -714,6 +817,7 @@ const Dashboard = ({
   ]);
 
   const startNewChat = () => {
+    closeMobileSidebar();
     if (!canUseSavedWorkspace) {
       startNewTemporaryChat();
       return;
@@ -741,6 +845,8 @@ const Dashboard = ({
         chatThreads?.find((thread) => thread.id !== deletedThreadId)?.id ??
         null;
       setRecentlyDeletedChatThreadId(deletedThreadId);
+      if (userId && readSession(threadStorageKey(userId)) === deletedThreadId)
+        writeSession(threadStorageKey(userId), null);
       // Not awaited: the selection below moves on at once, and this never rejects.
       void invalidateAfterWrite(queryClient, ["chat-threads"]);
       queryClient.removeQueries({ queryKey: ["chat-thread", deletedThreadId] });
@@ -774,11 +880,11 @@ const Dashboard = ({
         queryClient,
         ["contracts"],
         ["contract"],
-        ["chat-thread"],
         ...(contract.projectId
           ? [["project", contract.projectId], ["projects"]]
           : []),
       );
+      void invalidateChatThreadsShowing(queryClient, [contract.id]);
       queryClient.removeQueries({ queryKey: ["contract", contract.id] });
     },
     onError: (error: unknown) => {
@@ -787,112 +893,82 @@ const Dashboard = ({
     },
   });
 
-  const renderProjectGrid = (items: Project[]) => (
-    <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+  const renderProjects = (items: Project[]) => (
+    <Collection view={view}>
       {items.map((project) => (
-        <Link
+        <CollectionEntry
           key={project.id}
+          folder
+          view={view}
           href={`/projects/${project.id}`}
           {...navigationIntent({ kind: "project", id: project.id })}
+          title={project.title}
+          date={project.createdAt}
+          details={
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="inline-flex items-center gap-1.5">
+                <FileText className="size-3.5" aria-hidden />
+                {project.contractCount || 0} contract{project.contractCount !== 1 ? "s" : ""}
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Book className="size-3.5" aria-hidden />
+                {project.contextDocumentCount || 0} context
+              </span>
+            </div>
+          }
         >
-          <Card className="group h-full cursor-pointer overflow-hidden transition-colors hover:border-input hover:bg-foreground/[0.03]">
-            <CardHeader className="flex flex-row items-start justify-between space-y-0 pb-3">
-              <CardTitle className="line-clamp-2">
-                {project.title}
-              </CardTitle>
-              <FolderOpen className="h-4 w-4 text-primary shrink-0 ml-2" />
-            </CardHeader>
-            <CardContent>
-              {project.description ? (
-                <p className="mb-4 line-clamp-2 text-sm leading-relaxed text-subtle-foreground">
-                  {project.description}
-                </p>
-              ) : null}
-              <div className="mb-4 flex flex-wrap gap-2">
-                <Badge variant="outline">
-                  <FileText className="mr-1.5 h-3 w-3 text-muted-foreground" />
-                  {project.contractCount || 0} contract
-                  {project.contractCount !== 1 ? "s" : ""}
-                </Badge>
-                <Badge variant="outline">
-                  <Book className="mr-1.5 h-3 w-3 text-muted-foreground" />
-                  {project.contextDocumentCount || 0} context
-                </Badge>
-              </div>
-              <div className="flex items-end justify-between pt-1">
-                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <Calendar className="h-3.5 w-3.5" />
-                  {formatDate(project.createdAt, "MMM d, yyyy")}
-                </div>
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
-                  <ChevronRight className="h-4 w-4" />
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-        </Link>
+          {project.description && (
+            <p className="line-clamp-2 text-[14px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+              {project.description}
+            </p>
+          )}
+        </CollectionEntry>
       ))}
-    </div>
+    </Collection>
   );
 
-  const renderContractGrid = (items: Contract[]) => (
-    <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+  const renderContracts = (items: Contract[]) => (
+    <Collection view={view}>
       {items.map((contract) => (
-        <Card
+        <CollectionEntry
           key={contract.id}
-          className="group relative h-full overflow-hidden transition-colors hover:border-input hover:bg-foreground/[0.03]"
+          view={view}
+          href={`/contracts/${contract.id}`}
+          {...navigationIntent({ kind: "contract", id: contract.id })}
+          title={contract.title}
+          date={contract.createdAt}
+          details={
+            <Badge
+              variant="secondary"
+              className={cn("capitalize", contract.status === "ANALYZED" && "bg-success/10 text-success")}
+            >
+              <span className="size-1.5 rounded-full bg-current" aria-hidden />
+              {(contract.status || "DRAFT").toLowerCase()}
+            </Badge>
+          }
+          action={
+            <Button
+              variant="ghost"
+              size="icon"
+              className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+              title="Delete contract"
+              aria-label={`Delete ${contract.title}`}
+              onClick={() => setContractToDelete(contract)}
+            >
+              <Trash2 aria-hidden />
+            </Button>
+          }
         >
-          <Button
-            variant="ghost"
-            size="icon"
-            className="absolute right-4 top-4 z-10 h-8 w-8 text-muted-foreground opacity-100 transition-opacity hover:bg-destructive/10 hover:text-destructive sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
-            title="Delete contract"
-            aria-label={`Delete ${contract.title}`}
-            onClick={() => setContractToDelete(contract)}
-          >
-            <Trash2 className="h-4 w-4" />
-          </Button>
-          <Link
-            href={`/contracts/${contract.id}`}
-            {...navigationIntent({ kind: "contract", id: contract.id })}
-            className="block h-full"
-          >
-            <CardHeader className="space-y-0 pb-4 pr-12">
-              <CardTitle className="line-clamp-2">
-                {contract.title}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              <ContractMatchExcerpt
-                match={contract.match}
-                search={contractSearch.search}
-              />
-              {contract.projectTitle ? (
-                <div className="mb-2 flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">
-                    <span className="sr-only">Project: </span>
-                    {contract.projectTitle}
-                  </span>
-                </div>
-              ) : null}
-              <div className="mb-4 flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Calendar className="h-3.5 w-3.5" />
-                {formatDate(contract.createdAt, "MMMM d, yyyy")}
-              </div>
-              <div className="flex items-end justify-between">
-                <Badge variant="secondary">
-                  {contract.status || "DRAFT"}
-                </Badge>
-                <div className="flex h-8 w-8 items-center justify-center rounded-full bg-muted text-muted-foreground transition-colors group-hover:bg-primary group-hover:text-primary-foreground">
-                  <ChevronRight className="h-4 w-4" />
-                </div>
-              </div>
-            </CardContent>
-          </Link>
-        </Card>
+          <ContractMatchExcerpt match={contract.match} search={contractSearch.search} />
+          {contract.projectTitle && (
+            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <FolderOpen className="size-3.5 shrink-0" aria-hidden />
+              <span className="truncate"><span className="sr-only">Project: </span>{contract.projectTitle}</span>
+            </div>
+          )}
+        </CollectionEntry>
       ))}
-    </div>
+    </Collection>
   );
 
   // The request already asks for ?standalone=true, which the server answers with
@@ -904,6 +980,76 @@ const Dashboard = ({
       ...previous,
       [section]: open,
     }));
+  };
+
+  // Selecting a tab opens the view. The separate chevron lets phone users
+  // browse a list without dismissing the full-screen sidebar.
+  const renderSidebarTab = (tab: DashboardTab) => {
+    const { icon: Icon, toggle } = sidebarTabs[tab];
+    const active = activeTab === tab;
+    return (
+      <div className="flex items-center gap-1">
+        <div
+          className={cn(
+            "flex min-w-0 flex-1 items-center gap-1 rounded-nav pr-1",
+            active ? "bg-secondary text-foreground" : "text-subtle-foreground",
+          )}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab(tab);
+              setSectionOpen(tab, true);
+              focusHeadingOnClose.current = tab !== "chat" && window.innerWidth < 768;
+              closeMobileSidebar();
+            }}
+            {...navigationIntent({ kind: "list", list: tab })}
+            aria-current={active ? "page" : undefined}
+            className="flex flex-1 items-center gap-3 rounded-nav px-3 py-2.5 text-left text-[14px] font-medium transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <Icon className={cn("size-4", active && "text-primary-text")} aria-hidden />
+            {tabLabels[tab]}
+          </button>
+          <CollapsibleTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={toggle}
+              className="data-[state=open]:bg-transparent data-[state=open]:hover:bg-accent"
+            >
+              {openSections[tab] ? <ChevronUp /> : <ChevronDown />}
+            </Button>
+          </CollapsibleTrigger>
+        </div>
+        {tab === "chat" && (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+              onClick={startNewChat}
+              title="New chat"
+              aria-label="New chat"
+            >
+              <Plus className="h-4 w-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+              onClick={selectTemporaryChat}
+              title="Temporary chat"
+              aria-label="Temporary chat"
+            >
+              <Clock className="h-4 w-4" />
+            </Button>
+          </>
+        )}
+      </div>
+    );
   };
 
   // One sidebar row, shared by the saved-chat list and its search, which passes its term so a
@@ -928,7 +1074,7 @@ const Dashboard = ({
         className="min-w-0 flex-1 text-left"
       >
         <p className="truncate font-medium">{thread.title}</p>
-        <p className="mt-0.5 text-[10px]">
+        <p className="mt-0.5 text-caption">
           {thread.messageCount} msg
           {thread.messageCount !== 1 ? "s" : ""}
         </p>
@@ -941,7 +1087,7 @@ const Dashboard = ({
         variant="ghost"
         size="icon"
         className={cn(
-          "h-6 w-6 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100",
+          "size-7 shrink-0 opacity-100 transition-opacity hover:text-destructive [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100",
           selectedChatThreadId === thread.id && "opacity-100",
         )}
         onClick={() => setChatThreadToDelete(thread)}
@@ -967,19 +1113,21 @@ const Dashboard = ({
       <aside
         aria-hidden={!sidebarOpen}
         className={cn(
-          "flex h-dvh shrink-0 flex-col overflow-hidden border-r bg-background transition-[width] duration-200",
-          sidebarOpen ? "w-72" : "w-0 border-r-0",
+          // Contained, so the sidebar's own lists and searches never re-lay out the chat beside it.
+          "flex h-dvh shrink-0 flex-col overflow-hidden border-r bg-card md:motion-safe:transition-[width] [contain:layout_paint]",
+          sidebarOpen ? "w-full md:w-72" : "w-0 border-r-0",
         )}
       >
         {sidebarOpen ? (
           <>
-            <div className="flex h-14 items-center px-3">
+            <div className="flex h-16 items-center border-b px-3">
               <div className="flex w-full items-center justify-between gap-2">
                 <button
                   type="button"
-                  className="flex items-center rounded-full px-2 py-1 text-left transition-colors hover:bg-accent"
+                  className="flex items-center rounded-button px-2 py-1 text-left transition-colors hover:bg-accent"
                   onClick={() => {
                     setActiveTab("chat");
+                    closeMobileSidebar();
                     if (!canUseSavedWorkspace) {
                       selectTemporaryChat();
                     }
@@ -1002,37 +1150,14 @@ const Dashboard = ({
               </div>
             </div>
 
-            <div className="flex-1 overflow-y-auto w-72">
-              <div className="space-y-4 p-2 sm:p-3">
+            <div className="w-full flex-1 overflow-y-auto md:w-72">
+              <div className="space-y-1 p-3">
                 <Collapsible
                   open={openSections.contracts}
                   onOpenChange={(open) => setSectionOpen("contracts", open)}
                 >
-                  <CollapsibleTrigger asChild>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("contracts")}
-                      {...navigationIntent({ kind: "list", list: "contracts" })}
-                      aria-label="Contracts"
-                      className={cn(
-                        "flex w-full items-center rounded-full px-3 py-2 text-left text-nav-label font-semibold uppercase transition-colors hover:text-foreground",
-                        activeTab === "contracts"
-                          ? "text-foreground"
-                          : "text-muted-foreground",
-                      )}
-                    >
-                      <span className="flex items-center gap-3">
-                        <FileText className="h-4 w-4" />
-                        <span>Contracts</span>
-                      </span>
-                      {openSections.contracts ? (
-                        <ChevronUp className="ml-auto h-4 w-4 opacity-50" />
-                      ) : (
-                        <ChevronDown className="ml-auto h-4 w-4 opacity-50" />
-                      )}
-                    </button>
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="mb-2 mt-1 space-y-0.5 pl-7">
+                  {renderSidebarTab("contracts")}
+                  <CollapsibleContent className="mb-3 ml-5 mt-1 space-y-0.5 border-l pl-2">
                     {!canUseSavedWorkspace ? (
                       <p className="px-3 py-1.5 text-xs text-muted-foreground">
                         Log in to view contracts
@@ -1064,8 +1189,8 @@ const Dashboard = ({
                           <p className="truncate font-medium">
                             {contract.title}
                           </p>
-                          <p className="mt-0.5 text-[10px]">
-                            {contract.status || "DRAFT"}
+                          <p className="mt-0.5 text-caption capitalize">
+                            {(contract.status || "DRAFT").toLowerCase()}
                           </p>
                         </Link>
                       ))
@@ -1078,31 +1203,8 @@ const Dashboard = ({
                   open={openSections.projects}
                   onOpenChange={(open) => setSectionOpen("projects", open)}
                 >
-                  <CollapsibleTrigger asChild>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("projects")}
-                      {...navigationIntent({ kind: "list", list: "projects" })}
-                      aria-label="Projects"
-                      className={cn(
-                        "flex w-full items-center rounded-full px-3 py-2 text-left text-nav-label font-semibold uppercase transition-colors hover:text-foreground",
-                        activeTab === "projects"
-                          ? "text-foreground"
-                          : "text-muted-foreground",
-                      )}
-                    >
-                      <span className="flex items-center gap-3">
-                        <FolderOpen className="h-4 w-4" />
-                        <span>Projects</span>
-                      </span>
-                      {openSections.projects ? (
-                        <ChevronUp className="ml-auto h-4 w-4 opacity-50" />
-                      ) : (
-                        <ChevronDown className="ml-auto h-4 w-4 opacity-50" />
-                      )}
-                    </button>
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="mb-2 mt-1 space-y-0.5 pl-7">
+                  {renderSidebarTab("projects")}
+                  <CollapsibleContent className="mb-3 ml-5 mt-1 space-y-0.5 border-l pl-2">
                     {!canUseSavedWorkspace ? (
                       <p className="px-3 py-1.5 text-xs text-muted-foreground">
                         Log in to view projects
@@ -1134,7 +1236,7 @@ const Dashboard = ({
                           <p className="truncate font-medium">
                             {project.title}
                           </p>
-                          <p className="mt-0.5 text-[10px]">
+                          <p className="mt-0.5 text-caption">
                             {project.contractCount || 0} contract
                             {project.contractCount === 1 ? "" : "s"}
                           </p>
@@ -1149,61 +1251,14 @@ const Dashboard = ({
                   open={openSections.chat}
                   onOpenChange={(open) => setSectionOpen("chat", open)}
                 >
-                  <div className="flex items-center gap-1">
-                    <CollapsibleTrigger asChild>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab("chat")}
-                        {...navigationIntent({ kind: "list", list: "chat" })}
-                        aria-label="Chat"
-                        className={cn(
-                          "flex flex-1 items-center rounded-full px-3 py-2 text-left text-nav-label font-semibold uppercase transition-colors hover:text-foreground",
-                          activeTab === "chat"
-                            ? "text-foreground"
-                            : "text-muted-foreground",
-                        )}
-                      >
-                        <span className="flex items-center gap-3">
-                          <MessagesSquare className="h-4 w-4" />
-                          <span>Chat</span>
-                        </span>
-                        {openSections.chat ? (
-                          <ChevronUp className="ml-auto h-4 w-4 opacity-50" />
-                        ) : (
-                          <ChevronDown className="ml-auto h-4 w-4 opacity-50" />
-                        )}
-                      </button>
-                    </CollapsibleTrigger>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
-                      onClick={startNewChat}
-                      title="New chat"
-                      aria-label="New chat"
-                    >
-                      <Plus className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
-                      onClick={selectTemporaryChat}
-                      title="Temporary chat"
-                      aria-label="Temporary chat"
-                    >
-                      <Clock className="h-4 w-4" />
-                    </Button>
-                  </div>
-                  <CollapsibleContent className="mb-2 mt-1 space-y-0.5 pl-7">
+                  {renderSidebarTab("chat")}
+                  <CollapsibleContent className="mb-3 ml-5 mt-1 space-y-0.5 border-l pl-2">
                     <button
                       type="button"
                       onClick={selectTemporaryChat}
                       className={cn(
                         "block w-full rounded-md px-3 py-2 text-left text-xs transition-colors",
-                        isTemporaryChatSelected
+                        isTemporaryChatSelected && activeTab === "chat"
                           ? "bg-accent text-accent-foreground"
                           : "text-muted-foreground hover:bg-muted hover:text-foreground",
                       )}
@@ -1212,13 +1267,12 @@ const Dashboard = ({
                         <Clock className="h-3 w-3 shrink-0" />
                         <span>Temporary chat</span>
                       </p>
-                      <p className="mt-0.5 text-[10px]">Not saved</p>
+                      <p className="mt-0.5 text-caption">Not saved</p>
                     </button>
                     {canUseSavedWorkspace ? (
-                      <ChatSearchField
-                        value={chatSearch.input}
-                        onChange={chatSearch.setInput}
-                        onClear={chatSearch.clear}
+                      <WorkspaceSearchInput
+                        search={chatSearch}
+                        field={ChatSearchField}
                       />
                     ) : null}
                     {!canUseSavedWorkspace ? (
@@ -1270,8 +1324,8 @@ const Dashboard = ({
               </div>
             </div>
 
-            <div className="p-3">
-              <div className="space-y-1">
+            <div className="border-t p-3">
+              <div className="space-y-0.5 [&>*]:gap-3 [&>*]:px-3">
                 <ThemeToggle />
                 {canUseSavedWorkspace ? (
                   <>
@@ -1316,67 +1370,49 @@ const Dashboard = ({
 
       <main
         className={cn(
-          "min-w-0 min-h-0 flex-1 flex flex-col relative",
+          "relative flex min-h-0 min-w-0 flex-1 flex-col",
+          sidebarOpen && "max-md:hidden",
           activeTab === "chat" ? "overflow-hidden" : "overflow-y-auto",
         )}
       >
-        <header className="relative z-20 flex h-14 shrink-0 items-center px-2 gap-0.5">
+        <header className={cn(
+          "relative z-20 flex h-16 shrink-0 items-center gap-2 border-b px-3 sm:gap-4 sm:px-5",
+          sidebarOpen && activeTab !== "chat" && "hidden",
+        )}>
           {!sidebarOpen && (
-            <div className="flex shrink-0 items-center gap-1">
+            <>
               <Button
                 type="button"
                 variant="ghost"
                 size="icon"
-                className="h-10 w-10 text-muted-foreground hover:text-foreground"
+                className="size-10 shrink-0 text-subtle-foreground [&_svg]:size-[19px]"
                 onClick={() => setSidebarOpen(true)}
                 aria-label="Open sidebar"
               >
-                <PanelLeft className="h-5 w-5" />
+                <PanelLeft />
               </Button>
-              {activeTab === "chat" && (
-                <>
+              <Link href="/" className="flex items-center">
+                <SignLoopWordmark className="text-lg sm:text-xl" compact={canUseSavedWorkspace && activeTab === "chat"} />
+              </Link>
+              <nav aria-label="Workspace" className="ml-1 hidden items-center gap-1 border-l pl-4 lg:flex">
+                {(["chat", "contracts", "projects"] as const).map((tab) => (
                   <Button
+                    key={tab}
                     type="button"
                     variant="ghost"
-                    size="icon"
-                    className="h-10 w-10 text-muted-foreground hover:text-foreground"
-                    onClick={startNewChat}
-                    title="New chat"
-                    aria-label="New chat"
+                    aria-current={activeTab === tab ? "page" : undefined}
+                    className={cn("h-9 px-3 text-muted-foreground", activeTab === tab && "bg-muted text-foreground")}
+                    onClick={() => setActiveTab(tab)}
+                    {...navigationIntent({ kind: "list", list: tab })}
                   >
-                    <Plus className="h-5 w-5" />
+                    {tabLabels[tab]}
                   </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-10 w-10 text-muted-foreground hover:text-foreground"
-                    onClick={selectTemporaryChat}
-                    title="Temporary chat"
-                    aria-label="Temporary chat"
-                  >
-                    <Clock className="h-5 w-5" />
-                  </Button>
-                </>
-              )}
-            </div>
+                ))}
+              </nav>
+            </>
           )}
-
-          <div className="flex min-w-0 items-center">
-            {activeTab === "chat" && isTemporaryChatSelected && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="shrink-0 gap-2"
-                title="New temporary chat"
-                aria-label="New temporary chat"
-                onClick={startNewTemporaryChat}
-              >
-                <Plus className="h-4 w-4" />
-                <span className="hidden sm:inline">New temporary chat</span>
-              </Button>
-            )}
-            {activeTab === "chat" && (
+          <div className="ml-auto flex min-w-0 items-center gap-1 sm:gap-2">
+            {activeTab === "chat" && canUseSavedWorkspace && (
               <ModelSelector
                 activeModel={activeModel}
                 availableModels={availableModels}
@@ -1392,68 +1428,96 @@ const Dashboard = ({
                   if (!canUseSavedWorkspace) return;
                   updateModelMutation.mutate(model);
                 }}
-                showBrand={!sidebarOpen}
               />
             )}
+            {activeTab === "chat" && (
+              <>
+                {(!sidebarOpen || isTemporaryChatSelected) && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="shrink-0 text-subtle-foreground"
+                    title={isTemporaryChatSelected ? "New temporary chat" : "New chat"}
+                    aria-label={isTemporaryChatSelected ? "New temporary chat" : "New chat"}
+                    onClick={isTemporaryChatSelected ? startNewTemporaryChat : startNewChat}
+                  >
+                    <Plus />
+                  </Button>
+                )}
+                {canUseSavedWorkspace ? (
+                  <UploadDialog onUploaded={(id) => router.push(`/contracts/${encodeURIComponent(id)}`)}>
+                    <Button variant="outline" aria-label="Upload contract" className="shrink-0 px-3 sm:px-4">
+                      <Upload /><span className="hidden sm:inline">Upload contract</span>
+                    </Button>
+                  </UploadDialog>
+                ) : (
+                  <Button variant="outline" asChild className="shrink-0 px-4">
+                    <a href="/sign-in">Sign in</a>
+                  </Button>
+                )}
+              </>
+            )}
+            {!sidebarOpen && <div className="hidden shrink-0 sm:block"><ThemeToggle iconOnly /></div>}
           </div>
         </header>
 
         <div
           className={cn(
-            "relative z-10 flex flex-1 min-h-0 flex-col",
-            activeTab === "chat" ? "p-0" : "p-6 pt-0 lg:p-10 lg:pt-0",
+            "relative z-10 flex flex-col",
+            activeTab === "chat"
+              ? "min-h-0 flex-1"
+              : "mx-auto w-full max-w-7xl shrink-0 px-4 pb-10 sm:px-6 lg:px-10",
           )}
         >
           {activeTab !== "chat" && (
-            <div className="mb-10 flex flex-col gap-6 pt-6 sm:flex-row sm:items-end sm:justify-between">
-              <div>
+            <div className="mb-7 flex flex-col gap-5 pt-8 sm:pt-10 lg:flex-row lg:items-center lg:justify-between">
+              <div className="min-w-0">
                 <p className="app-eyebrow">Workspace</p>
-                <h1 className="app-title mt-3">{tabLabels[activeTab]}</h1>
-                <p className="app-lede mt-3">
-                  {canUseSavedWorkspace
-                    ? `Welcome back, ${user?.firstName?.trim() || "there"}`
-                    : "Log in to create and manage saved workspace items."}
-                </p>
+                <h1 ref={workspaceHeading} tabIndex={-1} className="app-title mt-3">
+                  {tabLabels[activeTab]}
+                </h1>
+                {canUseSavedWorkspace && (
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    {activeTab === "contracts"
+                      ? "Browse standalone contracts or search across all projects."
+                      : "Keep related agreements and reference documents together."}
+                  </p>
+                )}
               </div>
-              <div className="flex shrink-0 items-center gap-2">
-                {!canUseSavedWorkspace ? (
-                  // The empty state below carries the filled pill; Dala allows one per view.
-                  <Button asChild variant="outline">
-                    <a href="/sign-in">
-                      <LogIn className="mr-2 h-4 w-4" />
-                      Log in
-                    </a>
-                  </Button>
-                ) : activeTab === "contracts" ? (
-                  <UploadDialog>
-                    <Button
-                      variant={
-                        standaloneContracts.length === 0 ? "outline" : "default"
-                      }
-                    >
-                      <Plus className="mr-2 h-4 w-4" />
-                      New Contract
-                    </Button>
-                  </UploadDialog>
-                ) : activeTab === "projects" ? (
-                  <NewProjectDialog>
-                    <Button variant={!projects?.length ? "outline" : "default"}>
-                      <Plus className="mr-2 h-4 w-4" />
-                      New Project
-                    </Button>
-                  </NewProjectDialog>
-                ) : null}
-              </div>
+              {canUseSavedWorkspace && (
+                <div className="flex shrink-0 flex-wrap items-center gap-3 max-lg:justify-between">
+                  <ViewPicker view={view} onChange={setView} />
+                  {activeTab === "contracts" ? (
+                    <UploadDialog>
+                      <Button
+                        variant={
+                          standaloneContracts.length === 0 ? "outline" : "default"
+                        }
+                      >
+                        <Plus className="mr-2 h-4 w-4" />
+                        New Contract
+                      </Button>
+                    </UploadDialog>
+                  ) : activeTab === "projects" ? (
+                    <NewProjectDialog>
+                      <Button variant={!projects?.length ? "outline" : "default"}>
+                        <Plus className="mr-2 h-4 w-4" />
+                        New Project
+                      </Button>
+                    </NewProjectDialog>
+                  ) : null}
+                </div>
+              )}
             </div>
           )}
 
           {activeTab === "contracts" && canUseSavedWorkspace ? (
-            <div className="mb-6 flex flex-col gap-3 lg:flex-row lg:items-end">
-              <ContractSearchField
-                className="mb-0 w-full lg:flex-1"
-                value={contractSearch.input}
-                onChange={contractSearch.setInput}
-                onClear={contractSearch.clear}
+            <div className="relative mb-5 flex flex-wrap items-end gap-3 border-b pb-5">
+              <WorkspaceSearchInput
+                search={contractSearch}
+                field={ContractSearchField}
+                className="mb-0 min-w-0 max-w-none flex-[1_1_20rem]"
               />
               <ContractFilterControls
                 filters={contractFilters.filters}
@@ -1474,19 +1538,19 @@ const Dashboard = ({
                 filters={contractFilters.filters}
                 enabled
                 onClear={clearContractQuery}
-                renderContracts={renderContractGrid}
+                renderContracts={renderContracts}
                 renderLoadError={(retry) => renderLoadError("contracts", retry)}
               />
             ) : contractsFailed ? (
               renderLoadError("contracts", () => void refetchContracts())
             ) : loadingContracts ? (
-              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="workspace-grid">
                 {[1, 2, 3].map((item) => (
                   <Skeleton key={item} className="h-44 w-full" />
                 ))}
               </div>
             ) : standaloneContracts.length === 0 ? (
-              <div className="flex min-h-[400px] max-w-xl flex-col items-start justify-center">
+              <div className="flex min-h-[360px] w-full flex-col items-center justify-center rounded-card border bg-card px-5 py-10 text-center">
                 <p className="app-eyebrow flex items-center gap-2">
                   <FileText className="h-4 w-4" />
                   Nothing here yet
@@ -1498,7 +1562,7 @@ const Dashboard = ({
                   Upload a contract to analyze it, or create a project for
                   context-aware reviews.
                 </p>
-                <div className="mt-8 flex flex-wrap gap-3">
+                <div className="mt-8 flex flex-wrap justify-center gap-3">
                   <UploadDialog>
                     <Button>
                       <Plus className="mr-2 h-4 w-4" />
@@ -1516,15 +1580,14 @@ const Dashboard = ({
                 <SampleContractNote />
               </div>
             ) : (
-              renderContractGrid(standaloneContracts)
+              renderContracts(standaloneContracts)
             )
           ) : null}
 
           {activeTab === "projects" && canUseSavedWorkspace ? (
-            <ProjectSearchField
-              value={projectSearch.input}
-              onChange={projectSearch.setInput}
-              onClear={projectSearch.clear}
+            <WorkspaceSearchInput
+              search={projectSearch}
+              field={ProjectSearchField}
             />
           ) : null}
 
@@ -1536,19 +1599,19 @@ const Dashboard = ({
                 search={projectSearch.search}
                 enabled
                 onClear={projectSearch.clear}
-                renderProjects={renderProjectGrid}
+                renderProjects={renderProjects}
                 renderLoadError={(retry) => renderLoadError("projects", retry)}
               />
             ) : projectsFailed ? (
               renderLoadError("projects", () => void refetchProjects())
             ) : loadingProjects ? (
-              <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="workspace-grid">
                 {[1, 2, 3].map((item) => (
                   <Skeleton key={item} className="h-44 w-full" />
                 ))}
               </div>
             ) : !projects || projects.length === 0 ? (
-              <div className="flex min-h-[400px] max-w-xl flex-col items-start justify-center">
+              <div className="flex min-h-[360px] w-full flex-col items-center justify-center rounded-card border bg-card px-5 py-10 text-center">
                 <p className="app-eyebrow flex items-center gap-2">
                   <FolderOpen className="h-4 w-4" />
                   Nothing here yet
@@ -1570,7 +1633,7 @@ const Dashboard = ({
                 </div>
               </div>
             ) : (
-              renderProjectGrid(projects)
+              renderProjects(projects)
             )
           ) : null}
 
@@ -1588,7 +1651,6 @@ const Dashboard = ({
                 active={isTemporaryChatSelected}
                 temporarySessionKey={temporaryChatKey}
                 onContentChange={setHasTemporaryContent}
-                landingHero={landingHero}
                 initialPrompt={temporaryChatKey === 0 ? initialTemporaryPrompt : undefined}
               />
             </div>
@@ -1600,10 +1662,7 @@ const Dashboard = ({
                   selectedThreadId={selectedChatThreadId}
                   focusContract={focusContract}
                   focusDraft={focusDraft}
-                  onThreadSelected={(threadId) => {
-                    if (threadId) selectNewChatThread(threadId);
-                    else setSelectedChatThreadId(null);
-                  }}
+                  onThreadSelected={onSavedThreadSelected}
                 />
               </div>
             )}
@@ -1704,5 +1763,26 @@ const Dashboard = ({
     </div>
   );
 };
+
+/**
+ * The dashboard with what its URL asks to open (`?thread=`, or `?contract=` with an Ask link's
+ * `analysis` and `ask`), read on the client so the page can be prerendered. Render it inside a
+ * Suspense boundary whose fallback is a plain `<Dashboard />`: the prerendered HTML is that
+ * dashboard, and the browser renders this one in its place with the URL already read, before the
+ * dashboard's first render. The URL is read once: the dashboard clears it after reading
+ * (`history.replaceState`), which Next mirrors into `useSearchParams`.
+ */
+export function DashboardFromUrl() {
+  const searchParams = useSearchParams();
+  const [focus] = useState(() =>
+    dashboardFocusFromSearchParams({
+      thread: searchParams?.get("thread") ?? undefined,
+      contract: searchParams?.get("contract") ?? undefined,
+      analysis: searchParams?.get("analysis") ?? undefined,
+      ask: searchParams?.get("ask") ?? undefined,
+    }),
+  );
+  return <Dashboard {...focus} />;
+}
 
 export default Dashboard;

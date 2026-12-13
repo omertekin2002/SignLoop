@@ -7,7 +7,9 @@ const {
   getModelAvailabilitySnapshot,
   resolveAvailablePrimaryModel,
   selectableFallbackModels,
+  after,
 } = vi.hoisted(() => ({
+  after: vi.fn(),
   auth: vi.fn(),
   getUserSettingsByUserId: vi.fn(),
   upsertUserSettings: vi.fn(),
@@ -16,6 +18,10 @@ const {
   selectableFallbackModels: ["openrouter/free"],
 }));
 
+vi.mock("next/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/server")>()),
+  after,
+}));
 vi.mock("@/lib/auth", () => ({ auth }));
 vi.mock("@/lib/server-db", () => ({
   getUserSettingsByUserId,
@@ -188,7 +194,26 @@ describe("GET /api/settings", () => {
 
     expect(getModelAvailabilitySnapshot).toHaveBeenCalledExactlyOnceWith({
       forceRefresh: false,
+      deferRefresh: expect.any(Function),
     });
+  });
+
+  it("keeps a deferred model refresh alive after the response", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    getUserSettingsByUserId.mockResolvedValue(null);
+    const refresh = Promise.resolve();
+    getModelAvailabilitySnapshot.mockImplementation(
+      async (options: { deferRefresh?: (refresh: Promise<void>) => void }) => {
+        options.deferRefresh?.(refresh);
+        return snapshot();
+      },
+    );
+    resolveAvailablePrimaryModel.mockReturnValue("gpt-5");
+
+    const response = await GET(new Request(settingsUrl));
+
+    expect(response.status).toBe(200);
+    expect(after).toHaveBeenCalledExactlyOnceWith(refresh);
   });
 
   it("forces a model refresh when refreshModels=1", async () => {
@@ -199,9 +224,11 @@ describe("GET /api/settings", () => {
 
     await GET(new Request(`${settingsUrl}?refreshModels=1`));
 
+    // A requested refresh waits for the fresh list: no stale answer, nothing deferred.
     expect(getModelAvailabilitySnapshot).toHaveBeenCalledExactlyOnceWith({
       forceRefresh: true,
     });
+    expect(after).not.toHaveBeenCalled();
   });
 
   it.each(["0", "true", ""])(
@@ -216,6 +243,7 @@ describe("GET /api/settings", () => {
 
       expect(getModelAvailabilitySnapshot).toHaveBeenCalledExactlyOnceWith({
         forceRefresh: false,
+        deferRefresh: expect.any(Function),
       });
     },
   );

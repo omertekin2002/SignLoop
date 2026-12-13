@@ -3,7 +3,8 @@
 import { useId } from "react";
 import Link from "next/link";
 import { MessagesSquare } from "lucide-react";
-import { useWorkspaceList } from "@/lib/use-workspace-list";
+import { useWorkspaceList, workspaceListOptions } from "@/lib/use-workspace-list";
+import { useNavigationPrefetch } from "@/lib/use-navigation-prefetch";
 import { formatDate } from "@/lib/utils";
 import {
   CONTRACT_SECTION_TARGET,
@@ -29,6 +30,23 @@ type ContractChat = {
 /** The first page is short: a contract page lists a few recent chats, and "Show more" pages on. */
 export const CONTRACT_CHATS_PAGE_SIZE = 10;
 
+const CHAT_THREADS_KEY = "chat-threads";
+const CHAT_THREADS_PATH = "/chat/threads";
+
+/**
+ * The card's list query, so the contract page can start it alongside the contract's own read
+ * instead of after it. Same key, path and page size as the card's, so the card finds it cached.
+ */
+export function contractChatsQueryOptions(contractId: string) {
+  return workspaceListOptions<ContractChat>(
+    CHAT_THREADS_KEY,
+    CHAT_THREADS_PATH,
+    "",
+    { contract: contractId },
+    CONTRACT_CHATS_PAGE_SIZE,
+  );
+}
+
 const LOAD_ERROR = "Your chats about this contract could not be loaded.";
 
 function messageCountLabel(count: number): string {
@@ -50,9 +68,11 @@ export function ContractChats({
   canAsk: boolean;
 }) {
   const titleId = useId();
+  // Hovering or focusing a chat starts reading it, so it opens at once in the dashboard.
+  const navigationIntent = useNavigationPrefetch();
   const list = useWorkspaceList<ContractChat>(
-    "chat-threads",
-    "/chat/threads",
+    CHAT_THREADS_KEY,
+    CHAT_THREADS_PATH,
     Boolean(contractId),
     "",
     { contract: contractId },
@@ -106,6 +126,7 @@ export function ContractChats({
                 <li key={chat.id}>
                   <Link
                     href={`/dashboard?thread=${encodeURIComponent(chat.id)}`}
+                    {...navigationIntent({ kind: "thread", id: chat.id })}
                     className="flex flex-col gap-1 rounded-lg border border-border bg-card px-4 py-3 transition-colors hover:border-input hover:bg-foreground/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:flex-row sm:items-center sm:justify-between sm:gap-4"
                   >
                     <span className="min-w-0 truncate text-sm text-foreground">

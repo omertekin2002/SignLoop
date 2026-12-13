@@ -1,4 +1,5 @@
 import { parseDocument, parseStoredDocument } from "@/lib/document-parser";
+import { PARSE_DEADLINE_MS } from "@/lib/parse-deadline";
 import {
   bytesMatchParseRequest,
   decodeBytesParseHeader,
@@ -22,7 +23,6 @@ import {
 // of queue wait and 70 s for reading and recognizing them (see lib/text-extraction.ts).
 export const maxDuration = 160;
 
-const PARSE_DEADLINE_MS = 150_000;
 const MAX_REQUEST_BYTES = 16 * 1024;
 const RESPONSE_CHUNK_BYTES = 64 * 1024;
 

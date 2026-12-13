@@ -121,6 +121,26 @@ jobs:
         working-directory: apps/web
         run: bun run check:ocr-trace
 
+      # The parse-only function's parser on synthetic fixtures (lib/parse-bench/fixtures.ts), each in
+      # its own Node process: wall time and peak RSS against budgets of 80% of the parse deadline and
+      # of Vercel's 2 GB function memory. Needs no build or network; the table goes to the summary.
+      # A normal run takes seconds; the runner stops at the first fixture its process outlives
+      # (deadline + 30 s), and this bound keeps a hang from using the job's 20 minutes.
+      - name: Parse benchmark
+        working-directory: apps/web
+        timeout-minutes: 5
+        run: bun run bench:parse
+
+      # Keeps the full results (start RSS, Node version, failures) as the baseline later work compares with.
+      - name: Upload parse benchmark results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: parse-benchmark
+          path: apps/web/.bench/parse-results.json
+          if-no-files-found: ignore
+          retention-days: 30
+
       # Headless Chromium against the build above, served by `next start` with the placeholder
       # WorkOS configuration in playwright.config.ts: public pages, security headers and auth gating.
       # Only the headless shell, and no --with-deps: the runner image ships Google Chrome, so its

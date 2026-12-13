@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Pool } from "pg";
 import { STALE_CONTRACT_REPLY, type ContractEvidence } from "./contract-evidence";
-import { runMigrations } from "../db/migrations.js";
+import { countAppliedMigrations, listMigrationFiles, runMigrations } from "../db/migrations.js";
 import { chatImage } from "./fixtures/chat-image";
 
 // Opt in only against the disposable database created by db/test-integration.sh.
@@ -27,8 +27,11 @@ vi.mock("@vercel/postgres", () => {
 });
 
 import {
+  admissionRejection,
   claimChatAdmission,
+  getContractWithLatestAnalysisResultForUser,
   getInferenceQuota,
+  updateChatThreadTitleForUser,
   claimStorageDeletions,
   deferStorageDeletion,
   completeStorageDeletion,
@@ -118,16 +121,17 @@ const TEST_OWNERS = [
   "analysis-search-scale-owner", "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
   "chat-message-search-intruder", "chat-message-search-owner", "chat-message-search-scale-owner",
   "chat-search-intruder", "chat-search-owner", "chat-search-paging-owner",
-  "content-receipt-owner", "contract-chats-intruder", "contract-chats-owner",
+  "content-receipt-owner", "contract-chats-intruder", "contract-chats-owner", "coverage-store-owner",
   "contract-chats-scale-owner", "empty-lookup-intruder", "empty-lookup-owner", "file-owner",
-  "filter-intruder", "filter-owner", "filter-paging-owner", "focus-intruder", "focus-owner",
+  "filter-intruder", "filter-owner", "filter-paging-owner", "focus-column-owner", "focus-intruder", "focus-owner",
   "interrupted-turn-owner", "intruder", "own-words-intruder", "own-words-owner", "own-words-paging-owner", "open-decisions-intruder", "open-decisions-matcher-owner", "open-decisions-owner",
   "open-decisions-paging-owner", "open-decisions-scale-owner", "late-reply-owner", "legacy-receipt-owner", "other", "owner", "OWNER",
-  "project-analysis-owner", "project-search-intruder", "project-search-owner",
+  "latest-result-owner", "paging-total-owner", "project-analysis-owner", "project-search-intruder", "project-search-owner",
   "project-search-paging-owner", "quota-owner", "replay-failure-owner", "replay-intruder",
-  "replay-owner", "replay-project-owner", "revision-chat-owner", "scope-user", "search-intruder",
+  "replay-owner", "replay-project-owner", "revision-chat-owner", "revision-store-owner", "scope-user",
+  "scoped-scrub-owner", "search-intruder",
   "search-owner", "search-paging-owner", "settings-owner", "text-search-intruder",
-  "text-search-owner", "text-search-paging-owner", "title-owner", "turn-intruder", "turn-owner",
+  "text-search-owner", "text-search-paging-owner", "title-owner", "title-update-owner", "turn-intruder", "turn-owner",
 ];
 
 describe.skipIf(!connectionString)("database integration", () => {
@@ -4796,5 +4800,477 @@ describe.skipIf(!connectionString)("database integration", () => {
       vi.unstubAllEnvs();
       await fs.rm(storageRoot, { recursive: true, force: true });
     }
+  });
+
+  describe("migration 028", () => {
+    const upload = (userId: string, contractId: string, text: string) => ({
+      userId,
+      contractId,
+      projectId: null,
+      title: "Upload",
+      fileName: "agreement.txt",
+      storageKey: `migration-028-${contractId}`,
+      bucket: "test",
+      contentType: "text/plain",
+      sizeBytes: Buffer.byteLength(text),
+      extractionMethod: "plain_text" as const,
+      extractionConfidence: null,
+      text,
+    });
+
+    it("counts recorded migrations in one plain query, treating a missing table as none applied", async () => {
+      const files = await listMigrationFiles();
+      expect(files).toContain("028_performance_optimizations.sql");
+      expect(files).toEqual([...files].sort());
+      const count = (table: string) =>
+        countAppliedMigrations(
+          (names) =>
+            pool.current!.query(
+              `SELECT count(*)::integer AS applied_count FROM ${table} WHERE filename = ANY($1::text[])`,
+              [names],
+            ),
+          files,
+        );
+      expect(await count("schema_migrations")).toBe(files.length);
+      expect(await count("schema_migrations_not_created")).toBe(0);
+      await expect(
+        countAppliedMigrations(
+          () => pool.current!.query("SELECT count(*)::integer AS applied_count FROM schema_migrations WHERE no_such_column"),
+          files,
+        ),
+      ).rejects.toMatchObject({ code: "42703" });
+    });
+
+    it("claims in the database exactly when admissionRejection finds no limit reached", async () => {
+      await pool.current!.query("TRUNCATE chat_admissions, chat_request_budgets");
+      const principal = "parity-principal";
+      // Two live slots of the caller's, three of another principal's, one expired slot of the
+      // caller's, and budgets of 7 requests today and 4 this hour.
+      await pool.current!.query(
+        `INSERT INTO chat_admissions(token, principal, expires_at)
+         SELECT gen_random_uuid(), s.p, now() + interval '1 minute' * s.n
+         FROM (VALUES ($1::text, 1), ($1::text, 2), ('parity-other', 3), ('parity-other', 4), ('parity-other', 5)) AS s(p, n)`,
+        [principal],
+      );
+      await pool.current!.query(
+        "INSERT INTO chat_admissions(token, principal, expires_at) VALUES (gen_random_uuid(), $1, now() - interval '1 second')",
+        [principal],
+      );
+      await pool.current!.query(
+        `INSERT INTO chat_request_budgets(bucket, window_start, requests) VALUES
+           ('global', date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', 7),
+           ($1, date_trunc('hour', now()), 4)`,
+        [principal],
+      );
+
+      const client = await pool.current!.connect();
+      let admittedCount = 0;
+      try {
+        for (const hourlyLimit of [4, 5])
+          for (const concurrency of [2, 3])
+            for (const globalDailyLimit of [7, 8])
+              for (const globalConcurrency of [5, 6]) {
+                const limits = { principal, hourlyLimit, concurrency, globalDailyLimit, globalConcurrency };
+                const token = crypto.randomUUID();
+                await client.query("BEGIN");
+                try {
+                  const { rows } = await client.query(
+                    `SELECT admitted, active, own, daily, hourly, db_now AS "dbNow",
+                       hour_resets_at AS "hourResetsAt", day_resets_at AS "dayResetsAt",
+                       own_slot_frees_at AS "ownSlotFreesAt", any_slot_frees_at AS "anySlotFreesAt"
+                     FROM claim_chat_admission($1, $2, $3, $4, $5, $6)`,
+                    [principal, token, hourlyLimit, concurrency, globalDailyLimit, globalConcurrency],
+                  );
+                  expect(rows).toHaveLength(1);
+                  const { admitted, ...state } = rows[0];
+                  // The state is read after pruning, before the claim.
+                  expect(state).toMatchObject({ active: 5, own: 2, daily: 7, hourly: 4 });
+                  expect(typeof state.dbNow).toBe("number");
+                  expect(state.ownSlotFreesAt).toBeGreaterThan(state.dbNow);
+                  expect(state.anySlotFreesAt).toBeLessThanOrEqual(state.ownSlotFreesAt);
+                  expect(admitted, JSON.stringify(limits)).toBe(admissionRejection(state, limits) === null);
+                  if (admitted) admittedCount++;
+                  const { rows: claimed } = await client.query(
+                    `SELECT (SELECT count(*)::integer FROM chat_admissions WHERE token = $1) AS slots,
+                       (SELECT count(*)::integer FROM chat_admissions WHERE expires_at <= now()) AS expired,
+                       (SELECT requests FROM chat_request_budgets WHERE bucket = $2 AND window_start = date_trunc('hour', now())) AS hourly,
+                       (SELECT requests FROM chat_request_budgets
+                        WHERE bucket = 'global' AND window_start = date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS daily`,
+                    [token, principal],
+                  );
+                  expect(claimed[0]).toEqual(
+                    admitted
+                      ? { slots: 1, expired: 0, hourly: 5, daily: 8 }
+                      : { slots: 0, expired: 0, hourly: 4, daily: 7 },
+                  );
+                } finally {
+                  await client.query("ROLLBACK");
+                }
+              }
+      } finally {
+        client.release();
+      }
+      // Only the grid's last corner is under every limit.
+      expect(admittedCount).toBe(1);
+
+      // Through the application, a refused claim reports the same quota a report reads, and a
+      // granted one reports it including itself.
+      const refused = await claimChatAdmission({ principal, hourlyLimit: 4, concurrency: 3, globalDailyLimit: 8, globalConcurrency: 6 });
+      expect(refused).toMatchObject({ reason: "hourly", quota: { used: 4, concurrency: { inUse: 2 } } });
+      const granted = await claimChatAdmission({ principal, hourlyLimit: 5, concurrency: 3, globalDailyLimit: 8, globalConcurrency: 6 });
+      if (!("release" in granted)) throw new Error("expected admission");
+      expect(granted.quota).toMatchObject({ used: 5, remaining: 0, concurrency: { inUse: 3 } });
+      await granted.release();
+      expect(
+        (await pool.current!.query("SELECT count(*)::integer AS n FROM chat_admissions WHERE principal = $1", [principal])).rows[0].n,
+      ).toBe(2);
+      await pool.current!.query("TRUNCATE chat_admissions, chat_request_budgets");
+    });
+
+    it("stores each contract text's revision exactly as the source revision computes it", async () => {
+      const userId = "revision-store-owner";
+      const item = await createContractForUser({ userId, title: "Revision" });
+      const row = async () =>
+        (
+          await pool.current!.query(
+            `SELECT text_revision AS stored,
+               'sha256:' || encode(digest(convert_to(coalesce(text_content, ''), 'UTF8'), 'sha256'), 'hex') AS computed
+             FROM contracts WHERE id = $1`,
+            [item.id],
+          )
+        ).rows[0] as { stored: string | null; computed: string };
+      const served = async () =>
+        (await getContractSourceForUser({ userId, contractId: item.id, offset: 0, revision: null }))!.revision;
+
+      const text = "Café ☕ — naïve clause 😀 with ﬁ ligatures,\r\nand a second line.";
+      expect(await saveContractUploadForUser(upload(userId, item.id, text))).toBe("saved");
+      expect(await row()).toEqual({ stored: contractSourceRevision(text), computed: contractSourceRevision(text) });
+      expect(await served()).toBe(contractSourceRevision(text));
+      expect((await getContractTextForUser(userId, item.id))?.revision).toBe(contractSourceRevision(text));
+
+      // Any writer keeps it current, and it cannot be written on its own.
+      await pool.current!.query("UPDATE contracts SET text_content = $1 WHERE id = $2", ["Other text", item.id]);
+      expect((await row()).stored).toBe(contractSourceRevision("Other text"));
+      await pool.current!.query("UPDATE contracts SET text_revision = 'sha256:forged' WHERE id = $1", [item.id]);
+      expect((await row()).stored).toBe(contractSourceRevision("Other text"));
+      await pool.current!.query("UPDATE contracts SET text_content = '' WHERE id = $1", [item.id]);
+      expect(await row()).toEqual({ stored: contractSourceRevision(""), computed: contractSourceRevision("") });
+
+      // No text has no stored revision; readers still report the empty text's.
+      await pool.current!.query("UPDATE contracts SET text_content = NULL WHERE id = $1", [item.id]);
+      expect(await row()).toEqual({ stored: null, computed: contractSourceRevision("") });
+      expect(await served()).toBe(contractSourceRevision(""));
+      // A row the backfill left without a revision is read by hashing its text.
+      await pool.current!.query("ALTER TABLE contracts DISABLE TRIGGER contracts_text_revision");
+      try {
+        await pool.current!.query("UPDATE contracts SET text_content = $1 WHERE id = $2", [text, item.id]);
+      } finally {
+        await pool.current!.query("ALTER TABLE contracts ENABLE TRIGGER contracts_text_revision");
+      }
+      expect((await row()).stored).toBeNull();
+      expect(await served()).toBe(contractSourceRevision(text));
+    });
+
+    it("stores analysis coverage with the uploaded text, and recounts it only when it no longer matches", async () => {
+      const userId = "coverage-store-owner";
+      const item = await createContractForUser({ userId, title: "Coverage" });
+      const clause = (n: number) => `${n}. Clause ${n} ${"😀".repeat(4_000)} terms.\n\n`;
+      const long = Array.from({ length: 80 }, (_, i) => clause(i + 1)).join("");
+      const segments = contractAnalysisSegments(long);
+      const expected = {
+        characterCount: Array.from(long).length,
+        sectionCount: segments.length,
+        analysedSectionCount: MAX_ANALYSED_SECTIONS,
+        uncoveredFrom: segments[MAX_ANALYSED_SECTIONS]!.start,
+      };
+      const key = `v1:${CONTRACT_ANALYSIS_LIMIT}:${MAX_ANALYSED_SECTIONS}`;
+      const stored = async () =>
+        (await pool.current!.query("SELECT analysis_coverage_json AS coverage FROM contracts WHERE id = $1", [item.id]))
+          .rows[0].coverage;
+      const detail = async () => (await getContractByIdForUser(userId, item.id))?.analysisCoverage;
+
+      expect(await saveContractUploadForUser(upload(userId, item.id, long))).toBe("saved");
+      expect(await stored()).toEqual({ key, revision: contractSourceRevision(long), ...expected });
+      expect(await detail()).toEqual(expected);
+
+      // The detail reads the stored counts rather than the text.
+      await pool.current!.query(
+        "UPDATE contracts SET analysis_coverage_json = jsonb_set(analysis_coverage_json, '{sectionCount}', '999') WHERE id = $1",
+        [item.id],
+      );
+      expect((await detail())?.sectionCount).toBe(999);
+
+      // A row from before migration 028, or one counted under another segmentation, is counted
+      // from its text, and the count is stored for the next read.
+      for (const outdated of ["NULL", `jsonb_set(analysis_coverage_json, '{key}', '"v0:1:1"')`]) {
+        await pool.current!.query(`UPDATE contracts SET analysis_coverage_json = ${outdated} WHERE id = $1`, [item.id]);
+        expect(await detail(), outdated).toEqual(expected);
+        expect(await stored(), outdated).toEqual({ key, revision: contractSourceRevision(long), ...expected });
+      }
+
+      // Coverage stored for other text is never shown: a raw rewrite of the text is counted afresh.
+      const shorter = Array.from({ length: 30 }, (_, i) => clause(i + 1)).join("");
+      await pool.current!.query("UPDATE contracts SET text_content = $1 WHERE id = $2", [shorter, item.id]);
+      const shorterSegments = contractAnalysisSegments(shorter);
+      expect(await detail()).toEqual({
+        characterCount: Array.from(shorter).length,
+        sectionCount: shorterSegments.length,
+        analysedSectionCount: Math.min(shorterSegments.length, MAX_ANALYSED_SECTIONS),
+        uncoveredFrom: shorterSegments[MAX_ANALYSED_SECTIONS]?.start ?? null,
+      });
+      expect((await stored()).revision).toBe(contractSourceRevision(shorter));
+
+      // A short text needs no stored count, and a malformed one is ignored.
+      await pool.current!.query(
+        "UPDATE contracts SET text_content = 'Short.', analysis_coverage_json = jsonb_build_object('key', $2::text, 'revision', $3::text, 'characterCount', -1) WHERE id = $1",
+        [item.id, key, contractSourceRevision("Short.")],
+      );
+      expect(await detail()).toEqual({ characterCount: 6, sectionCount: 1, analysedSectionCount: 1, uncoveredFrom: null });
+      expect(await getContractByIdForUser("intruder", item.id)).toBeNull();
+    });
+
+    it("keeps each thread's stored focus equal to its earliest focused question, whatever writes its messages", async () => {
+      const userId = "focus-column-owner";
+      const first = await createContractForUser({ userId, title: "First" });
+      const second = await createContractForUser({ userId, title: "Second" });
+      const thread = await createChatThreadForUser({ userId, title: "Focus" });
+      const other = await createChatThreadForUser({ userId, title: "Other" });
+      const focus = async (threadId: string) =>
+        (
+          await pool.current!.query(
+            `SELECT t.focus_contract_id AS stored, (
+               SELECT m.metadata_json->>'focusContractId' FROM chat_messages m
+               WHERE m.thread_id = t.id AND m.role = 'user' AND m.metadata_json->>'focusContractId' IS NOT NULL
+               ORDER BY m.position ASC LIMIT 1
+             ) AS rule
+             FROM chat_threads t WHERE t.id = $1`,
+            [threadId],
+          )
+        ).rows[0] as { stored: string | null; rule: string | null };
+      const expectFocus = async (threadId: string, contractId: string | null) =>
+        expect(await focus(threadId)).toEqual({ stored: contractId, rule: contractId });
+      const messageId = async (content: string) =>
+        (await pool.current!.query("SELECT id FROM chat_messages WHERE thread_id = $1 AND content = $2", [thread.id, content]))
+          .rows[0].id as string;
+
+      // An unfocused question, and an assistant message's focus, decide nothing.
+      await appendChatMessagesToThread({
+        userId,
+        threadId: thread.id,
+        messages: [
+          { role: "user", content: "Unfocused" },
+          { role: "assistant", content: "Reply one", metadata: { focusContractId: second.id } },
+        ],
+      });
+      await expectFocus(thread.id, null);
+      await appendChatMessagesToThread({
+        userId,
+        threadId: thread.id,
+        messages: [
+          { role: "user", content: "About the first", metadata: { focusContractId: first.id } },
+          { role: "assistant", content: "Reply two" },
+          { role: "user", content: "About the second", metadata: { focusContractId: second.id } },
+          { role: "assistant", content: "Reply three" },
+        ],
+      });
+      await expectFocus(thread.id, first.id);
+      expect((await getChatThreadFocusForUser(userId, thread.id))?.contractId).toBe(first.id);
+      expect((await listChatThreadsByUserId(userId, undefined, null, first.id)).data.map((row) => row.id)).toEqual([thread.id]);
+      expect((await listChatThreadsByUserId(userId, undefined, null, second.id)).data).toEqual([]);
+
+      // Moving the earliest focused question after the other hands the focus over.
+      await pool.current!.query(
+        "UPDATE chat_messages SET position = position + 100 WHERE id = $1",
+        [await messageId("About the first")],
+      );
+      await expectFocus(thread.id, second.id);
+      // Focusing an earlier question takes it back; clearing a focus releases it.
+      await pool.current!.query(
+        "UPDATE chat_messages SET metadata_json = coalesce(metadata_json, '{}') || jsonb_build_object('focusContractId', $2::text) WHERE id = $1",
+        [await messageId("Unfocused"), first.id],
+      );
+      await expectFocus(thread.id, first.id);
+      await pool.current!.query(
+        "UPDATE chat_messages SET metadata_json = metadata_json - 'focusContractId' WHERE id = $1",
+        [await messageId("Unfocused")],
+      );
+      await expectFocus(thread.id, second.id);
+      // A question that stops being one, or moves to another thread, moves the focus with it.
+      const aboutSecond = await messageId("About the second");
+      await pool.current!.query("UPDATE chat_messages SET thread_id = $2 WHERE id = $1", [aboutSecond, other.id]);
+      await expectFocus(thread.id, first.id);
+      await expectFocus(other.id, second.id);
+      await pool.current!.query("UPDATE chat_messages SET role = 'assistant' WHERE id = $1", [aboutSecond]);
+      await expectFocus(other.id, null);
+      // Deleting the focused question clears it, and deleting a focused thread still works.
+      await pool.current!.query("DELETE FROM chat_messages WHERE id = $1", [await messageId("About the first")]);
+      await expectFocus(thread.id, null);
+      await pool.current!.query(
+        "UPDATE chat_messages SET metadata_json = coalesce(metadata_json, '{}') || jsonb_build_object('focusContractId', $2::text) WHERE id = $1",
+        [await messageId("Unfocused"), second.id],
+      );
+      await expectFocus(thread.id, second.id);
+      expect(await deleteChatThreadForUser({ userId, threadId: thread.id })).toBe(true);
+      expect(await getChatThreadByIdForUser(userId, thread.id)).toBeNull();
+    });
+
+    it("renames only the owner's thread, and only from the expected title when one is given", async () => {
+      const userId = "title-update-owner";
+      const thread = await createChatThreadForUser({ userId, title: "New chat" });
+      const row = async () =>
+        (await pool.current!.query("SELECT title, updated_at FROM chat_threads WHERE id = $1", [thread.id])).rows[0];
+      const before = await row();
+
+      expect(await updateChatThreadTitleForUser("intruder", thread.id, "Stolen")).toBe(false);
+      expect(await updateChatThreadTitleForUser(userId, thread.id, "Generated", "Something else")).toBe(false);
+      expect((await row()).title).toBe("New chat");
+      expect(await updateChatThreadTitleForUser(userId, thread.id.toUpperCase(), "Generated", "New chat")).toBe(true);
+      expect(await updateChatThreadTitleForUser(userId, thread.id, "Late title", "New chat")).toBe(false);
+      expect(await row()).toEqual({ title: "Generated", updated_at: before.updated_at });
+      expect(await updateChatThreadTitleForUser(userId, thread.id, "Renamed")).toBe(true);
+
+      // A thread without messages reads as one, with its title.
+      expect(await getChatThreadByIdForUser(userId, thread.id)).toMatchObject({
+        id: thread.id,
+        userId,
+        title: "Renamed",
+        messages: [],
+        hasMore: false,
+      });
+      expect(await getChatThreadByIdForUser("intruder", thread.id)).toBeNull();
+    });
+
+    it("scrubs the replay of every contract a project deletion removes, and only those", async () => {
+      const userId = "scoped-scrub-owner";
+      const project = await createProjectForUser({ userId, title: "Scoped" });
+      const a = await createContractForUser({ userId, title: "A", projectId: project.id });
+      const b = await createContractForUser({ userId, title: "B", projectId: project.id });
+      const kept = await createContractForUser({ userId, title: "Kept" });
+      const readA = await saveTurn(userId, readContractTurn(a.id, "call-a"));
+      const readB = await saveTurn(userId, readContractTurn(b.id.toUpperCase(), "call-b"));
+      const keptTurn = readContractTurn(kept.id, "call-kept");
+      const readKept = await saveTurn(userId, keptTurn);
+
+      expect(await deleteProjectForUser({ userId: "intruder", projectId: project.id })).toEqual({ deleted: false });
+      expect((await readA())?.agentMessages).toBeDefined();
+      expect(await deleteProjectForUser({ userId, projectId: project.id })).toEqual({ deleted: true });
+
+      for (const read of [readA, readB]) {
+        const scrubbed = (await read())!;
+        expect(scrubbed.content).toBe(STALE_CONTRACT_REPLY);
+        expect(scrubbed.agentMessages).toBeUndefined();
+        const { rows } = await pool.current!.query("SELECT metadata_json FROM chat_messages WHERE id = $1", [scrubbed.id]);
+        expect(rows[0].metadata_json).toMatchObject({ contractEvidenceInvalid: true });
+        expect(JSON.stringify(rows[0].metadata_json)).not.toContain("Secret clause text");
+      }
+      expect((await readKept())?.agentMessages).toEqual(keptTurn.slice(0, 2));
+      expect(await getContractByIdForUser(userId, a.id)).toBeNull();
+      expect(await getContractByIdForUser(userId, kept.id)).not.toBeNull();
+
+      // A project with no contracts is deleted without touching any chat.
+      const empty = await createProjectForUser({ userId, title: "Empty" });
+      expect(await deleteProjectForUser({ userId, projectId: empty.id.toUpperCase() })).toEqual({ deleted: true });
+      expect(await deleteProjectForUser({ userId, projectId: empty.id })).toEqual({ deleted: false });
+      expect((await readKept())?.agentMessages).toEqual(keptTurn.slice(0, 2));
+    });
+
+    it("reads a contract's latest analysis with its result in one owner-scoped query, newest id first on a tie", async () => {
+      const userId = "latest-result-owner";
+      const project = await createProjectForUser({ userId, title: "Latest" });
+      const item = await createContractForUser({ userId, title: "Latest", projectId: project.id });
+      expect(await getContractWithLatestAnalysisResultForUser(userId, item.id)).toMatchObject({
+        id: item.id,
+        latestAnalysis: null,
+      });
+      // PostgreSQL orders uuids as their lowercase text sorts.
+      const [low, high] = [crypto.randomUUID(), crypto.randomUUID()].sort();
+      await pool.current!.query(
+        `INSERT INTO analyses(id, contract_id, result_json, risk_badge, created_at) VALUES
+           ($1, $3, '{"n":1}', 'LOW', '2026-11-01T00:00:00Z'),
+           ($2, $3, '{"n":2}', 'HIGH', '2026-11-01T00:00:00Z'),
+           (gen_random_uuid(), $3, '{"n":0}', 'MEDIUM', '2026-10-01T00:00:00Z')`,
+        [low, high, item.id],
+      );
+
+      const latest = await getContractWithLatestAnalysisResultForUser(userId, item.id);
+      expect(latest?.latestAnalysis).toEqual({
+        id: high,
+        createdAt: new Date("2026-11-01T00:00:00Z"),
+        resultJson: { n: 2 },
+      });
+      expect((await getContractWithLatestAnalysisForUser(userId, item.id))?.latestAnalysis).toEqual({ id: high });
+      expect((await getProjectByIdForUser(userId, project.id))?.contracts).toEqual([
+        expect.objectContaining({ id: item.id, analyses: [{ id: high, riskBadge: "HIGH" }] }),
+      ]);
+      expect(await getContractWithLatestAnalysisResultForUser("intruder", item.id)).toBeNull();
+      expect(await getProjectByIdForUser("intruder", project.id)).toBeNull();
+    });
+
+    it("counts lists in the page query and still reports the total past the last page", async () => {
+      const userId = "paging-total-owner";
+      for (const title of ["Paged 1", "Paged 2"]) await createProjectForUser({ userId, title });
+      for (const title of ["Paged 1", "Paged 2", "Paged 3"]) await createContractForUser({ userId, title });
+      for (const title of ["Paged 1", "Paged 2", "Paged 3"]) await createChatThreadForUser({ userId, title });
+
+      const pages = [
+        [(offset: number, search: string | null) => listContractsByUserId(userId, { limit: 2, offset }, false, search), 3],
+        [(offset: number, search: string | null) => listProjectsByUserId(userId, { limit: 2, offset }, search), 2],
+        [(offset: number, search: string | null) => listChatThreadsByUserId(userId, { limit: 2, offset }, search), 3],
+      ] as const;
+      for (const [list, total] of pages) {
+        const first = await list(0, null);
+        expect(first).toMatchObject({ total, limit: 2, offset: 0 });
+        expect(first.data).toHaveLength(2);
+        for (const row of first.data) expect(row).not.toHaveProperty("totalCount");
+        expect(await list(2, null)).toMatchObject({ total, offset: 2, data: expect.any(Array) });
+        expect((await list(2, null)).data).toHaveLength(total - 2);
+        expect(await list(10, null)).toMatchObject({ total, offset: 10, data: [] });
+        expect(await list(0, "Paged 2")).toMatchObject({ total: 1 });
+        expect(await list(0, "No such title")).toMatchObject({ total: 0, data: [] });
+        expect(await list(5, "No such title")).toMatchObject({ total: 0, data: [] });
+      }
+    });
+
+    it("lists a contract's decisions in one read: none for an undecided contract, null for another owner's", async () => {
+      const item = await contract();
+      expect(await listClarifyDecisionsForUser("owner", item.id)).toEqual([]);
+      expect(await listClarifyDecisionsForUser("intruder", item.id)).toBeNull();
+      expect(await listClarifyDecisionsForUser("owner", crypto.randomUUID())).toBeNull();
+    });
+
+    it("serves a saved turn, a contract's chats and its latest analysis from the new indexes", async () => {
+      const client = await pool.current!.connect();
+      const plan = async (text: string, values: unknown[]) =>
+        JSON.stringify((await client.query(`EXPLAIN (FORMAT JSON) ${text}`, values)).rows[0]["QUERY PLAN"]);
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL enable_seqscan = off");
+        const id = crypto.randomUUID();
+        expect(
+          await plan(
+            "SELECT u.id FROM chat_messages u WHERE u.thread_id = $1 AND u.role = 'user' AND u.metadata_json->>'turnId' = $2",
+            [id, "turn"],
+          ),
+        ).toContain("chat_messages_thread_turn_id_idx");
+        expect(
+          await plan(
+            "SELECT id FROM chat_threads WHERE user_id = $1 AND focus_contract_id = $2 ORDER BY updated_at DESC LIMIT 20",
+            ["owner", id],
+          ),
+        ).toContain("chat_threads_user_focus_updated_idx");
+        const latest = await plan(
+          "SELECT a.id FROM analyses a WHERE a.contract_id = $1 ORDER BY a.created_at DESC, a.id DESC LIMIT 1",
+          [id],
+        );
+        expect(latest).toContain("analyses_contract_created_id_idx");
+        expect(latest).not.toContain('"Sort"');
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+      }
+      expect(
+        (await pool.current!.query("SELECT 1 FROM pg_indexes WHERE indexname = 'analyses_contract_id_created_at_idx'")).rowCount,
+      ).toBe(0);
+    });
   });
 });

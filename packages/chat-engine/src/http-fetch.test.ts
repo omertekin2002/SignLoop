@@ -3,7 +3,12 @@ import type { AddressInfo } from "node:net";
 import { afterEach, expect, it, vi } from "vitest";
 const { dnsLookup } = vi.hoisted(() => ({ dnsLookup: vi.fn() }));
 vi.mock("node:dns", () => ({ lookup: dnsLookup }));
-import { httpGet, MAX_FETCH_RESPONSE_CHARACTERS } from "./http-fetch";
+import { Agent } from "undici/index.js";
+import {
+  httpGet,
+  MAX_FETCH_RESPONSE_CHARACTERS,
+  TURN_DISPATCHER_IDLE_MS,
+} from "./http-fetch";
 // Keep response/redirect tests deterministic; the connect-time DNS guard is exercised by the
 // redirect-hop test below and by public-http-dispatcher.test.ts.
 type RequestInit = Parameters<typeof import("./public-http-request").requestPublicHttp>[1];
@@ -228,4 +233,57 @@ it("reports an unreadable content encoding as a public-safe error", async () => 
     name: "HttpFetchError",
     publicMessage: expect.stringMatching(/encoding that cannot be read/),
   });
+});
+
+it("reuses one dispatcher for a turn's calls and closes it once the turn is idle or aborted", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const fetchMock = vi.fn(async () => new Response("ok"));
+    vi.stubGlobal("fetch", fetchMock);
+    const destroy = vi.spyOn(Agent.prototype, "destroy");
+    // undici's promise form of destroy() calls itself with a callback, so count dispatchers.
+    const destroyed = () => new Set(destroy.mock.contexts).size;
+    const dispatcherOf = (call: number) =>
+      (fetchMock.mock.calls[call] as unknown as [URL, { dispatcher: Agent }])[1].dispatcher;
+    const turn = new AbortController();
+    await Promise.all([
+      httpGet("https://api.test/a", { signal: turn.signal }),
+      httpGet("https://api.test/b", { signal: turn.signal }),
+    ]);
+    await httpGet("https://api.test/c", { signal: turn.signal });
+    expect(dispatcherOf(1)).toBe(dispatcherOf(0));
+    expect(dispatcherOf(2)).toBe(dispatcherOf(0));
+    expect(destroyed()).toBe(0);
+
+    // Another turn never shares it.
+    const other = new AbortController();
+    await httpGet("https://api.test/d", { signal: other.signal });
+    expect(dispatcherOf(3)).not.toBe(dispatcherOf(0));
+
+    await vi.advanceTimersByTimeAsync(TURN_DISPATCHER_IDLE_MS);
+    expect(destroyed()).toBe(2);
+
+    // A later call in the same turn opens a fresh one, which the turn's abort closes.
+    await httpGet("https://api.test/e", { signal: turn.signal });
+    expect(dispatcherOf(4)).not.toBe(dispatcherOf(0));
+    turn.abort();
+    expect(destroyed()).toBe(3);
+    expect(destroy.mock.contexts).toContain(dispatcherOf(4));
+    await vi.advanceTimersByTimeAsync(TURN_DISPATCHER_IDLE_MS);
+    expect(destroyed()).toBe(3);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
+});
+
+it("closes a dispatcher without a caller signal after its one call", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("ok")));
+  const destroy = vi.spyOn(Agent.prototype, "destroy");
+  try {
+    await httpGet("https://api.test/once");
+    expect(new Set(destroy.mock.contexts).size).toBe(1);
+  } finally {
+    vi.restoreAllMocks();
+  }
 });

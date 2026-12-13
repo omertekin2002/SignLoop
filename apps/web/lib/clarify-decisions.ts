@@ -7,25 +7,28 @@ import {
   type ClarifyDecisionRef,
 } from "@/lib/clarify-keys";
 import type { AnalysisResult } from "@/lib/schemas";
+import {
+  CLARIFY_DECISION_KEY_MAX_CHARACTERS,
+  CLARIFY_DECISION_LABEL_MAX_CHARACTERS,
+  CLARIFY_DECISION_REASON_MAX_CHARACTERS,
+  CLARIFY_DECISION_STATES,
+  type ClarifyDecisionState,
+} from "@/lib/clarify-decision-constants";
 
 /**
- * The owner's decisions on "Before you sign" items. A decision is the owner's own record: it is
- * never sent to a model and never changes an analysis or its checklist. Limits are in Unicode code
- * points, matching migration 025's char_length checks.
+ * The owner's decisions on "Before you sign" items: their states, labels and limits live without
+ * zod in `lib/clarify-decision-constants.ts`, so client pages can use them; the request schemas stay
+ * here.
  */
-export const CLARIFY_DECISION_STATES = ["resolved", "accepted", "open"] as const;
-export type ClarifyDecisionState = (typeof CLARIFY_DECISION_STATES)[number];
-
-/** How each state is named on the page and in the decision brief. */
-export const CLARIFY_DECISION_STATE_LABELS: Record<ClarifyDecisionState, string> = {
-  resolved: "Resolved",
-  accepted: "Accepted",
-  open: "Still open",
-};
-
-export const CLARIFY_DECISION_REASON_MAX_CHARACTERS = 2_000;
-export const CLARIFY_DECISION_LABEL_MAX_CHARACTERS = 500;
-export const CLARIFY_DECISION_KEY_MAX_CHARACTERS = 200;
+export {
+  CLARIFY_DECISION_KEY_MAX_CHARACTERS,
+  CLARIFY_DECISION_LABEL_MAX_CHARACTERS,
+  CLARIFY_DECISION_REASON_MAX_CHARACTERS,
+  CLARIFY_DECISION_STATE_LABELS,
+  CLARIFY_DECISION_STATES,
+  isClarifyDecisionState,
+  type ClarifyDecisionState,
+} from "@/lib/clarify-decision-constants";
 
 /** The shape of a `lib/clarify-keys.ts` key, as migration 025 checks it. */
 const ITEM_KEY_PATTERN = /^v[0-9]+:[a-z]+:[a-z0-9:-]+$/;

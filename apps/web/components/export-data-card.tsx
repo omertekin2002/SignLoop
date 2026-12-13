@@ -50,17 +50,14 @@ export function ExportDataCard() {
       : exportData.error?.message || FALLBACK_ERROR;
 
   return (
-    <Card>
+    <Card className="settings-row">
       <CardHeader>
-        <CardTitle>Export your data</CardTitle>
+        <CardTitle as="h2">Export your data</CardTitle>
         <CardDescription id="export-data-description">
-          Download everything in your account as one ZIP file: your
-          contracts&apos; extracted text, original uploads and analyses,
-          projects and their reference documents, saved chats with their files
-          and images, and your settings.
+          Download a ZIP with your contracts, analyses, project documents, saved chats, attachments and settings.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-3">
+      <CardContent className="space-y-3 md:text-right">
         <Button
           variant="outline"
           aria-describedby="export-data-description"

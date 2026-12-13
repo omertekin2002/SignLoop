@@ -1,4 +1,5 @@
-import { isSubstantiveText, type AnalysisResult } from "@/lib/schemas";
+import type { AnalysisResult } from "@/lib/schemas";
+import { isSubstantiveText } from "@/lib/substantive-text";
 import { isRecord } from "@/lib/utils";
 
 export type RegionalComparison = AnalysisResult["normal_in_region"][number];

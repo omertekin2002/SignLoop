@@ -16,16 +16,19 @@ vi.mock("next/link", () => ({
   default: ({
     children,
     href,
-    className,
+    ...props
   }: {
     children: ReactNode;
     href: string;
-    className?: string;
-  }) => (
-    <a href={href} className={className}>
+  } & Record<string, unknown>) => (
+    <a href={href} {...props}>
       {children}
     </a>
   ),
+}));
+// A signed-in owner, so hovering or focusing a chat prefetches it.
+vi.mock("@workos-inc/authkit-nextjs/components", () => ({
+  useAuth: () => ({ user: { id: "owner" }, loading: false }),
 }));
 
 const CONTRACT_ID = "11111111-2222-4333-8444-555555555555";
@@ -156,5 +159,29 @@ describe("ContractChats", () => {
     serveChats(1);
     await user.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await within(region()).findAllByRole("link")).toHaveLength(1);
+  });
+
+  it("starts reading a chat when its link is focused, so it opens at once", async () => {
+    const [first] = serveChats(1);
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ data: { id: first!.id, title: first!.title, messages: [], hasMore: false } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const { client } = renderChats();
+      const [link] = await within(region()).findAllByRole("link");
+
+      link!.focus();
+
+      await waitFor(() =>
+        expect(fetchMock).toHaveBeenCalledWith(`/api/chat/threads/${first!.id}`, expect.anything()),
+      );
+      await waitFor(() => expect(client.getQueryData(["chat-thread", first!.id])).toBeDefined());
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
