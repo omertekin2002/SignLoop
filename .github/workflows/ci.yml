@@ -121,6 +121,13 @@ jobs:
         working-directory: apps/web
         run: bun run check:ocr-trace
 
+      # The parse-only function's parser on synthetic fixtures (lib/parse-bench/fixtures.ts), each in
+      # its own Node process: wall time and peak RSS against budgets of 80% of the parse deadline and
+      # of Vercel's 2 GB function memory. Needs no build or network; the table goes to the summary.
+      - name: Parse benchmark
+        working-directory: apps/web
+        run: bun run bench:parse
+
       # Headless Chromium against the build above, served by `next start` with the placeholder
       # WorkOS configuration in playwright.config.ts: public pages, security headers and auth gating.
       # Only the headless shell, and no --with-deps: the runner image ships Google Chrome, so its
