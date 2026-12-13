@@ -274,6 +274,26 @@ function toRaster(image: DecodedImage): RawRaster | null {
 }
 
 /**
+ * Whether PDF.js left something out of a page's operator list, which is `length` long: the page's
+ * list read from `strict`, the same document opened with stopAtErrors, differs in length (see
+ * largestPageRaster).
+ */
+async function leftOut(
+  strict: PdfDocumentProxy,
+  pageNumber: number,
+  length: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const strictPage = await strict.getPage(pageNumber);
+  try {
+    const complete = await withAbort(strictPage.getOperatorList(), signal);
+    return complete.fnArray.length !== length;
+  } finally {
+    strictPage.cleanup();
+  }
+}
+
+/**
  * The largest raster painted on a PDF page, decoded to raw pixels, or null when the page paints
  * none that PDF.js can decode here (vector-only pages, stencil masks, or encodings such as JBIG2
  * or JPX that fail to decode in Node). Like unpdf's extractImages, it reads image XObjects from
@@ -539,17 +559,185 @@ export async function largestPageRaster(
     ) {
       return null;
     }
-    if (strict) {
-      const strictPage = await strict.getPage(pageNumber);
-      try {
-        const complete = await withAbort(strictPage.getOperatorList(), signal);
-        if (complete.fnArray.length !== operators.fnArray.length) return null;
-      } finally {
-        strictPage.cleanup();
-      }
+    if (
+      strict &&
+      (await leftOut(strict, pageNumber, operators.fnArray.length, signal))
+    ) {
+      return null;
     }
     return toRaster(largest);
   } finally {
     page.cleanup();
   }
+}
+
+/** What a page with little or no selectable text shows instead; see classifyUnreadPage. */
+export type UnreadPageContent = "scanned" | "drawn" | "blank" | "unknown";
+
+/**
+ * A page whose paths have more straight segments than this, in all, can hold content drawn as
+ * outlines. A page-sized background, a border and a rule or two stay within it (a rectangle is 4
+ * segments, a rule 1). A short word of straight-edged letters drawn as outlines does not: "TILE"
+ * in DejaVu Sans has about 30.
+ */
+export const MAX_BLANK_STRAIGHT_SEGMENTS = 10;
+
+// PDF.js 5's path codes (DrawOPS in pdf.js's shared util), as constructPath packs them: each code
+// is followed by its coordinates.
+const MOVE_TO = 0;
+const LINE_TO = 1;
+const CURVE_TO = 2;
+const QUADRATIC_CURVE_TO = 3;
+const CLOSE_PATH = 4;
+const PATH_COORDINATES: Record<number, number> = {
+  [MOVE_TO]: 2,
+  [LINE_TO]: 2,
+  [CURVE_TO]: 6,
+  [QUADRATIC_CURVE_TO]: 4,
+  [CLOSE_PATH]: 0,
+};
+
+type PathSegments = { straight: number; curved: number };
+
+/**
+ * The straight segments (lines, and the line a closePath draws) and curved segments in a
+ * constructPath operator's path, or null when its arguments are not in the form the installed
+ * PDF.js 5 emits: [paint operator, [packed path or null, ...], bounds]. Older pdf.js versions sent
+ * separate operator and coordinate arrays; reading those as packed paths would count nothing.
+ */
+function pathSegments(args: unknown[] | null | undefined): PathSegments | null {
+  const paths: unknown = args?.[1];
+  if (typeof args?.[0] !== "number" || !Array.isArray(paths)) return null;
+  const segments = { straight: 0, curved: 0 };
+  for (const path of paths) {
+    if (path === null) continue;
+    if (!ArrayBuffer.isView(path) || path instanceof DataView) return null;
+    const codes = path as unknown as ArrayLike<number>;
+    for (let index = 0; index < codes.length;) {
+      const code = codes[index]!;
+      const coordinates = PATH_COORDINATES[code];
+      // A code PDF.js 5 does not emit, or coordinates cut short.
+      if (coordinates === undefined || index + coordinates >= codes.length) {
+        return null;
+      }
+      if (code === LINE_TO || code === CLOSE_PATH) segments.straight++;
+      else if (code === CURVE_TO || code === QUADRATIC_CURVE_TO) {
+        segments.curved++;
+      }
+      index += 1 + coordinates;
+    }
+  }
+  return segments;
+}
+
+/**
+ * Whether an item of a text-showing operator's glyph list is a visible character of a Type3 font.
+ * PDF.js gives those glyphs the id of the content stream that draws their shapes.
+ */
+function isType3Glyph(glyph: unknown): boolean {
+  if (typeof glyph !== "object" || glyph === null) return false;
+  const { operatorListId, isSpace } = glyph as {
+    operatorListId?: unknown;
+    isSpace?: unknown;
+  };
+  return operatorListId !== undefined && operatorListId !== null && !isSpace;
+}
+
+/**
+ * What a PDF page with little or no selectable text shows, read from its operator list once:
+ * nothing is decoded or rendered. Use it only for such pages; on a page of ordinary text it says
+ * nothing useful, since selectable text in a font PDF.js maps to characters is not counted (it is
+ * already read, like a page number on an otherwise empty page).
+ *
+ * - `scanned`: the page paints at least one raster that can hold page content (see
+ *   MIN_CONTENT_RASTER_SIDE), as a scan does.
+ * - `drawn`: no such raster, but the page draws something that can be text: a path with any
+ *   curved segment (letter outlines are curves), filled, stroked or used as a clip; paths with more
+ *   than MAX_BLANK_STRAIGHT_SEGMENTS straight segments in all; or text in a Type3 font, whose
+ *   letters are drawn by the font's own content streams.
+ * - `blank`: none of those. At most a few straight lines and boxes (rules, borders), small
+ *   stamps or logos, and shadings. Paths that paint nothing do not count, and neither do plain
+ *   rectangle clips, which many PDF writers emit on every page.
+ * - `unknown`: PDF.js could not read the page's operator list, its paths are not in the form
+ *   this reads, or `strict` (the same document opened with stopAtErrors, as for
+ *   largestPageRaster) shows that PDF.js left something out, such as an image over maxImageSize.
+ *
+ * It errs toward `drawn`: a page is `blank` only when nothing on it could be text, so a page
+ * whose content SignLoop cannot read is not reported as empty. An aborted `signal` rejects.
+ */
+export async function classifyUnreadPage(
+  pdf: PdfDocumentProxy,
+  pageNumber: number,
+  signal?: AbortSignal,
+  strict?: PdfDocumentProxy,
+): Promise<UnreadPageContent> {
+  try {
+    return await classifyPage(pdf, pageNumber, signal, strict);
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return "unknown";
+  }
+}
+
+async function classifyPage(
+  pdf: PdfDocumentProxy,
+  pageNumber: number,
+  signal: AbortSignal | undefined,
+  strict: PdfDocumentProxy | undefined,
+): Promise<UnreadPageContent> {
+  const { getResolvedPDFJS } = await import("unpdf");
+  const { OPS } = await getResolvedPDFJS();
+  const ops = OPS as Record<string, number>;
+  const showsText = new Set([
+    ops.showText,
+    ops.showSpacedText,
+    ops.nextLineShowText,
+    ops.nextLineSetSpacingShowText,
+  ]);
+  const page = await pdf.getPage(pageNumber);
+  let length: number;
+  let scanned = false;
+  let drawn = false;
+  let straight = 0;
+  try {
+    const { fnArray, argsArray } = await withAbort(
+      page.getOperatorList(),
+      signal,
+    );
+    length = fnArray.length;
+    // A clip operator applies to the path that the next constructPath draws.
+    let clipPending = false;
+    for (let index = 0; index < fnArray.length; index++) {
+      const operator = fnArray[index]!;
+      const args: unknown[] | null | undefined = argsArray[index];
+      if (paintsContentRaster(ops, operator, args)) {
+        scanned = true;
+      } else if (operator === OPS.clip || operator === OPS.eoClip) {
+        clipPending = true;
+      } else if (operator === OPS.constructPath) {
+        const segments = pathSegments(args);
+        if (!segments) return "unknown";
+        const clips = clipPending;
+        clipPending = false;
+        if (args?.[0] === OPS.endPath && (!clips || pathRectangle(args))) {
+          continue;
+        }
+        straight += segments.straight;
+        if (segments.curved > 0) drawn = true;
+      } else if (
+        showsText.has(operator) &&
+        args?.some((arg) => Array.isArray(arg) && arg.some(isType3Glyph))
+      ) {
+        drawn = true;
+      }
+    }
+  } finally {
+    page.cleanup();
+  }
+  if (strict && (await leftOut(strict, pageNumber, length, signal))) {
+    return "unknown";
+  }
+  if (scanned) return "scanned";
+  if (drawn || straight > MAX_BLANK_STRAIGHT_SEGMENTS) return "drawn";
+  return "blank";
 }
