@@ -83,7 +83,7 @@ function paintsContentRaster(
   }
 }
 
-type Matrix = [number, number, number, number, number, number];
+export type Matrix = [number, number, number, number, number, number];
 /** [minX, minY, maxX, maxY] in the page's coordinates. */
 type Box = [number, number, number, number];
 /**
@@ -132,7 +132,7 @@ const MAX_THIN_STROKE_WIDTH = 2;
 /** How far past the visible area a raster may reach, as a share of its own width and height. */
 const VISIBLE_AREA_SLACK = 0.005;
 
-function concatenate(matrix: Matrix, next: ArrayLike<number>): Matrix {
+export function concatenate(matrix: Matrix, next: ArrayLike<number>): Matrix {
   const [a, b, c, d, e, f] = matrix;
   return [
     a * next[0]! + c * next[1]!,
@@ -167,7 +167,7 @@ function strokeWidth(state: PaintState): number {
   return Math.abs(state.lineWidth) * stretch;
 }
 
-function isNumberList(
+export function isNumberList(
   value: unknown,
   length: number,
 ): value is ArrayLike<number> {
@@ -209,7 +209,7 @@ function narrowClip(state: PaintState, box: ArrayLike<number> | null): void {
  * is anything else. PDF.js 5 passes [paint operator, [path], bounds]; the path of a PDF `re`
  * rectangle is moveTo (0), three lineTo (1) and closePath (4), each followed by its coordinates.
  */
-function pathRectangle(
+export function pathRectangle(
   args: unknown[] | null | undefined,
 ): ArrayLike<number> | null {
   const paths: unknown = args?.[1];
@@ -582,38 +582,72 @@ export type UnreadPageContent = "scanned" | "drawn" | "blank" | "unknown";
  */
 export const MAX_BLANK_STRAIGHT_SEGMENTS = 10;
 
-// PDF.js 5's path codes (DrawOPS in pdf.js's shared util) as constructPath packs them, each followed
-// by its coordinates: moveTo (0), lineTo (1), curveTo (2), quadraticCurveTo (3), closePath (4).
-const PATH_COORDINATES: readonly number[] = [2, 2, 6, 4, 0];
-const STRAIGHT_CODES = new Set([1, 4]);
-const CURVED_CODES = new Set([2, 3]);
-
-type PathSegments = { straight: number; curved: number };
+/**
+ * PDF.js 5's path codes (DrawOPS in pdf.js's shared util) as constructPath packs them, each followed
+ * by its coordinates.
+ */
+export const PathCode = Object.freeze({
+  moveTo: 0,
+  lineTo: 1,
+  curveTo: 2,
+  quadraticCurveTo: 3,
+  closePath: 4,
+});
+/** How many coordinates follow each path code: moveTo and lineTo 2, curveTo 6, quadraticCurveTo 4, closePath 0. */
+export const PATH_COORDINATES: readonly number[] = [2, 2, 6, 4, 0];
+const STRAIGHT_CODES = new Set<number>([PathCode.lineTo, PathCode.closePath]);
+const CURVED_CODES = new Set<number>([
+  PathCode.curveTo,
+  PathCode.quadraticCurveTo,
+]);
 
 /**
- * The straight segments (lines, and the line a closePath draws) and curved segments in a
- * constructPath operator's path, or null when its arguments are not in the form the installed
- * PDF.js 5 emits: [paint operator, [packed path or null, ...], bounds]. Older pdf.js versions sent
- * separate operator and coordinate arrays; reading those as packed paths would count nothing.
+ * The packed paths of a constructPath operator, each a run of path codes followed by their
+ * coordinates (see PathCode), or null when its arguments are not in the form the installed PDF.js 5
+ * emits: [paint operator, [packed path or null, ...], bounds], with every code known and its
+ * coordinates complete. Older pdf.js versions sent separate operator and coordinate arrays; reading
+ * those as packed paths would find nothing. Null entries (empty paths) are left out.
  */
-function pathSegments(args: unknown[] | null | undefined): PathSegments | null {
+export function packedPaths(
+  args: unknown[] | null | undefined,
+): ArrayLike<number>[] | null {
   const paths: unknown = args?.[1];
   if (typeof args?.[0] !== "number" || !Array.isArray(paths)) return null;
-  const segments = { straight: 0, curved: 0 };
+  const packed: ArrayLike<number>[] = [];
   for (const path of paths) {
     if (path === null) continue;
     if (!ArrayBuffer.isView(path) || path instanceof DataView) return null;
     const codes = path as unknown as ArrayLike<number>;
     for (let index = 0; index < codes.length;) {
-      const code = codes[index]!;
-      const coordinates = PATH_COORDINATES[code];
+      const coordinates = PATH_COORDINATES[codes[index]!];
       // A code PDF.js 5 does not emit, or coordinates cut short.
       if (coordinates === undefined || index + coordinates >= codes.length) {
         return null;
       }
+      index += 1 + coordinates;
+    }
+    packed.push(codes);
+  }
+  return packed;
+}
+
+type PathSegments = { straight: number; curved: number };
+
+/**
+ * The straight segments (lines, and the line a closePath draws) and curved segments in a
+ * constructPath operator's path, or null when its arguments are not in PDF.js 5's packed form (see
+ * packedPaths).
+ */
+function pathSegments(args: unknown[] | null | undefined): PathSegments | null {
+  const paths = packedPaths(args);
+  if (!paths) return null;
+  const segments = { straight: 0, curved: 0 };
+  for (const codes of paths) {
+    for (let index = 0; index < codes.length;) {
+      const code = codes[index]!;
       if (STRAIGHT_CODES.has(code)) segments.straight++;
       else if (CURVED_CODES.has(code)) segments.curved++;
-      index += 1 + coordinates;
+      index += 1 + PATH_COORDINATES[code]!;
     }
   }
   return segments;
