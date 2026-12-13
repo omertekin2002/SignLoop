@@ -1,21 +1,66 @@
 "use client";
 
-import { useMemo, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import {
+  memo,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import dynamic from "next/dynamic";
+import { createPortal, flushSync } from "react-dom";
 import { toast } from "sonner";
 import { useIsClient } from "@/components/theme-toggle";
 import { hasBriefAnalysis, type BriefSource } from "@/components/download-brief";
 import { renderAnalysisBriefMarkdown } from "@/lib/analysis-brief";
 
-function PlainText({ children }: { children?: ReactNode }) {
-  return <span>{children}</span>;
-}
+// The Markdown renderer is a chunk of its own. The article below mounts it as soon as an analysis
+// exists, so the chunk has loaded long before anyone prints, and printing makes no request.
+const PrintBriefContent = dynamic(() => import("@/components/print-brief-content"), {
+  ssr: false,
+});
 
-// Paper has nothing to click, and a saved PDF should not carry links the brief never meant to make
-// (GFM turns a bare URL in contract text into one). Images would be network requests.
-const COMPONENTS: Components = { a: PlainText };
+/**
+ * The print-only <article> under <body>. It renders the brief's Markdown a beat after it changes
+ * (`useDeferredValue`), so picking a party or saving a decision answers at once and the hidden brief
+ * catches up straight after. Before printing (`beforeprint`, or the page's own Print brief via
+ * `flushRef`) it renders the latest Markdown synchronously, so paper never shows an older brief.
+ */
+const PrintBriefArticle = memo(function PrintBriefArticle({
+  markdown,
+  flushRef,
+}: {
+  markdown: string;
+  flushRef: RefObject<(() => void) | null>;
+}) {
+  const [printing, setPrinting] = useState(false);
+  const deferred = useDeferredValue(markdown);
+
+  useEffect(() => {
+    const flush = () => flushSync(() => setPrinting(true));
+    const done = () => setPrinting(false);
+    flushRef.current = flush;
+    window.addEventListener("beforeprint", flush);
+    window.addEventListener("afterprint", done);
+    return () => {
+      window.removeEventListener("beforeprint", flush);
+      window.removeEventListener("afterprint", done);
+      if (flushRef.current === flush) flushRef.current = null;
+    };
+  }, [flushRef]);
+
+  return (
+    <article
+      data-print-brief=""
+      className="print-brief prose prose-sm hidden max-w-none print:block"
+    >
+      <PrintBriefContent markdown={printing ? markdown : deferred} />
+    </article>
+  );
+});
 
 /**
  * Prints the analysis on screen as the decision brief, laid out for paper and "Save as PDF".
@@ -45,6 +90,8 @@ export function usePrintBrief({
   const isClient = useIsClient();
   const hasAnalysis = hasBriefAnalysis(analysis);
   const { id, title, status, extractionWarning } = contract;
+  // Set by the mounted article: renders the latest Markdown now, ahead of window.print().
+  const flushRef = useRef<(() => void) | null>(null);
 
   const markdown = useMemo(() => {
     if (!hasAnalysis || !analysis) return null;
@@ -79,27 +126,6 @@ export function usePrintBrief({
     sample,
   ]);
 
-  const brief = useMemo(
-    () =>
-      markdown === null ? null : (
-        <article
-          data-print-brief=""
-          className="print-brief prose prose-sm hidden max-w-none print:block"
-        >
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            skipHtml
-            disallowedElements={["img"]}
-            unwrapDisallowed
-            components={COMPONENTS}
-          >
-            {markdown}
-          </ReactMarkdown>
-        </article>
-      ),
-    [markdown],
-  );
-
   if (!hasAnalysis) return { print: null, brief: null };
 
   const print = () => {
@@ -107,11 +133,15 @@ export function usePrintBrief({
       toast.error("The brief could not be created. Please try again.");
       return;
     }
+    flushRef.current?.();
     window.print();
   };
 
   return {
     print,
-    brief: isClient && brief ? createPortal(brief, document.body) : null,
+    brief:
+      isClient && markdown !== null
+        ? createPortal(<PrintBriefArticle markdown={markdown} flushRef={flushRef} />, document.body)
+        : null,
   };
 }

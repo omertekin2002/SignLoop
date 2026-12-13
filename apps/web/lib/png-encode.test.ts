@@ -1,7 +1,8 @@
 import { imageSize } from "image-size";
+import * as zlib from "node:zlib";
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { encodePng, type RawRaster } from "./png-encode";
+import { encodePng, tableCrc32, type RawRaster } from "./png-encode";
 
 /** The PNG's chunks, checking each CRC with zlib's implementation. */
 function readChunks(png: Uint8Array) {
@@ -98,5 +99,18 @@ describe("encodePng", () => {
     expect(() =>
       encodePng({ data: new Uint8Array(0), width: 0, height: 0, channels: 1 }),
     ).toThrow(/Invalid raster/);
+  });
+
+  it("computes the same CRC-32 with its fallback table as zlib does", () => {
+    const native = (zlib as { crc32?: (data: Uint8Array) => number }).crc32;
+    const samples = [
+      new Uint8Array(0),
+      Uint8Array.from(Buffer.from("IEND", "latin1")),
+      Uint8Array.from({ length: 4099 }, (_, i) => (i * 131 + 7) & 0xff),
+    ];
+    for (const sample of samples) {
+      expect(tableCrc32(sample)).toBe(crc32(sample));
+      if (native) expect(tableCrc32(sample)).toBe(native(sample) >>> 0);
+    }
   });
 });

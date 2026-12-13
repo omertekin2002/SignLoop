@@ -217,9 +217,11 @@ describe("generation discovery grace", () => {
       await setup();
     const upstream = deferredResponse();
     fetchMock.mockReturnValueOnce(upstream.promise);
-    vi.setSystemTime(119_999);
-    await snapshot(generation);
-    vi.setSystemTime(120_000);
+    // The last successful list serves generation for the 60 s TTL plus 30 minutes of grace.
+    vi.setSystemTime(1_859_999);
+    expect((await snapshot(generation)).availablePrimaryModels).toEqual(["model-a"]);
+    expect(onSource).toHaveBeenLastCalledWith("stale-cache");
+    vi.setSystemTime(1_860_000);
     let settled = false;
     const expired = snapshot(generation).then((value) => {
       settled = true;
@@ -261,7 +263,7 @@ describe("generation discovery grace", () => {
     ).toEqual([["model-a"], ["model-a"]]);
   });
 
-  it("settings and forced refresh await discovery during generation's grace", async () => {
+  it("callers without deferRefresh (selection validation) and forced refresh await discovery during the grace", async () => {
     const { snapshot, fetchMock, generation, deferRefresh } = await setup();
     const upstream = deferredResponse();
     fetchMock.mockReturnValueOnce(upstream.promise);
@@ -323,14 +325,14 @@ describe("generation discovery grace", () => {
     await snapshot(generation);
     await Promise.all(background);
     expect(fetchMock).toHaveBeenCalledTimes(3);
-    vi.setSystemTime(119_999);
+    vi.setSystemTime(1_859_999);
     await snapshot(generation);
     await Promise.all(background);
-    vi.setSystemTime(120_000);
+    vi.setSystemTime(1_860_000);
     expect((await snapshot(generation)).availablePrimaryModels).toEqual([]);
-    // A failure at 119999 did not extend success to 239999; the negative result still applies.
+    // A failure at 1859999 did not extend success to 3719999; the negative result still applies.
     expect(fetchMock).toHaveBeenCalledTimes(4);
-    vi.setSystemTime(129_999);
+    vi.setSystemTime(1_869_999);
     fetchMock.mockResolvedValueOnce(modelResponse(["recovered"]));
     expect((await snapshot(generation)).availablePrimaryModels).toEqual([
       "recovered",

@@ -74,15 +74,19 @@ export function isAnalysisActivity(value: unknown): value is AnalysisActivity {
   );
 }
 
-/** The page's list of calls after one activity event. A later attempt starts its reasoning afresh. */
-export function applyAnalysisActivity(
-  calls: readonly AnalysisActivityCall[],
+/**
+ * The page's list of calls after one activity event. A later attempt starts its reasoning afresh.
+ * An event that changes nothing (a capped list or reasoning, an unknown call's reasoning, a repeated
+ * call event) returns `calls` itself, so React skips the render.
+ */
+export function applyAnalysisActivity<Calls extends readonly AnalysisActivityCall[]>(
+  calls: Calls,
   activity: AnalysisActivity,
-): AnalysisActivityCall[] {
+): Calls | AnalysisActivityCall[] {
   const index = calls.findIndex((call) => call.id === activity.id);
   if (activity.kind === "reasoning") {
     const call = calls[index];
-    if (!call || call.reasoning.length >= MAX_CALL_REASONING) return [...calls];
+    if (!call || call.reasoning.length >= MAX_CALL_REASONING || !activity.text) return calls;
     const next = [...calls];
     next[index] = {
       ...call,
@@ -93,7 +97,7 @@ export function applyAnalysisActivity(
   const attempt = activity.attempt ?? 1;
   const existing = calls[index];
   if (!existing) {
-    if (calls.length >= MAX_CALLS) return [...calls];
+    if (calls.length >= MAX_CALLS) return calls;
     return [
       ...calls,
       {
@@ -108,6 +112,13 @@ export function applyAnalysisActivity(
     ];
   }
   const retried = attempt > existing.attempt;
+  if (
+    !retried &&
+    activity.label === existing.label &&
+    activity.status === existing.status &&
+    (!activity.model || activity.model === existing.model)
+  )
+    return calls;
   const next = [...calls];
   next[index] = {
     ...existing,

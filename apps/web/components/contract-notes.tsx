@@ -1,7 +1,13 @@
 "use client";
 
 import { useId, type FormEvent } from "react";
-import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { CircleCheck, Loader2, NotebookPen, RefreshCw } from "lucide-react";
 import { ApiRequestError } from "@/lib/api-client";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
@@ -9,7 +15,7 @@ import {
   CONTRACT_NOTE_FIELD_LABELS,
   CONTRACT_NOTE_MAX_CHARACTERS,
   type ContractNotes as ContractNotesText,
-} from "@/lib/contract-notes";
+} from "@/lib/contract-notes-constants";
 import { cn, formatDate } from "@/lib/utils";
 import {
   CONTRACT_SECTION_TARGET,
@@ -90,6 +96,20 @@ async function fetchNotes(contractId: string, signal: AbortSignal): Promise<Stor
   return toStored(await response.json());
 }
 
+/**
+ * The card's notes query, so the contract page can start it alongside the contract's own read
+ * instead of after it. The card uses the same options, so it finds the prefetched notes cached.
+ */
+export function contractNotesQueryOptions(contractId: string) {
+  return queryOptions({
+    queryKey: notesKey(contractId),
+    queryFn: ({ signal }) => fetchNotes(contractId, signal),
+    // The editor holds its own revision; refetching would only race the user's typing.
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+  });
+}
+
 async function putNotes(
   contractId: string,
   draft: ContractNotesText,
@@ -130,13 +150,7 @@ export function ContractNotes({ contractId }: { contractId: string }) {
   const fieldId = useId();
   const statusId = useId();
 
-  const notes = useQuery({
-    queryKey: notesKey(contractId),
-    queryFn: ({ signal }) => fetchNotes(contractId, signal),
-    // The editor holds its own revision; refetching would only race the user's typing.
-    staleTime: Infinity,
-    refetchOnWindowFocus: false,
-  });
+  const notes = useQuery(contractNotesQueryOptions(contractId));
 
   // The contract page remounts its content when the analysis on screen changes. The editor state
   // therefore lives in this identity's query cache rather than in the component, so a remount keeps

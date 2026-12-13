@@ -183,7 +183,7 @@ describe("generation request lifecycle", () => {
   );
 
   it.each(["chat", "analysis"])(
-    "keeps %s independent startup reads concurrent and behind admission",
+    "keeps %s independent startup reads concurrent and its generation behind admission",
     async (route) => {
       const admission = deferred<{ release: typeof releaseAdmission }>();
       const reachedAdmission = deferred<void>();
@@ -220,9 +220,18 @@ describe("generation request lifecycle", () => {
       expect(
         route === "chat" ? mocks.history : mocks.contract,
       ).toHaveBeenCalledOnce();
-      expect(mocks.settings).not.toHaveBeenCalled();
-      expect(fetchMock).not.toHaveBeenCalled();
+      if (route === "chat") {
+        // Chat starts the owner's settings and model discovery while it checks the thread, and
+        // awaits them only once admitted; a rejected request just drops them.
+        expect(mocks.settings).toHaveBeenCalledOnce();
+        expect(fetchMock).toHaveBeenCalledOnce();
+      } else {
+        expect(mocks.settings).not.toHaveBeenCalled();
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
       expect(mocks.context).not.toHaveBeenCalled();
+      expect(mocks.reply).not.toHaveBeenCalled();
+      expect(mocks.stream).not.toHaveBeenCalled();
       admission.resolve({ release: releaseAdmission });
       await reachedSettings.promise;
       expect(fetchMock).toHaveBeenCalledOnce();

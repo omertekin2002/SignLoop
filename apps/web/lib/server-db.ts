@@ -1,4 +1,14 @@
-import { CONTRACT_ANALYSIS_LIMIT, contractAnalysisCoverage, MAX_EVIDENCE_QUOTE, SOURCE_PAGE_SIZE, type AnalysisCoverage, type SourceCitation } from "@/lib/source-citations";
+import {
+  analysisCoverageOf,
+  CONTRACT_ANALYSIS_LIMIT,
+  contractAnalysisCoverage,
+  contractAnalysisSegments,
+  MAX_ANALYSED_SECTIONS,
+  MAX_EVIDENCE_QUOTE,
+  SOURCE_PAGE_SIZE,
+  type AnalysisCoverage,
+  type SourceCitation,
+} from "@/lib/source-citations";
 import { parseContractEvidence, validateContractReplay, STALE_CONTRACT_REPLY, type ContractEvidence, type CurrentContractRevision } from "@/lib/contract-evidence";
 import {
   compactAgentMessages,
@@ -7,11 +17,11 @@ import {
   MAX_AGENT_STATE_CHARACTERS,
   MAX_SOURCE_CATALOG_CHARACTERS,
 } from "@repo/chat-engine/chat-agent-history";
-import { runMigrations } from "../db/migrations.js";
+import { countAppliedMigrations, listMigrationFiles, runMigrations } from "../db/migrations.js";
 // Applies POSTGRES_LOCAL_PROXY (local PostgreSQL only) before the first query.
 import "@/lib/postgres-local-proxy";
 import { sql, type VercelPoolClient } from "@vercel/postgres";
-import { randomInt, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import {
   admissionLimits,
   type AccountQuota,
@@ -91,8 +101,9 @@ export async function claimGenerationOperation(
   };
 }
 
-// Admission windows: a clock hour per principal and a UTC day service-wide. Claims and quota reports
-// read the same state query below, so a report always sees the windows and live slots a claim would.
+// Admission windows: a clock hour per principal and a UTC day service-wide. Quota reports read the
+// state query below; claims read the same expressions inside claim_chat_admission (migration 028),
+// so a report always sees the windows and live slots a claim would. Change both together.
 const HOUR_WINDOW = "date_trunc('hour', now())";
 const DAY_WINDOW =
   "(date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')";
@@ -110,7 +121,7 @@ const ADMISSION_STATE_SQL = `
     extract(epoch FROM (SELECT min(expires_at) FROM chat_admissions WHERE principal = $1 AND expires_at > now()))::float8 AS "ownSlotFreesAt",
     extract(epoch FROM (SELECT min(expires_at) FROM chat_admissions WHERE expires_at > now()))::float8 AS "anySlotFreesAt"`;
 
-type AdmissionState = {
+export type AdmissionState = {
   active: number;
   own: number;
   daily: number;
@@ -122,11 +133,8 @@ type AdmissionState = {
   anySlotFreesAt: number | null;
 };
 
-async function readAdmissionState(
-  principal: string,
-  client?: VercelPoolClient,
-): Promise<AdmissionState> {
-  const { rows } = await (client ?? sql).query<AdmissionState>(
+async function readAdmissionState(principal: string): Promise<AdmissionState> {
+  const { rows } = await sql.query<AdmissionState>(
     ADMISSION_STATE_SQL,
     [principal],
   );
@@ -157,7 +165,12 @@ function toAccountQuota(
 const BUSY_RETRY_SECONDS = 30;
 const RETRY_JITTER_SECONDS = 15;
 
-function admissionRejection(
+/**
+ * Why a claim in `state` is refused, or null when it is admitted. The claim itself is decided in
+ * the database by claim_chat_admission (migration 028), which applies exactly these comparisons;
+ * this function names the limit and its reset for the response.
+ */
+export function admissionRejection(
   state: AdmissionState,
   limits: AdmissionLimits,
 ): { reason: AdmissionReason; resetsAt: number } | null {
@@ -182,53 +195,55 @@ export async function claimChatAdmission(
   limits: AdmissionLimits,
 ): Promise<AdmissionResult> {
   await ensureSchema();
-  const client = await sql.connect();
   const token = randomUUID();
-  try {
-    await client.query("BEGIN");
-    await client.query("SELECT pg_advisory_xact_lock(736194822)");
-    await client.query("DELETE FROM chat_admissions WHERE expires_at <= now()");
-    await client.query(
-      "DELETE FROM chat_request_budgets WHERE window_start < now() - interval '2 days'",
-    );
-    const state = await readAdmissionState(limits.principal, client);
-    const rejection = admissionRejection(state, limits);
-    if (rejection) {
-      await client.query("ROLLBACK");
-      return {
-        retryAfter:
-          Math.max(1, Math.ceil(rejection.resetsAt - state.dbNow)) +
-          randomInt(RETRY_JITTER_SECONDS + 1),
-        reason: rejection.reason,
-        resetAt: epochToIso(rejection.resetsAt),
-        quota: toAccountQuota(state, limits),
-      };
-    }
-    await client.query(
-      `INSERT INTO chat_request_budgets(bucket, window_start, requests)
-      VALUES ('global', ${DAY_WINDOW}, 1), ($1, ${HOUR_WINDOW}, 1)
-      ON CONFLICT (bucket, window_start) DO UPDATE SET requests = chat_request_budgets.requests + 1`,
-      [limits.principal],
-    );
-    await client.query(
-      "INSERT INTO chat_admissions(token, principal, expires_at) VALUES ($1, $2, now() + interval '360 seconds')",
-      [token, limits.principal],
-    );
-    await client.query("COMMIT");
-    return {
-      release: async () => {
-        await sql.query("DELETE FROM chat_admissions WHERE token = $1", [
-          token,
-        ]);
-      },
-      quota: toAccountQuota(state, limits, 1),
+  // One statement: the function takes the admission lock, prunes, reads the state, and records the
+  // claim only when it is admitted, then returns the state as it was before the claim.
+  const { rows } = await sql<AdmissionState & { admitted: boolean }>`
+    select
+      admitted,
+      active,
+      own,
+      daily,
+      hourly,
+      db_now as "dbNow",
+      hour_resets_at as "hourResetsAt",
+      day_resets_at as "dayResetsAt",
+      own_slot_frees_at as "ownSlotFreesAt",
+      any_slot_frees_at as "anySlotFreesAt"
+    from claim_chat_admission(
+      ${limits.principal}::text,
+      ${token}::uuid,
+      ${limits.hourlyLimit}::integer,
+      ${limits.concurrency}::integer,
+      ${limits.globalDailyLimit}::integer,
+      ${limits.globalConcurrency}::integer
+    )
+  `;
+  const { admitted, ...state } = rows[0]!;
+  if (!admitted) {
+    // The database applies admissionRejection's comparisons, so this names the same limit. Should
+    // the two ever disagree, the claim was still refused: report the short busy wait.
+    const rejection = admissionRejection(state, limits) ?? {
+      reason: "busy" as const,
+      resetsAt: state.dbNow + BUSY_RETRY_SECONDS,
     };
-  } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw error;
-  } finally {
-    client.release();
+    return {
+      retryAfter:
+        Math.max(1, Math.ceil(rejection.resetsAt - state.dbNow)) +
+        randomInt(RETRY_JITTER_SECONDS + 1),
+      reason: rejection.reason,
+      resetAt: epochToIso(rejection.resetsAt),
+      quota: toAccountQuota(state, limits),
+    };
   }
+  return {
+    release: async () => {
+      await sql.query("DELETE FROM chat_admissions WHERE token = $1", [
+        token,
+      ]);
+    },
+    quota: toAccountQuota(state, limits, 1),
+  };
 }
 
 /**
@@ -394,10 +409,39 @@ function clampPagination(opts?: PaginationOptions): {
 
 let schemaReadyPromise: Promise<void> | null = null;
 
-// Runtime setup and the deployment command execute the same versioned migrations.
+/** A PostgreSQL text[] literal holding exactly `values`, each double-quoted and escaped. */
+function textArrayLiteral(values: readonly string[]): string {
+  return `{${values.map((value) => `"${value.replace(/["\\]/g, "\\$&")}"`).join(",")}}`;
+}
+
+/**
+ * Whether schema_migrations already records every migration file: one HTTPS query, with no
+ * WebSocket, transaction or lock. Any failure answers false, so the locked path decides.
+ */
+async function schemaIsCurrent(): Promise<boolean> {
+  try {
+    const files = await listMigrationFiles();
+    const applied = await countAppliedMigrations(
+      // The template takes only primitives, so the names go as one quoted text[] literal.
+      (names) => sql<{ applied_count: number }>`
+        SELECT count(*)::integer AS applied_count
+        FROM schema_migrations
+        WHERE filename = ANY(${textArrayLiteral(names)}::text[])
+      `,
+      files,
+    );
+    return applied === files.length;
+  } catch {
+    return false;
+  }
+}
+
+// Runtime setup and the deployment command execute the same versioned migrations. A warm database
+// costs one plain read per instance; only a missing migration (or table) opens the locked path.
 export async function ensureSchema(): Promise<void> {
   if (process.env.SKIP_SCHEMA_BOOTSTRAP === "1") return;
   schemaReadyPromise ??= (async () => {
+    if (await schemaIsCurrent()) return;
     const client = await sql.connect();
     try {
       await runMigrations(client);
@@ -668,30 +712,35 @@ type AnalysisRow = {
 
 // Fetch history metadata and only the latest result body for the detail page. The analysis endpoint uses
 // a single lateral-join snapshot instead, so its contract status and latest result cannot drift.
+// Owner-scoped through the contract, so it may run alongside the contract's own read.
 async function fetchAnalysisRowsByContractId(
+  userId: string,
   contractId: string,
   offset = 0,
 ): Promise<AnalysisRow[]> {
   const baseQuery = `
     select
-      id,
-      contract_id as "contractId",
-      risk_badge as "riskBadge",
-      case when row_number() over (order by created_at desc, id desc) = 1
-        then result_json else null end as "resultJson",
-      llm_provider as "llmProvider",
-      llm_model as "llmModel",
-      llm_prompt_tokens as "llmPromptTokens",
-      llm_completion_tokens as "llmCompletionTokens",
-      processing_time_ms as "processingTimeMs",
-      created_at as "createdAt"
-    from analyses
-    where contract_id = $1
-    order by created_at desc, id desc LIMIT 51 OFFSET $2`;
+      a.id,
+      a.contract_id as "contractId",
+      a.risk_badge as "riskBadge",
+      case when row_number() over (order by a.created_at desc, a.id desc) = 1
+        then a.result_json else null end as "resultJson",
+      a.llm_provider as "llmProvider",
+      a.llm_model as "llmModel",
+      a.llm_prompt_tokens as "llmPromptTokens",
+      a.llm_completion_tokens as "llmCompletionTokens",
+      a.processing_time_ms as "processingTimeMs",
+      a.created_at as "createdAt"
+    from analyses a
+    join contracts c on c.id = a.contract_id
+    where a.contract_id = $1
+      and c.user_id = $3
+    order by a.created_at desc, a.id desc LIMIT 51 OFFSET $2`;
 
   const { rows } = await sql.query<AnalysisRow>(baseQuery, [
     contractId,
     clampPagination({ offset }).offset,
+    userId,
   ]);
 
   return rows;
@@ -861,13 +910,13 @@ export async function listContractsByUserId(
   // latest analysis's findings (type or explanation) or questions to ask match: only those
   // human-readable strings, never quotations, locations or other JSON, and only in arrays, so an
   // older or malformed analysis simply doesn't match. A contract it matches skips the text scan too.
-  const [{ rows }, { rows: countRows }] = await Promise.all([
-    // The page is chosen first; only then is the text that matched picked for each row (the
-    // decision, the notes field, the analysis's finding or question, or the contract text) and one
-    // excerpt cut from it, so long text is read for at most one page of rows and only the bounded
-    // excerpt leaves the database. The excerpt finds the match with lower() on both sides, as ILIKE
-    // compares, and is widened only when the search itself is longer than the usual excerpt.
-    sql<ContractListRow>`
+  // The page is chosen first, and counted in the same pass (count(*) over () sees every matching
+  // contract before the limit applies); only then is the text that matched picked for each row (the
+  // decision, the notes field, the analysis's finding or question, or the contract text) and one
+  // excerpt cut from it, so long text is read for at most one page of rows and only the bounded
+  // excerpt leaves the database. The excerpt finds the match with lower() on both sides, as ILIKE
+  // compares, and is widened only when the search itself is longer than the usual excerpt.
+  const { rows } = await sql<ContractListRow & { totalCount: number }>`
       select
         page.id,
         page."userId",
@@ -878,6 +927,7 @@ export async function listContractsByUserId(
         page."updatedAt",
         page."projectTitle",
         page."matchIn",
+        page."totalCount",
         hit.state as "decisionState",
         hit.field as "notesField",
         case when hit.source is not null then (
@@ -918,7 +968,8 @@ export async function listContractsByUserId(
             when ana.in_finding then 'finding'
             when ana.in_question then 'question'
             else 'text'
-          end as "matchIn"
+          end as "matchIn",
+          count(*) over ()::integer as "totalCount"
         from contracts c
         left join projects p on p.id = c.project_id and p.user_id = ${userId}
         cross join lateral (
@@ -1058,8 +1109,12 @@ export async function listContractsByUserId(
         where page."matchIn" = 'text'
       ) hit on true
       order by page."createdAt" desc, page.id desc
-    `,
-    sql<{ count: number }>`
+    `;
+
+  // An empty page past the end carries no count; only then is the predicate counted on its own.
+  const countMatching = async () =>
+    (
+      await sql<{ count: number }>`
       select count(*)::integer as count
       from contracts c
       cross join lateral (
@@ -1121,16 +1176,17 @@ export async function listContractsByUserId(
         and (${addedDays}::integer is null or c.created_at >= now() - make_interval(days => ${addedDays}::integer))
         -- The same decision predicate as the page query's.
         and (${decisionIds}::text is null or c.id = any(${decisionIds}::uuid[]))
-    `,
-  ]);
+    `
+    ).rows[0]?.count ?? 0;
+  const total = rows[0] ? rows[0].totalCount : offset > 0 ? await countMatching() : 0;
 
   return {
     data: rows.map((row): ContractListItemRecord => {
-      const { matchIn, snippet, decisionState, notesField, ...item } = row;
+      const { matchIn, snippet, decisionState, notesField, totalCount, ...item } = row;
       const match = contractSearchMatch(row);
       return match ? { ...item, match } : item;
     }),
-    total: countRows[0]?.count ?? 0,
+    total,
     limit,
     offset,
   };
@@ -1168,13 +1224,8 @@ export async function createContractForUser(input: {
   const validatedProjectId: string | null = input.projectId ?? null;
   const revisionOf: string | null = input.revisionOf ?? null;
 
-  if (
-    validatedProjectId &&
-    !(await isProjectOwnedByUser(input.userId, validatedProjectId))
-  ) {
-    throw new ProjectNotFoundError();
-  }
-
+  // The insert checks the project's ownership itself (checked_owner below), so there is no separate
+  // pre-check; when it inserts nothing, the branch after it tells a missing project apart.
   // Owner-rooted inserts share-lock the owner's application_users row; see deleteAccountForUser.
   // The destination project (when set) is share-locked before the earlier draft, matching
   // deleteProjectForUser's lock order (projects, then cascading contracts) so the two can't
@@ -1274,6 +1325,45 @@ export async function createContractForUser(input: {
   return created;
 }
 
+// Stored coverage (contracts.analysis_coverage_json, migration 028) is trusted only for the text
+// revision and the segmentation it was computed with. The key follows the limits that shape the
+// segments; bump its version when contractAnalysisSegments itself changes.
+const ANALYSIS_COVERAGE_KEY = `v1:${CONTRACT_ANALYSIS_LIMIT}:${MAX_ANALYSED_SECTIONS}`;
+
+/** The text's identity as CONTRACT_CONTENT_REVISION and contracts.text_revision compute it. */
+function contractTextRevision(text: string): string {
+  return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+}
+
+/** What contracts.analysis_coverage_json holds for `text`: counts and offsets only, never text. */
+function storedAnalysisCoverage(
+  text: string,
+  revision = contractTextRevision(text),
+): AnalysisCoverage & { key: string; revision: string } {
+  return {
+    key: ANALYSIS_COVERAGE_KEY,
+    revision,
+    ...analysisCoverageOf(contractAnalysisSegments(text)),
+  };
+}
+
+function parseStoredCoverage(value: unknown): AnalysisCoverage | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { characterCount, sectionCount, analysedSectionCount, uncoveredFrom } =
+    value as Record<string, unknown>;
+  const isCount = (count: unknown): count is number =>
+    Number.isSafeInteger(count) && (count as number) >= 0;
+  if (
+    !isCount(characterCount) ||
+    !isCount(sectionCount) ||
+    !isCount(analysedSectionCount) ||
+    !(uncoveredFrom === null || isCount(uncoveredFrom))
+  ) {
+    return null;
+  }
+  return { characterCount, sectionCount, analysedSectionCount, uncoveredFrom };
+}
+
 export async function getContractByIdForUser(
   userId: string,
   contractId: string,
@@ -1283,58 +1373,67 @@ export async function getContractByIdForUser(
 
   // The warning and coverage belong to the active text (the warning is saved with it by each
   // upload), so the page can show them before any analysis exists. The text itself stays out of
-  // this response: it is read only when it is longer than one section, to count its sections.
-  const { rows: contractRows } = await sql<
-    ContractSummaryRecord &
-      ContractJurisdictionRecord &
-      ContractPartyRecord & {
-        extractionWarning: string | null;
-        characterCount: number;
-        sectionedText: string | null;
-        revisionOf: ContractEarlierDraftRecord | null;
-      }
-  >`
-    select
-      c.id,
-      c.user_id as "userId",
-      c.project_id as "projectId",
-      c.title,
-      c.status,
-      c.extraction_warning as "extractionWarning",
-      coalesce(char_length(c.text_content), 0)::integer as "characterCount",
-      case
-        when char_length(c.text_content) > ${CONTRACT_ANALYSIS_LIMIT}::integer then c.text_content
-      end as "sectionedText",
-      c.confirmed_jurisdiction as "confirmedJurisdiction",
-      c.jurisdiction_confirmed_at as "jurisdictionConfirmedAt",
-      c.confirmed_party as "confirmedParty",
-      c.party_confirmed_at as "partyConfirmedAt",
-      c.created_at as "createdAt",
-      c.updated_at as "updatedAt",
-      (
-        select json_build_object('id', e.id, 'title', e.title, 'confirmedParty', e.confirmed_party)
-        from contracts e
-        where e.id = c.revision_of
-          and e.user_id = c.user_id
-      ) as "revisionOf"
-    from contracts c
-    where c.id = ${contractId}
-      and c.user_id = ${userId}
-    limit 1
-  `;
-
-  const row = contractRows[0];
-  if (!row) {
-    return null;
-  }
-  const { characterCount, sectionedText, ...contract } = row;
-  const analysisCoverage = await contractAnalysisCoverage(
-    characterCount,
-    () => sectionedText ?? "",
-  );
-
-  const [analysisRows, { rows: revisedBy }] = await Promise.all([
-    fetchAnalysisRowsByContractId(contractId, analysisOffset),
+  // this response. Coverage is read as stored with the text; only a contract without a current
+  // stored coverage (one uploaded before migration 028) is counted here, and its text is read
+  // only when it is longer than one section, to count its sections, then the result is stored.
+  // The three reads are owner-scoped and independent, so they run together.
+  const [{ rows: contractRows }, analysisRows, { rows: revisedBy }] = await Promise.all([
+    sql<
+      ContractSummaryRecord &
+        ContractJurisdictionRecord &
+        ContractPartyRecord & {
+          extractionWarning: string | null;
+          storedCoverage: unknown;
+          characterCount: number | null;
+          sectionedText: string | null;
+          textRevision: string | null;
+          revisionOf: ContractEarlierDraftRecord | null;
+        }
+    >`
+      select
+        c.id,
+        c.user_id as "userId",
+        c.project_id as "projectId",
+        c.title,
+        c.status,
+        c.extraction_warning as "extractionWarning",
+        case when k.cached then c.analysis_coverage_json end as "storedCoverage",
+        case when not k.cached
+          then coalesce(char_length(c.text_content), 0)::integer
+        end as "characterCount",
+        case
+          when not k.cached and char_length(c.text_content) > ${CONTRACT_ANALYSIS_LIMIT}::integer
+            then c.text_content
+        end as "sectionedText",
+        case
+          when not k.cached and char_length(c.text_content) > ${CONTRACT_ANALYSIS_LIMIT}::integer
+            then c.text_revision
+        end as "textRevision",
+        c.confirmed_jurisdiction as "confirmedJurisdiction",
+        c.jurisdiction_confirmed_at as "jurisdictionConfirmedAt",
+        c.confirmed_party as "confirmedParty",
+        c.party_confirmed_at as "partyConfirmedAt",
+        c.created_at as "createdAt",
+        c.updated_at as "updatedAt",
+        (
+          select json_build_object('id', e.id, 'title', e.title, 'confirmedParty', e.confirmed_party)
+          from contracts e
+          where e.id = c.revision_of
+            and e.user_id = c.user_id
+        ) as "revisionOf"
+      from contracts c
+      cross join lateral (
+        select coalesce(
+          c.analysis_coverage_json->>'key' = ${ANALYSIS_COVERAGE_KEY}::text
+            and c.analysis_coverage_json->>'revision' = c.text_revision,
+          false
+        ) as cached
+      ) k
+      where c.id = ${contractId}
+        and c.user_id = ${userId}
+      limit 1
+    `,
+    fetchAnalysisRowsByContractId(userId, contractId, analysisOffset),
     sql<ContractRevisedByRecord>`
       select id, title, created_at as "createdAt"
       from contracts
@@ -1344,6 +1443,15 @@ export async function getContractByIdForUser(
       limit ${MAX_REVISED_BY}
     `,
   ]);
+
+  const row = contractRows[0];
+  if (!row) {
+    return null;
+  }
+  const { storedCoverage, characterCount, sectionedText, textRevision, ...contract } = row;
+  const analysisCoverage =
+    parseStoredCoverage(storedCoverage) ??
+    (await countAnalysisCoverage(userId, contractId, characterCount, sectionedText, textRevision));
 
   const analyses = analysisRows.slice(0, 50).map(mapAnalysisRow);
   // The first page's first row is the latest analysis, the only one whose result it holds.
@@ -1468,6 +1576,47 @@ export async function getProjectContextChange(
   return added > 0 || removed.length > 0 ? { added, removed } : null;
 }
 
+/**
+ * Coverage for a contract without a current stored one. A text longer than one section is
+ * segmented, and the result is stored for its revision (only while that is still the contract's
+ * text), so the next read skips the text. Storing is best effort: the page never fails on it.
+ */
+async function countAnalysisCoverage(
+  userId: string,
+  contractId: string,
+  characterCount: number | null,
+  sectionedText: string | null,
+  textRevision: string | null,
+): Promise<AnalysisCoverage> {
+  if (characterCount === null) {
+    // A stored coverage carried the current key and revision but was malformed: count afresh.
+    const { rows } = await sql<{ text: string | null }>`
+      select text_content as text from contracts where id = ${contractId} and user_id = ${userId}
+    `;
+    const text = rows[0]?.text ?? "";
+    return analysisCoverageOf(contractAnalysisSegments(text));
+  }
+  const coverage = await contractAnalysisCoverage(characterCount, () => sectionedText ?? "");
+  if (sectionedText !== null && textRevision) {
+    const stored = { key: ANALYSIS_COVERAGE_KEY, revision: textRevision, ...coverage };
+    try {
+      await sql`
+        update contracts
+        set analysis_coverage_json = ${JSON.stringify(stored)}::jsonb
+        where id = ${contractId}
+          and user_id = ${userId}
+          and text_revision = ${textRevision}
+      `;
+    } catch (error) {
+      console.error(
+        "Storing a contract's analysis coverage failed:",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+  return coverage;
+}
+
 export type ContractMetaRecord = ContractSummaryRecord & {
   /** Whether the stored text has a non-whitespace character; uploads refuse such a contract. */
   hasText: boolean;
@@ -1505,6 +1654,9 @@ export async function getContractMetaForUser(
 // use it; updated_at also moves on analysis and project-context changes, so it stays the analysis
 // concurrency revision only.
 const CONTRACT_CONTENT_REVISION = `'sha256:' || encode(digest(convert_to(coalesce(text_content, ''), 'UTF8'), 'sha256'), 'hex')`;
+// The same identity as stored with the text (migration 028's trigger keeps text_revision equal to
+// the expression above whenever the text is written); the expression covers a row without one.
+const CONTRACT_TEXT_REVISION = `coalesce(text_revision, ${CONTRACT_CONTENT_REVISION})`;
 const CONTRACT_UPDATED_REVISION = `to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
 
 export type ChatContractSummaryRecord = {
@@ -1546,23 +1698,13 @@ export async function getChatFocusContractForUser(
   return rows[0] ?? null;
 }
 
-/**
- * The contract a saved thread is about, as SQL: the `focusContractId` on its earliest user message
- * that carries one, so a later turn naming another id never moves it. `threadId` is the SQL
- * expression for the thread's id. Both a thread's restored focus and a contract's chat list read
- * this one rule, so the two cannot disagree; it walks `chat_messages_thread_position_idx`.
+/*
+ * The contract a saved thread is about is the `focusContractId` on its earliest user message that
+ * carries one, so a later turn naming another id never moves it. chat_threads.focus_contract_id
+ * stores exactly that text: migration 028's triggers on chat_messages recompute it by that rule
+ * whenever a message that could decide it is written or removed. Both a thread's restored focus
+ * and a contract's chat list read the column, so the two cannot disagree.
  */
-function threadFocusContractIdSql(threadId: string): string {
-  return `(
-    select m.metadata_json->>'focusContractId'
-    from chat_messages m
-    where m.thread_id = ${threadId}
-      and m.role = 'user'
-      and m.metadata_json->>'focusContractId' is not null
-    order by m.position asc
-    limit 1
-  )`;
-}
 
 /**
  * The focus a saved thread took from its stored turns: the contract id on its earliest focused
@@ -1584,20 +1726,17 @@ export async function getChatThreadFocusForUser(
     confirmedJurisdiction: string | null;
   }>(
     `select
-      focus.contract_id as "contractId",
+      t.focus_contract_id as "contractId",
       c.id,
       c.title,
       c.confirmed_jurisdiction as "confirmedJurisdiction"
-    from (
-      select ${threadFocusContractIdSql("t.id")} as contract_id
-      from chat_threads t
-      where t.id = $2
-        and t.user_id = $1
-    ) focus
+    from chat_threads t
     left join contracts c
-      on c.id::text = focus.contract_id
+      on c.id::text = t.focus_contract_id
       and c.user_id = $1
-    where focus.contract_id is not null`,
+    where t.id = $2
+      and t.user_id = $1
+      and t.focus_contract_id is not null`,
     [userId, threadId],
   );
   const row = rows[0];
@@ -1633,7 +1772,7 @@ export async function listContractsForChat(
       id,
       title,
       status,
-      ${CONTRACT_CONTENT_REVISION} as revision,
+      ${CONTRACT_TEXT_REVISION} as revision,
       project_id as "projectId",
       updated_at as "updatedAt",
       coalesce(char_length(text_content), 0)::integer as "characterCount",
@@ -1674,7 +1813,7 @@ export async function getContractTextForUser(
       id,
       title,
       status,
-      ${CONTRACT_CONTENT_REVISION} as revision,
+      ${CONTRACT_TEXT_REVISION} as revision,
       text_content as "text",
       extraction_warning as "extractionWarning"
     from contracts
@@ -1699,7 +1838,7 @@ export async function getContractWindowForUser(
     ChatContractTextRecord & { characterCount: number }
   >(
     `SELECT id, title, status,
-      ${CONTRACT_CONTENT_REVISION} AS revision,
+      ${CONTRACT_TEXT_REVISION} AS revision,
       substring(text_content FROM $3::integer FOR 12000) AS text,
       coalesce(char_length(text_content), 0)::integer AS "characterCount",
       extraction_warning AS "extractionWarning"
@@ -1742,7 +1881,7 @@ export async function getContractSourceForUser(input: {
   }>(`
     WITH source AS MATERIALIZED (
       SELECT text_content, extraction_warning,
-        ${CONTRACT_CONTENT_REVISION} AS revision,
+        ${CONTRACT_TEXT_REVISION} AS revision,
         coalesce(char_length(text_content), 0)::integer AS total
       FROM contracts c WHERE c.id = $1 AND c.user_id = $2
         AND ($8::uuid IS NULL OR EXISTS (
@@ -1763,6 +1902,37 @@ export async function getContractSourceForUser(input: {
     input.citation?.quote ?? null, input.analysisId ?? null,
   ]);
   return rows[0] ?? null;
+}
+
+/**
+ * `getContractSourceForUser`'s highlightMatches, decided from a page it already returned (read
+ * without a citation) when the citation lies inside that page: the requested revision is the
+ * page's, the offsets are in order, inside the text and at most MAX_EVIDENCE_QUOTE apart, and the
+ * quotation is exactly the page's text between them, in code points. undefined when the citation
+ * reaches outside the page, so only that query can tell.
+ */
+export function citationMatchesSourcePage(
+  citation: SourceCitation,
+  revision: string | null,
+  offset: number,
+  page: { revision: string; text: string | null; totalCharacters: number },
+): boolean | undefined {
+  if (
+    revision === null ||
+    page.revision !== revision ||
+    page.text === null ||
+    !(citation.start >= 0) ||
+    !(citation.end > citation.start) ||
+    citation.end > page.totalCharacters ||
+    citation.end - citation.start > MAX_EVIDENCE_QUOTE
+  ) {
+    return false;
+  }
+  const characters = Array.from(page.text);
+  if (citation.start < offset || citation.end > offset + characters.length) return undefined;
+  return (
+    characters.slice(citation.start - offset, citation.end - offset).join("") === citation.quote
+  );
 }
 
 export type ContractAnalysisGate = {
@@ -1873,6 +2043,94 @@ export async function getContractWithLatestAnalysisForUser(
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     latestAnalysis: row.analysisId ? { id: row.analysisId } : null,
+  };
+}
+
+export type ContractWithLatestAnalysisResultRecord = Omit<
+  ContractWithLatestAnalysisRecord,
+  "latestAnalysis"
+> & {
+  latestAnalysis: { id: string; createdAt: string; resultJson: JsonObject } | null;
+};
+
+/**
+ * The same contract read as `getContractWithLatestAnalysisForUser`, with the latest analysis's
+ * stored result and creation time, in one owner-scoped query, for a reader (a draft comparison)
+ * that needs the result itself rather than only the race re-check.
+ */
+export async function getContractWithLatestAnalysisResultForUser(
+  userId: string,
+  contractId: string,
+): Promise<ContractWithLatestAnalysisResultRecord | null> {
+  await ensureSchema();
+
+  const { rows } = await sql<
+    ContractSummaryRecord & {
+      text: string | null;
+      extractionWarning: string | null;
+      confirmedJurisdiction: string | null;
+      revision: string;
+      analysisId: string | null;
+      analysisCreatedAt: string | null;
+      analysisResultJson: unknown;
+    }
+  >`
+    select
+      c.id,
+      c.user_id as "userId",
+      c.project_id as "projectId",
+      c.title,
+      c.status,
+      c.text_content as "text",
+      c.extraction_warning as "extractionWarning",
+      c.confirmed_jurisdiction as "confirmedJurisdiction",
+      to_char(
+        c.updated_at at time zone 'UTC',
+        'YYYY-MM-DD"T"HH24:MI:SS.US'
+      ) as "revision",
+      c.created_at as "createdAt",
+      c.updated_at as "updatedAt",
+      latest.id as "analysisId",
+      latest.created_at as "analysisCreatedAt",
+      latest.result_json as "analysisResultJson"
+    from contracts c
+    left join lateral (
+      select a.id, a.created_at, a.result_json
+      from analyses a
+      where a.contract_id = c.id
+      order by a.created_at desc, a.id desc
+      limit 1
+    ) latest on true
+    where c.id = ${contractId}
+      and c.user_id = ${userId}
+    limit 1
+  `;
+
+  const row = rows[0];
+  if (!row) {
+    return null;
+  }
+
+  return {
+    id: row.id,
+    userId: row.userId,
+    projectId: row.projectId,
+    title: row.title,
+    status: row.status,
+    text: row.text,
+    extractionWarning: row.extractionWarning,
+    confirmedJurisdiction: row.confirmedJurisdiction,
+    revision: row.revision,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    latestAnalysis:
+      row.analysisId && row.analysisCreatedAt !== null
+        ? {
+            id: row.analysisId,
+            createdAt: row.analysisCreatedAt,
+            resultJson: parseJsonObject(row.analysisResultJson),
+          }
+        : null,
   };
 }
 
@@ -2124,19 +2382,22 @@ export async function listClarifyDecisionsForUser(
   contractId: string,
 ): Promise<ClarifyDecisionRecord[] | null> {
   await ensureSchema();
-  const { rows } = await sql.query<ClarifyDecisionRecord>(
-    `SELECT ${CLARIFY_DECISION_COLUMNS} FROM clarify_decisions
-     WHERE contract_id = $1 AND user_id = $2
-       AND EXISTS (SELECT 1 FROM contracts WHERE id = $1 AND user_id = $2)
-     ORDER BY created_at, id`,
+  // One read: the owner's contract, joined to its decisions. No row means the contract is not the
+  // owner's; a single row without a decision means it has none.
+  const { rows } = await sql.query<
+    { [K in keyof ClarifyDecisionRecord]: ClarifyDecisionRecord[K] | null }
+  >(
+    `SELECT d.id, d.contract_id AS "contractId", d.analysis_id AS "analysisId",
+       d.item_key AS "itemKey", d.source_revision AS "sourceRevision", d.state, d.reason,
+       d.item_label AS "itemLabel", d.created_at AS "createdAt", d.updated_at AS "updatedAt"
+     FROM contracts c
+     LEFT JOIN clarify_decisions d ON d.contract_id = c.id AND d.user_id = $2
+     WHERE c.id = $1 AND c.user_id = $2
+     ORDER BY d.created_at, d.id`,
     [contractId, userId],
   );
-  if (rows.length) return rows;
-  const owned = await sql.query("SELECT 1 FROM contracts WHERE id = $1 AND user_id = $2", [
-    contractId,
-    userId,
-  ]);
-  return owned.rowCount ? [] : null;
+  if (!rows.length) return null;
+  return rows.filter((row): row is ClarifyDecisionRecord => row.id !== null);
 }
 
 /**
@@ -2330,6 +2591,11 @@ export async function saveContractUploadForUser(
 ): Promise<ContractUploadSaveResult> {
   await ensureSchema();
 
+  // The analysis coverage is stored with the text it describes, so the contract page never has to
+  // read the text back to count it. The trigger from migration 028 sets text_revision from the same
+  // text, and the coverage names that revision, so a later text change makes it visibly stale.
+  const coverage = JSON.stringify(storedAnalysisCoverage(input.text));
+
   // Commit extracted text, file metadata, and cancellation of the cleanup intent atomically.
   // An uncertain commit result must never trigger immediate deletion of the uploaded object.
   const client = await sql.connect();
@@ -2339,7 +2605,8 @@ export async function saveContractUploadForUser(
     // contract waits on the row lock and then re-checks this condition against the committed text.
     const { rowCount } = await client.query(
       `UPDATE contracts
-       SET text_content = $1, status = 'DRAFT', updated_at = clock_timestamp(), extraction_warning = $4
+       SET text_content = $1, status = 'DRAFT', updated_at = clock_timestamp(), extraction_warning = $4,
+         analysis_coverage_json = $5::jsonb
        WHERE id = $2 AND user_id = $3
          AND (text_content ~ '[^[:space:]]') IS NOT TRUE`,
       [
@@ -2347,6 +2614,7 @@ export async function saveContractUploadForUser(
         input.contractId,
         input.userId,
         input.extractionWarning ?? null,
+        coverage,
       ],
     );
 
@@ -2539,11 +2807,16 @@ export async function deleteAnalysisForContract(input: {
 }
 
 // Saved turns that read a contract the owner no longer has would replay its excerpts to the model.
-// Dropping the turn's agent state leaves the visible reply in place.
-const SCRUB_UNOWNED_CONTRACT_REPLAY = `
+// Dropping the turn's agent state leaves the visible reply in place. Only turns that name one of
+// the contracts just deleted ($2, lowercase uuid text) are rewritten: replay re-checks every receipt
+// against the owner's current contracts anyway, so this removes the deleted text from storage
+// without reading the owner's whole chat history on every delete. A message without agent state or
+// receipts can name no contract, so it is skipped before its JSON is walked.
+const SCRUB_DELETED_CONTRACT_REPLAY = `
   UPDATE chat_messages m SET metadata_json = (m.metadata_json - 'agentMessages' - 'webSources') || '{"contractEvidenceInvalid":true}'::jsonb
   FROM chat_threads t
   WHERE t.id = m.thread_id AND t.user_id = $1
+    AND m.metadata_json ?| array['agentMessages', 'contractEvidence']
     AND EXISTS (
       SELECT 1
       FROM (
@@ -2551,27 +2824,30 @@ const SCRUB_UNOWNED_CONTRACT_REPLAY = `
         UNION ALL
         SELECT v FROM jsonb_path_query(m.metadata_json, '$.contractEvidence[*].id') AS receipt(v)
       ) AS ref(v)
-      WHERE NOT EXISTS (
-        SELECT 1 FROM contracts c
-        WHERE c.user_id = $1 AND c.id::text = lower(btrim(ref.v #>> '{}'))
-      )
+      WHERE lower(btrim(ref.v #>> '{}')) = ANY($2::text[])
     )`;
 
+/**
+ * Run `deleteOwned` and scrub the owner's saved chat turns that read any contract it deleted, in
+ * one transaction: a failed scrub keeps everything, including the deleted rows.
+ */
 async function deleteOwnedAndScrubChatReplay(
-  deleteStatement: string,
-  id: string,
   userId: string,
+  deleteOwned: (client: VercelPoolClient) => Promise<string[] | null>,
 ): Promise<{ deleted: boolean }> {
   await ensureSchema();
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
-    const result = await client.query(deleteStatement, [id, userId]);
-    if (!result.rowCount) {
+    // null: nothing of the owner's was found. Otherwise, the contract ids that went with it.
+    const contractIds = await deleteOwned(client);
+    if (!contractIds) {
       await client.query("ROLLBACK");
       return { deleted: false };
     }
-    await client.query(SCRUB_UNOWNED_CONTRACT_REPLAY, [userId]);
+    if (contractIds.length) {
+      await client.query(SCRUB_DELETED_CONTRACT_REPLAY, [userId, contractIds]);
+    }
     await client.query("COMMIT");
     return { deleted: true };
   } catch (err) {
@@ -2586,11 +2862,13 @@ export async function deleteContractForUser(input: {
   userId: string;
   contractId: string;
 }): Promise<{ deleted: boolean }> {
-  return deleteOwnedAndScrubChatReplay(
-    "DELETE FROM contracts WHERE id = $1 AND user_id = $2",
-    input.contractId,
-    input.userId,
-  );
+  return deleteOwnedAndScrubChatReplay(input.userId, async (client) => {
+    const { rows } = await client.query<{ id: string }>(
+      "DELETE FROM contracts WHERE id = $1 AND user_id = $2 RETURNING id::text AS id",
+      [input.contractId, input.userId],
+    );
+    return rows.length ? rows.map((row) => row.id) : null;
+  });
 }
 
 export async function createProjectForUser(input: {
@@ -2639,52 +2917,73 @@ export async function listProjectsByUserId(
   const { limit, offset } = clampPagination(pagination);
   const pattern = search ? `%${escapeLikePattern(search)}%` : null;
 
-  const [{ rows: projectRows }, { rows: countRows }] = await Promise.all([
-    sql<ProjectSummaryRecord>`
+  // The page is chosen and counted in one pass (count(*) over () sees every matching project before
+  // the limit applies); the per-project counts are taken only for the page's rows.
+  const { rows } = await sql<ProjectSummaryRecord & { totalCount: number }>`
       select
-        p.id,
-        p.user_id as "userId",
-        p.title,
-        p.description,
-        p.status,
-        p.created_at as "createdAt",
-        p.updated_at as "updatedAt",
+        page.id,
+        page."userId",
+        page.title,
+        page.description,
+        page.status,
+        page."createdAt",
+        page."updatedAt",
         (
           select count(*)::integer
           from contracts c
-          where c.project_id = p.id
+          where c.project_id = page.id
             and c.user_id = ${userId}
         ) as "contractCount",
         (
           select count(*)::integer
           from context_documents cd
-          where cd.project_id = p.id
-        ) as "contextDocumentCount"
-      from projects p
-      where p.user_id = ${userId}
-        and (${pattern}::text is null or p.title ilike ${pattern}::text escape '\\')
-      order by p.created_at desc, p.id desc
-      limit ${limit} offset ${offset}
-    `,
-    sql<{ count: number }>`
-      select count(*)::integer as count
-      from projects p
-      where p.user_id = ${userId}
-        and (${pattern}::text is null or p.title ilike ${pattern}::text escape '\\')
-    `,
-  ]);
+          where cd.project_id = page.id
+        ) as "contextDocumentCount",
+        page."totalCount"
+      from (
+        select
+          p.id,
+          p.user_id as "userId",
+          p.title,
+          p.description,
+          p.status,
+          p.created_at as "createdAt",
+          p.updated_at as "updatedAt",
+          count(*) over ()::integer as "totalCount"
+        from projects p
+        where p.user_id = ${userId}
+          and (${pattern}::text is null or p.title ilike ${pattern}::text escape '\\')
+        order by p.created_at desc, p.id desc
+        limit ${limit} offset ${offset}
+      ) page
+      order by page."createdAt" desc, page.id desc
+    `;
+
+  // An empty page past the end carries no count; only then is the predicate counted on its own.
+  const total = rows[0]
+    ? rows[0].totalCount
+    : offset > 0
+      ? ((
+          await sql<{ count: number }>`
+            select count(*)::integer as count
+            from projects p
+            where p.user_id = ${userId}
+              and (${pattern}::text is null or p.title ilike ${pattern}::text escape '\\')
+          `
+        ).rows[0]?.count ?? 0)
+      : 0;
 
   return {
-    data: projectRows,
-    total: countRows[0]?.count ?? 0,
+    data: rows.map(({ totalCount, ...project }) => project),
+    total,
     limit,
     offset,
   };
 }
 
 // Cheapest possible ownership probe: one indexed lookup, no child rows. Prefer this over
-// getProjectByIdForUser wherever only the boolean matters — that function fans out into four
-// unbounded queries (project, all contracts, all context documents, latest analyses).
+// getProjectByIdForUser wherever only the boolean matters — that function also reads a page of
+// contracts (with their latest analyses) and a page of context documents.
 export async function isProjectOwnedByUser(
   userId: string,
   projectId: string,
@@ -2709,97 +3008,81 @@ export async function getProjectByIdForUser(
 ): Promise<ProjectDetailRecord | null> {
   await ensureSchema();
 
-  const { rows: projectRows } = await sql<{
-    id: string;
-    userId: string;
-    title: string;
-    description: string | null;
-    status: string;
-    createdAt: string;
-    updatedAt: string;
-  }>`
-    select
-      id,
-      user_id as "userId",
-      title,
-      description,
-      status,
-      created_at as "createdAt",
-      updated_at as "updatedAt"
-    from projects
-    where id = ${projectId}
-      and user_id = ${userId}
-    limit 1
-  `;
+  // The project, one page of its contracts (each with its latest analysis) and one page of its
+  // context documents are read at once. Each read is scoped by owner on its own, so a project the
+  // owner doesn't have yields no contracts or documents, and the result is discarded anyway.
+  const [{ rows: projectRows }, { rows: contractRows }, contextDocuments] = await Promise.all([
+    sql<{
+      id: string;
+      userId: string;
+      title: string;
+      description: string | null;
+      status: string;
+      createdAt: string;
+      updatedAt: string;
+    }>`
+      select
+        id,
+        user_id as "userId",
+        title,
+        description,
+        status,
+        created_at as "createdAt",
+        updated_at as "updatedAt"
+      from projects
+      where id = ${projectId}
+        and user_id = ${userId}
+      limit 1
+    `,
+    // The sentinel row (the 51st) says whether there are more; its latest analysis is looked up
+    // too, which costs one indexed probe. Each probe reads only the newest analysis.
+    sql<{
+      id: string;
+      title: string;
+      status: string;
+      createdAt: string;
+      analysisId: string | null;
+      riskBadge: string | null;
+    }>`
+      select
+        page.id,
+        page.title,
+        page.status,
+        page."createdAt",
+        latest.id as "analysisId",
+        latest.risk_badge as "riskBadge"
+      from (
+        select
+          id,
+          title,
+          status,
+          created_at as "createdAt"
+        from contracts
+        where project_id = ${projectId}
+          and user_id = ${userId}
+        order by created_at desc, id desc
+        limit 51 offset ${clampPagination({ offset: options.contractsOffset }).offset}
+      ) page
+      left join lateral (
+        select a.id, a.risk_badge
+        from analyses a
+        where a.contract_id = page.id
+        order by a.created_at desc, a.id desc
+        limit 1
+      ) latest on true
+      order by page."createdAt" desc, page.id desc
+    `,
+    listProjectContextDocumentsForUser(userId, projectId, options.contextOffset, 51),
+  ]);
 
   const project = projectRows[0];
   if (!project) {
     return null;
   }
 
-  const [{ rows: contractRows }, { rows: contextDocuments }] =
-    await Promise.all([
-      sql<{
-        id: string;
-        title: string;
-        status: string;
-        createdAt: string;
-      }>`
-      select
-        id,
-        title,
-        status,
-        created_at as "createdAt"
-      from contracts
-      where project_id = ${projectId}
-        and user_id = ${userId}
-      order by created_at desc, id desc
-      LIMIT 51 OFFSET ${clampPagination({ offset: options.contractsOffset }).offset}
-    `,
-      listProjectContextDocumentsForUser(
-        userId,
-        projectId,
-        options.contextOffset,
-        51,
-      ).then((rows) => ({ rows })),
-    ]);
-
-  const analysesByContract = new Map<
-    string,
-    Array<{ id: string; riskBadge: string | null }>
-  >();
-
-  if (contractRows.length > 0) {
-    const contractIds = contractRows.slice(0, 50).map((c) => c.id);
-
-    const { rows: analysisRows } = await sql.query<{
-      contractId: string;
-      id: string;
-      riskBadge: string | null;
-    }>(
-      // One indexed lookup per displayed contract, independent of its full analysis history.
-      `select selected.contract_id as "contractId", latest.id, latest.risk_badge as "riskBadge"
-      from unnest($1::uuid[]) as selected(contract_id)
-      cross join lateral (
-        select a.id, a.risk_badge
-        from analyses a
-        where a.contract_id = selected.contract_id
-        order by a.created_at desc, a.id desc
-        limit 1
-      ) latest`,
-      [contractIds],
-    );
-
-    for (const row of analysisRows) {
-      const list = analysesByContract.get(row.contractId) ?? [];
-      list.push({ id: row.id, riskBadge: row.riskBadge });
-      analysesByContract.set(row.contractId, list);
-    }
-  }
-
-  const contracts = contractRows.slice(0, 50).map((contract) => ({
+  const contracts = contractRows.slice(0, 50).map(({ analysisId, riskBadge, ...contract }) => ({
     ...contract,
-    analyses: analysesByContract.get(contract.id) ?? [],
+    analyses: analysisId ? [{ id: analysisId, riskBadge }] : [],
   }));
 
   return {
@@ -2972,11 +3255,23 @@ export async function deleteProjectForUser(input: {
   userId: string;
   projectId: string;
 }): Promise<{ deleted: boolean }> {
-  return deleteOwnedAndScrubChatReplay(
-    "DELETE FROM projects WHERE id = $1 AND user_id = $2",
-    input.projectId,
-    input.userId,
-  );
+  return deleteOwnedAndScrubChatReplay(input.userId, async (client) => {
+    // Lock the project first, as its delete would. A contract can only join it through the foreign
+    // key, whose check waits on this lock, so the contracts read next are exactly those its delete
+    // cascades to.
+    const { rowCount } = await client.query(
+      "SELECT 1 FROM projects WHERE id = $1 AND user_id = $2 FOR UPDATE",
+      [input.projectId, input.userId],
+    );
+    if (!rowCount) return null;
+    const { rows } = await client.query<{ ids: string[]; deleted: number }>(
+      `WITH doomed AS MATERIALIZED (SELECT id FROM contracts WHERE project_id = $1),
+         gone AS (DELETE FROM projects WHERE id = $1 AND user_id = $2 RETURNING id)
+       SELECT array(SELECT id::text FROM doomed) AS ids, (SELECT count(*)::integer FROM gone) AS deleted`,
+      [input.projectId, input.userId],
+    );
+    return rows[0]?.deleted ? rows[0].ids : null;
+  });
 }
 
 // Children go before their parents and are scoped through an owned parent, so legacy rows behind
@@ -3364,6 +3659,38 @@ export async function createChatThreadForUser(input: {
   return created;
 }
 
+/**
+ * Rename the owner's chat thread; false when it is not theirs. With `expectedCurrentTitle`, the
+ * title changes only while it still reads that, so a generated title never replaces one set since.
+ * The thread's updated_at is left alone: a rename is not activity.
+ */
+export async function updateChatThreadTitleForUser(
+  userId: string,
+  threadId: string,
+  title: string,
+  expectedCurrentTitle?: string,
+): Promise<boolean> {
+  await ensureSchema();
+
+  const { rowCount } =
+    expectedCurrentTitle === undefined
+      ? await sql`
+          update chat_threads
+          set title = ${title}
+          where id = ${threadId}
+            and user_id = ${userId}
+        `
+      : await sql`
+          update chat_threads
+          set title = ${title}
+          where id = ${threadId}
+            and user_id = ${userId}
+            and title = ${expectedCurrentTitle}
+        `;
+
+  return (rowCount ?? 0) > 0;
+}
+
 /** A saved-chat list row; `match` says where a searched chat matched, and is absent otherwise. */
 export type ChatThreadListItemRecord = ChatThreadSummaryRecord & {
   match?: ChatSearchMatch;
@@ -3434,7 +3761,8 @@ export async function listChatThreadsByUserId(
   const searchMessages = search !== null && searchesContractText(search);
   const content = searchableChatContentSql("m.content");
   // Messages are reached only through the owner's own threads (`t.user_id = $1`), so another
-  // user's messages never match.
+  // user's messages never match. The contract filter reads the thread's stored focus, the rule
+  // getChatThreadFocusForUser reads, served by chat_threads_user_focus_updated_idx.
   const filters = `
     where t.user_id = $1
       and (
@@ -3451,80 +3779,90 @@ export async function listChatThreadsByUserId(
         $3::text is null
         or (
           exists (select 1 from contracts c where c.id = $3::text::uuid and c.user_id = $1)
-          and ${threadFocusContractIdSql("t.id")} = $3::text
+          and t.focus_contract_id = $3::text
         )
       )`;
   const params = [userId, pattern, contractId, searchMessages];
 
-  const [{ rows }, { rows: countRows }] = await Promise.all([
-    // The page is chosen first; only then is the most recent matching message picked for each
-    // message-matched row and one excerpt cut from it, so only the bounded excerpt leaves the
-    // database, never a whole message.
-    sql.query<ChatThreadListRow>(
-      `select
-        page.id,
-        page."userId",
-        page.title,
-        page."createdAt",
-        page."updatedAt",
-        page."messageCount",
-        page."matchIn",
-        hit.role as "matchRole",
-        case when hit.source is not null then ${searchExcerptSql("hit.source", "$7")} end as snippet
-      from (
-        select
-          t.id,
-          t.user_id as "userId",
-          t.title,
-          t.created_at as "createdAt",
-          t.updated_at as "updatedAt",
-          (
-            select count(*)::integer
-            from chat_messages m
-            where m.thread_id = t.id
-          ) as "messageCount",
-          case
-            when $2::text is null then null
-            when t.title ilike $2::text escape '\\' then 'title'
-            else 'message'
-          end as "matchIn"
-        from chat_threads t
-        ${filters}
-        order by t.updated_at desc, t.id desc
-        limit $5 offset $6
-      ) page
-      left join lateral (
-        select m.role, ${content} as source
+  // The page is chosen first, and counted in the same pass (count(*) over () sees every matching
+  // thread before the limit applies); only then are each row's messages counted and, for a
+  // message-matched row, the most recent matching message picked and one excerpt cut from it, so
+  // only the bounded excerpt leaves the database, never a whole message.
+  const { rows } = await sql.query<ChatThreadListRow & { totalCount: number }>(
+    `select
+      page.id,
+      page."userId",
+      page.title,
+      page."createdAt",
+      page."updatedAt",
+      (
+        select count(*)::integer
         from chat_messages m
-        where page."matchIn" = 'message'
-          and m.thread_id = page.id
-          and m.role in ('user', 'assistant')
-          and ${content} ilike $2::text escape '\\'
-        order by m.position desc, m.created_at desc, m.id desc
-        limit 1
-      ) hit on true
-      order by page."updatedAt" desc, page.id desc`,
-      [...params, limit, offset, search],
-    ),
-    sql.query<{ count: number }>(
-      `select count(*)::integer as count
+        where m.thread_id = page.id
+      ) as "messageCount",
+      page."matchIn",
+      page."totalCount",
+      hit.role as "matchRole",
+      case when hit.source is not null then ${searchExcerptSql("hit.source", "$7")} end as snippet
+    from (
+      select
+        t.id,
+        t.user_id as "userId",
+        t.title,
+        t.created_at as "createdAt",
+        t.updated_at as "updatedAt",
+        case
+          when $2::text is null then null
+          when t.title ilike $2::text escape '\\' then 'title'
+          else 'message'
+        end as "matchIn",
+        count(*) over ()::integer as "totalCount"
       from chat_threads t
-      ${filters}`,
-      params,
-    ),
-  ]);
+      ${filters}
+      order by t.updated_at desc, t.id desc
+      limit $5 offset $6
+    ) page
+    left join lateral (
+      select m.role, ${content} as source
+      from chat_messages m
+      where page."matchIn" = 'message'
+        and m.thread_id = page.id
+        and m.role in ('user', 'assistant')
+        and ${content} ilike $2::text escape '\\'
+      order by m.position desc, m.created_at desc, m.id desc
+      limit 1
+    ) hit on true
+    order by page."updatedAt" desc, page.id desc`,
+    [...params, limit, offset, search],
+  );
 
-  const data = rows.map(({ matchIn, matchRole, snippet, ...thread }): ChatThreadListItemRecord => {
-    if (matchIn === "title") return { ...thread, match: { in: "title" } };
-    if (matchIn === "message") {
-      return {
-        ...thread,
-        match: { in: "message", role: matchRole === "user" ? "user" : "assistant", snippet: snippet ?? "" },
-      };
-    }
-    return thread;
-  });
-  return { data, total: countRows[0]?.count ?? 0, limit, offset };
+  // An empty page past the end carries no count; only then is the count read on its own.
+  const total = rows[0]
+    ? rows[0].totalCount
+    : offset > 0
+      ? ((
+          await sql.query<{ count: number }>(
+            `select count(*)::integer as count
+            from chat_threads t
+            ${filters}`,
+            params,
+          )
+        ).rows[0]?.count ?? 0)
+      : 0;
+
+  const data = rows.map(
+    ({ matchIn, matchRole, snippet, totalCount: _totalCount, ...thread }): ChatThreadListItemRecord => {
+      if (matchIn === "title") return { ...thread, match: { in: "title" } };
+      if (matchIn === "message") {
+        return {
+          ...thread,
+          match: { in: "message", role: matchRole === "user" ? "user" : "assistant", snippet: snippet ?? "" },
+        };
+      }
+      return thread;
+    },
+  );
+  return { data, total, limit, offset };
 }
 
 async function currentContractRevisions(
@@ -3538,7 +3876,7 @@ async function currentContractRevisions(
   if (!ids.length) return new Map();
   // Both values come from one row version, so a matching legacy timestamp vouches for the hash.
   const { rows } = await (client ?? sql).query<{ id: string } & CurrentContractRevision>(
-    `SELECT id, ${CONTRACT_CONTENT_REVISION} AS content, ${CONTRACT_UPDATED_REVISION} AS "updatedAt"
+    `SELECT id, ${CONTRACT_TEXT_REVISION} AS content, ${CONTRACT_UPDATED_REVISION} AS "updatedAt"
      FROM contracts WHERE user_id = $1 AND id = ANY($2::uuid[])
      ORDER BY id ${client ? "FOR SHARE" : ""}`,
     [userId, ids],
@@ -3657,60 +3995,84 @@ export async function getChatThreadByIdForUser(
 ): Promise<ChatThreadDetailRecord | null> {
   await ensureSchema();
 
-  const { rows: threadRows } = await sql<{
+  // The owner's thread and one page of its messages in one read: no row means the thread is not
+  // the owner's, and a thread without messages in the page yields one row with no message.
+  // Drop the tool transcript and source catalog here. The thread view never renders them, and the
+  // next turn reloads them through getRecentChatMessagesForThreadForUser.
+  const { rows } = await sql<{
     id: string;
     userId: string;
     title: string;
     createdAt: string;
     updatedAt: string;
-  }>`
-    select
-      id,
-      user_id as "userId",
-      title,
-      created_at as "createdAt",
-      updated_at as "updatedAt"
-    from chat_threads
-    where id = ${threadId}
-      and user_id = ${userId}
-    limit 1
-  `;
-
-  const thread = threadRows[0];
-  if (!thread) {
-    return null;
-  }
-
-  // Drop the tool transcript and source catalog here. The thread view never renders them, and the
-  // next turn reloads them through getRecentChatMessagesForThreadForUser.
-  const { rows: messageRows } = await sql<{
-    id: string;
-    threadId: string;
-    role: string;
-    content: string;
-    position: number;
-    createdAt: string;
+    messageId: string | null;
+    role: string | null;
+    content: string | null;
+    position: number | null;
+    messageCreatedAt: string | null;
     metadata: unknown;
   }>`
     select
-      id,
-      thread_id as "threadId",
-      role,
-      CASE WHEN content LIKE '![Generated image](data:image/png;base64,%'
-        THEN '![Generated image](/api/chat/threads/' || thread_id || '/images/' || id || ')'
-        ELSE content END AS content,
-      position,
-      created_at as "createdAt",
-      metadata_json - 'agentMessages' - 'webSources' as "metadata"
-    from chat_messages
-    where thread_id = ${threadId}
-    and position < ${beforePosition}
-    order by position desc, created_at desc
-    limit 51
+      t.id,
+      t.user_id as "userId",
+      t.title,
+      t.created_at as "createdAt",
+      t.updated_at as "updatedAt",
+      m.id as "messageId",
+      m.role,
+      m.content,
+      m.position,
+      m.created_at as "messageCreatedAt",
+      m.metadata
+    from chat_threads t
+    left join lateral (
+      select
+        cm.id,
+        cm.role,
+        CASE WHEN cm.content LIKE '![Generated image](data:image/png;base64,%'
+          THEN '![Generated image](/api/chat/threads/' || cm.thread_id || '/images/' || cm.id || ')'
+          ELSE cm.content END AS content,
+        cm.position,
+        cm.created_at,
+        cm.metadata_json - 'agentMessages' - 'webSources' as metadata
+      from chat_messages cm
+      where cm.thread_id = t.id
+        and cm.position < ${beforePosition}
+      order by cm.position desc, cm.created_at desc
+      limit 51
+    ) m on true
+    where t.id = ${threadId}
+      and t.user_id = ${userId}
+    order by m.position desc, m.created_at desc
   `;
 
+  const first = rows[0];
+  if (!first) {
+    return null;
+  }
+
+  const messageRows = rows.flatMap((row) =>
+    row.messageId === null
+      ? []
+      : [
+          {
+            id: row.messageId,
+            threadId: first.id,
+            role: row.role as string,
+            content: row.content as string,
+            position: row.position as number,
+            createdAt: row.messageCreatedAt as string,
+            metadata: row.metadata,
+          },
+        ],
+  );
+
   return {
-    ...thread,
+    id: first.id,
+    userId: first.userId,
+    title: first.title,
+    createdAt: first.createdAt,
+    updatedAt: first.updatedAt,
     messages: messageRows
       .slice(0, 50)
       .reverse()

@@ -40,7 +40,7 @@ describe("GET /api/chat/threads/[id]/images/[imageId]", () => {
     expect(getChatImageForUser).not.toHaveBeenCalled();
   });
 
-  it("returns the stored image bytes with private, non-sniffable PNG headers", async () => {
+  it("returns the stored image bytes with private, immutable, non-sniffable PNG headers", async () => {
     auth.mockResolvedValue({ userId: "owner" });
     getChatImageForUser.mockResolvedValue(pngBytes);
 
@@ -48,7 +48,9 @@ describe("GET /api/chat/threads/[id]/images/[imageId]", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("Content-Type")).toBe("image/png");
-    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(response.headers.get("Cache-Control")).toBe(
+      "private, max-age=31536000, immutable",
+    );
     expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(Buffer.from(await response.arrayBuffer())).toEqual(pngBytes);
   });

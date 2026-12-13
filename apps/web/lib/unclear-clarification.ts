@@ -2,7 +2,7 @@ import type {
   ClarifyUnclearAttribution,
   ClarifyUnclearKind,
 } from "@/lib/analysis-clarify";
-import { citationForReport } from "@/lib/source-citations";
+import { citationForReport } from "@/lib/source-citation-types";
 
 /**
  * SignLoop's own clarification draft for one Unclear attribution: a fixed template, filled only

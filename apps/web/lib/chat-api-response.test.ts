@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CHAT_STREAM_UPDATE_MS,
+  createChatImageUrls,
+  createInlineImageConverter,
   readChatApiResponse,
   type ChatApiStreamSnapshot,
+  type ChatImageUrls,
 } from "./chat-api-response";
+import { compactInlineImageDataUris } from "./chat-history-bounds";
 
 const encoder = new TextEncoder();
 const delta = (text: string) => ({ type: "delta", text });
@@ -105,6 +109,24 @@ describe("production chat response coalescing", () => {
     const response = new Response(line({ type: "done", message: "Here are your notes.", files, documents }), { headers: { "Content-Type": "application/x-ndjson" } });
     const result = await readChatApiResponse(response).next();
     expect(result.value).toMatchObject({ done: true, files, documents });
+  });
+  it("reports a title still being written only when the server says so", async () => {
+    for (const [titlePending, expected] of [
+      [true, true],
+      [undefined, undefined],
+      ["yes", undefined],
+    ] as const) {
+      const event = { ...done("complete"), ...(titlePending === undefined ? {} : { titlePending }) };
+      const streamed = await readChatApiResponse(
+        new Response(line(event), { headers: { "Content-Type": "application/x-ndjson" } }),
+      ).next();
+      const json = await readChatApiResponse(Response.json(event)).next();
+      for (const result of [streamed, json]) {
+        expect(result.value?.done).toBe(true);
+        expect(result.value?.titlePending).toBe(expected);
+        if (expected === undefined) expect(result.value).not.toHaveProperty("titlePending");
+      }
+    }
   });
   it("paints first useful text immediately, even after tools and whitespace", async () => {
     const input = source();
@@ -476,5 +498,144 @@ describe("production chat response coalescing", () => {
     expect(run.snapshots).toEqual([]);
     expect(input.stream.locked).toBe(false);
     expect(input.cancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+/** Image URLs that record what they were asked to make, as a browser would. */
+function fakeImageUrls() {
+  const created: Array<{ mediaType: string; base64: string; url: string }> = [];
+  const released: string[][] = [];
+  const urls: ChatImageUrls = {
+    create(mediaType, base64) {
+      const url = `blob:https://signloop.test/${created.length}`;
+      created.push({ mediaType, base64, url });
+      return url;
+    },
+    release(retained = []) {
+      released.push([...retained]);
+    },
+  };
+  return { urls, created, released };
+}
+
+const IMAGE_BASE64 = "iVBORw0KGgo" + "A".repeat(2_045);
+const imageMarkdown = (base64 = IMAGE_BASE64, type = "png") =>
+  `![Generated image](data:image/${type};base64,${base64})`;
+
+describe("generated image object URLs", () => {
+  it("replaces each complete Markdown image destination once, scanning only new text", () => {
+    const { urls, created } = fakeImageUrls();
+    const convert = createInlineImageConverter(urls);
+    const text = `Here it is:\n\n${imageMarkdown()}\n\nAnd ${imageMarkdown(IMAGE_BASE64, "jpg")} too.`;
+    let latest = "";
+    // Arrive in pieces, including a split header and an unfinished payload.
+    for (const end of [5, 20, 30, 40, 900, 2_000, 2_100, text.length - 2, text.length])
+      latest = convert(text.slice(0, end));
+    expect(latest).toBe(
+      "Here it is:\n\n![Generated image](blob:https://signloop.test/0)\n\nAnd ![Generated image](blob:https://signloop.test/1) too.",
+    );
+    expect(created.map(({ mediaType }) => mediaType)).toEqual([
+      "image/png",
+      "image/jpeg",
+    ]);
+    expect(created.every(({ base64 }) => base64 === IMAGE_BASE64)).toBe(true);
+    // Calling again with the same text makes no new URL.
+    expect(convert(text)).toBe(latest);
+    expect(created).toHaveLength(2);
+  });
+
+  it("keeps short, unrendered, unfinished and non-destination data URIs as text", () => {
+    const { urls, created } = fakeImageUrls();
+    const texts = [
+      imageMarkdown("QUJD"),
+      imageMarkdown(IMAGE_BASE64, "svg+xml"),
+      `Inline data:image/png;base64,${IMAGE_BASE64} text`,
+      `![Generated image](data:image/png;base64,${IMAGE_BASE64}`,
+      `![Generated image](data:image/png;base64,${IMAGE_BASE64} trailing)`,
+    ];
+    for (const text of texts)
+      expect(createInlineImageConverter(urls)(text)).toBe(text);
+    expect(created).toEqual([]);
+  });
+
+  it("leaves a data URI inline when no object URL can be made", () => {
+    const text = imageMarkdown();
+    // Outside a browser (as in this Node test) the real registry declines.
+    expect(createInlineImageConverter(createChatImageUrls())(text)).toBe(text);
+  });
+
+  it("revokes object URLs only once no retained text shows them", () => {
+    vi.stubGlobal("window", {});
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    try {
+      const urls = createChatImageUrls();
+      const kept = urls.create("image/png", IMAGE_BASE64)!;
+      const dropped = urls.create("image/png", IMAGE_BASE64)!;
+      expect(kept).toMatch(/^blob:/);
+      expect(urls.create("image/png", "not base64!")).toBeNull();
+      urls.release([`![Generated image](${kept})`]);
+      expect(revoke.mock.calls).toEqual([[dropped]]);
+      urls.release();
+      expect(revoke.mock.calls).toEqual([[dropped], [kept]]);
+      urls.release();
+      expect(revoke).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("streams and completes with object URLs that copy and history compact like the data URI", async () => {
+    const { urls, created } = fakeImageUrls();
+    const input = source();
+    const run = collect(readChatApiResponse(input.response, undefined, urls));
+    const image = imageMarkdown();
+    input.send(delta("Look: "), delta(image.slice(0, 500)));
+    await settle();
+    input.send(delta(image.slice(500)), delta(" done."));
+    await vi.advanceTimersByTimeAsync(CHAT_STREAM_UPDATE_MS);
+    input.send(done(`Look: ${image} done.`));
+    input.close();
+    expect(await run.completed).toBeNull();
+    const final = run.snapshots.at(-1)!;
+    expect(final.done).toBe(true);
+    expect(final.message).toBe(
+      "Look: ![Generated image](blob:https://signloop.test/0) done.",
+    );
+    // The streamed and authoritative texts match, so the image is decoded once.
+    expect(created).toHaveLength(1);
+    expect(
+      run.snapshots.every((snapshot) => !snapshot.message.includes("base64")),
+    ).toBe(true);
+    expect(compactInlineImageDataUris(final.message)).toBe(
+      compactInlineImageDataUris(`Look: ${image} done.`),
+    );
+  });
+
+  it("converts an authoritative text that differs from the streamed one", async () => {
+    const { urls, created } = fakeImageUrls();
+    const input = source();
+    const run = collect(readChatApiResponse(input.response, undefined, urls));
+    input.send(delta("Draft"), done(`Final ${imageMarkdown()}`));
+    input.close();
+    expect(await run.completed).toBeNull();
+    expect(run.snapshots.at(-1)!.message).toBe(
+      "Final ![Generated image](blob:https://signloop.test/0)",
+    );
+    expect(created).toHaveLength(1);
+  });
+
+  it("converts a JSON fallback reply", async () => {
+    const { urls } = fakeImageUrls();
+    const run = collect(
+      readChatApiResponse(
+        Response.json({ message: `Image: ${imageMarkdown()}` }),
+        undefined,
+        urls,
+      ),
+    );
+    expect(await run.completed).toBeNull();
+    expect(run.snapshots.at(-1)!.message).toBe(
+      "Image: ![Generated image](blob:https://signloop.test/0)",
+    );
   });
 });

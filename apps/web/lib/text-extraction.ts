@@ -724,7 +724,19 @@ export async function extractTextFromPdf(
       options?.signal?.throwIfAborted();
       const page = await pdf.getPage(pageNumber);
       try {
-        const content = await withAbort(page.getTextContent(), options?.signal);
+        // The text layer and the displayed annotations are independent reads of the page, so both
+        // are requested at once. PDF.js keeps editable fields and FreeText stamps in annotations,
+        // outside getTextContent(); reading them lets chat see filled PDFs. A text-layer failure,
+        // then the character limit, still wins over an annotation failure, as when read in turn.
+        const [contentRead, annotationsRead] = await withAbort(
+          Promise.allSettled([
+            page.getTextContent(),
+            page.getAnnotations({ intent: "display" }),
+          ]),
+          options?.signal,
+        );
+        if (contentRead.status === "rejected") throw contentRead.reason;
+        const content = contentRead.value;
         const textItems = content.items.filter((item) => "str" in item);
         const parts: string[] = [];
         for (const item of textItems) {
@@ -736,12 +748,8 @@ export async function extractTextFromPdf(
           parts.push(item.str + (item.hasEOL ? "\n" : ""));
         }
         const baseText = parts.join("");
-        // PDF.js keeps editable fields and FreeText stamps in annotations, outside
-        // getTextContent(). Read the display layer too so chat can see filled PDFs.
-        const annotations = await withAbort(
-          page.getAnnotations({ intent: "display" }),
-          options?.signal,
-        );
+        if (annotationsRead.status === "rejected") throw annotationsRead.reason;
+        const annotations = annotationsRead.value;
         const annotationTexts = annotations.flatMap((annotation) => {
           const text = visiblePdfAnnotationText(annotation);
           return text &&

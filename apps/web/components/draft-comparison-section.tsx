@@ -8,14 +8,16 @@ import {
   useMutation,
   useQuery,
   useQueryClient,
+  type QueryClient,
 } from "@tanstack/react-query";
 import { apiClient, type ApiError } from "@/lib/api-client";
 import type { BriefComparison } from "@/lib/analysis-brief";
 import { UNCLEAR_ATTRIBUTIONS_HEADING, UNCLEAR_KIND_LABELS } from "@/lib/analysis-clarify";
 import {
   CLARIFY_DECISION_STATE_LABELS,
+  isClarifyDecisionState,
   type ClarifyDecisionState,
-} from "@/lib/clarify-decisions";
+} from "@/lib/clarify-decision-constants";
 import type {
   AttributionMove,
   ChecklistItemRef,
@@ -44,7 +46,11 @@ import {
   unsourcedSideNote,
 } from "@/lib/draft-comparison-labels";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
-import { decisionItemLabel, decisionsKey } from "@/components/clarify-decisions";
+import {
+  decisionItemLabel,
+  decisionsKey,
+  type StoredClarifyDecision,
+} from "@/components/clarify-decisions";
 import { useWorkspaceList } from "@/lib/use-workspace-list";
 import {
   contractDetailOptions,
@@ -142,11 +148,18 @@ export function useBriefComparison({
   const query = useQuery({
     ...draftComparisonOptions(contractId, earlierId ?? ""),
     enabled: active,
+    // The brief only reads the comparison: coming back to the tab needn't ask the server again and
+    // rebuild the printed brief. The section on screen keeps its own refresh on focus.
+    refetchOnWindowFocus: false,
   });
   const detail = useQuery({ ...contractDetailOptions(earlierId ?? ""), enabled: false });
   const cachedTitle = active ? detail.data?.title : undefined;
   const { data, error, isError, isFetching } = query;
   const status = (error as ApiError | null)?.response?.status;
+  // Fetching matters only while the cached comparison is of an older analysis; a refetch of a
+  // current one leaves the brief's comparison, and the printed brief built from it, as they are.
+  const outdated = Boolean(data && analysisId && data.later?.analysisId !== analysisId);
+  const outdatedLoading = outdated && isFetching;
 
   return useMemo<BriefComparison | undefined>(() => {
     if (!active) return undefined;
@@ -158,11 +171,9 @@ export function useBriefComparison({
     // A failed refresh leaves an older comparison in the cache; the brief doesn't pass it on.
     if (isError) return { status: "error", earlierTitle: title };
     if (!data) return { status: "loading", earlierTitle: title };
-    if (analysisId && data.later?.analysisId !== analysisId) {
-      return { status: isFetching ? "loading" : "error", earlierTitle: title };
-    }
+    if (outdated) return { status: outdatedLoading ? "loading" : "error", earlierTitle: title };
     return { status: "loaded", earlierTitle: title, comparison: data };
-  }, [active, cachedTitle, earlierTitle, status, isError, data, analysisId, isFetching]);
+  }, [active, cachedTitle, earlierTitle, status, isError, data, outdated, outdatedLoading]);
 }
 
 type PickerContract = {
@@ -505,13 +516,41 @@ function EarlierDecisionNote({ item }: { item: ChecklistItemRef }) {
   ) : null;
 }
 
-type CarryResult = "saved" | "conflict" | "stale";
+/**
+ * What a carry did: saved, with the decision as the API stored it (null if its answer could not be
+ * read as one), or nothing written because the item was already decided (409) or the draft's
+ * analysis changed (422).
+ */
+type CarryOutcome =
+  | { result: "saved"; decision: StoredClarifyDecision | null }
+  | { result: "conflict" }
+  | { result: "stale" };
 
 class CarryError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "CarryError";
   }
+}
+
+/** The saved decision in a successful PUT's answer, for exactly the item carried to; else null. */
+function savedDecision(
+  value: unknown,
+  target: CarryTarget,
+  itemKey: string,
+): StoredClarifyDecision | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const decision = value as Record<string, unknown>;
+  const strings = ["id", "contractId", "sourceRevision", "reason", "itemLabel", "createdAt", "updatedAt"];
+  if (
+    strings.some((key) => typeof decision[key] !== "string") ||
+    (decision.analysisId !== null && typeof decision.analysisId !== "string") ||
+    !isClarifyDecisionState(decision.state) ||
+    decision.itemKey !== itemKey ||
+    (decision.contractId as string).toLowerCase() !== target.contractId.toLowerCase()
+  )
+    return null;
+  return decision as StoredClarifyDecision;
 }
 
 /**
@@ -522,7 +561,7 @@ class CarryError extends Error {
 async function carryDecision(
   target: CarryTarget,
   body: { itemKey: string; state: ClarifyDecisionState; reason: string; itemLabel: string },
-): Promise<CarryResult> {
+): Promise<CarryOutcome> {
   const response = await fetch(`/api/contracts/${target.contractId}/decisions`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -533,12 +572,35 @@ async function carryDecision(
       requireLatestAnalysis: true,
     }),
   });
-  if (response.status === 409) return "conflict";
-  if (response.status === 422) return "stale";
+  if (response.status === 409) return { result: "conflict" };
+  if (response.status === 422) return { result: "stale" };
   if (!response.ok) {
     throw new CarryError(response.status === 401 ? CARRY_SESSION_ENDED : CARRY_ERROR);
   }
-  return "saved";
+  const answer: unknown = await response.json().catch(() => null);
+  return { result: "saved", decision: savedDecision(answer, target, body.itemKey) };
+}
+
+/**
+ * Puts a carried decision in the "Before you sign" card's cached list, as the card's own saves do,
+ * so its item shows the decision with no round trip. A list read already on its way started before
+ * the save and would land over it, so it is cancelled and read again afterwards.
+ */
+async function storeCarriedDecision(
+  queryClient: QueryClient,
+  contractId: string,
+  decision: StoredClarifyDecision,
+) {
+  const key = decisionsKey(contractId);
+  const inFlight = queryClient.isFetching({ queryKey: key, exact: true }) > 0;
+  if (inFlight) await queryClient.cancelQueries({ queryKey: key, exact: true });
+  queryClient.setQueryData<StoredClarifyDecision[]>(key, (list) => {
+    if (!list) return list;
+    return list.some((each) => each.id === decision.id)
+      ? list.map((each) => (each.id === decision.id ? decision : each))
+      : [...list, decision];
+  });
+  if (inFlight) void invalidateAfterWrite(queryClient, key);
 }
 
 type CarryDecisionProps = {
@@ -584,29 +646,47 @@ function CarryDecisionControl({
 }) {
   const queryClient = useQueryClient();
   const [message, setMessage] = useState<string | null>(null);
+  // The decision this button just saved, shown as decided here while the comparison still holds the
+  // item it was carried onto; the comparison, refreshed in the background, then shows its own.
+  const [carried, setCarried] = useState<{
+    decision: ComparedDecision;
+    onto: ChecklistItemRef;
+  } | null>(null);
+  const compareKey = ["contract", target.contractId, "compare", target.earlierId];
   const refresh = () =>
-    invalidateAfterWrite(
-      queryClient,
-      decisionsKey(target.contractId),
-      ["contract", target.contractId, "compare", target.earlierId],
-    );
+    invalidateAfterWrite(queryClient, decisionsKey(target.contractId), compareKey);
   const carry = useMutation({
-    mutationFn: (body: Parameters<typeof carryDecision>[1]) => carryDecision(target, body),
-    onSuccess: async (result) => {
-      setMessage(result === "conflict" ? CARRY_CONFLICT : result === "stale" ? CARRY_STALE : null);
-      // Contract searches and the decisions filter match decisions, so they may be outdated too.
-      if (result === "saved") void invalidateAfterWrite(queryClient, ["contracts"]);
+    mutationFn: ({ body }: { body: Parameters<typeof carryDecision>[1]; onto: ChecklistItemRef }) =>
+      carryDecision(target, body),
+    onSuccess: async (outcome, { onto }) => {
+      if (outcome.result === "saved") {
+        setMessage(null);
+        // Contract searches and the decisions filter match decisions, so they may be outdated too.
+        if (outcome.decision) {
+          const { id, state, reason, updatedAt } = outcome.decision;
+          setCarried({ decision: { id, state, reason, updatedAt }, onto });
+          await storeCarriedDecision(queryClient, target.contractId, outcome.decision);
+          void invalidateAfterWrite(queryClient, ["contracts"], compareKey);
+          return;
+        }
+        void invalidateAfterWrite(queryClient, ["contracts"]);
+        await refresh();
+        return;
+      }
+      setMessage(outcome.result === "conflict" ? CARRY_CONFLICT : CARRY_STALE);
       await refresh();
     },
     onError: (error) => setMessage(error instanceof CarryError ? error.message : CARRY_ERROR),
   });
 
   const decision = earlier.decision;
-  if (!decision && !later.decision) return null;
+  const decidedHere =
+    later.decision ?? (carried && carried.onto === later ? carried.decision : null);
+  if (!decision && !decidedHere) return null;
 
   let action: ReactNode = null;
-  if (later.decision) {
-    action = <DecisionNote heading={LATER_DECISION} decision={later.decision} />;
+  if (decidedHere) {
+    action = <DecisionNote heading={LATER_DECISION} decision={decidedHere} />;
   } else if (!decision) {
     action = null;
   } else if (!target.canCarry) {
@@ -624,10 +704,13 @@ function CarryDecisionControl({
         onClick={() => {
           setMessage(null);
           carry.mutate({
-            itemKey,
-            state: decision.state,
-            reason: decision.reason,
-            itemLabel: decisionItemLabel(label, name),
+            body: {
+              itemKey,
+              state: decision.state,
+              reason: decision.reason,
+              itemLabel: decisionItemLabel(label, name),
+            },
+            onto: later,
           });
         }}
       >

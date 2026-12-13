@@ -29,12 +29,19 @@ export type PrimaryModelDiscoveryOptions = Readonly<{
   now?: () => number;
 }>;
 
-type CachedAvailability = {
-  availability: PrimaryModelAvailability;
-  expiresAt: number;
+/** One endpoint's advertised model ids, or null when its list could not be read. */
+type ModelList = ReadonlySet<string> | null;
+
+type CachedModelList = {
+  // Absent until the first check of this endpoint finishes.
+  result?: { models: ModelList; expiresAt: number };
+  // The check in flight, shared by every caller (and every configured model) that needs it.
+  pending?: Promise<void>;
 };
 
-const availabilityCache = new Map<string, CachedAvailability>();
+// Keyed by endpoint and credential, not model: the text and image models (and concurrent
+// requests) read one /models list instead of each fetching it.
+const modelListCache = new Map<string, CachedModelList>();
 
 function abortReason(signal: AbortSignal): unknown {
   return (
@@ -54,42 +61,59 @@ function modelIds(payload: unknown): string[] | null {
   return ids;
 }
 
-/**
- * Advisory OpenAI-compatible /models check. Only a valid successful model list can skip primary;
- * unsupported endpoints, malformed responses, and transient failures all return unknown.
- * Caller cancellation is never cached.
- */
-export async function discoverPrimaryModelAvailability(
-  config: PrimaryModelDiscoveryConfig,
-  options: PrimaryModelDiscoveryOptions = {},
-): Promise<PrimaryModelAvailability> {
-  const now = options.now?.() ?? Date.now();
-  const cacheKey = `${config.baseURL}\u0000${config.model}`;
-  const cached = availabilityCache.get(cacheKey);
-  if (cached && cached.expiresAt > now) return cached.availability;
-  if (cached) availabilityCache.delete(cacheKey);
+function availabilityIn(
+  models: ModelList,
+  model: string,
+): PrimaryModelAvailability {
+  if (!models) return "unknown";
+  return models.has(model) ? "available" : "unavailable";
+}
 
-  if (options.signal?.aborted) throw abortReason(options.signal);
-  const fetchImplementation = options.fetch ?? globalThis.fetch;
-  if (typeof fetchImplementation !== "function") return "unknown";
-  const remember = (
-    availability: PrimaryModelAvailability,
-  ): PrimaryModelAvailability => {
-    availabilityCache.set(cacheKey, {
-      availability,
+/** Settle with `promise`, or reject as soon as the caller's signal aborts. */
+function untilAborted<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
+ * Fetch an endpoint's model list into the cache. The request has its own deadline and is not tied
+ * to the caller who started it, so a cancelled request never cancels the check others await.
+ * A failure seen after that caller cancelled is not remembered.
+ */
+async function refreshModelList(
+  key: string,
+  entry: CachedModelList,
+  config: PrimaryModelDiscoveryConfig,
+  options: PrimaryModelDiscoveryOptions,
+  fetchImplementation: ModelDiscoveryFetch,
+  now: number,
+): Promise<void> {
+  const remember = (models: ModelList) => {
+    entry.result = {
+      models,
       expiresAt:
         now +
-        (availability === "unknown"
-          ? (options.unknownCacheTtlMs ??
-            PRIMARY_MODEL_DISCOVERY_UNKNOWN_CACHE_TTL_MS)
-          : (options.cacheTtlMs ?? PRIMARY_MODEL_DISCOVERY_CACHE_TTL_MS)),
-    });
-    return availability;
+        (models
+          ? (options.cacheTtlMs ?? PRIMARY_MODEL_DISCOVERY_CACHE_TTL_MS)
+          : (options.unknownCacheTtlMs ??
+            PRIMARY_MODEL_DISCOVERY_UNKNOWN_CACHE_TTL_MS)),
+    };
   };
-
   const controller = new AbortController();
-  const onAbort = () => controller.abort(options.signal?.reason);
-  options.signal?.addEventListener("abort", onAbort, { once: true });
   const timeout = setTimeout(() => {
     controller.abort(
       new DOMException("Model discovery timed out", "TimeoutError"),
@@ -110,21 +134,67 @@ export async function discoverPrimaryModelAvailability(
         signal: controller.signal,
       },
     );
-    if (!response.ok) return remember("unknown");
-
+    if (!response.ok) {
+      // Release the connection; only the status mattered. Not awaited, so a slow cancel cannot
+      // hold the shared check open.
+      void response.body?.cancel().catch(() => {});
+      remember(null);
+      return;
+    }
     const ids = modelIds(await readBoundedJson(response, controller.signal));
-    if (!ids) return remember("unknown");
-    return remember(ids.includes(config.model) ? "available" : "unavailable");
+    remember(ids ? new Set(ids) : null);
   } catch {
-    if (options.signal?.aborted) throw abortReason(options.signal);
-    return remember("unknown");
+    if (!options.signal?.aborted) remember(null);
   } finally {
     clearTimeout(timeout);
-    options.signal?.removeEventListener("abort", onAbort);
+    entry.pending = undefined;
+    if (!entry.result && modelListCache.get(key) === entry)
+      modelListCache.delete(key);
   }
+}
+
+/**
+ * Advisory OpenAI-compatible /models check. Only a valid successful model list can skip primary;
+ * unsupported endpoints, malformed responses, and transient failures all return unknown.
+ * Caller cancellation is never cached.
+ *
+ * Checks of one endpoint share a single request. Once a result expires, callers get it straight
+ * away while one background request refreshes it, so a slow /models endpoint delays only the
+ * first request that ever needs it.
+ */
+export async function discoverPrimaryModelAvailability(
+  config: PrimaryModelDiscoveryConfig,
+  options: PrimaryModelDiscoveryOptions = {},
+): Promise<PrimaryModelAvailability> {
+  const now = options.now?.() ?? Date.now();
+  const key = `${config.baseURL}\u0000${config.apiKey?.trim() ?? ""}`;
+  const entry = modelListCache.get(key);
+  const cached = entry?.result;
+  if (cached && cached.expiresAt > now)
+    return availabilityIn(cached.models, config.model);
+
+  if (options.signal?.aborted) throw abortReason(options.signal);
+  const fetchImplementation = options.fetch ?? globalThis.fetch;
+  if (typeof fetchImplementation !== "function") return "unknown";
+
+  const current = entry ?? {};
+  if (!entry) modelListCache.set(key, current);
+  current.pending ??= refreshModelList(
+    key,
+    current,
+    config,
+    options,
+    fetchImplementation,
+    now,
+  );
+  // Stale while revalidating: routing never waits on a refresh of a known result.
+  if (cached) return availabilityIn(cached.models, config.model);
+
+  await untilAborted(current.pending, options.signal);
+  return availabilityIn(current.result?.models ?? null, config.model);
 }
 
 /** Test-only cache reset; production discovery results expire through the normal TTL. */
 export function clearPrimaryModelAvailabilityCache(): void {
-  availabilityCache.clear();
+  modelListCache.clear();
 }

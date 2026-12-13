@@ -1,7 +1,7 @@
 // Imported by the chat client, so it must not pull runtime values from "ai" into the browser bundle.
 import type { ChatMessage } from "@/lib/chat";
 import { isPlainAssistantReplay } from "@repo/chat-engine/chat-history-shared";
-import { MAX_CHAT_IMAGE_CONTEXT } from "@/lib/chat-files-shared";
+import { MAX_CHAT_IMAGE_CONTEXT } from "@/lib/chat-files-constants";
 
 export const MAX_CHAT_MESSAGES = 30;
 export const MAX_CHAT_MESSAGE_LENGTH = 4_000;
@@ -9,12 +9,17 @@ export const MAX_CHAT_TOTAL_MESSAGE_LENGTH = 60_000;
 export const MAX_CHAT_REQUEST_BODY_BYTES = 128 * 1024;
 // Only authenticated requests may carry the larger temporary-document payload.
 export const MAX_CHAT_DOCUMENT_REQUEST_BODY_BYTES = 3 * 1024 * 1024;
+/** `{"messages":[]}`: the framing `boundTemporaryChatHistory` measures messages within. */
+const MESSAGES_ENVELOPE_BYTES = JSON.stringify({ messages: [] }).length;
 
-/** Replace generated image payloads before a message is sent back to a text model. */
+/**
+ * Replace generated image payloads before a message is sent back to a text model or copied.
+ * The chat client shows a streamed image as a browser `blob:` URL, which compacts the same way.
+ */
 export function compactInlineImageDataUris(text: string): string {
   return text
     .replace(
-      /!\[([^\]]*)\]\(\s*data:image\/[a-z0-9.+-]+;base64,[^)]+\)/gi,
+      /!\[([^\]]*)\]\(\s*(?:data:image\/[a-z0-9.+-]+;base64,[^)]+|blob:[^)\s]+\s*)\)/gi,
       (_match, alt: string) =>
         `[generated image${alt?.trim() ? `: ${alt.trim()}` : ""}]`,
     )
@@ -128,13 +133,23 @@ export function boundTemporaryChatHistory(
   const maxBytes = result.some((message) => message.documents?.length || message.images?.length)
     ? MAX_CHAT_DOCUMENT_REQUEST_BODY_BYTES
     : MAX_CHAT_REQUEST_BODY_BYTES;
+  // Measure each message once. `JSON.stringify({ messages })` is the ASCII framing
+  // `{"messages":[` + `]}` around the messages' own JSON joined by commas, so its UTF-8 size is
+  // their sizes plus the framing; well-formed JSON.stringify escapes lone surrogates, so no
+  // multi-byte sequence spans two messages.
+  const sizes = result.map(
+    (message) => encoder.encode(JSON.stringify(message)).byteLength,
+  );
+  let bytes =
+    MESSAGES_ENVELOPE_BYTES +
+    sizes.reduce((total, size) => total + size, 0) +
+    result.length -
+    1;
+  let start = 0;
   // Reserve framing space for thread/mode fields and account for Unicode and JSON escaping.
-  while (
-    result.length > 1 &&
-    encoder.encode(JSON.stringify({ messages: result })).byteLength >
-      maxBytes - 2048
-  ) {
-    result.shift();
+  while (result.length - start > 1 && bytes > maxBytes - 2048) {
+    bytes -= sizes[start]! + 1;
+    start += 1;
   }
-  return result;
+  return start ? result.slice(start) : result;
 }

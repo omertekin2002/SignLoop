@@ -7,8 +7,8 @@ import type { AnalysisResult } from "@/lib/schemas";
 import {
   citationForReport,
   normalizeQuotation,
-  SourceIdentitySchema,
-} from "@/lib/source-citations";
+  parseSourceIdentity,
+} from "@/lib/source-citation-types";
 import { isRecord } from "@/lib/utils";
 
 /**
@@ -231,13 +231,9 @@ export function analysisSourceRevision(
   resultJson: unknown,
 ): string | null {
   if (!isRecord(resultJson)) return null;
-  const source = SourceIdentitySchema.safeParse(resultJson.source);
-  if (
-    !source.success ||
-    source.data.contract_id.toLowerCase() !== contractId.toLowerCase()
-  )
-    return null;
-  return source.data.revision;
+  const source = parseSourceIdentity(resultJson.source);
+  if (!source || source.contract_id.toLowerCase() !== contractId.toLowerCase()) return null;
+  return source.revision;
 }
 
 /** What a decision needs for matching; the rest of it passes through untouched. */

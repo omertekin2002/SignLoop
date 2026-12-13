@@ -7,7 +7,11 @@ const { auth, getAnalysisForUser, getContractSourceForUser } = vi.hoisted(
   }),
 );
 vi.mock("@/lib/auth", () => ({ auth }));
-vi.mock("@/lib/server-db", () => ({
+// The reads are mocked; the quotation check the route runs on a page it already read is the real
+// one, so these tests exercise the same rule the source query applies.
+vi.mock("@/lib/server-db", async (importOriginal) => ({
+  citationMatchesSourcePage: (await importOriginal<typeof import("@/lib/server-db")>())
+    .citationMatchesSourcePage,
   getAnalysisForUser,
   getContractSourceForUser,
 }));
@@ -801,12 +805,15 @@ describe("owner-scoped bounded source endpoint", () => {
       highlight: { quote: "fee", start: 2, end: 5, revision, contract_id: id },
     });
     expect(getAnalysisForUser).toHaveBeenCalledWith("owner", id, analysisId);
-    expect(getContractSourceForUser).toHaveBeenCalledWith(
-      expect.objectContaining({
-        analysisId,
-        citation: expect.objectContaining({ quote: "fee" }),
-      }),
-    );
+    // The report and the page are read together; a quotation inside the page is checked against
+    // it, so the source is read once, pinned to the report's contract and revision.
+    expect(getContractSourceForUser).toHaveBeenCalledExactlyOnceWith({
+      userId: "owner",
+      contractId: id,
+      offset: 0,
+      revision,
+      analysisId,
+    });
   });
   it("withholds highlights on other pages", async () => {
     getContractSourceForUser.mockResolvedValue({
@@ -819,7 +826,63 @@ describe("owner-scoped bounded source endpoint", () => {
     expect(await (await get(finding + "&offset=6000")).json()).toMatchObject({
       highlight: null,
     });
+    // A quotation outside the page is checked by the source query itself.
+    expect(getContractSourceForUser).toHaveBeenCalledTimes(2);
+    expect(getContractSourceForUser).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        offset: 6000,
+        revision,
+        analysisId,
+        citation: expect.objectContaining({ quote: "fee", start: 2, end: 5 }),
+      }),
+    );
   });
+  it("refuses a quotation outside the page that the source query cannot verify", async () => {
+    getContractSourceForUser
+      .mockResolvedValueOnce({
+        revision,
+        text: "elsewhere",
+        totalCharacters: 10000,
+        extractionWarning: null,
+        highlightMatches: false,
+      })
+      .mockResolvedValueOnce({
+        revision,
+        text: "elsewhere",
+        totalCharacters: 10000,
+        extractionWarning: null,
+        highlightMatches: false,
+      });
+    expect((await get(finding + "&offset=6000")).status).toBe(422);
+  });
+  it.each([
+    ["is deleted", null, 404],
+    [
+      "changes",
+      {
+        revision: contractSourceRevision("replacement"),
+        text: null,
+        totalCharacters: 11,
+        extractionWarning: null,
+        highlightMatches: false,
+      },
+      409,
+    ],
+  ])(
+    "answers %s between the page and the quotation's own check with its own error",
+    async (_label, checked, status) => {
+      getContractSourceForUser
+        .mockResolvedValueOnce({
+          revision,
+          text: "elsewhere",
+          totalCharacters: 10000,
+          extractionWarning: null,
+          highlightMatches: false,
+        })
+        .mockResolvedValueOnce(checked);
+      expect((await get(finding + "&offset=6000")).status).toBe(status);
+    },
+  );
   it("fails closed for legacy/forged reports without invalidating the report", async () => {
     getAnalysisForUser.mockResolvedValue({
       resultJson: {
@@ -829,21 +892,31 @@ describe("owner-scoped bounded source endpoint", () => {
       },
     });
     expect((await get(finding)).status).toBe(422);
-    expect(getContractSourceForUser).not.toHaveBeenCalled();
+    // The page read alongside the report is never checked against an unverified quotation.
+    expect(getContractSourceForUser).not.toHaveBeenCalledWith(
+      expect.objectContaining({ citation: expect.anything() }),
+    );
   });
   it("does not navigate a deleted or unowned report", async () => {
     getAnalysisForUser.mockResolvedValue(null);
     expect((await get(finding)).status).toBe(404);
-    expect(getContractSourceForUser).not.toHaveBeenCalled();
+    expect(getContractSourceForUser).not.toHaveBeenCalledWith(
+      expect.objectContaining({ citation: expect.anything() }),
+    );
   });
-  it("rechecks quote/range/coverage after reading the report", async () => {
+  it.each([
+    ["other text at its offsets", { text: "A tax applies.", totalCharacters: 14 }],
+    ["offsets past the end of the text", { text: "A fee", totalCharacters: 4 }],
+  ])("rechecks the quotation against the page: refuses %s", async (_label, page) => {
     getContractSourceForUser.mockResolvedValue({
       revision,
-      text: "A fee applies.",
-      totalCharacters: 14,
-      highlightMatches: false,
+      extractionWarning: null,
+      // The page's own text decides; this flag is the source query's, unused for an in-page check.
+      highlightMatches: true,
+      ...page,
     });
     expect((await get(finding)).status).toBe(422);
+    expect(getContractSourceForUser).toHaveBeenCalledOnce();
   });
   it("handles report deletion between the two database reads", async () => {
     getContractSourceForUser.mockResolvedValue(null);

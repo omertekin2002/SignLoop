@@ -6,7 +6,10 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
+  useSyncExternalStore,
+  type ComponentType,
   type ReactNode,
 } from "react";
 import { Bot, ClipboardCheck, MessageSquare, NotebookPen, Search, SlidersHorizontal, X } from "lucide-react";
@@ -33,8 +36,8 @@ import {
   type ContractSearchMatch,
   type ContractStatusFilter,
 } from "@/lib/contract-search";
-import { CLARIFY_DECISION_STATE_LABELS } from "@/lib/clarify-decisions";
-import { CONTRACT_NOTE_FIELD_LABELS } from "@/lib/contract-notes";
+import { CLARIFY_DECISION_STATE_LABELS } from "@/lib/clarify-decision-constants";
+import { CONTRACT_NOTE_FIELD_LABELS } from "@/lib/contract-notes-constants";
 import { cn } from "@/lib/utils";
 import {
   useWorkspaceList,
@@ -87,11 +90,103 @@ export function useWorkspaceSearch(delay = CONTRACT_SEARCH_DEBOUNCE_MS) {
 
 export const useContractSearch = useWorkspaceSearch;
 
+/** A search box's text, held outside React state so typing re-renders only the field reading it. */
+export type SearchInputStore = {
+  get: () => string;
+  set: (value: string) => void;
+  subscribe: (listener: () => void) => () => void;
+};
+
+function createSearchInputStore(): SearchInputStore {
+  let value = "";
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set: (next) => {
+      if (next === value) return;
+      value = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
+export type IsolatedWorkspaceSearch = {
+  /** The box's text; render it with `WorkspaceSearchInput`. */
+  input: SearchInputStore;
+  /** The trimmed term, settled after typing pauses. */
+  search: string;
+  clear: () => void;
+};
+
+/**
+ * `useWorkspaceSearch` for a large owner: the owner re-renders only when the term settles or is
+ * cleared, not on every keystroke, because the typed text lives in a store that only
+ * `WorkspaceSearchInput` reads. Same debounce, and clearing is immediate.
+ */
+export function useIsolatedWorkspaceSearch(
+  delay = CONTRACT_SEARCH_DEBOUNCE_MS,
+): IsolatedWorkspaceSearch {
+  const [input] = useState(createSearchInputStore);
+  const [search, setSearch] = useState("");
+  const settled = useRef("");
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = input.subscribe(() => {
+      clearTimeout(timer);
+      const next = input.get().trim();
+      if (next === settled.current) return;
+      timer = setTimeout(() => {
+        settled.current = next;
+        setSearch(next);
+      }, delay);
+    });
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [delay, input]);
+
+  const clear = useCallback(() => {
+    settled.current = "";
+    setSearch("");
+    input.set("");
+  }, [input]);
+
+  return useMemo(() => ({ input, search, clear }), [clear, input, search]);
+}
+
 type SearchFieldProps = {
   value: string;
   onChange: (value: string) => void;
   onClear: () => void;
 };
+
+/** One of the search fields below, showing what is typed into an isolated search. */
+export function WorkspaceSearchInput({
+  search,
+  field: Field,
+  className,
+}: {
+  search: Pick<IsolatedWorkspaceSearch, "input" | "clear">;
+  field: ComponentType<SearchFieldProps & { className?: string }>;
+  className?: string;
+}) {
+  const { input, clear } = search;
+  const value = useSyncExternalStore(input.subscribe, input.get, input.get);
+  return (
+    <Field
+      value={value}
+      onChange={input.set}
+      onClear={clear}
+      className={className}
+    />
+  );
+}
 
 /** A labelled search box, capped at the length the API accepts: Escape or the clear button empties it at once. */
 export function WorkspaceSearchField({
@@ -177,7 +272,9 @@ export function ContractSearchField(
   );
 }
 
-export function ProjectSearchField(props: SearchFieldProps) {
+export function ProjectSearchField(
+  props: SearchFieldProps & { className?: string },
+) {
   return (
     <WorkspaceSearchField
       label="Search projects"
@@ -187,7 +284,9 @@ export function ProjectSearchField(props: SearchFieldProps) {
   );
 }
 
-export function ChatSearchField(props: SearchFieldProps) {
+export function ChatSearchField(
+  props: SearchFieldProps & { className?: string },
+) {
   return (
     <WorkspaceSearchField
       label="Search chats"

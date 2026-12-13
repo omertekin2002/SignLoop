@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useAuth } from "@workos-inc/authkit-nextjs/components";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import {
   ArrowDown,
@@ -17,7 +18,7 @@ import {
   Play,
 } from "lucide-react";
 import { SignLoopWordmark } from "@/components/brand";
-import { Constellation, findScrollParent } from "@/components/constellation";
+import { findScrollParent } from "@/components/scroll-parent";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,6 +30,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import styles from "./landing-hero.module.css";
+
+// The canvas is decoration drawn behind the tour: load its code after the page, in the browser
+// only, so it never delays the tour's first paint or hydration.
+const Constellation = dynamic(
+  () => import("@/components/constellation").then((module) => module.Constellation),
+  { ssr: false },
+);
 
 const chapters = ["Overview", "Fine print", "Documents", "Analysis", "Questions", "Start a review"];
 const lastChapter = chapters.length - 1;
@@ -451,7 +459,7 @@ function ReviewActions() {
         </Link>
       </Button>
       <Button asChild size="lg" variant="outline" className="bg-transparent">
-        <Link href="/sample" prefetch={false}>
+        <Link href="/sample">
           <FileText />
           View sample
         </Link>
@@ -520,7 +528,7 @@ function TourHeader({ chapter, goTo }: { chapter: number; goTo: (index: number) 
               <Link href="/?chat=1"><ArrowRight aria-hidden /> Start a review</Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              <Link href="/sample" prefetch={false}>
+              <Link href="/sample">
                 <FileText aria-hidden /> View sample
               </Link>
             </DropdownMenuItem>
@@ -653,7 +661,7 @@ export function LandingHero() {
               </p>
             </Reveal>
             <Reveal delay={180}>
-              <Link href="/sample#before-you-sign" prefetch={false} className={styles.next}>
+              <Link href="/sample#before-you-sign" className={styles.next}>
                 See sample findings <ArrowUpRight />
               </Link>
             </Reveal>

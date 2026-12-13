@@ -2,7 +2,7 @@ import {
   SOURCE_PAGE_SIZE,
   type SourceCitation,
   type SourcePage,
-} from "@/lib/source-citations";
+} from "@/lib/source-citation-types";
 
 /**
  * The revision a stored contract text carries: `sha256:` and the hex SHA-256 of its UTF-8 bytes, as

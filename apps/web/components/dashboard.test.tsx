@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import Dashboard from "@/components/dashboard";
+import Dashboard, { DashboardFromUrl } from "@/components/dashboard";
+import { NavigatedInAppProvider } from "@/components/providers";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -12,7 +13,8 @@ const mocks = vi.hoisted(() => ({
   uploadContract: vi.fn(),
   toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
   chatPanel: vi.fn(),
-  auth: { user: { id: "user" } as { id: string } | null },
+  auth: { user: { id: "user" } as { id: string } | null, loading: false },
+  searchParams: new URLSearchParams(),
 }));
 
 vi.mock("@/lib/api-client", async (importOriginal) => ({
@@ -21,9 +23,17 @@ vi.mock("@/lib/api-client", async (importOriginal) => ({
 }));
 vi.mock("sonner", () => ({ toast: mocks.toast }));
 vi.mock("@workos-inc/authkit-nextjs/components", () => ({
-  useAuth: () => ({ user: mocks.auth.user, loading: false, signOut: vi.fn() }),
+  useAuth: () => ({
+    user: mocks.auth.loading ? null : mocks.auth.user,
+    loading: mocks.auth.loading,
+    signOut: vi.fn(),
+  }),
 }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useRouter: () => ({ push: mocks.push }),
+  useSearchParams: () => mocks.searchParams,
+}));
 vi.mock("@/lib/upload-contract", () => ({ uploadContract: mocks.uploadContract }));
 vi.mock("next/link", () => ({
   default: ({ children, href }: { children: ReactNode; href: string }) => (
@@ -119,7 +129,12 @@ async function openDashboard(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
   mocks.auth.user = { id: "user" };
+  mocks.auth.loading = false;
+  mocks.searchParams = new URLSearchParams();
+  // The dashboard remembers its tab and open chat per browser tab; each test starts afresh.
+  window.sessionStorage.clear();
 });
 
 it("opens an uploaded contract directly from the chat header", async () => {
@@ -970,5 +985,286 @@ describe("the way into the sample contract", () => {
     expect(screen.queryByRole("link", { name: /sample contract/ })).not.toBeInTheDocument();
     // Signed out, nothing is requested from the account's lists.
     expect(mocks.get).not.toHaveBeenCalledWith(expect.stringMatching(/^\/contracts/));
+  });
+});
+
+describe("keeping the chat steady while the sidebar is used", () => {
+  const savedPanel = () =>
+    mocks.chatPanel.mock.calls
+      .map(([props]) => props as Record<string, unknown>)
+      .filter((props) => !props.temporary)
+      .at(-1);
+
+  it("does not re-render the chat panels on each keystroke in the sidebar search, and keeps their callbacks", async () => {
+    serveList("/chat/threads");
+    const user = await openDashboard();
+    await screen.findByText("Lease draft");
+    const onThreadSelected = savedPanel()?.onThreadSelected;
+    expect(onThreadSelected).toEqual(expect.any(Function));
+    const rendersBefore = mocks.chatPanel.mock.calls.length;
+
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search chats" }),
+      "lease",
+    );
+    expect(screen.getByRole("searchbox", { name: "Search chats" })).toHaveValue("lease");
+    // Five keystrokes, two panels: at most the one render when the term settles, not ten.
+    expect(mocks.chatPanel.mock.calls.length - rendersBefore).toBeLessThanOrEqual(2);
+
+    expect(await screen.findByText("Searching chats…")).toBeInTheDocument();
+    expect(savedPanel()?.onThreadSelected).toBe(onThreadSelected);
+  });
+
+  it("passes the same focus object while the focused contract and its title are unchanged", async () => {
+    const contractId = "33333333-3333-4333-8333-333333333333";
+    mocks.get.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url, "https://app.test");
+      if (pathname === `/contracts/${contractId}`) return { data: { title: "Office lease" } };
+      return page([]);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Dashboard focusContractId={contractId} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(savedPanel()?.focusContract).toEqual({ contractId, title: "Office lease" }),
+    );
+    const focus = savedPanel()?.focusContract;
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open sidebar" }));
+    expect(savedPanel()?.focusContract).toBe(focus);
+  });
+});
+
+describe("returning to the dashboard", () => {
+  function serveEmpty() {
+    mocks.get.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url, "https://app.test");
+      if (pathname === "/settings")
+        return { data: { primaryModel: "model", availablePrimaryModels: ["model"] } };
+      return page([]);
+    });
+  }
+
+  function renderDashboard(element = <Dashboard />, { navigatedInApp = true } = {}) {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    return render(
+      <QueryClientProvider client={client}>
+        <NavigatedInAppProvider value={navigatedInApp}>{element}</NavigatedInAppProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("reopens the tab the user left when the dashboard is reached within the app", async () => {
+    serveEmpty();
+    const user = await openDashboard();
+    await user.click(screen.getByRole("button", { name: "Projects" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Projects" })).toBeInTheDocument();
+    cleanup();
+
+    // Auth is already known when it mounts, as after following a link back from a project.
+    renderDashboard();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Projects" }),
+    ).toBeInTheDocument();
+  });
+
+  it("starts on Chat on a page load even when auth is known before the dashboard mounts", async () => {
+    serveEmpty();
+    window.sessionStorage.setItem("signloop:dashboard-tab:user", "projects");
+    renderDashboard(<Dashboard />, { navigatedInApp: false });
+    await waitFor(() =>
+      expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/^\/chat\/threads/), expect.anything()),
+    );
+    expect(screen.queryByRole("heading", { level: 1, name: "Projects" })).toBeNull();
+    expect(window.sessionStorage.getItem("signloop:dashboard-tab:user")).toBe("chat");
+  });
+
+  it("starts on Chat when the URL names a contract to ask about", async () => {
+    serveEmpty();
+    window.sessionStorage.setItem("signloop:dashboard-tab:user", "projects");
+    renderDashboard(<Dashboard focusContractId="33333333-3333-4333-8333-333333333333" />);
+    await waitFor(() => expect(mocks.chatPanel).toHaveBeenCalled());
+    expect(screen.queryByRole("heading", { level: 1, name: "Projects" })).toBeNull();
+  });
+
+  it("starts on Chat on a page load, where auth resolves after the dashboard mounts", async () => {
+    serveEmpty();
+    window.sessionStorage.setItem("signloop:dashboard-tab:user", "projects");
+    mocks.auth.loading = true;
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <Dashboard />
+      </QueryClientProvider>,
+    );
+    mocks.auth.loading = false;
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <Dashboard />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/^\/chat\/threads/), expect.anything()),
+    );
+    expect(screen.queryByRole("heading", { level: 1, name: "Projects" })).toBeNull();
+    // What the user sees now is remembered instead.
+    expect(window.sessionStorage.getItem("signloop:dashboard-tab:user")).toBe("chat");
+  });
+
+  it("reads the last opened chat alongside the thread list, not after it", async () => {
+    const lastThreadId = "77777777-7777-4777-8777-777777777777";
+    window.sessionStorage.setItem("signloop:dashboard-thread:user", lastThreadId);
+    const threadList = deferred<ReturnType<typeof page>>();
+    mocks.get.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url, "https://app.test");
+      if (pathname === "/chat/threads") return threadList.promise;
+      return page([]);
+    });
+    const fetchMock = vi.fn(async () =>
+      Response.json({ data: { id: lastThreadId, title: "Last chat", messages: [], hasMore: false, focus: null } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Dashboard />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(`/api/chat/threads/${lastThreadId}`, expect.anything()),
+    );
+    // The list has not answered yet: the two reads overlap.
+    expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/^\/chat\/threads/), expect.anything());
+    await waitFor(() =>
+      expect(client.getQueryData(["chat-thread", lastThreadId])).toMatchObject({ title: "Last chat" }),
+    );
+
+    // The list's newest thread still opens, and is remembered for the next visit.
+    threadList.resolve(page([draft]));
+    await waitFor(() =>
+      expect(window.sessionStorage.getItem("signloop:dashboard-thread:user")).toBe(draft.id),
+    );
+  });
+
+  it("reads no remembered chat when the URL names one", async () => {
+    window.sessionStorage.setItem(
+      "signloop:dashboard-thread:user",
+      "77777777-7777-4777-8777-777777777777",
+    );
+    serveEmpty();
+    const fetchMock = vi.fn(async () => Response.json({ error: "Not found" }, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    renderDashboard(<Dashboard focusThreadId="55555555-5555-4555-8555-555555555555" />);
+    await waitFor(() =>
+      expect(mocks.get).toHaveBeenCalledWith(expect.stringMatching(/^\/chat\/threads/), expect.anything()),
+    );
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      "/api/chat/threads/77777777-7777-4777-8777-777777777777",
+      expect.anything(),
+    );
+  });
+});
+
+describe("deleting a contract with cached chats", () => {
+  const contractId = "88888888-8888-4888-8888-888888888888";
+  const thread = (id: string, extra: Record<string, unknown>) => ({
+    id,
+    title: "Chat",
+    hasMore: false,
+    messages: [],
+    ...extra,
+  });
+
+  it("refreshes only the chats that may show the contract", async () => {
+    mocks.get.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url, "https://app.test");
+      if (pathname === "/contracts") return page([{ id: contractId, title: "Office lease" }]);
+      return page([]);
+    });
+    mocks.delete.mockResolvedValue({ data: { deleted: true } });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+    });
+    client.setQueryData(["chat-thread", "unrelated"], thread("unrelated", { focus: null }));
+    client.setQueryData(
+      ["chat-thread", "about-it"],
+      thread("about-it", { focus: { contractId, title: "Office lease" } }),
+    );
+    client.setQueryData(
+      ["chat-thread", "read-it"],
+      thread("read-it", {
+        focus: null,
+        messages: [
+          {
+            id: "m",
+            position: 0,
+            role: "assistant",
+            content: "From the lease",
+            createdAt: "2026-01-05T10:00:00.000Z",
+            toolActivity: [{ tool: "read_contract", input: { contractId: contractId.toUpperCase() } }],
+          },
+        ],
+      }),
+    );
+    // Cached before its first turn was saved: what it is about is not known.
+    client.setQueryData(["chat-thread", "unknown"], thread("unknown", {}));
+
+    const user = await openDashboard(client);
+    await user.click(screen.getByRole("button", { name: "Contracts" }));
+    await user.click(await screen.findByRole("button", { name: "Delete Office lease" }));
+    await user.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Delete Contract",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(client.getQueryState(["chat-thread", "about-it"])?.isInvalidated).toBe(true),
+    );
+    expect(client.getQueryState(["chat-thread", "read-it"])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(["chat-thread", "unknown"])?.isInvalidated).toBe(true);
+    expect(client.getQueryState(["chat-thread", "unrelated"])?.isInvalidated).toBe(false);
+  });
+});
+
+describe("reading the URL on the client", () => {
+  const savedPanel = () =>
+    mocks.chatPanel.mock.calls
+      .map(([props]) => props as Record<string, unknown>)
+      .filter((props) => !props.temporary)
+      .at(-1);
+
+  it("opens the contract chat the dashboard's URL names, and keeps it once the URL is cleared", async () => {
+    const contractId = "33333333-3333-4333-8333-333333333333";
+    mocks.get.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url, "https://app.test");
+      if (pathname === `/contracts/${contractId}`) return { data: { title: "Office lease" } };
+      return page([]);
+    });
+    mocks.searchParams = new URLSearchParams(`contract=${contractId.toUpperCase()}`);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = (
+      <QueryClientProvider client={client}>
+        <DashboardFromUrl />
+      </QueryClientProvider>
+    );
+    const view = render(tree);
+
+    // The first render already holds the focus, so the new chat is selected from the start.
+    expect(savedPanel()?.focusContract).toEqual({ contractId, title: undefined });
+    expect(savedPanel()?.selectedThreadId).toBeNull();
+    await waitFor(() =>
+      expect(savedPanel()?.focusContract).toEqual({ contractId, title: "Office lease" }),
+    );
+
+    // The dashboard clears its URL, which Next mirrors into useSearchParams.
+    mocks.searchParams = new URLSearchParams();
+    view.rerender(tree);
+    expect(savedPanel()?.focusContract).toEqual({ contractId, title: "Office lease" });
   });
 });

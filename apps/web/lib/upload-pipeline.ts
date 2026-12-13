@@ -9,7 +9,7 @@ import {
 } from "@/lib/server-db";
 import { validateFileSignature, validateMimeType } from "@/lib/file-types";
 import { requestParse } from "@/lib/parse-client";
-import type { ParseOutcome } from "@/lib/parse-protocol";
+import { MAX_PARSE_BYTES, type ParseOutcome } from "@/lib/parse-protocol";
 import type { ExtractionMethod } from "@/lib/text-extraction";
 import {
   getStorageBucketName,
@@ -34,8 +34,10 @@ const MAX_LISTED_PAGE_RANGES = 6;
 
 // Shared file-upload pipeline used by both the contract-upload and project-context routes, so
 // size/MIME validation, the single buffer conversion, storage, and the call to the parse-only
-// function live in one place. It imports no parser: the routes store a validated file, then
-// parseUpload asks app/api/internal/parse to read it back and extract its text.
+// function live in one place. It imports no parser: parseUpload asks app/api/internal/parse to
+// extract a validated file's text, sending the bytes it already holds when they fit the parse
+// call's body limit and otherwise naming the stored object for the function to read back.
+// storeAndParseUpload stores and parses a received file at once.
 
 export type UploadValidationError = {
   ok: false;
@@ -331,13 +333,16 @@ export function toExtractedText(
 }
 
 /**
- * Extract a stored upload's text in the parse-only function. The upload is stored first, so a
- * failure here leaves the object to the outbox, which deletes it once its cleanup intent is due.
+ * Extract an upload's text in the parse-only function. Bytes the request already holds are sent
+ * as the call's body when they fit its limit (MAX_PARSE_BYTES), so the function need not read the
+ * stored object back; a larger file (a direct upload) is named by its storage key instead. The
+ * upload is stored, or being stored, under its cleanup intent, so a failure here leaves the object
+ * to the outbox, which deletes it once that intent is due.
  */
 export async function parseUpload(
   req: Request,
-  upload: Pick<PreparedUpload, "signal" | "mimeType">,
-  stored: StoredUpload,
+  upload: Pick<PreparedUpload, "signal" | "mimeType"> & { buffer?: Buffer },
+  stored: Pick<StoredUpload, "storageKey"> | null,
   progress?: ReportProgress,
 ): Promise<ExtractedText | UploadValidationError> {
   try {
@@ -346,13 +351,56 @@ export async function parseUpload(
   } catch {
     return PROCESSING_TIMED_OUT;
   }
+  const source =
+    upload.buffer && upload.buffer.length <= MAX_PARSE_BYTES
+      ? { buffer: upload.buffer }
+      : stored
+        ? { storageKey: stored.storageKey }
+        : null;
+  // Only storeAndParseUpload passes no stored object, and only with bytes that fit.
+  if (!source) throw new Error("An upload too large to send must be stored before parsing");
   const outcome = await requestParse({
     req,
-    storageKey: stored.storageKey,
+    ...source,
     mimeType: upload.mimeType,
     signal: upload.signal,
   });
   return toExtractedText(outcome, upload.signal);
+}
+
+/**
+ * Store a received upload (unless it is already in Blob) and extract its text, at once when its
+ * bytes can be sent to the parse function: storage and parsing then overlap instead of running one
+ * after the other. Both are awaited before this settles. The cleanup intent is still recorded
+ * before the object is written, so whatever fails afterwards, the object is left for the outbox.
+ * Throws the storage error when storing fails, whatever the parse found; a parse failure is
+ * returned in `extracted`, as parseUpload returns it.
+ */
+export async function storeAndParseUpload(
+  req: Request,
+  upload: Pick<PreparedUpload, "signal" | "mimeType" | "buffer" | "stored">,
+  progress?: ReportProgress,
+): Promise<{ stored: StoredUpload; extracted: ExtractedText | UploadValidationError }> {
+  const parse = (stored: StoredUpload | null) =>
+    progress
+      ? parseUpload(req, upload, stored, progress)
+      : parseUpload(req, upload, stored);
+  if (upload.stored) {
+    return { stored: upload.stored, extracted: await parse(upload.stored) };
+  }
+  const storing = storeUploadedFile({
+    buffer: upload.buffer,
+    mimeType: upload.mimeType,
+    signal: upload.signal,
+  });
+  if (upload.buffer.length > MAX_PARSE_BYTES) {
+    const stored = await storing;
+    return { stored, extracted: await parse(stored) };
+  }
+  const [storedResult, extractedResult] = await Promise.allSettled([storing, parse(null)]);
+  if (storedResult.status === "rejected") throw storedResult.reason;
+  if (extractedResult.status === "rejected") throw extractedResult.reason;
+  return { stored: storedResult.value, extracted: extractedResult.value };
 }
 
 /**

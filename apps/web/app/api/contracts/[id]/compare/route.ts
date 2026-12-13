@@ -2,41 +2,31 @@ import { NextResponse } from "next/server";
 import { requireUserId } from "@/lib/api-auth";
 import { compareDrafts, type DraftComparisonSide } from "@/lib/draft-comparison";
 import {
-  getAnalysisForUser,
-  getContractWithLatestAnalysisForUser,
+  getContractWithLatestAnalysisResultForUser,
   listClarifyDecisionsForUser,
 } from "@/lib/server-db";
 import { isUuid } from "@/lib/utils";
 
 /**
  * One owner-scoped side: the contract's current text and extraction warning and its latest stored
- * analysis, or null when the contract is unknown, another user's, has no text or no analysis.
+ * analysis, read together, or null when the contract is unknown, another user's, has no text or no
+ * analysis.
  */
 async function loadSide(
   userId: string,
   contractId: string,
 ): Promise<DraftComparisonSide | null> {
-  const contract = await getContractWithLatestAnalysisForUser(userId, contractId);
+  const contract = await getContractWithLatestAnalysisResultForUser(userId, contractId);
   if (!contract?.latestAnalysis || !contract.text || !/\S/.test(contract.text)) {
     return null;
   }
-  const analysis = await getAnalysisForUser(
-    userId,
-    contractId,
-    contract.latestAnalysis.id,
-  );
-  if (!analysis) return null;
   return {
     contractId: contract.id,
     text: contract.text,
     extractionWarning: contract.extractionWarning,
     // Not ANALYZED means the text changed after the latest analysis: the page's own stale rule.
     status: contract.status,
-    analysis: {
-      id: analysis.id,
-      createdAt: analysis.createdAt,
-      resultJson: analysis.resultJson,
-    },
+    analysis: contract.latestAnalysis,
   };
 }
 
@@ -87,16 +77,15 @@ export async function GET(
     return reply({ error: "Choose a different contract to compare with." }, 400);
   }
 
-  const [earlier, later] = await Promise.all([
+  // Both sides and both sides' decisions are read at once; each read is owner-scoped, so a missing
+  // or foreign contract makes its side and its decisions null alike.
+  const [earlier, later, earlierDecisions, laterDecisions] = await Promise.all([
     loadSide(userId, earlierId),
     loadSide(userId, id),
+    listClarifyDecisionsForUser(userId, earlierId),
+    listClarifyDecisionsForUser(userId, id),
   ]);
   if (!earlier || !later) return notFound();
-
-  const [earlierDecisions, laterDecisions] = await Promise.all([
-    listClarifyDecisionsForUser(userId, earlier.contractId),
-    listClarifyDecisionsForUser(userId, later.contractId),
-  ]);
   // Deleted between the reads.
   if (!earlierDecisions || !laterDecisions) return notFound();
 

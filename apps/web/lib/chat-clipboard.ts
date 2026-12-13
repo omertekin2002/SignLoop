@@ -1,4 +1,4 @@
-import { CHAT_FILE_TYPES } from "@/lib/chat-files-shared";
+import { CHAT_FILE_TYPES } from "@/lib/chat-files-constants";
 
 const CLIPBOARD_EXTENSIONS: Record<string, string> = {
   ...Object.fromEntries(

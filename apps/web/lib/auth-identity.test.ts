@@ -10,7 +10,18 @@ const { query, fastQuery, release, connect, ensureSchema, randomUUID } =
     randomUUID: vi.fn(),
   }));
 
-vi.mock("@vercel/postgres", () => ({ sql: { connect, query: fastQuery } }));
+// The hot lookup is the tagged-template (HTTP) form of `sql`; `fastQuery` receives its text, with
+// $1, $2, … for the values, and the values, as `sql.query` would.
+vi.mock("@vercel/postgres", () => ({
+  sql: Object.assign(
+    (strings: TemplateStringsArray, ...values: unknown[]) =>
+      fastQuery(
+        strings.reduce((text, part, index) => `${text}$${index}${part}`),
+        values,
+      ),
+    { connect },
+  ),
+}));
 vi.mock("./server-db", () => ({ ensureSchema }));
 vi.mock("node:crypto", () => ({ randomUUID }));
 
@@ -188,5 +199,97 @@ describe("WorkOS application identity", () => {
     expect(ensureSchema).not.toHaveBeenCalled();
     expect(connect).not.toHaveBeenCalled();
     expect(fastQuery).not.toHaveBeenCalled();
+  });
+
+  describe("lookups in flight", () => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<T>((done, fail) => {
+        resolve = done;
+        reject = fail;
+      });
+      return { promise, resolve, reject };
+    }
+
+    it("shares one running lookup between concurrent requests for a subject", async () => {
+      const lookup = deferred<{ rows: { user_id: string }[] }>();
+      fastQuery.mockReturnValueOnce(lookup.promise);
+
+      const first = resolveWorkOSUserId({ id: "user_workos" });
+      const second = resolveWorkOSUserId({ id: "user_workos" });
+      lookup.resolve({ rows: [{ user_id: "previous-owner" }] });
+
+      expect(await Promise.all([first, second])).toEqual(["previous-owner", "previous-owner"]);
+      expect(fastQuery).toHaveBeenCalledOnce();
+      expect(connect).not.toHaveBeenCalled();
+    });
+
+    it("keeps nothing once a lookup settles, so the next request reads the database again", async () => {
+      existingOwner = "previous-owner";
+      expect(await resolveWorkOSUserId({ id: "user_workos" })).toBe("previous-owner");
+
+      // The account was deleted: its mapping is gone and the subject is revoked.
+      existingOwner = undefined;
+      const normalQuery = query.getMockImplementation()!;
+      query.mockImplementation(async (statement: string, values?: string[]) =>
+        statement.includes("FROM revoked_auth_identities")
+          ? { rows: [{ "?column?": 1 }] }
+          : normalQuery(statement, values),
+      );
+
+      await expect(resolveWorkOSUserId({ id: "user_workos" })).rejects.toBeInstanceOf(
+        DeletedAuthIdentityError,
+      );
+      expect(fastQuery).toHaveBeenCalledTimes(2);
+    });
+
+    it("shares a missed read, but provisions each first login in its own locked transaction", async () => {
+      const lookup = deferred<{ rows: { user_id: string }[] }>();
+      fastQuery.mockReturnValueOnce(lookup.promise);
+
+      const first = resolveWorkOSUserId({ id: "user_workos" });
+      const second = resolveWorkOSUserId({ id: "user_workos" });
+      lookup.resolve({ rows: [] });
+
+      expect(await Promise.all([first, second])).toEqual([ownerId, ownerId]);
+      expect(fastQuery).toHaveBeenCalledOnce();
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(
+        query.mock.calls.filter(([statement]) => statement.includes("pg_advisory_xact_lock")),
+      ).toHaveLength(2);
+      expect(release).toHaveBeenCalledTimes(2);
+    });
+
+    it("shares a failure with the requests waiting on it, then lets the next request retry", async () => {
+      const lookup = deferred<{ rows: { user_id: string }[] }>();
+      fastQuery.mockReturnValueOnce(lookup.promise);
+      const failure = new Error("database unavailable");
+
+      const first = resolveWorkOSUserId({ id: "user_workos" });
+      const second = resolveWorkOSUserId({ id: "user_workos" });
+      lookup.reject(failure);
+
+      await expect(first).rejects.toBe(failure);
+      await expect(second).rejects.toBe(failure);
+      existingOwner = "previous-owner";
+      expect(await resolveWorkOSUserId({ id: "user_workos" })).toBe("previous-owner");
+      expect(fastQuery).toHaveBeenCalledTimes(2);
+    });
+
+    it("never shares a lookup between different subjects", async () => {
+      fastQuery.mockImplementation(async (_statement: string, [subject]: string[]) => ({
+        rows: [{ user_id: `owner-of-${subject}` }],
+      }));
+
+      expect(
+        await Promise.all([
+          resolveWorkOSUserId({ id: "user_a" }),
+          resolveWorkOSUserId({ id: "user_b" }),
+          resolveWorkOSUserId({ id: "User_A" }),
+        ]),
+      ).toEqual(["owner-of-user_a", "owner-of-user_b", "owner-of-User_A"]);
+      expect(fastQuery).toHaveBeenCalledTimes(3);
+    });
   });
 });

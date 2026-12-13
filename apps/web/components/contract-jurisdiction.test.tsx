@@ -57,7 +57,7 @@ function renderJurisdiction({
       <Harness report={report} onRerun={onRerun} />
     </QueryClientProvider>,
   );
-  return { user, onRerun };
+  return { user, onRerun, client };
 }
 
 const card = () => document.getElementById("jurisdiction")!;
@@ -174,5 +174,51 @@ describe("ContractJurisdiction", () => {
     expect(mocks.patch).toHaveBeenCalledWith(`/contracts/${CONTRACT_ID}`, { jurisdiction: REGION });
     expect(card()).toHaveTextContent(`Confirmed jurisdiction: ${REGION}`);
     expect(screen.getByRole("button", { name: "Change jurisdiction" })).toHaveFocus();
+  });
+
+  it("shows the confirmed jurisdiction at once, before the server answers", async () => {
+    let answer: (value: unknown) => void = () => {};
+    mocks.patch.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    // A report that already ran with it, so confirming leaves no re-run to offer.
+    const { user, client } = renderJurisdiction({
+      report: { proposed: REGION, ranWith: REGION, isLatest: true },
+    });
+
+    await user.click(screen.getByRole("button", { name: `Confirm ${REGION}` }));
+
+    // Written to the contract's cache, so the page shows it with no round trip.
+    expect(isCompact()).toBe(true);
+    expect(card()).toHaveTextContent(`Confirmed jurisdiction: ${REGION}`);
+    expect(
+      client.getQueryData<ContractDetail>(["contract", CONTRACT_ID])?.confirmedJurisdiction,
+    ).toBe(REGION);
+    expect(screen.getByRole("button", { name: "Change jurisdiction" })).toBeDisabled();
+
+    answer({ data: { confirmedJurisdiction: REGION, jurisdictionConfirmedAt: CONFIRMED_AT } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Change jurisdiction" })).toBeEnabled());
+    expect(client.getQueryData<ContractDetail>(["contract", CONTRACT_ID])).toMatchObject({
+      confirmedJurisdiction: REGION,
+      jurisdictionConfirmedAt: CONFIRMED_AT,
+    });
+  });
+
+  it("puts the earlier jurisdiction and the open form back when a save fails", async () => {
+    mocks.patch.mockImplementationOnce(() => Promise.reject(new Error("boom")));
+    const { user, client } = renderJurisdiction({
+      confirmed: "Scotland",
+      report: { proposed: REGION, ranWith: "Scotland", isLatest: true },
+    });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+
+    await user.click(screen.getByRole("button", { name: "Change jurisdiction" }));
+    await user.clear(screen.getByLabelText("Jurisdiction"));
+    await user.type(screen.getByLabelText("Jurisdiction"), REGION);
+    await user.click(screen.getByRole("button", { name: "Save jurisdiction" }));
+
+    await waitFor(() =>
+      expect(mocks.toastError).toHaveBeenCalledWith("Could not save the jurisdiction"),
+    );
+    expect(screen.getByLabelText("Jurisdiction")).toHaveValue(REGION);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["contract", CONTRACT_ID] });
   });
 });

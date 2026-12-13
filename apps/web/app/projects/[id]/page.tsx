@@ -11,7 +11,13 @@ import { uploadContract } from "@/lib/upload-contract";
 import { useState, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { apiClient, getApiErrorMessage } from "@/lib/api-client";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
 import { formatDate, getRiskColor } from "@/lib/utils";
@@ -29,7 +35,6 @@ import {
   CardTitle,
   CardDescription,
 } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -61,8 +66,42 @@ import {
   File,
 } from "lucide-react";
 import { toast } from "sonner";
-import { projectDetailOptions } from "@/lib/workspace-query-options";
+import {
+  projectDetailOptions,
+  type ChatThreadDetail,
+} from "@/lib/workspace-query-options";
 import { useNavigationPrefetch } from "@/lib/use-navigation-prefetch";
+import ProjectLoading from "./loading";
+
+/**
+ * After deleting contracts, refresh only the saved chats that may show them: a cached thread whose
+ * focus or messages name one of them, one whose focus is not known yet, or one being read (the
+ * dashboard's contract deletion does the same). Cancels before invalidating, as
+ * `invalidateAfterWrite` does.
+ */
+async function invalidateChatThreadsShowing(
+  client: QueryClient,
+  contractIds: string[],
+) {
+  const ids = contractIds.map((contractId) => contractId.toLowerCase());
+  const affected = new Set(
+    client
+      .getQueryCache()
+      .findAll({ queryKey: ["chat-thread"] })
+      .filter((query) => {
+        // A read in flight may answer with what the deletion just changed.
+        if (query.state.fetchStatus === "fetching") return true;
+        const data = query.state.data as ChatThreadDetail | undefined;
+        if (!data || data.focus === undefined) return true;
+        const text = JSON.stringify(data).toLowerCase();
+        return ids.some((contractId) => text.includes(contractId));
+      }),
+  );
+  if (!affected.size) return;
+  const predicate = (query: Query) => affected.has(query);
+  await client.cancelQueries({ predicate });
+  await client.invalidateQueries({ predicate });
+}
 
 const ProjectDetails = () => {
   const params = useParams<{ id: string }>();
@@ -115,8 +154,17 @@ const ProjectDetails = () => {
         ["contracts"],
         ["contract"],
         ["projects"],
-        ["chat-thread"],
       );
+      // The project's contracts went with it. Chats are narrowed to those that may show them when
+      // the page lists every one; otherwise every cached chat is refreshed.
+      if (project && contractsOffset === 0 && !project.contractsHasMore) {
+        void invalidateChatThreadsShowing(
+          queryClient,
+          project.contracts.map((contract) => contract.id),
+        );
+      } else {
+        void invalidateAfterWrite(queryClient, ["chat-thread"]);
+      }
       for (const contract of project?.contracts ?? []) {
         queryClient.removeQueries({ queryKey: ["contract", contract.id] });
         queryClient.removeQueries({ queryKey: ["analysis", contract.id] });
@@ -273,16 +321,8 @@ const ProjectDetails = () => {
     }
   };
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen bg-transparent">
-        <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-          <Skeleton className="h-8 w-64 mb-4" />
-          <Skeleton className="h-96 w-full" />
-        </div>
-      </div>
-    );
-  }
+  // The route's loading.tsx shows the same skeleton while the page itself loads.
+  if (isLoading) return <ProjectLoading />;
 
   if (isError) {
     return (
@@ -333,7 +373,8 @@ const ProjectDetails = () => {
       {/* Header */}
       <div className="app-header">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-          <PageNav />
+          {/* The dashboard opens on its saved chat list (or the tab left for this project). */}
+          <PageNav backLinkProps={navigationIntent({ kind: "list", list: "chat" })} />
           <div className="flex flex-col items-start justify-between gap-5 sm:flex-row sm:items-center">
             <div className="min-w-0">
               <p className="app-eyebrow">Project</p>

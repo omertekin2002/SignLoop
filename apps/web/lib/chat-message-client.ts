@@ -16,7 +16,7 @@ import {
   type ChatImage,
   type ChatUpload,
   type ChatFileInfo,
-} from "@/lib/chat-files-shared";
+} from "@/lib/chat-files-constants";
 
 type ChatApiMessage = {
   images?: ChatImage[];

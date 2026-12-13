@@ -1,25 +1,40 @@
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { query, clientQuery, release, connect, randomInt } = vi.hoisted(() => ({
+const { query, tagged, clientQuery, release, connect, randomInt } = vi.hoisted(() => ({
   query: vi.fn(),
+  // The tagged-template form of `sql`, called with the statement's text ($1, $2, … for its values)
+  // and the values, so tests read it as they read `sql.query`.
+  tagged: vi.fn(),
   clientQuery: vi.fn(),
   release: vi.fn(),
   connect: vi.fn(),
   randomInt: vi.fn(),
 }));
 
-vi.mock("@vercel/postgres", () => ({ sql: { query, connect } }));
+vi.mock("@vercel/postgres", () => ({
+  sql: Object.assign(
+    (strings: TemplateStringsArray, ...values: unknown[]) =>
+      tagged(
+        strings.reduce((text, part, index) => `${text}$${index}${part}`),
+        values,
+      ),
+    { query, connect },
+  ),
+}));
 vi.mock("node:crypto", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:crypto")>()),
   randomInt,
 }));
 
 import {
+  admissionRejection,
   claimChatAdmission,
   claimGenerationOperation,
   deleteAnalysisForContract,
   getInferenceQuota,
+  listClarifyDecisionsForUser,
+  updateChatThreadTitleForUser,
 } from "./server-db";
 import { admissionLimits } from "./inference-policy";
 
@@ -199,17 +214,41 @@ describe("admission decisions", () => {
     anySlotFreesAt: null as number | null,
   };
 
-  function arrangeState(state: Partial<typeof idle>) {
-    clientQuery.mockImplementation(async (statement: string) =>
-      statement.includes('AS "dbNow"')
-        ? { rows: [{ ...idle, ...state }] }
-        : { rows: [], rowCount: 0 },
-    );
+  /** The claim function's one row: the state before the claim, and whether it was admitted. */
+  function arrangeClaim(state: Partial<typeof idle>, admitted: boolean) {
+    tagged.mockImplementation(async (text: string) => {
+      expect(text).toContain("from claim_chat_admission(");
+      return { rows: [{ ...idle, ...state, admitted }], rowCount: 1 };
+    });
   }
-  const statements = () =>
-    clientQuery.mock.calls.map(([statement]) => statement);
+  /** As the database decides it: claim_chat_admission applies admissionRejection's comparisons. */
+  function arrangeState(state: Partial<typeof idle>) {
+    arrangeClaim(state, admissionRejection({ ...idle, ...state }, limits) === null);
+  }
 
   beforeEach(() => randomInt.mockReturnValue(0));
+
+  it("claims in one statement through the claim function, with no transaction or pool reads", async () => {
+    arrangeState({});
+
+    await claimChatAdmission(limits);
+
+    expect(tagged).toHaveBeenCalledOnce();
+    const [text, values] = tagged.mock.calls[0]!;
+    expect(text).toMatch(
+      /from claim_chat_admission\(\s*\$1::text,\s*\$2::uuid,\s*\$3::integer,\s*\$4::integer,\s*\$5::integer,\s*\$6::integer\s*\)/,
+    );
+    expect(values).toEqual([
+      "principal",
+      expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+      30,
+      2,
+      1_000,
+      8,
+    ]);
+    expect(connect).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
 
   it("rejects a full hour with the seconds until its reset, plus 0-15 s jitter", async () => {
     arrangeState({ hourly: 30, own: 1 });
@@ -229,8 +268,6 @@ describe("admission decisions", () => {
       },
     });
     expect(randomInt).toHaveBeenCalledExactlyOnceWith(16);
-    expect(statements()).toContain("ROLLBACK");
-    expect(statements().some((text) => text.includes("INSERT"))).toBe(false);
 
     randomInt.mockReturnValue(15);
     expect(await claimChatAdmission(limits)).toMatchObject({
@@ -275,7 +312,24 @@ describe("admission decisions", () => {
     },
   );
 
-  it("admits under every limit and reports the quota including this claim", async () => {
+  it("reports the short busy wait when the database refuses a claim the state would admit", async () => {
+    arrangeClaim({ hourly: 3 }, false);
+
+    expect(await claimChatAdmission(limits)).toEqual({
+      retryAfter: 30,
+      reason: "busy",
+      resetAt: new Date((now + 30) * 1000).toISOString(),
+      quota: {
+        limit: 30,
+        used: 3,
+        remaining: 27,
+        resetAt: "2026-10-19T15:00:00.000Z",
+        concurrency: { limit: 2, inUse: 0 },
+      },
+    });
+  });
+
+  it("admits under every limit, reports the quota including this claim, and releases its own slot", async () => {
     arrangeState({ hourly: 17, own: 1, active: 5, daily: 400 });
 
     const grant = await claimChatAdmission(limits);
@@ -290,11 +344,16 @@ describe("admission decisions", () => {
         concurrency: { limit: 2, inUse: 2 },
       },
     });
-    expect(statements().filter((text) => text.includes("INSERT"))).toHaveLength(
-      2,
-    );
-    expect(statements().at(-1)).toBe("COMMIT");
     expect(randomInt).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+
+    query.mockResolvedValue({ rowCount: 1 });
+    await (grant as { release: () => Promise<void> }).release();
+    const token = tagged.mock.calls[0]![1][1];
+    expect(query).toHaveBeenCalledExactlyOnceWith(
+      "DELETE FROM chat_admissions WHERE token = $1",
+      [token],
+    );
   });
 
   describe("getInferenceQuota", () => {
@@ -306,23 +365,30 @@ describe("admission decisions", () => {
       vi.stubEnv("CHAT_CONCURRENCY_LIMIT", "");
     });
 
-    it("reads the claim's state query once through the pool, with no lock or writes", async () => {
-      arrangeState({});
-      await claimChatAdmission(admissionLimits("user_123"));
-      const claimRead = clientQuery.mock.calls.find(([statement]) =>
-        statement.includes('AS "dbNow"'),
-      );
+    it("reads the state query once through the pool, with no claim, lock or writes", async () => {
       query.mockResolvedValue({ rows: [{ ...idle, hourly: 4, own: 1 }] });
 
       await getInferenceQuota("user_123");
 
       expect(query).toHaveBeenCalledOnce();
-      expect(query.mock.calls[0]).toEqual(claimRead);
       expect(query.mock.calls[0]).toEqual([expect.any(String), [principal]]);
+      expect(query.mock.calls[0]![0]).toContain('AS "dbNow"');
       expect(query.mock.calls[0]![0]).not.toMatch(
-        /INSERT|UPDATE|DELETE|advisory|FOR UPDATE|BEGIN/i,
+        /INSERT|UPDATE|DELETE|advisory|FOR UPDATE|BEGIN|claim_chat_admission/i,
       );
-      expect(connect).toHaveBeenCalledOnce(); // the claim's transaction only
+      expect(tagged).not.toHaveBeenCalled();
+      expect(connect).not.toHaveBeenCalled();
+    });
+
+    it("names the same principal the claim does", async () => {
+      arrangeState({});
+      query.mockResolvedValue({ rows: [{ ...idle }] });
+
+      await claimChatAdmission(admissionLimits("user_123"));
+      await getInferenceQuota("user_123");
+
+      expect(tagged.mock.calls[0]![1][0]).toBe(principal);
+      expect(query.mock.calls[0]![1]).toEqual([principal]);
     });
 
     it("returns the account quota and a coarse status, never service-wide counts", async () => {
@@ -351,5 +417,124 @@ describe("admission decisions", () => {
 
       expect((await getInferenceQuota("user_123")).service).toBe(service);
     });
+  });
+});
+
+describe("clarify decision listing", () => {
+  const row = {
+    id: "d1",
+    contractId: entityId,
+    analysisId: null,
+    itemKey: "v1:question:x",
+    sourceRevision: "sha256:x",
+    state: "open",
+    reason: "Ask",
+    itemLabel: "Question",
+    createdAt: "2026-11-01T00:00:00.000Z",
+    updatedAt: "2026-11-01T00:00:00.000Z",
+  };
+  const none = Object.fromEntries(Object.keys(row).map((key) => [key, null]));
+
+  it("reads the owner's contract and its decisions in one owner-scoped join", async () => {
+    query.mockResolvedValue({ rows: [row], rowCount: 1 });
+
+    expect(await listClarifyDecisionsForUser("Owner", entityId)).toEqual([row]);
+    expect(query).toHaveBeenCalledOnce();
+    const [text, values] = query.mock.calls[0]!;
+    expect(text).toMatch(/FROM contracts c\s+LEFT JOIN clarify_decisions d ON d\.contract_id = c\.id AND d\.user_id = \$2/);
+    expect(text).toContain("WHERE c.id = $1 AND c.user_id = $2");
+    expect(values).toEqual([entityId, "Owner"]);
+  });
+
+  it("returns an empty list for the owner's contract without decisions", async () => {
+    query.mockResolvedValue({ rows: [none], rowCount: 1 });
+
+    expect(await listClarifyDecisionsForUser("Owner", entityId)).toEqual([]);
+  });
+
+  it("returns null when the contract is not the owner's", async () => {
+    query.mockResolvedValue({ rows: [], rowCount: 0 });
+
+    expect(await listClarifyDecisionsForUser("Owner", entityId)).toBeNull();
+    expect(query).toHaveBeenCalledOnce();
+  });
+});
+
+describe("chat thread renaming", () => {
+  it("renames only the owner's thread and reports whether it did", async () => {
+    tagged.mockResolvedValueOnce({ rows: [], rowCount: 1 });
+
+    expect(await updateChatThreadTitleForUser("Owner", entityId, "Lease terms")).toBe(true);
+    const [text, values] = tagged.mock.calls[0]!;
+    expect(text.replace(/\s+/g, " ").trim()).toBe(
+      "update chat_threads set title = $1 where id = $2 and user_id = $3",
+    );
+    expect(values).toEqual(["Lease terms", entityId, "Owner"]);
+
+    tagged.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+    expect(await updateChatThreadTitleForUser("Intruder", entityId, "Mine")).toBe(false);
+  });
+
+  it("changes the title only while it still reads the expected one", async () => {
+    tagged.mockResolvedValueOnce({ rows: [], rowCount: 0 });
+
+    expect(
+      await updateChatThreadTitleForUser("Owner", entityId, "Lease terms", "New chat"),
+    ).toBe(false);
+    const [text, values] = tagged.mock.calls[0]!;
+    expect(text.replace(/\s+/g, " ").trim()).toBe(
+      "update chat_threads set title = $1 where id = $2 and user_id = $3 and title = $4",
+    );
+    expect(values).toEqual(["Lease terms", entityId, "Owner", "New chat"]);
+  });
+});
+
+describe("schema bootstrap", () => {
+  // A fresh module per test: ensureSchema remembers a finished check for the process.
+  async function freshEnsureSchema() {
+    vi.resetModules();
+    vi.stubEnv("SKIP_SCHEMA_BOOTSTRAP", "");
+    return (await import("./server-db")).ensureSchema;
+  }
+  async function migrationFiles() {
+    return (await import("../db/migrations.js")).listMigrationFiles();
+  }
+
+  it("checks recorded migrations in one plain query and opens no connection when all are applied", async () => {
+    const files = await migrationFiles();
+    tagged.mockResolvedValue({ rows: [{ applied_count: files.length }], rowCount: 1 });
+    const ensureSchema = await freshEnsureSchema();
+
+    await ensureSchema();
+    await ensureSchema();
+
+    expect(tagged).toHaveBeenCalledOnce();
+    const [text, values] = tagged.mock.calls[0]!;
+    expect(text).toMatch(/FROM schema_migrations\s+WHERE filename = ANY\(\$1::text\[\]\)/);
+    expect(values).toEqual([`{${files.map((file) => `"${file}"`).join(",")}}`]);
+    expect(values[0]).toContain('"028_performance_optimizations.sql"');
+    expect(connect).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a migration is missing", async (files: string[]) => ({ rows: [{ applied_count: files.length - 1 }] })],
+    ["the table does not exist yet", async () => Promise.reject(Object.assign(new Error("missing"), { code: "42P01" }))],
+    ["the check itself fails", async () => Promise.reject(new Error("fetch failed"))],
+  ])("takes the locked migration path when %s", async (_label, answer) => {
+    const files = await migrationFiles();
+    tagged.mockImplementation(() => answer(files));
+    clientQuery.mockImplementation(async (statement: string) =>
+      statement.startsWith("SELECT filename FROM schema_migrations")
+        ? { rows: files.map((filename) => ({ filename })) }
+        : { rows: [] },
+    );
+    const ensureSchema = await freshEnsureSchema();
+
+    await ensureSchema();
+
+    expect(connect).toHaveBeenCalledOnce();
+    expect(clientQuery).toHaveBeenCalledWith("SELECT pg_advisory_xact_lock(736194821)");
+    expect(release).toHaveBeenCalledOnce();
   });
 });
