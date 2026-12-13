@@ -22,8 +22,17 @@ import type WordExtractor from "word-extractor";
 import { getErrorMessage } from "@/lib/utils";
 import { withAbort } from "@repo/chat-engine/bounded-response";
 import { isOleCompoundFile, validateOleCompoundFile } from "@/lib/ole-guard";
-import { largestPageRaster, type PdfDocumentProxy } from "@/lib/pdf-rasters";
-import { encodePng } from "@/lib/png-encode";
+import {
+  DRAWN_PAGE_RENDER_SCALE,
+  MAX_DRAWN_PAGE_PIXELS,
+  renderDrawnPage,
+} from "@/lib/pdf-path-raster";
+import {
+  classifyUnreadPage,
+  largestPageRaster,
+  type PdfDocumentProxy,
+} from "@/lib/pdf-rasters";
+import { encodePng, type RawRaster } from "@/lib/png-encode";
 import {
   DOC_MIME_TYPE,
   DOCX_MIME_TYPE,
@@ -53,8 +62,9 @@ const MAX_PENDING_OCR_JOBS = 2;
 const OCR_WORKER_INIT_TIMEOUT_MS = 60_000;
 const OCR_RECOGNITION_TIMEOUT_MS = 90_000;
 const OCR_LANGUAGE = "eng";
-// Scanned PDF pages are read within the parse function's 150 s deadline: at most this many
-// recognitions per PDF, within this budget for reading page images and recognizing them. Waiting
+// Scanned PDF pages, and pages drawn only as vector paths, are read within the parse function's
+// 150 s deadline: at most this many recognitions per PDF, within this budget for reading page
+// images (or rendering drawn pages) and recognizing them. Waiting
 // for the shared worker (PDF_OCR_QUEUE_WAIT_MS) and starting it (OCR_WORKER_INIT_TIMEOUT_MS) are
 // bounded separately: 10 + 60 + 70 s leaves room for the text pass.
 export const MAX_PDF_OCR_PAGES = 10;
@@ -391,14 +401,23 @@ function isOcrRasterSize({
 
 /**
  * OCR the candidate pages of an open PDF, in page order: each page's largest raster, when it is
- * large enough to hold page text and within the image pixel limit. The whole PDF takes one slot of
- * the OCR queue and starts the engine at most once, and only when a page has a usable raster. It
- * stops after MAX_PDF_OCR_PAGES recognitions, when PDF_OCR_BUDGET_MS is spent (waiting for the
- * queue and starting the engine have their own bounds), or at the first OCR failure. Pages it does
- * not read keep their flag; only the caller's abort makes it throw.
+ * large enough to hold page text and within the image pixel limit. A page with no such raster that
+ * classifyUnreadPage calls `drawn` (its text is drawn as vector paths) is rendered instead, by
+ * renderDrawnPage at DRAWN_PAGE_RENDER_SCALE within MAX_DRAWN_PAGE_PIXELS, and its rendering is read
+ * like a raster. Any other classification, or a page the renderer returns null for (one that also
+ * shows text, images, shadings or a clip it does not model), keeps its flag.
+ *
+ * Pages with a usable raster are read first, in page order; drawn pages are classified and rendered
+ * after them, in page order, with what is left of the page cap and the budget. The whole PDF takes
+ * one slot of the OCR queue and starts the engine at most once, and only when a page has a usable
+ * raster or rendering. It stops after MAX_PDF_OCR_PAGES recognitions, when
+ * PDF_OCR_BUDGET_MS is spent (reading, classifying and rendering pages count against it; waiting
+ * for the queue and starting the engine have their own bounds), or at the first OCR failure. Pages
+ * it does not read keep their flag; only the caller's abort makes it throw.
  *
  * `strict` is the same PDF opened with stopAtErrors: a page PDF.js could only read by leaving
- * something out, such as an image over the pixel limit, stays flagged (see largestPageRaster).
+ * something out, such as an image over the pixel limit, stays flagged (see largestPageRaster and
+ * classifyUnreadPage).
  */
 async function ocrPdfPages(
   pdf: PdfDocumentProxy,
@@ -413,24 +432,44 @@ async function ocrPdfPages(
   let engine: OcrEngine | null = null;
   let release: (() => void) | null = null;
   let holdsPendingJob = false;
+  // Every candidate is first tried for a raster, in page order; a page with none goes to the end
+  // of the queue, to be classified and possibly rendered once the pages with rasters are read. Drawn
+  // pages get only the recognitions and budget scanned pages leave, so a run of vector drawings
+  // (charts, plans) cannot crowd a later scanned page out.
+  const queue = candidates.map((pageNumber) => ({ pageNumber, render: false }));
   try {
-    for (const pageNumber of candidates) {
+    for (const { pageNumber, render } of queue) {
       if (recognitions >= MAX_PDF_OCR_PAGES || Date.now() >= deadline) break;
       jobSignal.throwIfAborted();
 
       let png: Buffer | null = null;
-      // Decoding a page's images counts against the budget too: a slow page must not run past it
-      // into the request deadline.
+      // Decoding a page's images, and classifying and rendering a drawn page, count against the
+      // budget too: a slow page must not run past it into the request deadline.
       const budget = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      const pageSignal = AbortSignal.any([jobSignal, budget]);
       try {
         // One page's raster at a time: it is released once encoded, before the next page.
-        const raster = await largestPageRaster(
-          pdf,
-          pageNumber,
-          isOcrRasterSize,
-          AbortSignal.any([jobSignal, budget]),
-          strict,
-        );
+        let raster: RawRaster | null = null;
+        if (!render) {
+          raster = await largestPageRaster(
+            pdf,
+            pageNumber,
+            isOcrRasterSize,
+            pageSignal,
+            strict,
+          );
+          if (!raster) queue.push({ pageNumber, render: true });
+        } else if (
+          (await classifyUnreadPage(pdf, pageNumber, pageSignal, strict)) ===
+          "drawn"
+        ) {
+          // No raster to read, but the page draws its content as vector paths: read a rendering.
+          raster = await renderDrawnPage(pdf, pageNumber, {
+            scale: DRAWN_PAGE_RENDER_SCALE,
+            maxPixels: MAX_DRAWN_PAGE_PIXELS,
+            signal: pageSignal,
+          });
+        }
         if (raster) {
           const encoded = encodePng(raster);
           png = Buffer.from(encoded.buffer, encoded.byteOffset, encoded.length);
@@ -439,21 +478,18 @@ async function ocrPdfPages(
         jobSignal.throwIfAborted();
         if (budget.aborted) {
           console.warn(
-            `Reading PDF page ${pageNumber}'s image for OCR ran past the OCR budget.`,
+            `Reading PDF page ${pageNumber} for OCR ran past the OCR budget.`,
           );
           break;
         }
-        console.warn(
-          `Could not read PDF page ${pageNumber}'s image for OCR:`,
-          error,
-        );
+        console.warn(`Could not read PDF page ${pageNumber} for OCR:`, error);
       }
       if (!png) continue;
 
       if (!engine) {
         // Bounded like an image upload: one active job plus one waiter.
         if (pendingOcrJobs >= MAX_PENDING_OCR_JOBS) {
-          console.warn("OCR is busy; scanned PDF pages stay flagged.");
+          console.warn("OCR is busy; unread PDF pages stay flagged.");
           break;
         }
         pendingOcrJobs += 1;
@@ -468,7 +504,7 @@ async function ocrPdfPages(
           );
         } catch (error: unknown) {
           jobSignal.throwIfAborted();
-          console.warn("OCR is busy; scanned PDF pages stay flagged.", error);
+          console.warn("OCR is busy; unread PDF pages stay flagged.", error);
           break;
         }
         try {
@@ -477,7 +513,7 @@ async function ocrPdfPages(
           await discardOcrEngine(null);
           jobSignal.throwIfAborted();
           console.warn(
-            "OCR is unavailable; scanned PDF pages stay flagged.",
+            "OCR is unavailable; unread PDF pages stay flagged.",
             error,
           );
           break;
@@ -679,7 +715,8 @@ function visiblePdfAnnotationText(
 /**
  * Extract text from a PDF buffer using unpdf.
  * Includes visible FreeText annotations and filled text/choice widgets in addition to page text.
- * Pages without usable text are OCR'd from their largest raster within bounds (ocrPdfPages); when
+ * Pages without usable text are OCR'd within bounds (ocrPdfPages) from their largest raster, or
+ * from a rendering when they are drawn only as vector paths; when
  * any is read the method is pdf_ocr, the OCR'd pages are listed in ocrPages, and only the pages
  * still unread in sparseTextPages. Otherwise, if the PDF appears to be scanned (low text density),
  * returns the extracted text with method pdf_scanned and the unread pages in sparseTextPages, or
@@ -854,7 +891,8 @@ export async function extractTextFromPdf(
           "PDF text exceeds the 2,000,000-character processing limit.",
         );
       }
-      const ocrPages = [...ocr.keys()];
+      // Drawn pages are read after the scanned ones, so the map is not in page order.
+      const ocrPages = [...ocr.keys()].sort((a, b) => a - b);
       const unreadPages = ocrCandidates.filter((page) => !ocr.has(page));
       const confidences = [...ocr.values()].map(({ confidence }) => confidence);
       return {

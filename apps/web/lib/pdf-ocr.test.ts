@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RawRaster } from "./png-encode";
+import { getExtractionWarning } from "./upload-pipeline";
 
-// Scanned-page OCR inside extractTextFromPdf, with the PDF parser, the page rasters and the OCR
-// engine mocked. The real engine and parser run in pdf-extraction.integration.test.ts.
+// Scanned-page OCR inside extractTextFromPdf, with the PDF parser, the page rasters, the drawn-page
+// renderer and the OCR engine mocked. The real engine and parser run in
+// pdf-extraction.integration.test.ts, and on real drawn pages in pdf-drawn-ocr.test.ts.
 
 const mocks = vi.hoisted(() => ({
   createWorker: vi.fn(),
   getDocumentProxy: vi.fn(),
   largestPageRaster: vi.fn(),
+  classifyUnreadPage: vi.fn(),
+  renderDrawnPage: vi.fn(),
 }));
 
 vi.mock("tesseract.js", () => ({
@@ -17,6 +21,12 @@ vi.mock("tesseract.js", () => ({
 vi.mock("unpdf", () => ({ getDocumentProxy: mocks.getDocumentProxy }));
 vi.mock("@/lib/pdf-rasters", () => ({
   largestPageRaster: mocks.largestPageRaster,
+  classifyUnreadPage: mocks.classifyUnreadPage,
+}));
+vi.mock("@/lib/pdf-path-raster", () => ({
+  DRAWN_PAGE_RENDER_SCALE: 200 / 72,
+  MAX_DRAWN_PAGE_PIXELS: 2_000 * 2_600,
+  renderDrawnPage: mocks.renderDrawnPage,
 }));
 
 const CLAUSE =
@@ -77,6 +87,32 @@ const read = (text: string, confidence = 90): Recognition => ({
   data: { text, confidence },
 });
 
+/** These pages are drawn only as vector paths and render to a small stand-in raster. */
+function drawnPages(pages: number[]) {
+  mocks.classifyUnreadPage.mockImplementation(
+    async (_pdf: unknown, pageNumber: number) =>
+      pages.includes(pageNumber) ? "drawn" : "unknown",
+  );
+  mocks.renderDrawnPage.mockImplementation(
+    async (_pdf: unknown, pageNumber: number): Promise<RawRaster | null> =>
+      pages.includes(pageNumber)
+        ? {
+            data: new Uint8Array(16).fill(255),
+            width: 4,
+            height: 4,
+            channels: 1,
+          }
+        : null,
+  );
+}
+
+/** A promise that rejects with the signal's reason once it aborts, and never settles otherwise. */
+function untilAborted(signal: AbortSignal): Promise<never> {
+  return new Promise((_resolve, reject) =>
+    signal.addEventListener("abort", () => reject(signal.reason)),
+  );
+}
+
 // Each test gets a fresh module instance, so no cached OCR engine or queue carries over.
 async function loadExtraction() {
   vi.resetModules();
@@ -87,6 +123,11 @@ beforeEach(() => {
   mocks.createWorker.mockReset();
   mocks.getDocumentProxy.mockReset();
   mocks.largestPageRaster.mockReset();
+  mocks.classifyUnreadPage.mockReset();
+  mocks.renderDrawnPage.mockReset();
+  // A page with no usable raster is, unless a test says otherwise, one nothing can be said of.
+  mocks.classifyUnreadPage.mockResolvedValue("unknown");
+  mocks.renderDrawnPage.mockResolvedValue(null);
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -547,5 +588,328 @@ describe("scanned PDF page OCR", () => {
 
     await expect(job).rejects.toThrow(/Failed to parse PDF/);
     expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+});
+
+describe("drawn PDF page OCR", () => {
+  it("reads a page drawn as vector paths from its rendering, in page order with scanned pages, with one engine start", async () => {
+    const lenient = pdfPages([CLAUSE.repeat(3), "", "", "", CLAUSE.repeat(3)]);
+    const strict = pdfPages(["", "", "", "", ""]);
+    mocks.getDocumentProxy
+      .mockResolvedValueOnce(lenient)
+      .mockResolvedValueOnce(strict);
+    rasters({ 2: PAGE });
+    drawnPages([3, 4]);
+    const worker = fakeWorker(
+      read("Scanned schedule.", 90),
+      read("Drawn page three.", 80),
+      read("Drawn page four.", 70),
+    );
+    mocks.createWorker.mockResolvedValueOnce(worker);
+    const { extractTextFromPdf } = await loadExtraction();
+
+    await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
+      text: [
+        CLAUSE.repeat(3).trim(),
+        "Scanned schedule. Drawn page three. Drawn page four.",
+        CLAUSE.repeat(3).trim(),
+      ].join(" "),
+      method: "pdf_ocr",
+      confidence: 99,
+      ocrPages: [2, 3, 4],
+      ocrConfidence: 80,
+    });
+    expect(mocks.createWorker).toHaveBeenCalledOnce();
+    expect(worker.recognize).toHaveBeenCalledTimes(3);
+    // A rendered page reaches the engine as a PNG file too.
+    const [image] = worker.recognize.mock.calls[1]!;
+    expect(image.subarray(1, 4).toString("latin1")).toBe("PNG");
+    // Only pages without a usable raster are classified, against the strict reading as well.
+    expect(mocks.classifyUnreadPage.mock.calls.map(([, page]) => page)).toEqual(
+      [3, 4],
+    );
+    expect(mocks.classifyUnreadPage).toHaveBeenCalledWith(
+      lenient,
+      3,
+      expect.any(AbortSignal),
+      strict,
+    );
+    expect(mocks.renderDrawnPage).toHaveBeenCalledTimes(2);
+    expect(mocks.renderDrawnPage).toHaveBeenCalledWith(lenient, 3, {
+      scale: 200 / 72,
+      maxPixels: 2_000 * 2_600,
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it.each(["blank", "unknown", "scanned"] as const)(
+    "leaves a page classified %s flagged without rendering it or starting the engine",
+    async (content) => {
+      mocks.getDocumentProxy.mockResolvedValue(
+        pdfPages([CLAUSE.repeat(3), "", CLAUSE.repeat(3)]),
+      );
+      mocks.largestPageRaster.mockResolvedValue(null);
+      mocks.classifyUnreadPage.mockResolvedValue(content);
+      const { extractTextFromPdf } = await loadExtraction();
+
+      await expect(
+        extractTextFromPdf(Buffer.from("%PDF-1.7")),
+      ).resolves.toEqual({
+        text: [CLAUSE.repeat(3).trim(), CLAUSE.repeat(3).trim()].join(" "),
+        method: "pdf_parse",
+        confidence: 66,
+        sparseTextPages: [2],
+      });
+      expect(mocks.classifyUnreadPage).toHaveBeenCalledOnce();
+      expect(mocks.renderDrawnPage).not.toHaveBeenCalled();
+      expect(mocks.createWorker).not.toHaveBeenCalled();
+    },
+  );
+
+  it("leaves a drawn page the renderer refuses flagged, and starts no engine", async () => {
+    mocks.getDocumentProxy.mockResolvedValue(
+      pdfPages([CLAUSE.repeat(3), "", CLAUSE.repeat(3)]),
+    );
+    mocks.largestPageRaster.mockResolvedValue(null);
+    mocks.classifyUnreadPage.mockResolvedValue("drawn");
+    // renderDrawnPage returns null for a drawn page that also shows text, an image or a shading.
+    mocks.renderDrawnPage.mockResolvedValue(null);
+    const { extractTextFromPdf } = await loadExtraction();
+
+    await expect(
+      extractTextFromPdf(Buffer.from("%PDF-1.7")),
+    ).resolves.toMatchObject({ method: "pdf_parse", sparseTextPages: [2] });
+    expect(mocks.renderDrawnPage).toHaveBeenCalledOnce();
+    expect(mocks.createWorker).not.toHaveBeenCalled();
+  });
+
+  it("leaves a drawn page flagged when classifying or rendering it fails, and reads the next", async () => {
+    mocks.getDocumentProxy.mockResolvedValue(pdfPages(["", "", ""]));
+    mocks.largestPageRaster.mockResolvedValue(null);
+    drawnPages([1, 2, 3]);
+    mocks.classifyUnreadPage.mockRejectedValueOnce(new Error("bad page"));
+    mocks.renderDrawnPage.mockRejectedValueOnce(new Error("bad operator"));
+    const worker = fakeWorker(read("Drawn page three."));
+    mocks.createWorker.mockResolvedValueOnce(worker);
+    const { extractTextFromPdf } = await loadExtraction();
+
+    await expect(
+      extractTextFromPdf(Buffer.from("%PDF-1.7")),
+    ).resolves.toMatchObject({
+      method: "pdf_ocr",
+      ocrPages: [3],
+      sparseTextPages: [1, 2],
+    });
+    expect(worker.recognize).toHaveBeenCalledOnce();
+  });
+
+  it("leaves a rendered page that OCR finds no text on flagged", async () => {
+    mocks.getDocumentProxy.mockResolvedValue(pdfPages(["", ""]));
+    mocks.largestPageRaster.mockResolvedValue(null);
+    drawnPages([1, 2]);
+    mocks.createWorker.mockResolvedValueOnce(
+      fakeWorker(read("  \n "), read("Drawn page two.")),
+    );
+    const { extractTextFromPdf } = await loadExtraction();
+
+    await expect(
+      extractTextFromPdf(Buffer.from("%PDF-1.7")),
+    ).resolves.toMatchObject({
+      text: "Drawn page two.",
+      method: "pdf_ocr",
+      ocrPages: [2],
+      sparseTextPages: [1],
+    });
+  });
+
+  it("reads a fully drawn PDF up to the page cap, and the warning names the pages past it", async () => {
+    const { MAX_PDF_OCR_PAGES } = await loadExtraction();
+    const pageCount = MAX_PDF_OCR_PAGES + 2;
+    const pages = Array.from({ length: pageCount }, (_, i) => i + 1);
+    mocks.getDocumentProxy.mockResolvedValue(pdfPages(pages.map(() => "")));
+    mocks.largestPageRaster.mockResolvedValue(null);
+    drawnPages(pages);
+    const worker = fakeWorker(
+      ...pages.map((page) => read(`Drawn page ${page}.`)),
+    );
+    mocks.createWorker.mockResolvedValueOnce(worker);
+    const { extractTextFromPdf } = await loadExtraction();
+
+    const result = await extractTextFromPdf(Buffer.from("%PDF-1.7"));
+
+    expect(mocks.createWorker).toHaveBeenCalledOnce();
+    expect(worker.recognize).toHaveBeenCalledTimes(MAX_PDF_OCR_PAGES);
+    // Pages past the cap are neither classified nor rendered.
+    expect(mocks.classifyUnreadPage).toHaveBeenCalledTimes(MAX_PDF_OCR_PAGES);
+    expect(mocks.renderDrawnPage).toHaveBeenCalledTimes(MAX_PDF_OCR_PAGES);
+    expect(result).toMatchObject({
+      method: "pdf_ocr",
+      ocrPages: pages.slice(0, MAX_PDF_OCR_PAGES),
+      sparseTextPages: [11, 12],
+    });
+    expect(result.text).toContain("Drawn page 1. Drawn page 2.");
+    expect(result.text).not.toContain("Drawn page 11.");
+    const warning = getExtractionWarning({
+      method: result.method,
+      confidence: result.confidence ?? null,
+      sparseTextPages: result.sparseTextPages,
+      ocrPages: result.ocrPages,
+      ocrConfidence: result.ocrConfidence,
+    });
+    expect(warning).toContain("Pages 1–10 were read by OCR");
+    expect(warning).toContain("Pages 11–12 have little or no selectable text");
+  });
+
+  it.each([
+    ["classifying", "classifyUnreadPage"],
+    ["rendering", "renderDrawnPage"],
+  ] as const)(
+    "stops %s a drawn page that outlasts the remaining budget, without throwing",
+    async (_label, slow) => {
+      const { PDF_OCR_BUDGET_MS } = await loadExtraction();
+      let now = 1_000_000;
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      mocks.getDocumentProxy.mockResolvedValue(
+        pdfPages([CLAUSE.repeat(4), "", "", "", CLAUSE.repeat(4)]),
+      );
+      mocks.largestPageRaster.mockResolvedValue(null);
+      drawnPages([2, 3, 4]);
+      // Page 3's classification or rendering never finishes on its own.
+      const original = mocks[slow].getMockImplementation()!;
+      mocks[slow].mockImplementation(
+        (pdf: unknown, page: number, third: unknown, fourth: unknown) => {
+          if (page !== 3) return original(pdf, page, third, fourth);
+          const signal =
+            slow === "renderDrawnPage"
+              ? (third as { signal: AbortSignal }).signal
+              : (third as AbortSignal);
+          return untilAborted(signal);
+        },
+      );
+      const worker = fakeWorker();
+      // Reading page 2 leaves only 20 ms of the budget for page 3.
+      worker.recognize.mockImplementation(async () => {
+        now += PDF_OCR_BUDGET_MS - 20;
+        return read("Drawn page two.");
+      });
+      mocks.createWorker.mockResolvedValueOnce(worker);
+      const { extractTextFromPdf } = await loadExtraction();
+
+      await expect(
+        extractTextFromPdf(Buffer.from("%PDF-1.7")),
+      ).resolves.toMatchObject({
+        method: "pdf_ocr",
+        ocrPages: [2],
+        sparseTextPages: [3, 4],
+      });
+      // Every page is first tried for a raster; drawn page 4 is not tried once the budget is spent.
+      expect(mocks.largestPageRaster).toHaveBeenCalledTimes(3);
+      expect(mocks[slow]).toHaveBeenCalledTimes(2);
+      expect(worker.recognize).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("leaves drawn pages flagged when the budget is already spent", async () => {
+    const { PDF_OCR_BUDGET_MS } = await loadExtraction();
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    mocks.getDocumentProxy.mockResolvedValue(pdfPages(["", "", ""]));
+    mocks.largestPageRaster.mockImplementationOnce(async () => {
+      // Reading page 1's images spends the whole budget.
+      now += PDF_OCR_BUDGET_MS;
+      return null;
+    });
+    drawnPages([1, 2, 3]);
+    mocks.renderDrawnPage.mockImplementation(
+      (_pdf: unknown, _page: number, { signal }: { signal: AbortSignal }) =>
+        untilAborted(signal),
+    );
+    const { extractTextFromPdf } = await loadExtraction();
+
+    await expect(
+      extractTextFromPdf(Buffer.from("%PDF-1.7")),
+    ).resolves.toMatchObject({
+      method: "pdf_scanned",
+      sparseTextPages: [1, 2, 3],
+    });
+    expect(mocks.largestPageRaster).toHaveBeenCalledOnce();
+    expect(mocks.classifyUnreadPage).not.toHaveBeenCalled();
+    expect(mocks.renderDrawnPage).not.toHaveBeenCalled();
+    expect(mocks.createWorker).not.toHaveBeenCalled();
+  });
+
+  it("reads scanned pages before drawn ones, so drawings cannot crowd a later scan out of the cap", async () => {
+    const { MAX_PDF_OCR_PAGES } = await loadExtraction();
+    const pageCount = MAX_PDF_OCR_PAGES + 2;
+    const scannedPage = pageCount;
+    const drawn = Array.from({ length: pageCount - 1 }, (_, i) => i + 1);
+    mocks.getDocumentProxy.mockResolvedValue(
+      pdfPages(Array.from({ length: pageCount }, () => "")),
+    );
+    rasters({ [scannedPage]: PAGE });
+    drawnPages(drawn);
+    const worker = fakeWorker();
+    worker.recognize.mockImplementation(async () => read("Read page."));
+    mocks.createWorker.mockResolvedValueOnce(worker);
+    const { extractTextFromPdf } = await loadExtraction();
+
+    const result = await extractTextFromPdf(Buffer.from("%PDF-1.7"));
+
+    expect(worker.recognize).toHaveBeenCalledTimes(MAX_PDF_OCR_PAGES);
+    // The scan is read first; the drawn pages share what is left of the cap, in page order.
+    expect(result).toMatchObject({
+      method: "pdf_ocr",
+      ocrPages: [...drawn.slice(0, MAX_PDF_OCR_PAGES - 1), scannedPage],
+      sparseTextPages: drawn.slice(MAX_PDF_OCR_PAGES - 1),
+    });
+    expect(mocks.classifyUnreadPage).toHaveBeenCalledTimes(
+      MAX_PDF_OCR_PAGES - 1,
+    );
+  });
+
+  it("rejects when the caller aborts while a page is being classified", async () => {
+    mocks.getDocumentProxy.mockResolvedValue(pdfPages(["", ""]));
+    mocks.largestPageRaster.mockResolvedValue(null);
+    mocks.classifyUnreadPage.mockImplementation(
+      (_pdf: unknown, _page: number, signal: AbortSignal) =>
+        untilAborted(signal),
+    );
+    const { extractTextFromPdf } = await loadExtraction();
+    const controller = new AbortController();
+
+    const job = extractTextFromPdf(Buffer.from("%PDF-1.7"), {
+      signal: controller.signal,
+    });
+    await vi.waitFor(() =>
+      expect(mocks.classifyUnreadPage).toHaveBeenCalledOnce(),
+    );
+    controller.abort();
+
+    await expect(job).rejects.toThrow(/Failed to parse PDF/);
+    expect(mocks.renderDrawnPage).not.toHaveBeenCalled();
+    expect(mocks.createWorker).not.toHaveBeenCalled();
+  });
+
+  it("rejects when the caller aborts while a drawn page is rendering", async () => {
+    mocks.getDocumentProxy.mockResolvedValue(pdfPages(["", ""]));
+    mocks.largestPageRaster.mockResolvedValue(null);
+    drawnPages([1, 2]);
+    mocks.renderDrawnPage.mockImplementation(
+      (_pdf: unknown, _page: number, { signal }: { signal: AbortSignal }) =>
+        untilAborted(signal),
+    );
+    const { extractTextFromPdf } = await loadExtraction();
+    const controller = new AbortController();
+
+    const job = extractTextFromPdf(Buffer.from("%PDF-1.7"), {
+      signal: controller.signal,
+    });
+    await vi.waitFor(() =>
+      expect(mocks.renderDrawnPage).toHaveBeenCalledOnce(),
+    );
+    controller.abort();
+
+    await expect(job).rejects.toThrow(/Failed to parse PDF/);
+    expect(mocks.createWorker).not.toHaveBeenCalled();
   });
 });

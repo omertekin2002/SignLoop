@@ -4,14 +4,23 @@ import { parseDocument } from "@/lib/document-parser";
 import { classifyUnreadPage } from "@/lib/pdf-rasters";
 import {
   buildMixedPdf,
+  clauseText,
   MIXED_PDF_LAYOUT,
   PDF_MIME_TYPE,
+  vectorOnlyPageLines,
 } from "@/lib/parse-bench/fixtures";
 import { getExtractionWarning } from "@/lib/upload-pipeline";
 
 const { scannedPage, vectorOnlyPages } = MIXED_PDF_LAYOUT;
 
-describe("vector-only PDF pages (known gap)", () => {
+/** The opening words of a text page of the mixed PDF: its first clause starts the page. */
+const firstWordsOf = (page: number) =>
+  clauseText(page * 12)
+    .split(" ")
+    .slice(0, 6)
+    .join(" ");
+
+describe("vector-only PDF pages", () => {
   it("builds vector-only pages with no text layer and no image, around a scanned page", async () => {
     const bytes = await buildMixedPdf();
     const { OPS } = await getResolvedPDFJS();
@@ -35,7 +44,7 @@ describe("vector-only PDF pages (known gap)", () => {
           expect(paintsImage).toBe(false);
           // PDF.js folds each path and its fill into one constructPath operation.
           expect(fnArray).toContain(OPS.constructPath);
-          // What a later slice can tell the user: the page is drawn as vector paths, not blank.
+          // What lets parsing render the page for OCR: it is drawn as vector paths, not blank.
           expect(await classifyUnreadPage(pdf, number)).toBe("drawn");
         } else if (number === scannedPage) {
           expect(text.items).toHaveLength(0);
@@ -51,39 +60,54 @@ describe("vector-only PDF pages (known gap)", () => {
     }
   });
 
-  it("flags the vector-only pages as sparse and does not OCR them, while the scanned page is read", async () => {
+  it("reads the vector-only pages by OCR from a rendering, in page order, alongside the scanned page", async () => {
     const outcome = await parseDocument(
       Buffer.from(await buildMixedPdf()),
       PDF_MIME_TYPE,
       AbortSignal.timeout(60_000),
     );
 
-    // KNOWN GAP, pinned on purpose. OCR reads only a page's largest embedded raster
-    // (largestPageRaster in lib/pdf-rasters.ts), and these pages have none, so they are never read
-    // and the warning calls them possibly scanned. Later slices of "Read the whole document"
-    // (#274's Direction) say why such a page wasn't read, then render it for OCR; update this test
-    // when they change what parseDocument reports for these pages.
+    // OCR reads the scanned page from its raster and the vector-only pages from a rendering of
+    // their paths (renderDrawnPage in lib/pdf-path-raster.ts), so no page is left unread.
     expect(outcome).toMatchObject({
       ok: true,
       method: "pdf_ocr",
-      sparseTextPages: [...vectorOnlyPages],
-      ocrPages: [scannedPage],
+      ocrPages: [scannedPage, ...vectorOnlyPages],
     });
     if (!outcome.ok) return;
-    for (const page of vectorOnlyPages) {
-      expect(outcome.ocrPages).not.toContain(page);
-    }
+    expect(outcome.sparseTextPages).toEqual([]);
     expect(outcome.text).toContain("Termination fee: 250 USD");
+
+    // Each vector-only page's text lands in page order, between the scanned page's text and the
+    // next text page's. Consecutive pages share clauses, so each search starts where the previous
+    // one matched: the page's first line, then its last.
+    const text = outcome.text.replace(/\s+/g, " ");
+    let previous = text.indexOf("Termination fee: 250 USD");
+    expect(previous).toBeGreaterThan(0);
+    for (const page of vectorOnlyPages) {
+      const lines = vectorOnlyPageLines(page);
+      for (const line of [lines[0]!, lines.at(-1)!]) {
+        const at = text.indexOf(line, previous + 1);
+        expect(at, `page ${page}: "${line}"`).toBeGreaterThan(previous);
+        previous = at;
+      }
+    }
+    const nextTextPage = Math.max(...vectorOnlyPages) + 1;
     expect(
-      getExtractionWarning({
-        method: outcome.method,
-        confidence: outcome.confidence,
-        sparseTextPages: outcome.sparseTextPages,
-        ocrPages: outcome.ocrPages,
-        ocrConfidence: outcome.ocrConfidence,
-      }),
-    ).toContain(
-      `Pages ${vectorOnlyPages.join("–")} have little or no selectable text. Any text on them is included, but if they are scanned images, their content is missing from the analysis.`,
+      text.indexOf(firstWordsOf(nextTextPage), previous + 1),
+    ).toBeGreaterThan(previous);
+
+    // The existing OCR warning covers them; no page is called unread.
+    const warning = getExtractionWarning({
+      method: outcome.method,
+      confidence: outcome.confidence,
+      sparseTextPages: outcome.sparseTextPages,
+      ocrPages: outcome.ocrPages,
+      ocrConfidence: outcome.ocrConfidence,
+    });
+    expect(warning).toContain(
+      `Pages ${scannedPage}–${vectorOnlyPages.at(-1)} were read by OCR`,
     );
+    expect(warning).not.toContain("little or no selectable text");
   }, 60_000);
 });

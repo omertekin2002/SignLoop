@@ -10,8 +10,8 @@ import {
   type ParseBenchResult,
 } from "@/lib/parse-bench/budgets";
 import {
-  DRAWN_PAGE_RENDER_BENCH,
   MIXED_PDF_LAYOUT,
+  PARSE_BENCH_FIXTURES,
 } from "@/lib/parse-bench/fixtures";
 import { PARSE_DEADLINE_MS } from "@/lib/parse-deadline";
 
@@ -103,14 +103,26 @@ describe("parse benchmark budgets", () => {
 describe("parse benchmark expectations", () => {
   const expected = {
     method: "pdf_ocr" as const,
-    sparseTextPages: [5, 6],
-    ocrPages: [4],
+    sparseTextPages: [],
+    ocrPages: [4, 5, 6],
   };
+
+  it("expects the mixed PDF's scanned and vector-only pages all to be read by OCR", () => {
+    const mixed = PARSE_BENCH_FIXTURES.find(({ name }) => name === "mixed-pdf");
+    expect(mixed?.expected).toEqual({
+      method: "pdf_ocr",
+      sparseTextPages: [],
+      ocrPages: [
+        MIXED_PDF_LAYOUT.scannedPage,
+        ...MIXED_PDF_LAYOUT.vectorOnlyPages,
+      ],
+    });
+  });
 
   it("accepts a result that matches what the fixture exercises", () => {
     expect(
       expectationMismatches(
-        result({ method: "pdf_ocr", sparseTextPages: [5, 6], ocrPages: [4] }),
+        result({ method: "pdf_ocr", sparseTextPages: [], ocrPages: [4, 5, 6] }),
         expected,
       ),
     ).toEqual([]);
@@ -124,8 +136,8 @@ describe("parse benchmark expectations", () => {
       ),
     ).toEqual([
       "sample: method pdf_parse, expected pdf_ocr",
-      "sample: sparseTextPages [4, 5, 6], expected [5, 6]",
-      "sample: ocrPages none, expected [4]",
+      "sample: sparseTextPages [4, 5, 6], expected none",
+      "sample: ocrPages none, expected [4, 5, 6]",
     ]);
   });
 
@@ -151,9 +163,9 @@ describe("parse benchmark table", () => {
         wallMs: 812,
         peakRssBytes: 224 * MIB,
         method: "pdf_ocr",
-        sparseTextPages: [5, 6],
-        ocrPages: [4],
-        textLength: 19_261,
+        sparseTextPages: [],
+        ocrPages: [4, 5, 6],
+        textLength: 23_874,
       }),
     ]);
     const [header, rule, row] = table.split("\n");
@@ -162,47 +174,7 @@ describe("parse benchmark table", () => {
     );
     expect(rule).toMatch(/^[- ]+$/);
     expect(row).toMatch(
-      /^mixed-pdf\s+0\.50 MiB\s+0\.81 s\s+224 MiB\s+pdf_ocr\s+\[5, 6\]\s+\[4\]\s+19,261$/,
+      /^mixed-pdf\s+0\.50 MiB\s+0\.81 s\s+224 MiB\s+pdf_ocr\s+none\s+\[4, 5, 6\]\s+23,874$/,
     );
-  });
-
-  it("prints each page's characters for the drawn-page render entry", () => {
-    const table = formatResultsTable([
-      result({
-        fixture: "vector-pages-render-ocr",
-        method: "path_raster_ocr",
-        ocrPages: [5, 6],
-        textLength: 4_775,
-        pageTextLengths: [
-          { page: 5, chars: 2_387 },
-          { page: 6, chars: 2_388 },
-        ],
-      }),
-    ]);
-    expect(table.split("\n")[2]).toMatch(
-      /\s+\[5, 6\]\s+4,775 \(p5 2,387, p6 2,388\)$/,
-    );
-  });
-});
-
-describe("drawn-page render entry", () => {
-  it("expects every vector-only page of the mixed PDF to be rendered and read", () => {
-    expect(DRAWN_PAGE_RENDER_BENCH.pages).toEqual(MIXED_PDF_LAYOUT.vectorOnlyPages);
-    expect(DRAWN_PAGE_RENDER_BENCH.description).toContain(
-      "not yet part of parseDocument",
-    );
-    expect(
-      expectationMismatches(
-        result({
-          method: "path_raster_ocr",
-          ocrPages: [5],
-          sparseTextPages: [6],
-        }),
-        DRAWN_PAGE_RENDER_BENCH.expected,
-      ),
-    ).toEqual([
-      "sample: sparseTextPages [6], expected none",
-      "sample: ocrPages [5], expected [5, 6]",
-    ]);
   });
 });
