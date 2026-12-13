@@ -51,8 +51,9 @@ async function onePagePdf(draw: (page: PDFPage) => void | Promise<void>) {
 async function withPdf<T>(
   bytes: Uint8Array,
   read: (pdf: PdfDocumentProxy) => Promise<T>,
+  options: Parameters<typeof getDocumentProxy>[1] = {},
 ): Promise<T> {
-  const pdf = await getDocumentProxy(bytes.slice());
+  const pdf = await getDocumentProxy(bytes.slice(), options);
   try {
     return await read(pdf);
   } finally {
@@ -186,9 +187,6 @@ describe("classifyUnreadPage", () => {
               Type: "Encoding",
               Differences: [65, PDFName.of("box")],
             },
-            FirstChar: 65,
-            LastChar: 65,
-            Widths: [1000],
           }),
         );
         page.node.setFontDictionary(PDFName.of("T3"), font);
@@ -221,21 +219,23 @@ describe("classifyUnreadPage", () => {
     // The 640×400 scan is over this limit, so PDF.js drops it and the page looks empty.
     const limit = { maxImageSize: 200_000 };
     const bytes = await onePagePdf((page) => raster(page, 640, 400));
-    const pdf = await getDocumentProxy(bytes.slice(), limit);
-    const strict = await getDocumentProxy(bytes.slice(), {
-      ...limit,
-      stopAtErrors: true,
-    });
-    try {
-      // On its own the lenient reading shows an empty page.
-      expect(await classifyUnreadPage(pdf, 1)).toBe("blank");
-      expect(await classifyUnreadPage(pdf, 1, undefined, strict)).toBe(
-        "unknown",
-      );
-    } finally {
-      await pdf.destroy();
-      await strict.destroy();
-    }
+    const strictly = { ...limit, stopAtErrors: true };
+    await withPdf(
+      bytes,
+      (strict) =>
+        withPdf(
+          bytes,
+          async (pdf) => {
+            // On its own the lenient reading shows an empty page.
+            expect(await classifyUnreadPage(pdf, 1)).toBe("blank");
+            expect(await classifyUnreadPage(pdf, 1, undefined, strict)).toBe(
+              "unknown",
+            );
+          },
+          limit,
+        ),
+      strictly,
+    );
   });
 
   it("calls a page unknown when PDF.js cannot read its operator list", async () => {

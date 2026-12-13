@@ -582,20 +582,11 @@ export type UnreadPageContent = "scanned" | "drawn" | "blank" | "unknown";
  */
 export const MAX_BLANK_STRAIGHT_SEGMENTS = 10;
 
-// PDF.js 5's path codes (DrawOPS in pdf.js's shared util), as constructPath packs them: each code
-// is followed by its coordinates.
-const MOVE_TO = 0;
-const LINE_TO = 1;
-const CURVE_TO = 2;
-const QUADRATIC_CURVE_TO = 3;
-const CLOSE_PATH = 4;
-const PATH_COORDINATES: Record<number, number> = {
-  [MOVE_TO]: 2,
-  [LINE_TO]: 2,
-  [CURVE_TO]: 6,
-  [QUADRATIC_CURVE_TO]: 4,
-  [CLOSE_PATH]: 0,
-};
+// PDF.js 5's path codes (DrawOPS in pdf.js's shared util) as constructPath packs them, each followed
+// by its coordinates: moveTo (0), lineTo (1), curveTo (2), quadraticCurveTo (3), closePath (4).
+const PATH_COORDINATES: readonly number[] = [2, 2, 6, 4, 0];
+const STRAIGHT_CODES = new Set([1, 4]);
+const CURVED_CODES = new Set([2, 3]);
 
 type PathSegments = { straight: number; curved: number };
 
@@ -620,10 +611,8 @@ function pathSegments(args: unknown[] | null | undefined): PathSegments | null {
       if (coordinates === undefined || index + coordinates >= codes.length) {
         return null;
       }
-      if (code === LINE_TO || code === CLOSE_PATH) segments.straight++;
-      else if (code === CURVE_TO || code === QUADRATIC_CURVE_TO) {
-        segments.curved++;
-      }
+      if (STRAIGHT_CODES.has(code)) segments.straight++;
+      else if (CURVED_CODES.has(code)) segments.curved++;
       index += 1 + coordinates;
     }
   }
