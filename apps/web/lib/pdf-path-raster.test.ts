@@ -301,6 +301,24 @@ describe("renderDrawnPage", () => {
     expect(at(raster!, 95, 30)).toBe(255);
   });
 
+  it("repeats an odd-length dash array before applying its phase", async () => {
+    const raster = await render((page) => {
+      // [10] is [10, 10]: phase 15 starts 5 units into the first gap.
+      page.pushOperators(
+        setLineWidth(4),
+        setDashPattern([10], 15),
+        moveTo(0, 50),
+        lineTo(100, 50),
+        stroke(),
+      );
+    });
+
+    expect(at(raster!, 2.5, 50)).toBe(255);
+    expect(at(raster!, 10, 50)).toBe(0);
+    expect(at(raster!, 20, 50)).toBe(255);
+    expect(at(raster!, 30, 50)).toBe(0);
+  });
+
   it("fills and strokes with each colour for B", async () => {
     const raster = await render((page) => {
       page.drawRectangle({
@@ -564,6 +582,31 @@ describe("renderDrawnPage", () => {
       await expect(rendering).rejects.toBe(reason);
     });
   });
+
+  it("lets an abort through while one path with many tall edges is being filled", async () => {
+    const side = 1_000;
+    const bytes = await onePagePdf(
+      (page) => {
+        // One constructPath of 3,000 full-height rectangles: thousands of active edges per row.
+        for (let n = 0; n < 3_000; n++) {
+          page.pushOperators(rectangle((n % 1_000) + 0.1, 0, 0.5, side));
+        }
+        page.pushOperators(fill());
+      },
+      [side, side],
+    );
+    await withPdf(bytes, async (pdf) => {
+      const started = performance.now();
+      await expect(
+        renderDrawnPage(pdf, 1, {
+          scale: 1,
+          maxPixels: side * side,
+          signal: AbortSignal.timeout(200),
+        }),
+      ).rejects.toMatchObject({ name: "TimeoutError" });
+      expect(performance.now() - started).toBeLessThan(2_000);
+    });
+  }, 30_000);
 });
 
 describe("renderDrawnPage on the mixed PDF's vector-only pages", () => {

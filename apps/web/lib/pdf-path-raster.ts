@@ -137,11 +137,18 @@ async function renderPage(
       signal,
     );
 
+    let lastYield = performance.now();
     const canvas: Canvas = {
       data: new Uint8Array(width * height).fill(255),
       width,
       height,
       coverage: new Float32Array(width + 1),
+      pace: async () => {
+        if (performance.now() - lastYield <= YIELD_EVERY_MS) return;
+        await new Promise((resolve) => setImmediate(resolve));
+        signal?.throwIfAborted();
+        lastYield = performance.now();
+      },
     };
     const pageMatrix = viewport.transform as unknown as Matrix;
     const initial = (): GraphicsState => ({
@@ -212,13 +219,8 @@ async function renderPage(
 
     // A clip operator applies to the path that the next constructPath draws.
     let clipPending = false;
-    let lastYield = performance.now();
     for (let index = 0; index < fnArray.length; index++) {
-      if (performance.now() - lastYield > YIELD_EVERY_MS) {
-        await new Promise((resolve) => setImmediate(resolve));
-        signal?.throwIfAborted();
-        lastYield = performance.now();
-      }
+      await canvas.pace();
       const operator = fnArray[index]!;
       const args: unknown[] | null | undefined = argsArray[index];
       if (ignored.has(operator)) continue;
@@ -336,10 +338,10 @@ async function renderPage(
           if (!paths || !paint) throw new Unrenderable("path");
           const subpaths = devicePaths(paths, state.matrix);
           if (paint.fill) {
-            fillShape(canvas, state, subpaths, paint.fill);
+            await fillShape(canvas, state, subpaths, paint.fill);
           }
           if (paint.stroke) {
-            strokeShape(canvas, state, subpaths);
+            await strokeShape(canvas, state, subpaths);
           }
           if (clipPending) clipToRectangle(state, pathRectangle(args));
           clipPending = false;
@@ -381,8 +383,13 @@ function setDash(state: GraphicsState, dash: unknown, phase: unknown): void {
   }
   const lengths = dash as number[];
   if (lengths.some((length) => !(length >= 0))) throw new Unrenderable("dash");
-  // All zero lengths, like an empty array, draw a solid line.
-  state.dash = lengths.some((length) => length > 0) ? [...lengths] : [];
+  // All zero lengths, like an empty array, draw a solid line. An odd-length array repeats to
+  // alternate dashes and gaps: [10] is [10, 10], [2, 3, 4] is [2, 3, 4, 2, 3, 4].
+  state.dash = !lengths.some((length) => length > 0)
+    ? []
+    : lengths.length % 2
+      ? [...lengths, ...lengths]
+      : [...lengths];
   state.dashPhase =
     typeof phase === "number" && Number.isFinite(phase) ? phase : 0;
 }
@@ -581,17 +588,19 @@ type Canvas = {
   height: number;
   /** One pixel row's accumulated coverage, plus a spare cell for spans ending at the right edge. */
   coverage: Float32Array;
+  /** Once YIELD_EVERY_MS has passed, let timers run and reject if the signal was aborted. */
+  pace: () => Promise<void>;
 };
 
-function fillShape(
+async function fillShape(
   canvas: Canvas,
   state: GraphicsState,
   subpaths: Subpath[],
   rule: "nonzero" | "evenodd",
-): void {
+): Promise<void> {
   if (state.fill === null || state.fillAlpha === 0) return;
   if (state.fill === "unknown") throw new Unrenderable("pattern fill");
-  fillPolygons(
+  await fillPolygons(
     canvas,
     subpaths.map((subpath) => subpath.points),
     rule,
@@ -609,11 +618,11 @@ function stretch(matrix: Matrix): number {
   return Math.sqrt(Math.abs(matrix[0] * matrix[3] - matrix[1] * matrix[2]));
 }
 
-function strokeShape(
+async function strokeShape(
   canvas: Canvas,
   state: GraphicsState,
   subpaths: Subpath[],
-): void {
+): Promise<void> {
   if (state.stroke === null || state.strokeAlpha === 0) return;
   if (state.stroke === "unknown") throw new Unrenderable("pattern stroke");
   const scale = stretch(state.matrix);
@@ -637,7 +646,7 @@ function strokeShape(
       );
     }
   }
-  fillPolygons(
+  await fillPolygons(
     canvas,
     polygons,
     "nonzero",
@@ -828,14 +837,14 @@ function oriented(polygon: number[]): number[] {
  * `alpha` inside `clip`. Each pixel row is sampled at SUBSAMPLES heights; at each, the spans
  * inside the shape by `rule` add their exact horizontal coverage, so edges come out anti-aliased.
  */
-function fillPolygons(
+async function fillPolygons(
   canvas: Canvas,
   polygons: readonly number[][],
   rule: "nonzero" | "evenodd",
   gray: number,
   alpha: number,
   clip: Box,
-): void {
+): Promise<void> {
   const { width, height, coverage, data } = canvas;
   const clipX0 = Math.max(0, clip[0]);
   const clipY0 = Math.max(0, clip[1]);
@@ -885,6 +894,8 @@ function fillPolygons(
   let active: number[] = [];
   const crossings: { x: number; winding: number }[] = [];
   for (let row = firstRow; row <= lastRow; row++) {
+    // A path with many tall edges can take long within one operator: let an abort through.
+    await canvas.pace();
     let spanMin = Infinity;
     let spanMax = -Infinity;
     for (let sample = 0; sample < SUBSAMPLES; sample++) {
