@@ -96,6 +96,8 @@ export type ChatThreadMessage = {
   quoteChecks?: import("@/lib/chat-quote-checks").ChatQuoteChecks;
   /** Pending write-tool approval requests when an assistant turn paused for confirmation. */
   pendingApprovals?: import("@/lib/chat-approval").PendingToolApproval[];
+  /** Set on a reply that ran out of time partway; Continue resumes it in place. */
+  paused?: "out_of_time";
 };
 
 /**
@@ -114,6 +116,8 @@ export type ChatThreadDetail = {
   hasMore: boolean;
   /** Absent from detail cached before the thread's first turn was saved. */
   focus?: ChatThreadFocus | null;
+  /** The assistant's working checklist for this chat; absent from detail cached before it loads. */
+  plan?: import("@/lib/chat-plan").ChatPlan | null;
 };
 
 // Inherit freshness/retry policy from the identity-scoped QueryClient for both

@@ -40,6 +40,12 @@ import {
   type ToolApprovalDecision,
 } from "@/lib/chat-approval";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
+import {
+  parseChatPlan,
+  parseChatPlanItems,
+  type ChatPlan,
+  type ChatPlanItem,
+} from "@/lib/chat-plan";
 import type { ContractNotes } from "@/lib/contract-notes";
 import {
   clarifyItemKeyStatus,
@@ -51,7 +57,7 @@ import { analysisSourceRevision } from "@/lib/clarify-keys";
 import { partyChoices } from "@/lib/contract-party";
 import { ProjectContextRecordSchema, type ProjectContextRecord } from "@/lib/schemas";
 import type { ProjectContextChange } from "@/lib/project-context-used";
-import { isUuid } from "@/lib/utils";
+import { isRecord, isUuid } from "@/lib/utils";
 import {
   CONTRACT_ADDED_FILTERS,
   CONTRACT_DECISION_FILTERS,
@@ -616,6 +622,8 @@ export type ChatMessageRecord = {
   quoteChecks?: ChatQuoteChecks;
   /** Pending owner-approval tool requests when an assistant turn paused before finishing. */
   pendingApprovals?: PendingToolApproval[];
+  /** Set on an assistant reply that ran out of time partway; Continue resumes it in place. */
+  paused?: "out_of_time";
 };
 
 export type ChatThreadSummaryRecord = {
@@ -635,6 +643,8 @@ export type ChatThreadDetailRecord = {
   updatedAt: string;
   messages: ChatMessageRecord[];
   hasMore: boolean;
+  /** The agent's working checklist for this chat (update_plan), or null when it has none. */
+  plan: ChatPlan | null;
 };
 
 type UploadedContractFileInput = {
@@ -3560,7 +3570,14 @@ export type AccountExportData = {
     updatedAt: string;
   }>;
   contextDocuments: AccountExportContextDocument[];
-  chatThreads: Array<{ id: string; title: string; createdAt: string; updatedAt: string }>;
+  chatThreads: Array<{
+    id: string;
+    title: string;
+    createdAt: string;
+    updatedAt: string;
+    /** The chat's working checklist (update_plan), or null. */
+    plan: ChatPlan | null;
+  }>;
   chatMessages: Array<Omit<ChatMessageRecord, "agentMessages" | "contractEvidence">>;
   chatFiles: Array<{
     id: string;
@@ -3612,7 +3629,8 @@ const ACCOUNT_EXPORT_QUERIES = {
       d.updated_at AS "updatedAt", d.storage_key AS "storageKey"
     FROM context_documents d JOIN projects p ON p.id = d.project_id
     WHERE p.user_id = $1 ORDER BY d.created_at, d.id`,
-  chatThreads: `SELECT id, title, created_at AS "createdAt", updated_at AS "updatedAt"
+  chatThreads: `SELECT id, title, created_at AS "createdAt", updated_at AS "updatedAt",
+      plan_json AS plan, plan_updated_at AS "planUpdatedAt"
     FROM chat_threads WHERE user_id = $1 ORDER BY created_at, id`,
   // The model's private tool transcript (agentMessages) is replay state, not conversation.
   chatMessages: `SELECT m.id, m.thread_id AS "threadId", m.role, m.content, m.position,
@@ -3651,7 +3669,19 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
       analyses: (await read<AnalysisRow>(ACCOUNT_EXPORT_QUERIES.analyses)).map(mapAnalysisRow),
       projects: await read(ACCOUNT_EXPORT_QUERIES.projects),
       contextDocuments: await read(ACCOUNT_EXPORT_QUERIES.contextDocuments),
-      chatThreads: await read(ACCOUNT_EXPORT_QUERIES.chatThreads),
+      chatThreads: (
+        await read<{
+          id: string;
+          title: string;
+          createdAt: string;
+          updatedAt: string;
+          plan: unknown;
+          planUpdatedAt: unknown;
+        }>(ACCOUNT_EXPORT_QUERIES.chatThreads)
+      ).map(({ plan, planUpdatedAt, ...thread }) => ({
+        ...thread,
+        plan: toChatPlan({ plan, planUpdatedAt }),
+      })),
       chatMessages: (
         await read<{
           id: string;
@@ -3756,6 +3786,8 @@ function mapChatMessageRow(
     role === "assistant"
       ? parsePendingToolApprovals(metadata.pendingApprovals)
       : undefined;
+  const paused =
+    role === "assistant" && !pendingApprovals && metadata.paused === "out_of_time";
 
   return {
     id: row.id,
@@ -3778,6 +3810,7 @@ function mapChatMessageRow(
     ...(interrupted ? { interrupted } : {}),
     ...(role === "assistant" && quoteChecks ? { quoteChecks } : {}),
     ...(pendingApprovals ? { pendingApprovals } : {}),
+    ...(paused ? { paused: "out_of_time" as const } : {}),
     ...(Array.isArray(metadata.files) && !(replayState === "include" && metadata.contractEvidenceInvalid === true)
       ? { files: parseChatFileInfos(metadata.files) } : {}),
   };
@@ -4097,6 +4130,7 @@ export async function getRecentChatMessagesForThreadForUser(
           'interrupted', m.metadata_json->'interrupted',
           'interruptedReason', m.metadata_json->'interruptedReason',
           'pendingApprovals', m.metadata_json->'pendingApprovals',
+          'paused', m.metadata_json->'paused',
           'agentMessages', CASE WHEN char_length((m.metadata_json->'agentMessages')::text) <= ${MAX_AGENT_STATE_CHARACTERS * 2}
             THEN m.metadata_json->'agentMessages' END,
           'webSources', CASE WHEN char_length((m.metadata_json->'webSources')::text) <= ${MAX_SOURCE_CATALOG_CHARACTERS * 2}
@@ -4166,6 +4200,8 @@ export async function getChatThreadByIdForUser(
     title: string;
     createdAt: string;
     updatedAt: string;
+    plan: unknown;
+    planUpdatedAt: unknown;
     messageId: string | null;
     role: string | null;
     content: string | null;
@@ -4179,6 +4215,8 @@ export async function getChatThreadByIdForUser(
       t.title,
       t.created_at as "createdAt",
       t.updated_at as "updatedAt",
+      t.plan_json as plan,
+      t.plan_updated_at as "planUpdatedAt",
       m.id as "messageId",
       m.role,
       m.content,
@@ -4239,6 +4277,7 @@ export async function getChatThreadByIdForUser(
       .reverse()
       .map((row) => mapChatMessageRow(row, "omit")),
     hasMore: messageRows.length > 50,
+    plan: toChatPlan(first),
   };
 }
 
@@ -4346,13 +4385,7 @@ export async function appendChatMessagesToThread(input: {
     .filter(
       (message) =>
         message.content.length > 0 ||
-        (message.role === "assistant" &&
-          Boolean(
-            parsePendingToolApprovals(
-              (message.metadata as Record<string, unknown> | null)
-                ?.pendingApprovals,
-            )?.length,
-          )),
+        (message.role === "assistant" && isPausedReplyMetadata(message.metadata)),
     );
 
   if (!cleanedMessages.length) {
@@ -4526,7 +4559,11 @@ export async function updateChatAssistantMessageForUser(input: {
   userId: string;
   threadId: string;
   messageId: string;
-  expectedApprovalId: string;
+  /**
+   * What the stored reply must still be waiting for: the approval request this resume answers, or
+   * (Continue) a pause for time. Anything else means another request resumed it first.
+   */
+  expected: { approvalId: string } | { pausedForTime: true };
   content: string;
   metadata: JsonObject;
   generatedFiles?: GeneratedChatFile[];
@@ -4535,8 +4572,7 @@ export async function updateChatAssistantMessageForUser(input: {
   await ensureSchema();
 
   let content = input.content.trim();
-  const pending = parsePendingToolApprovals(input.metadata.pendingApprovals);
-  if (!content && !pending?.length) {
+  if (!content && !isPausedReplyMetadata(input.metadata)) {
     return null;
   }
   let metadata: JsonObject = {
@@ -4567,14 +4603,19 @@ export async function updateChatAssistantMessageForUser(input: {
       [input.messageId, input.threadId],
     );
     const existingRow = existing.rows[0];
-    const existingPending = existingRow
-      ? parsePendingToolApprovals(parseJsonObject(existingRow.metadata).pendingApprovals)
-      : undefined;
-    if (
-      !existingPending?.some(
-        (approval) => approval.approvalId === input.expectedApprovalId,
-      )
-    ) {
+    const existingMetadata = existingRow ? parseJsonObject(existingRow.metadata) : {};
+    const existingPending = parsePendingToolApprovals(existingMetadata.pendingApprovals);
+    const expected = input.expected;
+    const stillWaiting = !existingRow
+      ? false
+      : "approvalId" in expected
+        ? Boolean(
+            existingPending?.some(
+              (approval) => approval.approvalId === expected.approvalId,
+            ),
+          )
+        : !existingPending?.length && existingMetadata.paused === "out_of_time";
+    if (!stillWaiting) {
       await client.query("ROLLBACK");
       return null;
     }
@@ -4735,6 +4776,70 @@ export async function recordChatApprovalDecisionForUser(input: {
   } finally {
     client.release();
   }
+}
+
+/** A reply stored before it finished: waiting for the owner's approval, or out of time. */
+function isPausedReplyMetadata(metadata: unknown): boolean {
+  const record = isRecord(metadata) ? metadata : {};
+  return (
+    Boolean(parsePendingToolApprovals(record.pendingApprovals)?.length) ||
+    record.paused === "out_of_time"
+  );
+}
+
+function toChatPlan(row: { plan: unknown; planUpdatedAt: unknown } | undefined): ChatPlan | null {
+  if (!row || !isRecord(row.plan)) return null;
+  return parseChatPlan({ items: row.plan.items, updatedAt: row.planUpdatedAt });
+}
+
+/** The thread's plan, owner-scoped: undefined when the thread is missing or another user's. */
+export async function getChatThreadPlanForUser(
+  userId: string,
+  threadId: string,
+): Promise<ChatPlan | null | undefined> {
+  await ensureSchema();
+  const { rows } = await sql.query<{ plan: unknown; planUpdatedAt: unknown }>(
+    `SELECT plan_json AS plan, plan_updated_at AS "planUpdatedAt"
+     FROM chat_threads WHERE id = $1 AND user_id = $2`,
+    [threadId, userId],
+  );
+  return rows[0] ? toChatPlan(rows[0]) : undefined;
+}
+
+export type SaveChatThreadPlanResult =
+  | { status: "saved"; plan: ChatPlan | null }
+  | { status: "not_found" };
+
+/**
+ * Replace the thread's plan (update_plan), or clear it with an empty list. Owner-scoped. The turn
+ * that writes it holds the thread's generation lease, so plan writes never interleave. The update
+ * time only moves forward, so the client can tell a newer plan from an older one.
+ */
+export async function saveChatThreadPlanForUser(input: {
+  userId: string;
+  threadId: string;
+  items: ChatPlanItem[];
+}): Promise<SaveChatThreadPlanResult> {
+  await ensureSchema();
+  const items = input.items.length ? parseChatPlanItems(input.items) : [];
+  if (items === null) throw new Error("Invalid chat plan.");
+  const plan = items.length ? JSON.stringify({ items }) : null;
+  const { rows } = await sql.query<{ plan: unknown; planUpdatedAt: unknown }>(
+    `UPDATE chat_threads
+     SET plan_json = $3::jsonb,
+       plan_updated_at = CASE
+         WHEN $3::jsonb IS NULL THEN NULL
+         ELSE greatest(
+           date_trunc('milliseconds', now()),
+           coalesce(plan_updated_at, '-infinity'::timestamptz) + interval '1 millisecond'
+         )
+       END
+     WHERE id = $1 AND user_id = $2
+     RETURNING plan_json AS plan, plan_updated_at AS "planUpdatedAt"`,
+    [input.threadId, input.userId, plan],
+  );
+  if (!rows[0]) return { status: "not_found" };
+  return { status: "saved", plan: toChatPlan(rows[0]) };
 }
 
 /** Check thread ownership before performing expensive upload extraction. */

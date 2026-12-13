@@ -15,6 +15,7 @@ import {
   parsePendingToolApprovals,
   type PendingToolApproval,
 } from "@/lib/chat-approval";
+import { parseChatPlan, type ChatPlan } from "@/lib/chat-plan";
 import {
   parseChatDownloads,
   parseChatDocuments,
@@ -42,11 +43,16 @@ type ChatApiSuccess = {
   pendingApprovals?: PendingToolApproval[];
   /** The saved thread's first title was still being written; the server stores it shortly. */
   titlePending?: true;
+  /** The reply ran out of time partway; Continue resumes it. */
+  paused?: "out_of_time";
+  /** The chat's plan as this turn left it, when the turn changed it; null once cleared. */
+  plan?: ChatPlan | null;
 };
 
 type ChatApiStreamEvent =
   | { type: "tool"; activity: ChatToolActivity }
   | { type: "approval"; request: PendingToolApproval }
+  | { type: "plan"; plan: ChatPlan | null }
   | {
       type: "delta";
       text: string;
@@ -79,7 +85,8 @@ function parseSuccess(payload: unknown): ChatApiSuccess {
 
   const message = payload.message;
   const pendingApprovals = parsePendingToolApprovals(payload.pendingApprovals);
-  if (!message.trim() && !pendingApprovals?.length) {
+  const paused = payload.paused === "out_of_time";
+  if (!message.trim() && !pendingApprovals?.length && !paused) {
     throw new Error("Chat response was empty.");
   }
 
@@ -115,6 +122,12 @@ function parseSuccess(payload: unknown): ChatApiSuccess {
     quoteChecks: parseChatQuoteChecks(payload.quoteChecks) ?? undefined,
     ...(pendingApprovals ? { pendingApprovals } : {}),
     ...(payload.titlePending === true ? { titlePending: true as const } : {}),
+    ...(paused ? { paused: "out_of_time" as const } : {}),
+    ...(payload.plan === null
+      ? { plan: null }
+      : payload.plan !== undefined && parseChatPlan(payload.plan)
+        ? { plan: parseChatPlan(payload.plan)! }
+        : {}),
   };
 }
 
@@ -122,6 +135,11 @@ export const TOOL_ACTIVITY_LABELS: Record<
   ChatToolName,
   { running: string; complete: string; error: string }
 > = {
+  update_plan: {
+    running: "Updating the plan",
+    complete: "Updated the plan",
+    error: "Could not update the plan",
+  },
   read_file: {
     running: "Reading file",
     complete: "Read file",
@@ -247,6 +265,13 @@ function parseStreamEvent(payload: unknown): ChatApiStreamEvent {
     const request = parsePendingToolApproval(payload.request);
     if (!request) throw new Error("Invalid tool approval request");
     return { type: "approval", request };
+  }
+
+  if (payload.type === "plan") {
+    if (payload.plan === null) return { type: "plan", plan: null };
+    const plan = parseChatPlan(payload.plan);
+    if (!plan) throw new Error("Invalid chat plan");
+    return { type: "plan", plan };
   }
 
   if (payload.type === "delta") {
@@ -502,6 +527,8 @@ async function* consumeChatApiResponse(
   let toolActivitySnapshot: ChatToolActivity[] = [];
   const pendingApprovals = new Map<string, PendingToolApproval>();
   let pendingApprovalsSnapshot: PendingToolApproval[] | undefined;
+  // The newest plan this turn streamed; undefined until update_plan runs.
+  let planSnapshot: ChatPlan | null | undefined;
   // With a panel's image URLs, complete inline images become object URLs as they arrive.
   let convertImages = imageUrls
     ? createInlineImageConverter(imageUrls)
@@ -516,6 +543,7 @@ async function* consumeChatApiResponse(
     message: convertImages(accumulatedMessage),
     toolActivity: toolActivitySnapshot,
     ...(pendingApprovalsSnapshot ? { pendingApprovals: pendingApprovalsSnapshot } : {}),
+    ...(planSnapshot !== undefined ? { plan: planSnapshot } : {}),
     done: false,
   });
   const clearFlush = () => {
@@ -565,7 +593,12 @@ async function* consumeChatApiResponse(
           if (event.type === "error") throw new Error(event.error);
           if (event.type === "done") {
             cleanup();
-            yield { ...event, message: finalMessage(event.message), done: true };
+            yield {
+              ...(planSnapshot !== undefined ? { plan: planSnapshot } : {}),
+              ...event,
+              message: finalMessage(event.message),
+              done: true,
+            };
             return;
           }
           if (event.type === "tool") {
@@ -583,6 +616,10 @@ async function* consumeChatApiResponse(
           } else if (event.type === "approval") {
             pendingApprovals.set(event.request.approvalId, event.request);
             pendingApprovalsSnapshot = [...pendingApprovals.values()];
+            clearFlush();
+            yield snapshot();
+          } else if (event.type === "plan") {
+            planSnapshot = event.plan;
             clearFlush();
             yield snapshot();
           } else if (event.type === "revision") {

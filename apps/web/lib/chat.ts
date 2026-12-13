@@ -26,6 +26,12 @@ import {
   chatDocumentExtension,
   type DocumentToolName,
 } from "@/lib/chat-document-tools";
+import { chatPlanExtension, type PlanToolName } from "@/lib/chat-plan-tools";
+import type { ChatPlan } from "@/lib/chat-plan";
+import {
+  CHAT_MAX_STEPS,
+  CHAT_TASK_MAX_STEPS,
+} from "@repo/chat-engine/chat";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
 import type { ChatDocument, ChatImage } from "@/lib/chat-files-shared";
 import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
@@ -46,7 +52,7 @@ export type ChatMessage = Omit<EngineChatMessage, "images"> & {
   documents?: ChatDocument[];
 };
 export type ChatToolName =
-  CoreChatToolName | ContractToolName | DocumentToolName;
+  CoreChatToolName | ContractToolName | DocumentToolName | PlanToolName;
 export type ChatToolActivity = EngineChatToolActivity<ChatToolName>;
 export type ChatReply = EngineChatReply<ChatToolName> & {
   files?: GeneratedChatFile[];
@@ -88,6 +94,17 @@ type ChatGenerationOptions = {
   onTiming?: (event: GenerationMilestone) => void;
   /** Optional post-answer verifier; returning feedback runs one repair pass and yields a revision. */
   verifyAnswer?: (answer: string) => Promise<string | null>;
+  /**
+   * Enables update_plan for a saved chat (with contractsUserId): `plan` is what earlier turns saved.
+   * While the plan has unfinished items the turn may take CHAT_TASK_MAX_STEPS steps.
+   */
+  plan?: {
+    threadId: string;
+    plan: ChatPlan | null;
+    onPlan?: (plan: ChatPlan | null) => void;
+  };
+  /** Pause a resumable turn at a step boundary after this long (see ChatEngineOptions.pauseAfterMs). */
+  pauseAfterMs?: number;
 };
 
 /** Preflight image requests before starting the stream or optional title generation. */
@@ -118,6 +135,15 @@ export async function* generateChatReplyStream(
       options?.enableContractWrites &&
       options?.toolApprovalSecret,
   );
+  const planTools =
+    options?.contractsUserId && options.plan
+      ? chatPlanExtension({
+          userId: options.contractsUserId,
+          threadId: options.plan.threadId,
+          plan: options.plan.plan,
+          onPlan: options.plan.onPlan,
+        })
+      : null;
   for await (const chunk of generateEngineReplyStream<ChatToolName>(
     withFileInventory,
     {
@@ -130,6 +156,15 @@ export async function* generateChatReplyStream(
       firstChunkTimeoutMs: options?.firstChunkTimeoutMs,
       onTiming: options?.onTiming,
       verifyAnswer: options?.verifyAnswer,
+      ...(planTools
+        ? {
+            maxSteps: () =>
+              planTools.isTask() ? CHAT_TASK_MAX_STEPS : CHAT_MAX_STEPS,
+          }
+        : {}),
+      ...(options?.pauseAfterMs !== undefined
+        ? { pauseAfterMs: options.pauseAfterMs }
+        : {}),
       ...(enableWrites
         ? {
             toolApproval: CONTRACT_WRITE_TOOL_APPROVAL,
@@ -150,6 +185,7 @@ export async function* generateChatReplyStream(
           ...(options?.enableDocuments
             ? [chatDocumentExtension(documents, (file) => files.push(file))]
             : []),
+          ...(planTools ? [planTools.extension] : []),
         ],
         ...(options?.enableImageGeneration
           ? {

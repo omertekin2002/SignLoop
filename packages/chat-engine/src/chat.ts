@@ -1,6 +1,5 @@
 import {
   ToolLoopAgent,
-  isStepCount,
   tool,
   type ModelMessage,
   type TelemetryOptions,
@@ -45,11 +44,20 @@ import { ResearchUnavailableError, type ResearchMode } from "./research-policy";
 
 // Search now returns leads rather than a brief, so a normal run is search -> several reads ->
 // answer. That needs more steps than a loop whose search already came back answer-shaped.
-const MAX_STEPS = 10;
+/** Steps one turn may take unless its caller sets ChatEngineOptions.maxSteps. */
+export const CHAT_MAX_STEPS = 10;
+/** The larger budget a caller may grant a turn that is working through a multi-step task. */
+export const CHAT_TASK_MAX_STEPS = 24;
 const MAX_SEARCHES = 3;
 // Budget chain in SignLoop: route maxDuration 300s > route abort 275s > this deadline > per-step
 // first-chunk guard.
 const GENERATION_TIMEOUT_MS = 260_000;
+/**
+ * For callers that can resume a turn (ChatEngineOptions.pauseAfterMs): a turn still working this
+ * long after it started stops at its next step boundary and ends paused, instead of running into
+ * GENERATION_TIMEOUT_MS. It leaves the step in flight 90 seconds to finish.
+ */
+export const CHAT_PAUSE_AFTER_MS = 170_000;
 // High reasoning counts against each step's output budget, so the cap leaves room for it
 // alongside a long answer.
 export const CHAT_MAX_OUTPUT_TOKENS = 16_384;
@@ -114,6 +122,12 @@ export type ChatMessage = {
   awaitingApproval?: boolean;
   /** Owner approval responses appended when resuming this paused assistant turn. */
   approvalResponses?: ChatToolApprovalResponse[];
+  /**
+   * True when this assistant message ended paused because its turn ran out of time
+   * (ChatReply.paused). As the last message it resumes: its tool exchanges are replayed without its
+   * partial text, and the model carries on from them.
+   */
+  pausedForTime?: boolean;
   contractEvidence?: ContractEvidence[];
   /** The source catalog of an earlier reply; the latest one is inherited. */
   webSources?: WebSearchSource[];
@@ -215,6 +229,12 @@ export type ChatReply<TTool extends string = string> = {
   figures?: FigureVerification;
   /** Present only when the loop paused for owner tool approval before completing. */
   pendingApprovals?: ChatToolApprovalRequest<TTool>[];
+  /**
+   * Present only when ChatEngineOptions.pauseAfterMs stopped the loop between steps. `message` is
+   * then whatever text came before the pause, and agentMessages holds the finished tool exchanges a
+   * later request resumes from (see ChatMessage.pausedForTime).
+   */
+  paused?: "out_of_time";
 };
 export type ChatReplyStreamChunk<TTool extends string = string> =
   | { type: "delta"; text: string }
@@ -277,6 +297,19 @@ export type ChatEngineOptions = {
    * Unset leaves behavior unchanged.
    */
   experimental_toolApprovalSecret?: string | Uint8Array;
+  /**
+   * The most steps this turn may take; defaults to CHAT_MAX_STEPS. A function is read before every
+   * step, so a turn can earn a larger budget once it turns out to be a task; the budget never
+   * shrinks within a turn. The last step is always asked to answer without tools.
+   */
+  maxSteps?: number | (() => number);
+  /**
+   * Opt-in for callers that can resume a turn: once this many milliseconds have passed since the
+   * turn started, the loop stops at the next step boundary and the reply ends with
+   * `paused: "out_of_time"` instead of running on into the deadline. The answer check
+   * (verifyAnswer) is skipped once this time has passed. Unset leaves behavior unchanged.
+   */
+  pauseAfterMs?: number;
 };
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -403,6 +436,10 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     ...(options.signal ? [options.signal] : []),
   ]);
   signal.throwIfAborted();
+  const startedAt = Date.now();
+  const pauseAfterMs = options.pauseAfterMs;
+  const outOfTime = () =>
+    pauseAfterMs !== undefined && Date.now() - startedAt >= pauseAfterMs;
   const hasImages = messages.some((message) => message.role === "user" && message.images?.length);
   const providers = hasImages
     ? options.providers.filter((provider) => provider.supportsImageInput === true)
@@ -614,6 +651,20 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     ((CORE_TOOL_NAMES as readonly string[]).includes(name)
       ? describeToolInput(name as CoreChatToolName, input)
       : "");
+  // Read before every step and never lowered, so a turn that becomes a task keeps what it earned.
+  let stepBudget = 1;
+  const currentStepBudget = () => {
+    const requested =
+      typeof options.maxSteps === "function"
+        ? options.maxSteps()
+        : (options.maxSteps ?? CHAT_MAX_STEPS);
+    if (Number.isFinite(requested))
+      stepBudget = Math.max(stepBudget, Math.floor(requested));
+    return stepBudget;
+  };
+  // Only the first pass may pause for time; a repair pass is not started once time is short.
+  let pauseArmed = false;
+  let stoppedForTime = false;
   const agent = new ToolLoopAgent({
     model: routed.model,
     instructions: `${messages
@@ -623,7 +674,14 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         "\n\n",
       )}\n\n${buildAuthoritativeUtcTimeContext(options.now?.())}\n\n${buildToolInstructions(toolNotes)}${strictResearch ? STRICT_RESEARCH_INSTRUCTIONS : ""}`,
     tools,
-    stopWhen: isStepCount(MAX_STEPS),
+    stopWhen: [
+      ({ steps }) => steps.length >= currentStepBudget(),
+      () => {
+        if (!pauseArmed || !outOfTime()) return false;
+        stoppedForTime = true;
+        return true;
+      },
+    ],
     maxOutputTokens:
       options.maxOutputTokens === null
         ? undefined
@@ -649,7 +707,8 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         }
       : {}),
     prepareStep: ({ stepNumber }) => {
-      if (stepNumber >= MAX_STEPS - 1) return { toolChoice: "none" as const };
+      if (stepNumber >= currentStepBudget() - 1)
+        return { toolChoice: "none" as const };
       // Until fresh evidence arrives, strict research may only call the research tools.
       if (strictResearch && !researchEvidence.length)
         return {
@@ -689,7 +748,9 @@ export async function* generateChatReplyStream<TTool extends string = string>(
             : replayed;
           const isResumingTurn =
             index === nonSystemMessages.length - 1 &&
-            (message.awaitingApproval === true || approvalParts.length > 0);
+            (message.awaitingApproval === true ||
+              message.pausedForTime === true ||
+              approvalParts.length > 0);
           if (isResumingTurn) {
             resumedAgentPrefix = withResponses;
             return withResponses;
@@ -730,6 +791,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         answer: string;
         passMessages: ModelMessage[];
         pendingApprovals: ChatToolApprovalRequest<TTool>[];
+        pausedForTime: boolean;
       },
       void
     > {
@@ -737,6 +799,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       // Where the last spliced image ends, so text that directly follows it is set apart.
       let imageEnd = -1;
       let finished = false;
+      let pausedForTime = false;
       const pendingApprovals: ChatToolApprovalRequest<TTool>[] = [];
       const startIndex = agentMessages.length;
       // AI SDK 7 forwards stream options it does not declare, such as onError, from ToolLoopAgent
@@ -864,13 +927,25 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         if (part.type === "finish") {
           const pausedForApproval =
             pendingApprovals.length > 0 && part.finishReason === "tool-calls";
-          if (part.finishReason !== "stop" && !pausedForApproval)
+          // Approval takes precedence: that step's writes wait for the owner either way.
+          pausedForTime =
+            !pausedForApproval &&
+            stoppedForTime &&
+            part.finishReason === "tool-calls";
+          if (
+            part.finishReason !== "stop" &&
+            !pausedForApproval &&
+            !pausedForTime
+          )
             throw new Error(`Chat did not complete (${part.finishReason})`);
           finished = true;
         }
       }
       signal.throwIfAborted();
-      if (!finished || (!passAnswer.trim() && !pendingApprovals.length))
+      if (
+        !finished ||
+        (!passAnswer.trim() && !pendingApprovals.length && !pausedForTime)
+      )
         throw new Error("AI stream ended before successful completion");
       // responseMessages includes initialResponseMessages (executed/denied approved tools on
       // resume) ahead of step response messages; replace the onStepEnd slice so resume results
@@ -885,20 +960,27 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         answer: passAnswer,
         passMessages: fullPassMessages,
         pendingApprovals,
+        pausedForTime,
       };
     };
 
+    pauseArmed = true;
     const firstPass = yield* runAgentPass(initialMessages, !strictResearch);
+    pauseArmed = false;
     let answer = firstPass.answer;
     const pendingApprovals = firstPass.pendingApprovals;
-    if (!pendingApprovals.length) {
+    const paused = firstPass.pausedForTime;
+    // Strict research never shows an unverified partial answer, so a paused one keeps no text.
+    if (paused && strictResearch) answer = "";
+    if (!pendingApprovals.length && !paused) {
       if (strictResearch) {
         if (!readThisTurn.size || !researchEvidence.length)
           throw new ResearchUnavailableError();
         // Strict mode never exposes an unverified partial answer; tool progress still streams live.
         yield { type: "delta", text: answer };
       }
-      if (options.verifyAnswer) {
+      // Past the pause time a repair pass would likely run into the deadline; keep the answer.
+      if (options.verifyAnswer && !outOfTime()) {
         const feedback = await withAbort(
           Promise.resolve(options.verifyAnswer(answer.trim())),
           signal,
@@ -950,6 +1032,9 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         readSources: [...readThisTurn],
         figures: verifyFigures(answer, evidence),
         ...(pendingApprovals.length ? { pendingApprovals } : {}),
+        ...(paused && !pendingApprovals.length
+          ? { paused: "out_of_time" as const }
+          : {}),
       },
     };
   } finally {

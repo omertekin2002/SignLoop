@@ -49,6 +49,7 @@ vi.mock("@/lib/server-db", () => ({
   updateChatThreadTitleForUser,
   // No thread in these tests is about a contract (see chat-route-focus.test.ts).
   getChatThreadFocusForUser: vi.fn().mockResolvedValue(null),
+  getChatThreadPlanForUser: vi.fn().mockResolvedValue(null),
   getChatFocusContractForUser: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("@/lib/chat-title", () => ({ generateChatTitle }));

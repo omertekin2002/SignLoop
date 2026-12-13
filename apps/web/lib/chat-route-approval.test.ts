@@ -12,6 +12,7 @@ const {
   getContractRevisionForUser,
   recordChatApprovalDecisionForUser,
   updateChatAssistantMessageForUser,
+  getChatThreadPlanForUser,
   getModelAvailabilitySnapshot,
   generateChatTitle,
   generateChatReply,
@@ -31,6 +32,7 @@ const {
   getContractRevisionForUser: vi.fn(),
   recordChatApprovalDecisionForUser: vi.fn(),
   updateChatAssistantMessageForUser: vi.fn(),
+  getChatThreadPlanForUser: vi.fn(),
   getModelAvailabilitySnapshot: vi.fn(),
   generateChatTitle: vi.fn(),
   generateChatReply: vi.fn(),
@@ -57,6 +59,7 @@ vi.mock("@/lib/server-db", () => ({
   updateChatAssistantMessageForUser,
   updateChatThreadTitleForUser: vi.fn(),
   getChatThreadFocusForUser: vi.fn().mockResolvedValue(null),
+  getChatThreadPlanForUser,
   getChatFocusContractForUser: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("@/lib/chat-title", () => ({ generateChatTitle }));
@@ -219,6 +222,7 @@ beforeEach(() => {
     imageGenerationAvailable: false,
   });
   getChatTurnByTurnId.mockResolvedValue(null);
+  getChatThreadPlanForUser.mockResolvedValue(null);
   getChatDocumentsForUser.mockResolvedValue([]);
   generateChatTitle.mockResolvedValue(null);
   getContractRevisionForUser.mockResolvedValue({
@@ -462,7 +466,7 @@ describe("answering an approval request", () => {
         userId: "owner",
         threadId,
         messageId: "a0000000-0000-4000-8000-000000000002",
-        expectedApprovalId: approvalId,
+        expected: { approvalId },
         content: resumedReply.message,
         metadata: expect.not.objectContaining({ pendingApprovals: expect.anything() }),
       }),
@@ -599,7 +603,7 @@ describe("answering an approval request", () => {
       ],
     });
     expect(updateChatAssistantMessageForUser).toHaveBeenCalledWith(
-      expect.objectContaining({ expectedApprovalId: secondApprovalId }),
+      expect.objectContaining({ expected: { approvalId: secondApprovalId } }),
     );
   });
 
@@ -653,6 +657,361 @@ describe("answering an approval request", () => {
     auth.mockResolvedValue({ userId: null });
 
     const response = await POST(approvalRequest({ approvalId, approved: true }));
+
+    expect(response.status).toBe(401);
+    expect(generateChatReplyStream).not.toHaveBeenCalled();
+  });
+});
+
+const savedPlan = {
+  items: [
+    { text: "Read the liability clause", status: "done" },
+    { text: "Check the renewal notice", status: "in_progress" },
+  ],
+  updatedAt: "2026-12-01T00:00:00.500Z",
+};
+
+/** A saved reply that ran out of time after one finished lookup. */
+function timedOutReply(content = "I have read the liability clause") {
+  return {
+    id: "a0000000-0000-4000-8000-000000000002",
+    threadId,
+    role: "assistant" as const,
+    content,
+    position: 2,
+    createdAt: "2026-12-01T00:00:01.000Z",
+    model: "selected-model",
+    provider: "primary-openai-compatible",
+    agentMessages: [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "call-0",
+            toolName: "read_contract",
+            input: { contractId },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "call-0",
+            toolName: "read_contract",
+            output: { type: "json", value: { text: "Liability is capped." } },
+          },
+        ],
+      },
+    ],
+    contractEvidence: [{ id: contractId, revision: "sha256:abc" }],
+    paused: "out_of_time" as const,
+  };
+}
+
+function continueRequest(extra: Record<string, unknown> = {}) {
+  return new Request("http://localhost/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ threadId, continue: true, stream: true, ...extra }),
+  });
+}
+
+describe("a saved turn that runs out of time", () => {
+  beforeEach(() => {
+    getRecentChatMessagesForThreadForUser.mockResolvedValue([]);
+    appendChatMessagesToThread.mockImplementation(async (input) => [
+      { ...question, content: input.messages[0].content },
+      timedOutReply(input.messages[1].content),
+    ]);
+  });
+
+  it("is saved as paused with its partial text, and the done event says so", async () => {
+    generateChatReplyStream.mockImplementation(async function* () {
+      yield { type: "delta", text: "I have read the liability clause" };
+      yield {
+        type: "done",
+        reply: {
+          message: "I have read the liability clause",
+          model: "selected-model",
+          provider: "primary-openai-compatible",
+          webSearch: {
+            query: "liability caps",
+            sources: [{ title: "Guide", url: "https://example.com/guide" }],
+          },
+          agentMessages: timedOutReply().agentMessages,
+          contractEvidence: [{ id: contractId, revision: "sha256:abc" }],
+          paused: "out_of_time",
+        },
+      };
+    });
+
+    const streamed = await events(
+      await POST(
+        new Request("http://localhost/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            threadId,
+            stream: true,
+            messages: [{ role: "user", content: question.content }],
+          }),
+        }),
+      ),
+    );
+
+    expect(appendChatMessagesToThread).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        messages: [
+          expect.objectContaining({ role: "user" }),
+          expect.objectContaining({
+            role: "assistant",
+            // Sources are added once the reply finishes, not to the part that ran out of time.
+            content: "I have read the liability clause",
+            metadata: expect.objectContaining({
+              paused: "out_of_time",
+              agentMessages: timedOutReply().agentMessages,
+            }),
+          }),
+        ],
+      }),
+    );
+    expect(streamed.at(-1)).toMatchObject({
+      type: "done",
+      paused: "out_of_time",
+      persisted: true,
+    });
+  });
+
+  it("gives a saved chat its plan and the pause deadline, and streams each plan it saves", async () => {
+    getChatThreadPlanForUser.mockResolvedValue(savedPlan);
+    const updatedPlan = {
+      items: savedPlan.items.map((item) => ({ ...item, status: "done" })),
+      updatedAt: "2026-12-01T00:00:02.000Z",
+    };
+    generateChatReplyStream.mockImplementation(async function* (
+      _messages: unknown,
+      options: { plan?: { onPlan?: (plan: unknown) => void } },
+    ) {
+      options.plan?.onPlan?.(updatedPlan);
+      yield { type: "done", reply: { message: "Both steps are done.", webSearch: null } };
+    });
+    appendChatMessagesToThread.mockImplementation(async (input) => [
+      { ...question, content: input.messages[0].content },
+      { ...timedOutReply(input.messages[1].content), paused: undefined },
+    ]);
+
+    const streamed = await events(
+      await POST(
+        new Request("http://localhost/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            threadId,
+            stream: true,
+            messages: [{ role: "user", content: "Finish the checklist." }],
+          }),
+        }),
+      ),
+    );
+
+    expect(getChatThreadPlanForUser).toHaveBeenCalledExactlyOnceWith("owner", threadId);
+    expect(generateChatReplyStream).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({
+        pauseAfterMs: expect.any(Number),
+        plan: expect.objectContaining({ threadId, plan: savedPlan }),
+      }),
+    );
+    expect(streamed).toContainEqual({ type: "plan", plan: updatedPlan });
+    expect(streamed.at(-1)).toMatchObject({ type: "done", plan: updatedPlan });
+    expect(streamed.at(-1)).not.toHaveProperty("paused");
+  });
+
+  it("gives a temporary chat no plan and no pause", async () => {
+    generateChatReplyStream.mockImplementation(async function* () {
+      yield { type: "done", reply: { message: "Hello.", webSearch: null } };
+    });
+
+    await events(
+      await POST(
+        new Request("http://localhost/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            temporary: true,
+            stream: true,
+            messages: [{ role: "user", content: "Hi" }],
+          }),
+        }),
+      ),
+    );
+
+    const options = generateChatReplyStream.mock.calls[0]![1] as Record<string, unknown>;
+    expect(options.plan).toBeUndefined();
+    expect(options.pauseAfterMs).toBeUndefined();
+    expect(getChatThreadPlanForUser).not.toHaveBeenCalled();
+  });
+
+  it("tells the model a reply the user did not continue ran out of time", async () => {
+    getRecentChatMessagesForThreadForUser.mockResolvedValue([question, timedOutReply()]);
+    generateChatReplyStream.mockImplementation(async function* () {
+      yield { type: "done", reply: { message: "The rent is 1,200.", webSearch: null } };
+    });
+    appendChatMessagesToThread.mockImplementation(async (input) => [
+      { ...question, content: input.messages[0].content },
+      { ...timedOutReply(input.messages[1].content), paused: undefined },
+    ]);
+
+    await events(
+      await POST(
+        new Request("http://localhost/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            threadId,
+            stream: true,
+            messages: [{ role: "user", content: "Never mind, what is the rent?" }],
+          }),
+        }),
+      ),
+    );
+
+    const history = generateChatReplyStream.mock.calls[0]![0] as Array<{
+      role: string;
+      content: string;
+      pausedForTime?: boolean;
+    }>;
+    const earlier = history.find((message) => message.role === "assistant");
+    expect(earlier?.content).toMatch(/ran out of time before it finished/);
+    expect(earlier?.pausedForTime).toBeUndefined();
+  });
+});
+
+describe("continuing a reply that ran out of time", () => {
+  const finished = {
+    message: "The liability cap is 12 months of fees, and renewal needs 30 days' notice.",
+    model: "selected-model",
+    provider: "primary-openai-compatible",
+    webSearch: null,
+    agentMessages: timedOutReply().agentMessages,
+    contractEvidence: [{ id: contractId, revision: "sha256:abc" }],
+  };
+
+  beforeEach(() => {
+    getRecentChatMessagesForThreadForUser.mockResolvedValue([question, timedOutReply()]);
+    generateChatReplyStream.mockImplementation(async function* () {
+      yield { type: "delta", text: finished.message };
+      yield { type: "done", reply: finished };
+    });
+    updateChatAssistantMessageForUser.mockImplementation(async (input) => [
+      { ...timedOutReply(input.content), paused: undefined },
+    ]);
+  });
+
+  it("resumes the turn from its saved steps and replaces the paused reply in place", async () => {
+    const response = await POST(continueRequest());
+    const streamed = await events(response);
+
+    expect(response.status).toBe(200);
+    expect(admitChat).toHaveBeenCalledExactlyOnceWith("owner");
+    const [history, options] = generateChatReplyStream.mock.calls[0]!;
+    expect(history).toContainEqual({
+      role: "system",
+      content: expect.stringMatching(/ran out of time partway through this task/),
+    });
+    expect(history.at(-2)).toMatchObject({ role: "user", content: question.content });
+    expect(history.at(-1)).toEqual(
+      expect.objectContaining({
+        role: "assistant",
+        pausedForTime: true,
+        agentMessages: timedOutReply().agentMessages,
+        contractEvidence: [{ id: contractId, revision: "sha256:abc" }],
+      }),
+    );
+    expect(options).toMatchObject({ pauseAfterMs: expect.any(Number) });
+    expect(appendChatMessagesToThread).not.toHaveBeenCalled();
+    expect(updateChatAssistantMessageForUser).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        userId: "owner",
+        threadId,
+        messageId: "a0000000-0000-4000-8000-000000000002",
+        expected: { pausedForTime: true },
+        content: finished.message,
+        metadata: expect.not.objectContaining({ paused: expect.anything() }),
+      }),
+    );
+    expect(streamed.at(-1)).toMatchObject({
+      type: "done",
+      message: finished.message,
+      persisted: true,
+    });
+    expect(streamed.at(-1)).not.toHaveProperty("paused");
+  });
+
+  it("saves the reply as paused again when the continued turn also runs out of time", async () => {
+    generateChatReplyStream.mockImplementation(async function* () {
+      yield {
+        type: "done",
+        reply: { ...finished, message: "", paused: "out_of_time" },
+      };
+    });
+
+    const streamed = await events(await POST(continueRequest()));
+
+    expect(updateChatAssistantMessageForUser).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        expected: { pausedForTime: true },
+        content: "",
+        metadata: expect.objectContaining({ paused: "out_of_time" }),
+      }),
+    );
+    expect(streamed.at(-1)).toMatchObject({ type: "done", paused: "out_of_time" });
+  });
+
+  it("refuses when the newest reply is not paused, before spending quota", async () => {
+    getRecentChatMessagesForThreadForUser.mockResolvedValue([
+      question,
+      { ...timedOutReply("Done."), paused: undefined },
+    ]);
+
+    const response = await POST(continueRequest());
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "There is no paused reply to continue in this chat.",
+    });
+    expect(admitChat).not.toHaveBeenCalled();
+    expect(generateChatReplyStream).not.toHaveBeenCalled();
+  });
+
+  it("reports a paused reply that another request already continued", async () => {
+    updateChatAssistantMessageForUser.mockResolvedValue(null);
+
+    const streamed = await events(await POST(continueRequest()));
+
+    expect(streamed.at(-1)).toMatchObject({ type: "done", persisted: false });
+  });
+
+  it.each([
+    ["a temporary chat", { temporary: true }],
+    ["a message", { messages: [{ role: "user", content: "Hi" }] }],
+    ["an approval", { approval: { approvalId, approved: true } }],
+    ["a value other than true", { continue: "yes" }],
+  ])("rejects a continue request with %s", async (_label, extra) => {
+    const response = await POST(continueRequest(extra));
+
+    expect(response.status).toBe(400);
+    expect(claimGenerationOperation).not.toHaveBeenCalled();
+    expect(generateChatReplyStream).not.toHaveBeenCalled();
+  });
+
+  it("requires a signed-in owner", async () => {
+    auth.mockResolvedValue({ userId: null });
+
+    const response = await POST(continueRequest());
 
     expect(response.status).toBe(401);
     expect(generateChatReplyStream).not.toHaveBeenCalled();

@@ -1652,6 +1652,20 @@ describe("tool approval pause and resume", () => {
     expect(results?.map((part) => part.toolCallId).sort()).toEqual(["call-a", "call-b"]);
   });
 
+  it("pauses for approval rather than for time when a step both runs late and asks for a write", async () => {
+    const execute = vi.fn(async () => ({ saved: true, id: "never" }));
+    mocks.responses.mockReturnValue(
+      sequencedModel([toolStep(0, "write_note", { title: "T", body: "B" })]),
+    );
+    const reply = await engine.generateChatReply(
+      [{ role: "user", content: "Save it." }],
+      { ...approvalOptions(execute), pauseAfterMs: 0 },
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(reply.pendingApprovals).toHaveLength(1);
+    expect(reply.paused).toBeUndefined();
+  });
+
   it("leaves a gateway-style run without approval options unchanged", async () => {
     const execute = vi.fn(async () => ({ saved: true, id: "ran" }));
     mocks.responses.mockReturnValue(
@@ -1693,5 +1707,123 @@ describe("tool approval pause and resume", () => {
     await expect(generateChatReply(messages)).rejects.toThrow(
       "Chat did not complete (tool-calls)",
     );
+  });
+});
+
+describe("step budget and out-of-time pause", () => {
+  const searchOptions = () => options({ enableWebSearch: true });
+
+  it("keeps ten steps by default and never pauses without pauseAfterMs", async () => {
+    expect(engine.CHAT_MAX_STEPS).toBe(10);
+    const model = scriptedModel(["A", "B", "C", "D", "E", "F", "G", "H", "I"]);
+    mocks.responses.mockReturnValue(model);
+    const reply = await engine.generateChatReply(messages, searchOptions());
+    expect(model.doStreamCalls).toHaveLength(10);
+    expect(reply.paused).toBeUndefined();
+  });
+
+  it("takes the caller's step budget and asks its last step to answer without tools", async () => {
+    const model = scriptedModel(["A", "B", "C"]);
+    mocks.responses.mockReturnValue(model);
+    const reply = await engine.generateChatReply(messages, {
+      ...searchOptions(),
+      maxSteps: 4,
+    });
+    expect(model.doStreamCalls).toHaveLength(4);
+    expect(model.doStreamCalls[2]?.toolChoice).not.toEqual({ type: "none" });
+    expect(model.doStreamCalls[3]?.toolChoice).toEqual({ type: "none" });
+    expect(reply.message).toBe("Answer [1]");
+  });
+
+  it("raises the budget when the turn becomes a task and never lowers it again", async () => {
+    let budget = 3;
+    mocks.search.mockImplementation(async (query: string) => {
+      // The first search makes this a task; a later attempt to shrink the budget is ignored.
+      budget = query === "A" ? 6 : 2;
+      return { provider: "brave", query, brief: null, results: [] };
+    });
+    const model = scriptedModel(["A", "B", "C", "D", "E"]);
+    mocks.responses.mockReturnValue(model);
+    await engine.generateChatReply(messages, {
+      ...searchOptions(),
+      maxSteps: () => budget,
+    });
+    expect(model.doStreamCalls).toHaveLength(6);
+    expect(model.doStreamCalls[2]?.toolChoice).not.toEqual({ type: "none" });
+    expect(model.doStreamCalls[5]?.toolChoice).toEqual({ type: "none" });
+  });
+
+  it("pauses at a step boundary once out of time, then resumes from the saved exchanges", async () => {
+    const verifyAnswer = vi.fn(async () => null);
+    mocks.responses.mockReturnValue(
+      sequencedModel([
+        {
+          stream: simulateReadableStream({
+            initialDelayInMs: null,
+            chunkDelayInMs: null,
+            chunks: [
+              { type: "text-start", id: "text" },
+              { type: "text-delta", id: "text", delta: "Checking the web first." },
+              { type: "text-end", id: "text" },
+              {
+                type: "tool-call",
+                toolCallId: "call-late",
+                toolName: "search_web",
+                input: JSON.stringify({ query: "late payment interest" }),
+              },
+              { type: "finish", finishReason: { unified: "tool-calls", raw: undefined }, usage },
+            ],
+          }),
+        },
+      ]),
+    );
+    const chunks: ChatReplyStreamChunk[] = [];
+    for await (const chunk of engine.generateChatReplyStream(messages, {
+      ...searchOptions(),
+      pauseAfterMs: 0,
+      verifyAnswer,
+    }))
+      chunks.push(chunk);
+    const done = chunks.at(-1);
+    if (done?.type !== "done") throw new Error("expected a done chunk");
+    const paused = done.reply;
+    // The finished tool exchange is kept; nothing is checked or repaired once time is short.
+    expect(paused.paused).toBe("out_of_time");
+    expect(paused.message).toBe("Checking the web first.");
+    expect(verifyAnswer).not.toHaveBeenCalled();
+    expect(mocks.search).toHaveBeenCalledOnce();
+    expect(paused.toolActivity).toEqual([
+      expect.objectContaining({ id: "call-late", status: "complete" }),
+    ]);
+    const stored = JSON.parse(JSON.stringify(paused.agentMessages)) as ChatMessage["agentMessages"];
+    expect(JSON.stringify(stored)).toContain("Evidence for late payment interest");
+
+    const resumeModel = scriptedModel();
+    mocks.responses.mockReturnValue(resumeModel);
+    const resumed = await engine.generateChatReply(
+      [
+        ...messages,
+        { role: "assistant", content: paused.message, agentMessages: stored, pausedForTime: true },
+      ],
+      searchOptions(),
+    );
+    const prompt = resumeModel.doStreamCalls[0]?.prompt ?? [];
+    // The model carries on from the tool result; the partial text is not replayed as an answer.
+    expect(prompt.at(-1)?.role).toBe("tool");
+    expect(JSON.stringify(prompt)).toContain("Evidence for late payment interest");
+    expect(JSON.stringify(prompt)).not.toContain("Checking the web first.");
+    expect(resumed.message).toBe("Answer [1]");
+    expect(resumed.paused).toBeUndefined();
+    expect(mocks.search).toHaveBeenCalledOnce();
+  });
+
+  it("finishes a turn that answers before running out of time", async () => {
+    mocks.responses.mockReturnValue(scriptedModel());
+    const reply = await engine.generateChatReply(messages, {
+      ...searchOptions(),
+      pauseAfterMs: 0,
+    });
+    expect(reply.message).toBe("Answer [1]");
+    expect(reply.paused).toBeUndefined();
   });
 });

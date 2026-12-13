@@ -40,5 +40,7 @@ export function toPublicChatMessage(message: ChatMessageRecord) {
     ...(message.pendingApprovals?.length
       ? { pendingApprovals: message.pendingApprovals }
       : {}),
+    // A reply that ran out of time, so Continue survives a reload.
+    ...(message.paused ? { paused: message.paused } : {}),
   };
 }

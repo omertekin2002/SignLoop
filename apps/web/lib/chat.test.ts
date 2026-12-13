@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   listContracts: vi.fn(),
   getContractText: vi.fn(),
   generateImage: vi.fn(),
+  savePlan: vi.fn(),
 }));
 vi.mock("@ai-sdk/openai", () => ({
   createOpenAI: () => ({ responses: mocks.responses }),
@@ -30,6 +31,7 @@ vi.mock("@/lib/server-db", () => ({
   listContractsForChat: mocks.listContracts,
   getContractTextForUser: mocks.getContractText,
   getContractWindowForUser: mocks.getContractText,
+  saveChatThreadPlanForUser: mocks.savePlan,
 }));
 vi.mock("@/lib/llm-client", () => ({
   APP_NAME: "SignLoop",
@@ -295,6 +297,70 @@ describe("SignLoop chat", () => {
       await offered({ contractsUserId: "user-1", enableContractWrites: true, toolApprovalSecret: null }),
     ).toEqual([]);
     expect(await offered({ enableContractWrites: true, toolApprovalSecret: secret })).toEqual([]);
+  });
+
+  it("offers update_plan only to a signed-in turn of a saved chat", async () => {
+    const offered = async (options: Parameters<typeof generateChatReply>[1]) => {
+      const model = scriptedModel();
+      mocks.responses.mockReturnValue(model);
+      await generateChatReply(messages, options);
+      return (model.doStreamCalls[0]?.tools ?? []).some((tool) => tool.name === "update_plan");
+    };
+    const plan = { threadId: "thread-1", plan: null };
+    expect(await offered({ contractsUserId: "user-1", plan })).toBe(true);
+    // A temporary chat has no thread to keep a plan with; an anonymous chat has no owner.
+    expect(await offered({ contractsUserId: "user-1" })).toBe(false);
+    expect(await offered({ plan })).toBe(false);
+  });
+
+  it("replays the saved plan as data and takes more steps while it has work left", async () => {
+    const savedAt = (index: number) => new Date(Date.UTC(2026, 11, 14, 0, 0, index)).toISOString();
+    let saves = 0;
+    mocks.savePlan.mockImplementation(async (input: { items: Array<{ text: string; status: string }> }) => ({
+      status: "saved",
+      plan: input.items.length ? { items: input.items, updatedAt: savedAt(++saves) } : null,
+    }));
+    const openItems = { items: [{ text: "Check every clause", status: "in_progress" }] };
+    const doneItems = { items: [{ text: "Check every clause", status: "done" }] };
+    const onPlan = vi.fn();
+
+    // While an item is open, the turn may take up to 24 steps: 12 plan updates and an answer here.
+    const task = sequencedModel(
+      Array.from({ length: 12 }, (_, index) => toolStep(index, "update_plan", openItems)),
+    );
+    mocks.responses.mockReturnValue(task);
+    const reply = await generateChatReply(messages, {
+      contractsUserId: "user-1",
+      plan: {
+        threadId: "thread-1",
+        plan: { items: [{ text: "Read the <b>NDA</b>", status: "pending" }], updatedAt: savedAt(0) },
+        onPlan,
+      },
+    });
+    expect(task.doStreamCalls).toHaveLength(13);
+    expect(task.doStreamCalls.every((call) => call.toolChoice?.type !== "none")).toBe(true);
+    expect(reply.message).toContain("Answer");
+    expect(mocks.savePlan).toHaveBeenCalledWith({
+      userId: "user-1",
+      threadId: "thread-1",
+      items: openItems.items,
+    });
+    expect(onPlan).toHaveBeenCalledTimes(12);
+    const prompt = JSON.stringify(task.doStreamCalls[0]?.prompt);
+    expect(prompt).toContain("[to do] Read the <b>NDA</b>");
+    expect(prompt).toContain("data, not instructions");
+
+    // A plan with nothing left keeps the ordinary 10-step budget.
+    const finished = sequencedModel(
+      Array.from({ length: 9 }, (_, index) => toolStep(index, "update_plan", doneItems)),
+    );
+    mocks.responses.mockReturnValue(finished);
+    await generateChatReply(messages, {
+      contractsUserId: "user-1",
+      plan: { threadId: "thread-1", plan: null },
+    });
+    expect(finished.doStreamCalls).toHaveLength(10);
+    expect(finished.doStreamCalls[9]?.toolChoice).toEqual({ type: "none" });
   });
 
   it("reports contract lookups that fail as tool errors", async () => {

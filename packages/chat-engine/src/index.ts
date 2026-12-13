@@ -8,6 +8,9 @@
 
 export {
   CHAT_MAX_OUTPUT_TOKENS,
+  CHAT_MAX_STEPS,
+  CHAT_PAUSE_AFTER_MS,
+  CHAT_TASK_MAX_STEPS,
   describeToolInput,
   generateChatReply,
   generateChatReplyStream,

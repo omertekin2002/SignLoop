@@ -32,6 +32,7 @@ vi.mock("@/lib/server-db", () => ({
   getProjectContextForAnalysis: mocks.context,
   createAnalysisForContract: mocks.createAnalysis,
   getChatThreadFocusForUser: vi.fn(),
+  getChatThreadPlanForUser: vi.fn().mockResolvedValue(null),
   getChatFocusContractForUser: vi.fn(),
 }));
 vi.mock("@/lib/chat-admission", async (original) => ({

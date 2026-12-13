@@ -157,6 +157,25 @@ describe("GET /api/chat/threads/[id]", () => {
     }
   });
 
+  it("returns the chat's plan and marks a reply that ran out of time", async () => {
+    const plan = {
+      items: [{ text: "Check the notice period", status: "in_progress" }],
+      updatedAt: "2026-10-01T10:00:04.000Z",
+    };
+    const record = threadRecord();
+    record.messages[1] = { ...record.messages[1]!, content: "", paused: "out_of_time" } as never;
+    getChatThreadByIdForUser.mockResolvedValue({ ...record, plan });
+    auth.mockResolvedValue({ userId: "owner" });
+
+    const { data } = (await (await GET(getRequest(), params(THREAD_ID))).json()) as {
+      data: { plan: unknown; messages: Record<string, unknown>[] };
+    };
+
+    expect(data.plan).toEqual(plan);
+    expect(data.messages[1]).toMatchObject({ content: "", paused: "out_of_time" });
+    expect(data.messages[1]).not.toHaveProperty("agentMessages");
+  });
+
   it("reports no focus for an ordinary chat", async () => {
     auth.mockResolvedValue({ userId: "owner" });
     getChatThreadByIdForUser.mockResolvedValue(threadRecord());
