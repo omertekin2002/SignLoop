@@ -137,6 +137,25 @@ describe("Providers", () => {
     expect(mounts.count).toBe(2);
   });
 
+  it("replaces a loading client with a read in flight when auth resolves to signed out", async () => {
+    const { clients, mounts, resolve } = setup();
+    const loadingClient = clients.at(-1)!;
+    let answer!: (value: string) => void;
+    const read = loadingClient.fetchQuery({
+      queryKey: ["in-flight-before-sign-out"],
+      queryFn: () => new Promise<string>((finish) => (answer = finish)),
+    });
+
+    resolve({ loading: false, user: null });
+    answer("previous session");
+    await read.catch(() => undefined);
+
+    const next = clients.at(-1)!;
+    expect(next).not.toBe(loadingClient);
+    expect(next.getQueryData(["in-flight-before-sign-out"])).toBeUndefined();
+    expect(mounts.count).toBe(2);
+  });
+
   it("keeps the client while auth reloads after resolving", () => {
     const { clients, mounts, resolve } = setup();
     resolve({ loading: false, user: { id: "user-a" } });

@@ -25,18 +25,19 @@ type ClientState = {
   resolvedIdentity: string | null;
 };
 
+/** True when the client holds a read, or has one in flight, that a session may have authorized. */
 function holdsData(client: QueryClient) {
   return client
     .getQueryCache()
     .getAll()
-    .some((query) => query.state.data !== undefined);
+    .some((query) => query.state.data !== undefined || query.state.fetchStatus === "fetching");
 }
 
 /**
  * The client for the identity auth reports. The first resolution adopts the client used while auth
  * loaded, so a hard load neither remounts the app nor refetches what it started. Signed-out reads
- * hold nothing to leak, but a client that already holds data when the first answer is "anonymous"
- * may have read a session that has since ended, so it is replaced. Every later change of identity
+ * hold nothing to leak, but a client that holds data, or is still fetching it, when the first answer
+ * is "anonymous" may have read a session that has since ended, so it is replaced. Every later change of identity
  * gets a fresh client and a new generation.
  */
 function nextClientState(state: ClientState, identity: string): ClientState {
