@@ -11,6 +11,11 @@ import {
   type ChatQuoteChecks,
 } from "@/lib/chat-quote-checks";
 import {
+  parsePendingToolApproval,
+  parsePendingToolApprovals,
+  type PendingToolApproval,
+} from "@/lib/chat-approval";
+import {
   parseChatDownloads,
   parseChatDocuments,
   type ChatDownloadFile,
@@ -33,14 +38,21 @@ type ChatApiSuccess = {
   quota?: AccountQuota;
   /** A reply about one contract: its quotations, each checked against the contract's text. */
   quoteChecks?: ChatQuoteChecks;
+  /** Pending owner-approval requests when the turn paused before running write tools. */
+  pendingApprovals?: PendingToolApproval[];
   /** The saved thread's first title was still being written; the server stores it shortly. */
   titlePending?: true;
 };
 
 type ChatApiStreamEvent =
   | { type: "tool"; activity: ChatToolActivity }
+  | { type: "approval"; request: PendingToolApproval }
   | {
       type: "delta";
+      text: string;
+    }
+  | {
+      type: "revision";
       text: string;
     }
   | ({
@@ -66,7 +78,8 @@ function parseSuccess(payload: unknown): ChatApiSuccess {
   }
 
   const message = payload.message;
-  if (!message.trim()) {
+  const pendingApprovals = parsePendingToolApprovals(payload.pendingApprovals);
+  if (!message.trim() && !pendingApprovals?.length) {
     throw new Error("Chat response was empty.");
   }
 
@@ -100,6 +113,7 @@ function parseSuccess(payload: unknown): ChatApiSuccess {
       typeof payload.persisted === "boolean" ? payload.persisted : undefined,
     quota: parseAccountQuota(payload.quota) ?? undefined,
     quoteChecks: parseChatQuoteChecks(payload.quoteChecks) ?? undefined,
+    ...(pendingApprovals ? { pendingApprovals } : {}),
     ...(payload.titlePending === true ? { titlePending: true as const } : {}),
   };
 }
@@ -144,6 +158,51 @@ export const TOOL_ACTIVITY_LABELS: Record<
     complete: "Listed contracts",
     error: "Contract list unavailable",
   },
+  get_analysis: {
+    running: "Reading analysis",
+    complete: "Read analysis",
+    error: "Analysis unavailable",
+  },
+  list_decisions: {
+    running: "Reading decisions",
+    complete: "Read decisions",
+    error: "Decisions unavailable",
+  },
+  get_notes: {
+    running: "Reading notes",
+    complete: "Read notes",
+    error: "Notes unavailable",
+  },
+  compare_drafts: {
+    running: "Comparing drafts",
+    complete: "Compared drafts",
+    error: "Comparison unavailable",
+  },
+  check_quotes: {
+    running: "Checking quotations",
+    complete: "Checked quotations",
+    error: "Quotation check unavailable",
+  },
+  record_decision: {
+    running: "Recording decision",
+    complete: "Recorded decision",
+    error: "Decision not saved",
+  },
+  save_notes: {
+    running: "Saving notes",
+    complete: "Saved notes",
+    error: "Notes not saved",
+  },
+  set_party: {
+    running: "Setting party",
+    complete: "Set party",
+    error: "Party not saved",
+  },
+  set_jurisdiction: {
+    running: "Setting jurisdiction",
+    complete: "Set jurisdiction",
+    error: "Jurisdiction not saved",
+  },
 };
 
 /** Keep only recognized tool activity so malformed saved metadata cannot break the transcript. */
@@ -184,9 +243,22 @@ function parseStreamEvent(payload: unknown): ChatApiStreamEvent {
     return { type: "tool", activity };
   }
 
+  if (payload.type === "approval") {
+    const request = parsePendingToolApproval(payload.request);
+    if (!request) throw new Error("Invalid tool approval request");
+    return { type: "approval", request };
+  }
+
   if (payload.type === "delta") {
     return {
       type: "delta",
+      text: typeof payload.text === "string" ? payload.text : "",
+    };
+  }
+
+  if (payload.type === "revision") {
+    return {
+      type: "revision",
       text: typeof payload.text === "string" ? payload.text : "",
     };
   }
@@ -428,8 +500,10 @@ async function* consumeChatApiResponse(
   const toolActivity = new Map<string, ChatToolActivity>();
   // Text snapshots share the same array until a tool actually changes.
   let toolActivitySnapshot: ChatToolActivity[] = [];
+  const pendingApprovals = new Map<string, PendingToolApproval>();
+  let pendingApprovalsSnapshot: PendingToolApproval[] | undefined;
   // With a panel's image URLs, complete inline images become object URLs as they arrive.
-  const convertImages = imageUrls
+  let convertImages = imageUrls
     ? createInlineImageConverter(imageUrls)
     : (message: string) => message;
   const finalMessage = (message: string) =>
@@ -441,6 +515,7 @@ async function* consumeChatApiResponse(
   const snapshot = (): ChatApiStreamSnapshot => ({
     message: convertImages(accumulatedMessage),
     toolActivity: toolActivitySnapshot,
+    ...(pendingApprovalsSnapshot ? { pendingApprovals: pendingApprovalsSnapshot } : {}),
     done: false,
   });
   const clearFlush = () => {
@@ -503,6 +578,19 @@ async function* consumeChatApiResponse(
               continue;
             toolActivity.set(event.activity.id, event.activity);
             toolActivitySnapshot = [...toolActivity.values()];
+            clearFlush();
+            yield snapshot();
+          } else if (event.type === "approval") {
+            pendingApprovals.set(event.request.approvalId, event.request);
+            pendingApprovalsSnapshot = [...pendingApprovals.values()];
+            clearFlush();
+            yield snapshot();
+          } else if (event.type === "revision") {
+            accumulatedMessage = event.text;
+            firstText = false;
+            convertImages = imageUrls
+              ? createInlineImageConverter(imageUrls)
+              : (message: string) => message;
             clearFlush();
             yield snapshot();
           } else if (event.text) {

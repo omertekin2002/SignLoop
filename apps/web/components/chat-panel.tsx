@@ -18,6 +18,11 @@ import {
   MessageFileDownloads,
 } from "@/components/chat-files";
 import { MessageQuoteChecks } from "@/components/chat-quote-checks";
+import { ChatApprovalCard } from "@/components/chat-approval-card";
+import {
+  parsePendingToolApprovals,
+  type PendingToolApproval,
+} from "@/lib/chat-approval";
 
 import { toast } from "sonner";
 import { chatRequestFailure } from "@/lib/chat-request-error";
@@ -207,7 +212,8 @@ function toRuntimeMessage(message: ChatThreadMessage): ThreadMessageLike {
       message.provider ||
       message.files?.length ||
       message.interrupted ||
-      message.quoteChecks)
+      message.quoteChecks ||
+      message.pendingApprovals?.length)
       ? {
           metadata: {
             custom: {
@@ -220,6 +226,9 @@ function toRuntimeMessage(message: ChatThreadMessage): ThreadMessageLike {
                 : {}),
               ...(message.quoteChecks
                 ? { quoteChecks: message.quoteChecks }
+                : {}),
+              ...(message.pendingApprovals?.length
+                ? { pendingApprovals: message.pendingApprovals }
                 : {}),
             },
           },
@@ -248,6 +257,21 @@ function restoreSavedThread(input: {
   }
   input.runtime.thread.cancelRun();
   input.runtime.thread.reset(toRuntimeMessages(input.messages));
+}
+
+/** Resolve once the runtime has no run in progress (a resumed run winds down after its stream). */
+function waitForRunEnd(runtime: AssistantRuntime): Promise<void> {
+  return new Promise((resolve) => {
+    if (!runtime.thread.getState().isRunning) {
+      resolve();
+      return;
+    }
+    const unsubscribe = runtime.thread.subscribe(() => {
+      if (runtime.thread.getState().isRunning) return;
+      unsubscribe();
+      resolve();
+    });
+  });
 }
 
 /**
@@ -279,6 +303,83 @@ function mergeStoredTurn(
     if (!replaced) kept.push(message);
   }
   return [...kept, ...stored];
+}
+
+/**
+ * Signature identifying a saved thread's rendered messages, including in-place updates when a
+ * pending owner-approval message resolves to its final answer.
+ */
+function threadHydrationSignature(
+  threadId: string,
+  messages: readonly ChatThreadMessage[],
+): string {
+  const last = messages[messages.length - 1];
+  const pending =
+    last?.pendingApprovals
+      ?.map(
+        (item) =>
+          `${item.approvalId}=${item.decision ? (item.decision.approved ? "y" : "n") : "?"}`,
+      )
+      .join(",") ?? "";
+  return `${threadId}:${messages.length}:${last?.id ?? "none"}:${last?.content.length ?? 0}:${pending}`;
+}
+
+type ChatApprovalContextValue = {
+  canResolve: boolean;
+  busyApproval: { approvalId: string; decision: "approve" | "deny" } | null;
+  errorApproval: { approvalId: string; message: string } | null;
+  decide: (request: PendingToolApproval, approved: boolean) => void;
+};
+
+const ChatApprovalContext = createContext<ChatApprovalContextValue | null>(null);
+
+/**
+ * Owner-approval cards for a reply that paused before a write. Only the newest reply can still be
+ * answered; an older one says its request lapsed when the conversation moved on.
+ */
+function MessagePendingApprovals() {
+  const approval = useContext(ChatApprovalContext);
+  const isLast = useMessage((state) => state.isLast);
+  const isRunning = useThread((state) => state.isRunning);
+  const rawPending = useMessage(
+    (state) =>
+      (state.metadata.custom as { pendingApprovals?: unknown } | undefined)
+        ?.pendingApprovals,
+  );
+  const pending = parsePendingToolApprovals(rawPending);
+  if (!pending?.length) return null;
+  if (!isLast)
+    return (
+      <p className="mt-2 text-[13px] text-muted-foreground">
+        {pending.length === 1
+          ? "This change was not approved, so nothing was changed."
+          : "These changes were not approved, so nothing was changed."}
+      </p>
+    );
+  if (!approval?.canResolve) return null;
+  return (
+    <div className="mt-2 space-y-2">
+      {pending.map((request) => (
+        <ChatApprovalCard
+          key={request.approvalId}
+          request={request}
+          busyDecision={
+            approval.busyApproval?.approvalId === request.approvalId
+              ? approval.busyApproval.decision
+              : null
+          }
+          disabled={isRunning || approval.busyApproval !== null}
+          error={
+            approval.errorApproval?.approvalId === request.approvalId
+              ? approval.errorApproval.message
+              : null
+          }
+          onApprove={(item) => approval.decide(item, true)}
+          onDeny={(item) => approval.decide(item, false)}
+        />
+      ))}
+    </div>
+  );
 }
 
 /** Mark a saved reply that was cut off, and offer Retry on the newest turn. */
@@ -538,6 +639,7 @@ const ChatMessage = () => {
             />
             <MessageFileDownloads />
             <MessageQuoteChecks />
+            <MessagePendingApprovals />
             <InterruptedReplyNotice />
             <MessagePrimitive.Error>
               <ChatMessageError />
@@ -746,6 +848,7 @@ const NO_AGENT_MESSAGES: readonly unknown[] = Object.freeze([]);
 const NO_WEB_SOURCES: readonly unknown[] = Object.freeze([]);
 const NO_FILES: readonly unknown[] = Object.freeze([]);
 const NO_DOCUMENTS: readonly unknown[] = Object.freeze([]);
+const NO_PENDING_APPROVALS: readonly PendingToolApproval[] = Object.freeze([]);
 // Uploads sent at once; more would compete with each other for a slow connection.
 const ATTACHMENT_UPLOAD_CONCURRENCY = 3;
 
@@ -803,6 +906,15 @@ export const ChatPanel = memo(function ChatPanel({
   const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
+  const [busyApproval, setBusyApproval] = useState<{
+    approvalId: string;
+    decision: "approve" | "deny";
+  } | null>(null);
+  const [errorApproval, setErrorApproval] = useState<{
+    approvalId: string;
+    message: string;
+  } | null>(null);
+  const busyApprovalRef = useRef(false);
   const [restoreGuard] = useState(createOperationGuard);
   const [savedChatSession] = useState(() =>
     createSavedChatSession(async (id) => {
@@ -830,6 +942,8 @@ export const ChatPanel = memo(function ChatPanel({
   const startedFocusRef = useRef<Record<string, ChatThreadFocus>>({});
   const newlyCreatedThreadIdsRef = useRef<Set<string>>(new Set());
   const previousActiveThreadIdRef = useRef<string | null>(null);
+  // The thread on screen, read after an awaited approval to drop a result for a thread left since.
+  const activeThreadIdRef = useRef<string | null>(null);
   const [attachmentAdapter] = useState(chatAttachmentAdapter);
   // Object URLs for streamed generated images, revoked once no message in this panel shows them.
   const [imageUrls] = useState(createChatImageUrls);
@@ -1140,6 +1254,8 @@ export const ChatPanel = memo(function ChatPanel({
                   files: snapshot.files ?? NO_FILES,
                   documents: snapshot.documents ?? NO_DOCUMENTS,
                   quoteChecks: snapshot.quoteChecks ?? null,
+                  pendingApprovals:
+                    snapshot.pendingApprovals ?? NO_PENDING_APPROVALS,
                 },
               },
             };
@@ -1207,7 +1323,10 @@ export const ChatPanel = memo(function ChatPanel({
                   previous?.messages ?? [],
                   stored,
                 );
-                hydratedSignatureRef.current = `${threadId}:${messages.length}:${messages.at(-1)?.id ?? "none"}`;
+                hydratedSignatureRef.current = threadHydrationSignature(
+                  threadId!,
+                  messages,
+                );
                 return {
                   id: threadId!,
                   title: previous?.title ?? "Chat",
@@ -1282,8 +1401,16 @@ export const ChatPanel = memo(function ChatPanel({
     activeThreadQuery.isLoadingError &&
     !newlyCreatedThreadIdsRef.current.has(activeThreadId);
 
+  useLayoutEffect(() => {
+    activeThreadIdRef.current = temporary ? null : activeThreadId;
+  }, [activeThreadId, temporary]);
+
   useEffect(() => {
     setPersistenceWarning(false);
+    // A thread switch cancels the runtime's run, a resumed approval included.
+    busyApprovalRef.current = false;
+    setBusyApproval(null);
+    setErrorApproval(null);
   }, [activeThreadId, temporary]);
 
   useEffect(() => {
@@ -1381,8 +1508,7 @@ export const ChatPanel = memo(function ChatPanel({
     const thread = activeThreadQuery.data;
     if (!thread) return;
 
-    const lastMessage = thread.messages[thread.messages.length - 1];
-    const signature = `${thread.id}:${thread.messages.length}:${lastMessage?.id ?? "none"}`;
+    const signature = threadHydrationSignature(thread.id, thread.messages);
     const isNewlyCreatedThread = newlyCreatedThreadIdsRef.current.has(
       thread.id,
     );
@@ -1493,6 +1619,163 @@ export const ChatPanel = memo(function ChatPanel({
     }
   };
 
+  // Approve or deny a paused reply's write request. The answer goes to the server, which runs
+  // the approved write and the rest of the turn; the continuation streams in as a new run in place
+  // of the paused reply, and the thread is then reloaded from what the server stored.
+  const decideApproval = async (
+    request: PendingToolApproval,
+    approved: boolean,
+  ) => {
+    const threadId = activeThreadId;
+    if (temporary || !threadId || busyApprovalRef.current) return;
+    const state = runtime.thread.getState();
+    if (state.isRunning) return;
+    const paused = state.messages.at(-1);
+    if (paused?.role !== "assistant") return;
+    busyApprovalRef.current = true;
+    setBusyApproval({
+      approvalId: request.approvalId,
+      decision: approved ? "approve" : "deny",
+    });
+    setErrorApproval(null);
+    let completed: ChatApiStreamSnapshot | null = null;
+    let failure: string | null = null;
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    try {
+      runtime.thread.resumeRun({
+        parentId: state.messages.at(-2)?.id ?? null,
+        stream: async function* ({ abortSignal }) {
+          const savedRun = savedChatSession.beginRun(abortSignal);
+          let admitted = false;
+          try {
+            const response = await fetch("/api/chat", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                threadId,
+                approval: { approvalId: request.approvalId, approved },
+                stream: true,
+              }),
+              signal: abortSignal,
+            });
+            savedRun.assertCurrent();
+            if (!response.ok) {
+              const rejection = chatRequestFailure(
+                await response.json().catch(() => null),
+                response.status,
+                response.headers.get("Retry-After"),
+              );
+              void syncUsage(queryClient, rejection.quota);
+              failure = rejection.message;
+              throw new Error(rejection.message);
+            }
+            admitted = true;
+            for await (const snapshot of readChatApiResponse(
+              response,
+              abortSignal,
+              imageUrls,
+            )) {
+              savedRun.assertCurrent();
+              if (snapshot.done) completed = snapshot;
+              yield {
+                content: [{ type: "text", text: snapshot.message }] as const,
+                status: snapshot.done
+                  ? ({ type: "complete", reason: "stop" } as const)
+                  : undefined,
+                metadata: {
+                  custom: {
+                    provider: snapshot.provider ?? null,
+                    model: snapshot.model ?? null,
+                    toolActivity: snapshot.toolActivity ?? NO_TOOL_ACTIVITY,
+                    files: snapshot.files ?? NO_FILES,
+                    quoteChecks: snapshot.quoteChecks ?? null,
+                    pendingApprovals:
+                      snapshot.pendingApprovals ?? NO_PENDING_APPROVALS,
+                  },
+                },
+              };
+            }
+          } catch (error) {
+            if (!abortSignal.aborted && failure === null)
+              failure =
+                error instanceof Error && error.message
+                  ? error.message
+                  : "Could not send your answer. Please try again.";
+            throw error;
+          } finally {
+            if (admitted) void syncUsage(queryClient, completed?.quota);
+            settle();
+          }
+        },
+      });
+      await settled;
+      await waitForRunEnd(runtime);
+    } finally {
+      busyApprovalRef.current = false;
+      setBusyApproval(null);
+    }
+    if (activeThreadIdRef.current !== threadId) return;
+    const done = completed as ChatApiStreamSnapshot | null;
+    const stored = done?.persisted !== false ? done?.storedMessages : undefined;
+    let messages: ChatThreadMessage[] | undefined;
+    if (stored?.length) {
+      // The stored reply keeps the paused message's id, so it replaces it in place.
+      await queryClient.cancelQueries({ queryKey: ["chat-thread", threadId] });
+      queryClient.setQueryData<ChatThreadDetail>(
+        ["chat-thread", threadId],
+        (previous) => {
+          if (!previous) return previous;
+          messages = mergeStoredTurn(previous.messages, stored);
+          return { ...previous, messages };
+        },
+      );
+    }
+    if (!messages) {
+      // Nothing usable came back: show the thread as the server has it, with the card again.
+      if (failure) setErrorApproval({ approvalId: request.approvalId, message: failure });
+      const result = await activeThreadQuery.refetch();
+      if (activeThreadIdRef.current !== threadId) return;
+      messages = result.data?.id === threadId ? result.data.messages : undefined;
+    }
+    if (messages) {
+      restoreSavedThread({
+        runtime,
+        turnIds: turnIdFor,
+        preparedFiles: preparedFilesRef.current,
+        scope: `${user?.id}:${threadId}`,
+        messages,
+      });
+      hydratedSignatureRef.current = threadHydrationSignature(threadId, messages);
+    }
+    const contractId =
+      typeof request.input.contractId === "string"
+        ? request.input.contractId
+        : null;
+    if (approved && done && contractId) {
+      // The approved write changed this contract's records; refresh any view of them.
+      void invalidateAfterWrite(
+        queryClient,
+        ["contract", contractId],
+        ["clarify-decisions", contractId],
+        ["contract-notes", contractId],
+        ["contracts"],
+      );
+    }
+    if (done?.persisted !== false)
+      void refreshWorkspaceList(queryClient, "chat-threads", "/chat/threads").catch(
+        () => {},
+      );
+  };
+  const approvalContext: ChatApprovalContextValue = {
+    canResolve: !temporary && Boolean(activeThreadId) && Boolean(user),
+    busyApproval,
+    errorApproval,
+    decide: (request, approved) => void decideApproval(request, approved),
+  };
+
   const restorePersistedConversation = async () => {
     if (
       !activeThreadId ||
@@ -1515,7 +1798,6 @@ export const ChatPanel = memo(function ChatPanel({
       }
       if (!result.data || result.data.id !== threadId) return;
 
-      const lastMessage = result.data.messages[result.data.messages.length - 1];
       restoreSavedThread({
         runtime,
         turnIds: turnIdFor,
@@ -1523,7 +1805,10 @@ export const ChatPanel = memo(function ChatPanel({
         scope: `${user?.id}:${result.data.id}`,
         messages: result.data.messages,
       });
-      hydratedSignatureRef.current = `${result.data.id}:${result.data.messages.length}:${lastMessage?.id ?? "none"}`;
+      hydratedSignatureRef.current = threadHydrationSignature(
+        result.data.id,
+        result.data.messages,
+      );
       newlyCreatedThreadIdsRef.current.delete(result.data.id);
       setPersistenceWarning(false);
     } finally {
@@ -1554,6 +1839,7 @@ export const ChatPanel = memo(function ChatPanel({
     >
       <CardContent className="flex h-full min-h-0 flex-1 flex-col p-0 sm:p-0">
         <AssistantRuntimeProvider runtime={runtime}>
+          <ChatApprovalContext.Provider value={approvalContext}>
           {!temporary && activeThreadQuery.data?.hasMore && (
             <Button
               variant="ghost"
@@ -1789,6 +2075,7 @@ export const ChatPanel = memo(function ChatPanel({
               </ThreadPrimitive.Empty>
             )}
           </ThreadPrimitive.Root>
+          </ChatApprovalContext.Provider>
         </AssistantRuntimeProvider>
       </CardContent>
     </Card>

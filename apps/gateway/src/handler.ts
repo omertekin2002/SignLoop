@@ -721,6 +721,10 @@ export function createRequestHandler(
                 continue;
               }
 
+              if (chunk.type !== "done") {
+                continue;
+              }
+
               const message = canonicalMessage(chunk.reply);
               provider = chunk.reply.provider;
               model = chunk.reply.model;

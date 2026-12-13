@@ -978,18 +978,28 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
 }
 
 // Responses API input: a list of items, where a user message's content is a string or a list of
-// parts, its text in `input_text` parts.
-function lastUserText(input: unknown): string {
-  if (typeof input === "string") return input;
-  if (!Array.isArray(input)) return "";
-  const user = input.filter((item) => isRecord(item) && item.role === "user").at(-1);
-  if (!isRecord(user)) return "";
+// parts, its text in `input_text` parts. Skip internal quotation-repair feedback prompts so the
+// stub keeps answering the user's original question during a repair pass.
+function userMessageText(user: Record<string, unknown>): string {
   if (typeof user.content === "string") return user.content;
   if (!Array.isArray(user.content)) return "";
   return user.content
     .filter((part) => isRecord(part) && part.type === "input_text" && typeof part.text === "string")
     .map((part) => (part as { text: string }).text)
     .join("\n");
+}
+
+function lastUserText(input: unknown): string {
+  if (typeof input === "string") return input;
+  if (!Array.isArray(input)) return "";
+  const users = input.filter((item): item is Record<string, unknown> => isRecord(item) && item.role === "user");
+  for (let index = users.length - 1; index >= 0; index -= 1) {
+    const text = userMessageText(users[index]!);
+    if (!text.startsWith("Quotation verification failed for your previous answer.")) {
+      return text;
+    }
+  }
+  return users.length ? userMessageText(users.at(-1)!) : "";
 }
 
 function systemText(body: Record<string, unknown>): string {

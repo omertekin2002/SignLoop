@@ -1,0 +1,96 @@
+import { isRecord } from "@/lib/utils";
+
+// Browser-safe (no `ai` or `zod` runtime imports) so chat UI components, client stream parsing,
+// and server persistence share the exact same pending-approval contract.
+
+export const CONTRACT_WRITE_TOOL_NAMES = [
+  "record_decision",
+  "save_notes",
+  "set_party",
+  "set_jurisdiction",
+] as const;
+
+export type ContractWriteToolName = (typeof CONTRACT_WRITE_TOOL_NAMES)[number];
+
+const WRITE_TOOL_SET: ReadonlySet<string> = new Set(CONTRACT_WRITE_TOOL_NAMES);
+
+export function isContractWriteToolName(
+  value: unknown,
+): value is ContractWriteToolName {
+  return typeof value === "string" && WRITE_TOOL_SET.has(value);
+}
+
+export const MAX_APPROVAL_REASON_CHARACTERS = 500;
+const MAX_CONTRACT_TITLE_CHARACTERS = 300;
+
+/** The owner's answer to one request, kept until every request of the paused step has one. */
+export type ToolApprovalDecision = { approved: boolean; reason?: string };
+
+/** One owner-approval request surfaced to the chat client and stored until approved or denied. */
+export type PendingToolApproval = {
+  approvalId: string;
+  tool: ContractWriteToolName;
+  input: Record<string, unknown>;
+  /** The owner's title for `input.contractId`, read on the server so the card names the contract. */
+  contractTitle?: string;
+  /** Set once the owner answered while other requests of the same step still wait. */
+  decision?: ToolApprovalDecision;
+};
+
+export const MAX_PENDING_APPROVALS = 8;
+
+function parseDecision(value: unknown): ToolApprovalDecision | undefined {
+  if (!isRecord(value) || typeof value.approved !== "boolean") return undefined;
+  const reason =
+    typeof value.reason === "string"
+      ? value.reason.slice(0, MAX_APPROVAL_REASON_CHARACTERS)
+      : "";
+  return { approved: value.approved, ...(reason ? { reason } : {}) };
+}
+
+export function parsePendingToolApproval(
+  value: unknown,
+): PendingToolApproval | null {
+  if (
+    !isRecord(value) ||
+    typeof value.approvalId !== "string" ||
+    !value.approvalId.trim() ||
+    value.approvalId.length > 200 ||
+    !isContractWriteToolName(value.tool) ||
+    !isRecord(value.input)
+  ) {
+    return null;
+  }
+  const contractTitle =
+    typeof value.contractTitle === "string" && value.contractTitle.trim()
+      ? value.contractTitle.slice(0, MAX_CONTRACT_TITLE_CHARACTERS)
+      : undefined;
+  const decision = parseDecision(value.decision);
+  return {
+    approvalId: value.approvalId,
+    tool: value.tool,
+    input: value.input,
+    ...(contractTitle ? { contractTitle } : {}),
+    ...(decision ? { decision } : {}),
+  };
+}
+
+export function parsePendingToolApprovals(
+  value: unknown,
+): PendingToolApproval[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const parsed: PendingToolApproval[] = [];
+  for (const item of value) {
+    const approval = parsePendingToolApproval(item);
+    if (approval) parsed.push(approval);
+    if (parsed.length === MAX_PENDING_APPROVALS) break;
+  }
+  return parsed.length ? parsed : undefined;
+}
+
+/** True while at least one request of a paused step still waits for the owner. */
+export function hasUndecidedApproval(
+  approvals: readonly PendingToolApproval[] | undefined,
+): boolean {
+  return Boolean(approvals?.some((approval) => !approval.decision));
+}

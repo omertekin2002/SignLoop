@@ -1358,6 +1358,44 @@ describe("interrupted saved-chat streams", () => {
       });
   });
 
+  it("replaces partial streamed text on revision events and marks new workspace tools contract-dependent", async () => {
+    generateChatReplyStream.mockImplementation(async function* (
+      _messages: unknown,
+      options: { signal: AbortSignal },
+    ) {
+      yield {
+        type: "tool",
+        activity: { id: "a1", tool: "get_analysis", status: "complete", query: "11111111…" },
+      };
+      yield { type: "delta", text: "Draft with bad quote" };
+      yield { type: "revision", text: "Revised clause summary" };
+      await new Promise((_resolve, reject) =>
+        options.signal.addEventListener("abort", () => reject(options.signal.reason), {
+          once: true,
+        }),
+      );
+    });
+
+    await disconnectAfter(await POST(request()), 3);
+
+    expect(appendChatMessagesToThread).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        messages: [
+          expect.objectContaining({ role: "user" }),
+          {
+            role: "assistant",
+            content: "Revised clause summary",
+            metadata: {
+              interrupted: true,
+              interruptedReason: "stopped",
+              contractEvidenceInvalid: true,
+            },
+          },
+        ],
+      }),
+    );
+  });
+
   it("writes nothing for an interrupted temporary chat", async () => {
     streamUntilAborted(["Renewal "]);
 

@@ -94,6 +94,8 @@ export type ChatThreadMessage = {
   interrupted?: "stopped" | "error";
   /** A focused reply's quotations, each checked against the contract's text when it was saved. */
   quoteChecks?: import("@/lib/chat-quote-checks").ChatQuoteChecks;
+  /** Pending write-tool approval requests when an assistant turn paused for confirmation. */
+  pendingApprovals?: import("@/lib/chat-approval").PendingToolApproval[];
 };
 
 /**

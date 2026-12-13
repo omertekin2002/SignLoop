@@ -71,6 +71,26 @@ describe("contract evidence freshness", () => {
         new Map(),
       ).contractEvidenceInvalid,
     ).toBe(true);
+    for (const tool of [
+      "get_analysis",
+      "list_decisions",
+      "get_notes",
+      "compare_drafts",
+      "check_quotes",
+    ]) {
+      expect(
+        validateContractReplay(
+          { toolActivity: [{ tool }] },
+          new Map(),
+        ).contractEvidenceInvalid,
+      ).toBe(true);
+      expect(
+        validateContractReplay(
+          { agentMessages: [{ role: "tool", content: [{ toolName: tool }] }] },
+          new Map(),
+        ).contractEvidenceInvalid,
+      ).toBe(true);
+    }
   });
   it("keeps a contract-tool turn whose explicit receipt list is empty", () => {
     // An empty listing and a missing contract: the server read no contract text.

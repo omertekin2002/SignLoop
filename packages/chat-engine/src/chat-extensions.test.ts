@@ -251,6 +251,47 @@ describe("tool extensions", () => {
     ]);
     expect(mocks.search).not.toHaveBeenCalled();
     expect(compactedReply.toolActivity?.[0]?.status).toBe("error");
+
+    // Draft-comparison results hold both earlier.title and later.title; both stay protected on replay.
+    const compareHistory: ChatMessage[] = [
+      { role: "user", content: "Compare my drafts" },
+      {
+        role: "assistant",
+        content: "Compared the drafts.",
+        agentMessages: [
+          {
+            role: "assistant",
+            content: [{ type: "tool-call", toolCallId: "cmp-1", toolName: "read_note", input: {} }],
+          },
+          {
+            role: "tool",
+            content: [
+              {
+                type: "tool-result",
+                toolCallId: "cmp-1",
+                toolName: "read_note",
+                output: {
+                  type: "json",
+                  value: {
+                    earlier: { id: "c-1", title: "Orion Seed Draft" },
+                    later: { id: "c-2", title: "Orion Final Draft" },
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      },
+      { role: "user", content: "Search for the later title" },
+    ];
+    const compareGuarded = scripted([
+      call("c1", "search_web", { query: "Orion Final Draft terms" }),
+    ]);
+    const compareReply = await run(compareGuarded, compareHistory, [
+      notesExtension({ offered: false }),
+    ]);
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(compareReply.toolActivity?.[0]?.status).toBe("error");
   });
 
   it("reports only engine and extension tools as activity", async () => {

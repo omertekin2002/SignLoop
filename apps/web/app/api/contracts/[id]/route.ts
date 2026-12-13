@@ -77,6 +77,12 @@ export async function PATCH(
         { status: 409 },
       );
     }
+    if (saved.status === "conflict") {
+      return NextResponse.json(
+        { error: "The confirmed party changed in another tab. Refresh and try again." },
+        { status: 409 },
+      );
+    }
     const { status: _status, ...party } = saved;
     return NextResponse.json(party);
   }

@@ -83,6 +83,8 @@ import {
   setContractJurisdictionForUser,
   setContractPartyForUser,
   addContextDocumentToProject,
+  recordChatApprovalDecisionForUser,
+  updateChatAssistantMessageForUser,
 } from "./server-db";
 import { resolveWorkOSUserId } from "./auth-identity";
 import { attachAnalysisSources, contractSourceRevision } from "./analysis-sources";
@@ -117,7 +119,7 @@ if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
   );
 
 const TEST_OWNERS = [
-  "analysis-search-intruder", "analysis-search-owner", "analysis-search-paging-owner",
+  "analysis-search-intruder", "analysis-search-owner", "approval-intruder", "approval-owner", "analysis-search-paging-owner",
   "analysis-search-scale-owner", "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
   "chat-message-search-intruder", "chat-message-search-owner", "chat-message-search-scale-owner",
   "chat-search-intruder", "chat-search-owner", "chat-search-paging-owner",
@@ -1041,6 +1043,188 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect((await getChatThreadByIdForUser("owner", untitled.id))?.title).toBe(
       "New chat",
     );
+  });
+
+  it("keeps a turn paused for approval, records one answer at a time, and resumes it in place, owner-scoped", async () => {
+    const thread = await createChatThreadForUser({ userId: "approval-owner", title: "Approvals" });
+    const notes = { contractId: crypto.randomUUID(), expectedUpdatedAt: null, summary: "Fair rent", openQuestions: "" };
+    const party = { contractId: notes.contractId, expectedUpdatedAt: null, party: "Client Co" };
+    // As the engine stores a paused step: both calls, each with its signed approval request.
+    const pausedAgentMessages = [
+      {
+        role: "assistant",
+        content: [
+          { type: "tool-call", toolCallId: "call-a", toolName: "save_notes", input: notes },
+          { type: "tool-approval-request", approvalId: "approval-a", toolCallId: "call-a", signature: "sig-a" },
+          { type: "tool-call", toolCallId: "call-b", toolName: "set_party", input: party },
+          { type: "tool-approval-request", approvalId: "approval-b", toolCallId: "call-b", signature: "sig-b" },
+        ],
+      },
+    ];
+    const pendingApprovals = [
+      { approvalId: "approval-a", tool: "save_notes", input: notes, contractTitle: "Lease" },
+      { approvalId: "approval-b", tool: "set_party", input: party },
+    ];
+    const saved = await appendChatMessagesToThread({
+      userId: "approval-owner",
+      threadId: thread.id,
+      turnId: "approval-turn",
+      messages: [
+        { role: "user", content: "Save my notes and set my party." },
+        // A paused step has no answer text yet; it is still stored. Like every reply that used
+        // contract tools, it carries its receipts (none here: nothing was read), as the route stores.
+        {
+          role: "assistant",
+          content: "",
+          metadata: { agentMessages: pausedAgentMessages, contractEvidence: [], pendingApprovals },
+        },
+      ],
+    });
+    expect(saved.map((message) => message.role)).toEqual(["user", "assistant"]);
+    const paused = saved[1]!;
+    expect(paused.content).toBe("");
+    expect(paused.pendingApprovals).toEqual(pendingApprovals);
+
+    // Replay keeps the signed requests the engine verifies on resume.
+    const replayed = await getRecentChatMessagesForThreadForUser("approval-owner", thread.id, 10);
+    expect(replayed?.at(-1)?.pendingApprovals).toEqual(pendingApprovals);
+    expect(JSON.stringify(replayed?.at(-1)?.agentMessages)).toContain('"signature":"sig-b"');
+    expect((await getChatThreadByIdForUser("approval-owner", thread.id))?.messages.at(-1)?.pendingApprovals).toEqual(
+      pendingApprovals,
+    );
+    // A retry of the same turn id finds the paused turn rather than running it again.
+    expect((await getChatTurnByTurnId("approval-owner", thread.id, "approval-turn"))?.at(-1)?.id).toBe(paused.id);
+
+    const decide = (input: Partial<Parameters<typeof recordChatApprovalDecisionForUser>[0]>) =>
+      recordChatApprovalDecisionForUser({
+        userId: "approval-owner",
+        threadId: thread.id,
+        messageId: paused.id,
+        approvalId: "approval-a",
+        decision: { approved: true },
+        ...input,
+      });
+    // Another owner, another message, or an unknown request records nothing.
+    expect(await decide({ userId: "approval-intruder" })).toEqual({ status: "not_pending" });
+    expect(await decide({ messageId: saved[0]!.id })).toEqual({ status: "not_pending" });
+    expect(await decide({ approvalId: "approval-forged" })).toEqual({ status: "not_pending" });
+    const recorded = await decide({});
+    expect(recorded.status).toBe("recorded");
+    expect(recorded.status === "recorded" && recorded.messages[0]?.pendingApprovals).toEqual([
+      { ...pendingApprovals[0], decision: { approved: true } },
+      pendingApprovals[1],
+    ]);
+    // An answer is final: the same request cannot be answered again, either way.
+    expect(await decide({ decision: { approved: false, reason: "Changed my mind" } })).toEqual({
+      status: "not_pending",
+    });
+    expect((await getRecentChatMessagesForThreadForUser("approval-owner", thread.id, 10))?.at(-1)?.pendingApprovals)
+      .toEqual([{ ...pendingApprovals[0], decision: { approved: true } }, pendingApprovals[1]]);
+
+    const resume = (input: Partial<Parameters<typeof updateChatAssistantMessageForUser>[0]>) =>
+      updateChatAssistantMessageForUser({
+        userId: "approval-owner",
+        threadId: thread.id,
+        messageId: paused.id,
+        expectedApprovalId: "approval-b",
+        content: "Saved your notes. I did not change your party.",
+        metadata: {
+          contractEvidence: [],
+          toolActivity: [
+            { id: "call-a", tool: "save_notes", query: "Lease", status: "complete" },
+            { id: "call-b", tool: "set_party", query: "", status: "error" },
+          ],
+        },
+        ...input,
+      });
+    expect(await resume({ userId: "approval-intruder" })).toBeNull();
+    expect(await resume({ expectedApprovalId: "approval-forged" })).toBeNull();
+    const resumed = await resume({});
+    expect(resumed).toHaveLength(1);
+    expect(resumed?.[0]).toMatchObject({
+      id: paused.id,
+      position: paused.position,
+      content: "Saved your notes. I did not change your party.",
+    });
+    expect(resumed?.[0]?.pendingApprovals).toBeUndefined();
+    // Resumed in place: one user and one assistant message, and a second resume finds nothing.
+    const after = await getChatThreadByIdForUser("approval-owner", thread.id);
+    expect(after?.messages.map((message) => [message.role, message.content])).toEqual([
+      ["user", "Save my notes and set my party."],
+      ["assistant", "Saved your notes. I did not change your party."],
+    ]);
+    expect(await resume({ content: "Again" })).toBeNull();
+    expect(await getChatThreadByIdForUser("approval-intruder", thread.id)).toBeNull();
+  });
+
+  it("refuses a stale expectedUpdatedAt for the jurisdiction and the party instead of overwriting", async () => {
+    const item = await contract();
+    const at = (value: unknown) => new Date(value as string).toISOString();
+
+    // Unconfirmed: null is the value last read.
+    const first = await setContractJurisdictionForUser({
+      userId: "owner", contractId: item.id, jurisdiction: "Ontario", expectedUpdatedAt: null,
+    });
+    expect(first).toMatchObject({ status: "saved", confirmedJurisdiction: "Ontario" });
+    const firstAt = first.status === "saved" ? at(first.jurisdictionConfirmedAt) : "";
+    // A second writer that also read "unconfirmed" loses and is told what is there now.
+    expect(
+      await setContractJurisdictionForUser({
+        userId: "owner", contractId: item.id, jurisdiction: "Quebec", expectedUpdatedAt: null,
+      }),
+    ).toMatchObject({ status: "conflict", confirmedJurisdiction: "Ontario" });
+    expect(
+      await setContractJurisdictionForUser({
+        userId: "intruder", contractId: item.id, jurisdiction: "Quebec", expectedUpdatedAt: firstAt,
+      }),
+    ).toEqual({ status: "not_found" });
+    const second = await setContractJurisdictionForUser({
+      userId: "owner", contractId: item.id, jurisdiction: "Quebec", expectedUpdatedAt: firstAt,
+    });
+    expect(second).toMatchObject({ status: "saved", confirmedJurisdiction: "Quebec" });
+    // The first read is stale now.
+    expect(
+      await setContractJurisdictionForUser({
+        userId: "owner", contractId: item.id, jurisdiction: "Manitoba", expectedUpdatedAt: firstAt,
+      }),
+    ).toMatchObject({ status: "conflict", confirmedJurisdiction: "Quebec" });
+    expect(await getContractByIdForUser("owner", item.id)).toMatchObject({ confirmedJurisdiction: "Quebec" });
+
+    await createAnalysisForContract({
+      userId: "owner",
+      contractId: item.id,
+      expectedRevision: (await getContractWithLatestAnalysisForUser("owner", item.id))!.revision,
+      riskBadge: "LOW",
+      resultJson: { risk_badge: "LOW", parties: ["Example Studio Ltd", "Client Co"] },
+      llmProvider: "test",
+      llmModel: "test",
+    });
+    const party = await setContractPartyForUser({
+      userId: "owner", contractId: item.id, party: "Client Co", expectedUpdatedAt: null,
+    });
+    expect(party).toMatchObject({ status: "saved", confirmedParty: "Client Co" });
+    const partyAt = party.status === "saved" ? at(party.partyConfirmedAt) : "";
+    expect(
+      await setContractPartyForUser({
+        userId: "owner", contractId: item.id, party: "Example Studio Ltd", expectedUpdatedAt: null,
+      }),
+    ).toMatchObject({ status: "conflict", confirmedParty: "Client Co" });
+    expect(
+      await setContractPartyForUser({
+        userId: "intruder", contractId: item.id, party: "Example Studio Ltd", expectedUpdatedAt: partyAt,
+      }),
+    ).toEqual({ status: "not_found" });
+    expect(
+      await setContractPartyForUser({
+        userId: "owner", contractId: item.id, party: null, expectedUpdatedAt: partyAt,
+      }),
+    ).toEqual({ status: "saved", confirmedParty: null, partyConfirmedAt: null });
+    expect(
+      await setContractPartyForUser({
+        userId: "owner", contractId: item.id, party: "Example Studio Ltd", expectedUpdatedAt: partyAt,
+      }),
+    ).toMatchObject({ status: "conflict", confirmedParty: null });
+    expect(await getContractByIdForUser("owner", item.id)).toMatchObject({ confirmedParty: null });
   });
 
   it("persists and reloads bounded agent tool exchanges in message metadata", async () => {

@@ -36,5 +36,9 @@ export function toPublicChatMessage(message: ChatMessageRecord) {
     ...(message.interrupted ? { interrupted: message.interrupted } : {}),
     // A focused reply's quotation checks, so they survive a reload.
     ...(message.quoteChecks ? { quoteChecks: message.quoteChecks } : {}),
+    // Pending owner-approval requests, so the approval card survives a reload.
+    ...(message.pendingApprovals?.length
+      ? { pendingApprovals: message.pendingApprovals }
+      : {}),
   };
 }

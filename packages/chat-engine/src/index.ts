@@ -17,6 +17,8 @@ export {
   type ChatReplyStreamChunk,
   type ChatRole,
   type ChatToolActivity,
+  type ChatToolApprovalRequest,
+  type ChatToolApprovalResponse,
   type ChatToolContext,
   type ChatToolExtension,
   type ChatToolsConfig,

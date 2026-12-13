@@ -274,6 +274,29 @@ describe("SignLoop chat", () => {
     );
   });
 
+  it("offers the approval-gated write tools only to a signed-in turn with writes enabled and a secret", async () => {
+    const writeTools = ["record_decision", "save_notes", "set_jurisdiction", "set_party"];
+    const offered = async (options: Parameters<typeof generateChatReply>[1]) => {
+      const model = scriptedModel();
+      mocks.responses.mockReturnValue(model);
+      await generateChatReply(messages, options);
+      return (model.doStreamCalls[0]?.tools ?? [])
+        .map((tool) => tool.name)
+        .filter((name) => writeTools.includes(name))
+        .sort();
+    };
+    const secret = "a-secret-of-at-least-16-chars";
+    expect(
+      await offered({ contractsUserId: "user-1", enableContractWrites: true, toolApprovalSecret: secret }),
+    ).toEqual(writeTools);
+    // A temporary chat (writes off), a missing secret, or no user each keep them out.
+    expect(await offered({ contractsUserId: "user-1", toolApprovalSecret: secret })).toEqual([]);
+    expect(
+      await offered({ contractsUserId: "user-1", enableContractWrites: true, toolApprovalSecret: null }),
+    ).toEqual([]);
+    expect(await offered({ enableContractWrites: true, toolApprovalSecret: secret })).toEqual([]);
+  });
+
   it("reports contract lookups that fail as tool errors", async () => {
     mocks.getContractText.mockResolvedValue(null);
     const model = sequencedModel([

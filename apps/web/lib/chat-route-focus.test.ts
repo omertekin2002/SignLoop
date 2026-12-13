@@ -89,10 +89,12 @@ const usage = {
   outputTokens: { total: 1, text: 1, reasoning: undefined },
 };
 
-function textOnlyModel(text: string) {
+function sequencedTextModel(replies: readonly string[]) {
+  let index = 0;
   return new MockLanguageModelV4({
-    doStream: async () =>
-      ({
+    doStream: async () => {
+      const text = replies[Math.min(index++, replies.length - 1)]!;
+      return {
         stream: simulateReadableStream({
           initialDelayInMs: null,
           chunkDelayInMs: null,
@@ -103,8 +105,13 @@ function textOnlyModel(text: string) {
             { type: "finish", finishReason: { unified: "stop", raw: undefined }, usage },
           ],
         }),
-      }) as Awaited<ReturnType<MockLanguageModelV4["doStream"]>>,
+      } as Awaited<ReturnType<MockLanguageModelV4["doStream"]>>;
+    },
   });
+}
+
+function textOnlyModel(text: string) {
+  return sequencedTextModel([text]);
 }
 
 function savedRow(position: number, role: "user" | "assistant", content: string) {
@@ -222,7 +229,17 @@ describe.each([false, true])("a saved chat about one contract (stream=%s)", (str
     expect(system).toContain(fenceUntrusted(contract.title));
     expect(system).toContain(`call read_contract with contractId ${contractId} first`);
     expect(system).toContain("The user has not confirmed a jurisdiction for this contract");
-    expect(offeredTools()).toEqual(expect.arrayContaining(["read_contract", "list_contracts"]));
+    expect(offeredTools()).toEqual(
+      expect.arrayContaining([
+        "read_contract",
+        "list_contracts",
+        "get_analysis",
+        "list_decisions",
+        "get_notes",
+        "compare_drafts",
+        "check_quotes",
+      ]),
+    );
     // Only the note names the contract: its text is read through read_contract, never inlined.
     expect(mocks.getContractWindowForUser).not.toHaveBeenCalled();
     expect(savedUserMetadata()).toEqual({ focusContractId: contractId });
@@ -376,6 +393,17 @@ describe.each([false, true])("a saved chat about one contract (stream=%s)", (str
 
     expect(mocks.getChatFocusContractForUser).not.toHaveBeenCalled();
     expect(systemPrompt()).not.toContain("This conversation is about one of the user's contracts");
+    expect(offeredTools()).toEqual(
+      expect.arrayContaining([
+        "read_contract",
+        "list_contracts",
+        "get_analysis",
+        "list_decisions",
+        "get_notes",
+        "compare_drafts",
+      ]),
+    );
+    expect(offeredTools()).not.toContain("check_quotes");
     expect(savedUserMetadata()).toBeUndefined();
   });
 });
@@ -405,11 +433,39 @@ const EXPECTED_CHECKS = {
   ],
 };
 
+const REPAIRED_REPLY = [
+  "Clause 4 allows either party to end the lease with sixty days' written notice:",
+  "",
+  "> Either party may end this lease by giving sixty days’ written notice to the other party.",
+].join("\n");
+const REPAIRED_CHECKS = {
+  contractId,
+  revision: REVISION,
+  checks: [
+    {
+      quote:
+        "Either party may end this lease by giving sixty days’ written notice to the other party",
+      status: "found",
+    },
+  ],
+};
+
+function parseStreamEvents(text: string): Array<Record<string, unknown>> {
+  return text
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
 describe.each([false, true])("quotation checks in a saved chat (stream=%s)", (stream) => {
   async function send(body: Record<string, unknown>) {
     const response = await POST(request({ stream, ...body }));
     const text = await response.text();
-    return { status: response.status, result: finalResult(text, stream) };
+    return {
+      status: response.status,
+      result: finalResult(text, stream),
+      events: stream ? parseStreamEvents(text) : [],
+    };
   }
 
   beforeEach(() => {
@@ -425,13 +481,57 @@ describe.each([false, true])("quotation checks in a saved chat (stream=%s)", (st
     });
   });
 
-  it("checks each quotation in a focused reply against the owner's contract and stores the result with the reply", async () => {
+  it("runs once without emitting a revision when all quotations verify", async () => {
+    model = textOnlyModel(REPAIRED_REPLY);
+    mocks.responses.mockReturnValue(model);
     mocks.getChatFocusContractForUser.mockResolvedValue(contract);
 
-    const { status, result } = await send({ focusContractId: contractId });
+    const { status, result, events } = await send({ focusContractId: contractId });
 
     expect(status).toBe(200);
-    expect(mocks.getContractTextForUser).toHaveBeenCalledTimes(1);
+    expect(mocks.getContractTextForUser).toHaveBeenCalledWith("owner", contractId);
+    expect(savedAssistantMetadata()?.quoteChecks).toEqual(REPAIRED_CHECKS);
+    expect(result.quoteChecks).toEqual(REPAIRED_CHECKS);
+    expect(model.doStreamCalls).toHaveLength(1);
+    expect(mocks.admitChat).toHaveBeenCalledTimes(1);
+    if (stream) {
+      expect(events.some((event) => event.type === "revision")).toBe(false);
+    }
+  });
+
+  it("runs one repair pass when a quotation fails, emits a revision event, and verifies the repaired reply", async () => {
+    model = sequencedTextModel([QUOTING_REPLY, REPAIRED_REPLY]);
+    mocks.responses.mockReturnValue(model);
+    mocks.getChatFocusContractForUser.mockResolvedValue(contract);
+
+    const { status, result, events } = await send({ focusContractId: contractId });
+
+    expect(status).toBe(200);
+    expect(model.doStreamCalls).toHaveLength(2);
+    expect(mocks.admitChat).toHaveBeenCalledTimes(1);
+    // Repair pass received feedback naming the missing quotation.
+    expect(JSON.stringify(model.doStreamCalls[1]?.prompt)).toContain(
+      "the Tenant may leave at any time without notice",
+    );
+    expect(result.message).toBe(REPAIRED_REPLY);
+    expect(savedAssistantMetadata()?.quoteChecks).toEqual(REPAIRED_CHECKS);
+    expect(result.quoteChecks).toEqual(REPAIRED_CHECKS);
+    if (stream) {
+      expect(events.map((event) => event.type)).toEqual([
+        "delta",
+        "revision",
+        "done",
+      ]);
+      expect(events[1]).toEqual({ type: "revision", text: REPAIRED_REPLY });
+    }
+  });
+
+  it("caps repair at one pass and keeps post-turn checkReplyQuotations as the final source of truth", async () => {
+    mocks.getChatFocusContractForUser.mockResolvedValue(contract);
+
+    const { status, result, events } = await send({ focusContractId: contractId });
+
+    expect(status).toBe(200);
     expect(mocks.getContractTextForUser).toHaveBeenCalledWith("owner", contractId);
     expect(savedAssistantMetadata()?.quoteChecks).toEqual(EXPECTED_CHECKS);
     // A matched quotation also links the checked contract revision into contractEvidence for replay invalidation.
@@ -439,9 +539,12 @@ describe.each([false, true])("quotation checks in a saved chat (stream=%s)", (st
       { id: contractId, revision: REVISION },
     ]);
     expect(result.quoteChecks).toEqual(EXPECTED_CHECKS);
-    // The check is not a model call: the model answered once, and nothing else asked it.
-    expect(model.doStreamCalls).toHaveLength(1);
+    // Pass 1 + at most one repair pass; admission is charged only once.
+    expect(model.doStreamCalls).toHaveLength(2);
     expect(mocks.admitChat).toHaveBeenCalledTimes(1);
+    if (stream) {
+      expect(events.filter((event) => event.type === "revision")).toHaveLength(1);
+    }
   });
 
   it("checks a follow-up turn against the thread's stored focus", async () => {
