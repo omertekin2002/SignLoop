@@ -31,6 +31,7 @@ import {
 } from "@/lib/contract-sections";
 import type { AnalysisResult } from "@/lib/schemas";
 import { SAMPLE_ANALYSIS, SAMPLE_CONTRACT_ID } from "@/lib/sample-contract";
+import { SAMPLE_COMPARISON } from "@/lib/sample-comparison";
 
 const CLIENT = "The Client";
 
@@ -45,6 +46,15 @@ const sampleAnalysis = (party: string | null, result: Partial<AnalysisResult> = 
 
 const ids = (links: ReturnType<typeof contractSectionLinks>) => links.map((link) => link.id);
 
+/** The sample's analysis without its fictional client brief: as a contract in no project is stored. */
+const SAMPLE_WITHOUT_PROJECT: Partial<AnalysisResult> = (() => {
+  const result: Record<string, unknown> = { ...SAMPLE_ANALYSIS };
+  delete result.project_context;
+  delete result.project_differences;
+  delete result.project_differences_unverified;
+  return result as Partial<AnalysisResult>;
+})();
+
 const DECISION_SECTIONS = [
   "before-you-sign",
   "payments-and-fees",
@@ -53,6 +63,8 @@ const DECISION_SECTIONS = [
   "key-dates",
   "red-flags",
 ];
+/** The sample's fictional client brief: its one difference, then the record of what was read. */
+const PROJECT_SECTIONS = ["project-differences", "project-context"];
 
 describe("contractSectionLinks", () => {
   it("gives every section its own id, and keeps red-flags for Before you sign's finding links", () => {
@@ -67,6 +79,7 @@ describe("contractSectionLinks", () => {
       "your-party",
       "jurisdiction",
       ...DECISION_SECTIONS,
+      ...PROJECT_SECTIONS,
     ]);
   });
 
@@ -77,6 +90,7 @@ describe("contractSectionLinks", () => {
       "jurisdiction",
       "your-side",
       ...DECISION_SECTIONS,
+      ...PROJECT_SECTIONS,
     ]);
   });
 
@@ -104,6 +118,7 @@ describe("contractSectionLinks", () => {
       "jurisdiction",
       "your-side",
       ...DECISION_SECTIONS,
+      ...PROJECT_SECTIONS,
       "chats",
       "notes",
       "history",
@@ -123,7 +138,7 @@ describe("contractSectionLinks", () => {
 
   it("links Regional comparisons, after Findings, only when the analysis has a card of them", () => {
     const withComparisons: Partial<AnalysisResult> = {
-      ...SAMPLE_ANALYSIS,
+      ...SAMPLE_WITHOUT_PROJECT,
       comparisons_withheld: false,
       normal_in_region: [
         {
@@ -147,11 +162,140 @@ describe("contractSectionLinks", () => {
       "regional-comparisons",
     );
   });
+
+  it("links Project context used, last of the detail groups, only when the analysis read project documents", () => {
+    const projectContext = {
+      documents: [
+        {
+          id: "doc-1",
+          title: "Client brief",
+          documentType: "brief",
+          charactersRead: 120,
+          charactersTotal: 120,
+          truncated: false,
+        },
+      ],
+      notRead: 0,
+    };
+    const withContext: Partial<AnalysisResult> = {
+      ...SAMPLE_WITHOUT_PROJECT,
+      comparisons_withheld: false,
+      normal_in_region: [
+        {
+          topic: "Notice period",
+          label: "typical",
+          typical_range: "30 days",
+          yours: "30 days",
+          jurisdiction: "England and Wales",
+        },
+      ],
+      project_context: projectContext,
+    };
+    const links = contractSectionLinks({ analysis: sampleAnalysis(null, withContext), notes: true });
+    expect(ids(links)).toEqual([
+      "overview",
+      "your-party",
+      "jurisdiction",
+      ...DECISION_SECTIONS,
+      "regional-comparisons",
+      "project-context",
+      "notes",
+    ]);
+    expect(links.find((link) => link.id === "project-context")?.label).toBe("Project context used");
+    // A contract in no project, one in a project with nothing to read, and an analysis from before
+    // the record show no card.
+    for (const result of [
+      SAMPLE_WITHOUT_PROJECT,
+      { ...SAMPLE_WITHOUT_PROJECT, project_context: { documents: [], notRead: 0 } },
+    ]) {
+      expect(ids(contractSectionLinks({ analysis: sampleAnalysis(null, result) }))).not.toContain(
+        "project-context",
+      );
+    }
+  });
+
+  it("links Against your project, between Regional comparisons and Project context used, only when the analysis stored differences", () => {
+    const projectContext = {
+      documents: [
+        {
+          id: "doc-1",
+          title: "Client brief",
+          documentType: "brief",
+          charactersRead: 120,
+          charactersTotal: 120,
+          truncated: false,
+        },
+      ],
+      notRead: 0,
+    };
+    const withComparisons: Partial<AnalysisResult> = {
+      ...SAMPLE_WITHOUT_PROJECT,
+      comparisons_withheld: false,
+      normal_in_region: [
+        {
+          topic: "Notice period",
+          label: "typical",
+          typical_range: "30 days",
+          yours: "30 days",
+          jurisdiction: "England and Wales",
+        },
+      ],
+      project_context: projectContext,
+    };
+    const before = ids(contractSectionLinks({ analysis: sampleAnalysis(null, withComparisons), notes: true }));
+    // An empty list still gets its card: it says no differences were found.
+    for (const project_differences of [[], [{ topic: "Leftover proposal" }]]) {
+      const links = contractSectionLinks({
+        analysis: sampleAnalysis(null, {
+          ...withComparisons,
+          project_differences,
+        } as Partial<AnalysisResult>),
+        notes: true,
+      });
+      expect(ids(links)).toEqual([
+        "overview",
+        "your-party",
+        "jurisdiction",
+        ...DECISION_SECTIONS,
+        "regional-comparisons",
+        "project-differences",
+        "project-context",
+        "notes",
+      ]);
+      expect(links.find((link) => link.id === "project-differences")?.label).toBe(
+        "Against your project",
+      );
+    }
+    // Without the list (no project, or an analysis stored before it) the links are unchanged.
+    expect(before).toEqual([
+      "overview",
+      "your-party",
+      "jurisdiction",
+      ...DECISION_SECTIONS,
+      "regional-comparisons",
+      "project-context",
+      "notes",
+    ]);
+    for (const result of [
+      SAMPLE_WITHOUT_PROJECT,
+      { ...withComparisons, project_differences: null },
+      { ...withComparisons, project_differences_unverified: 2 },
+    ]) {
+      expect(
+        ids(contractSectionLinks({ analysis: sampleAnalysis(null, result as Partial<AnalysisResult>) })),
+      ).not.toContain("project-differences");
+    }
+    expect(
+      ids(contractSectionLinks({ analysis: sampleAnalysis(null, SAMPLE_WITHOUT_PROJECT) })),
+    ).toEqual(["overview", "your-party", "jurisdiction", ...DECISION_SECTIONS]);
+  });
 });
 
 describe("ContractSectionsNav", () => {
   beforeEach(() => {
     mocks.request.mockClear();
+    // A link clicked in one test must not open a card in the next.
+    window.history.replaceState(null, "", "/");
   });
 
   it("renders nothing without links", () => {
@@ -163,7 +307,7 @@ describe("ContractSectionsNav", () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
       <QueryClientProvider client={queryClient}>
-        <SampleContractPage />
+        <SampleContractPage comparison={SAMPLE_COMPARISON} />
       </QueryClientProvider>,
     );
   }
@@ -208,6 +352,8 @@ describe("ContractSectionsNav", () => {
       "#obligations",
       "#key-dates",
       "#red-flags",
+      "#project-differences",
+      "#project-context",
     ]);
     expect(mocks.request).not.toHaveBeenCalled();
   });
@@ -236,16 +382,18 @@ describe("ContractSectionsNav", () => {
   it("keeps one h1 on /sample, with section cards as h2 and no skipped level", () => {
     renderSample();
     expect(screen.getAllByRole("main")).toHaveLength(1);
-    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    // The page's outline; the printed brief, hidden on screen, is a separate document under <body>.
+    const main = screen.getByRole("main");
+    expect(within(main).getAllByRole("heading", { level: 1 })).toHaveLength(1);
     const levels = Array.from(
-      document.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
+      main.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6"),
     ).map((heading) => Number(heading.tagName.slice(1)));
     levels.reduce((previous, level) => {
       expect(level - previous).toBeLessThanOrEqual(1);
       return level;
     });
     for (const name of ["Overview", "Jurisdiction", "Which party are you?", "Key dates"]) {
-      expect(screen.getByRole("heading", { level: 2, name })).toBeInTheDocument();
+      expect(within(main).getByRole("heading", { level: 2, name })).toBeInTheDocument();
     }
   });
 });

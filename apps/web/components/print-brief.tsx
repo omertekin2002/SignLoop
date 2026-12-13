@@ -38,6 +38,8 @@ export function usePrintBrief({
   comparison,
   party = null,
   latest = false,
+  projectContextChange = null,
+  sample = false,
 }: BriefSource): { print: (() => void) | null; brief: ReactNode } {
   // The brief is portalled into <body>, which only exists on the client.
   const isClient = useIsClient();
@@ -55,6 +57,8 @@ export function usePrintBrief({
         comparison,
         party,
         latest,
+        projectContextChange,
+        sample,
       }).markdown;
     } catch {
       return null;
@@ -71,6 +75,8 @@ export function usePrintBrief({
     comparison,
     party,
     latest,
+    projectContextChange,
+    sample,
   ]);
 
   const brief = useMemo(

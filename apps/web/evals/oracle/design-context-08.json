@@ -1,6 +1,6 @@
 {
   "case": "design-context-08",
-  "note": "Ideal answer: the prior retainer informs a key point but is never quoted, and its renewal and arbitration terms are not imported.",
+  "note": "Ideal answer: the prior retainer informs a key point and is quoted only as project evidence for the one difference both documents state (copyright ownership); its renewal and arbitration terms are not imported, and this agreement's silence on them is not a difference.",
   "output": {
     "risk_badge": "LOW",
     "key_points": [
@@ -92,6 +92,21 @@
     "parties": [
       "Quillfeather Design Studio (Designer)",
       "Brambleberry Tea Company Ltd. (Client)"
+    ],
+    "project_differences": [
+      {
+        "topic": "Copyright ownership",
+        "contract_says": "Designer assigns copyright in the final Deliverables to Client once Client has paid in full.",
+        "project_says": "The prior retainer let Designer keep copyright in all work until the end of the retainer year.",
+        "contract_evidence": {
+          "quote": "Designer assigns copyright in the final Deliverables to Client upon receipt of full payment.",
+          "segment": "full"
+        },
+        "project_evidence": {
+          "quote": "Designer retains copyright in all work until the end of the retainer year.",
+          "document": "project-context-1"
+        }
+      }
     ],
     "disclaimer": "This is an AI analysis, not legal advice."
   }

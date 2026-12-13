@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
 export type StubModelServer = {
@@ -271,13 +272,54 @@ export const STUB_REVISED_PAYMENT_QUOTE =
 /** The revised draft's one question to ask, in place of STUB_QUESTION. */
 export const STUB_REVISED_QUESTION = "Stub question: why did the monthly fee rise to 1,500 GBP?";
 
+/** The topic and sentences of the stub's one project difference (stubProjectDifference). */
+export const STUB_PROJECT_DIFFERENCE = {
+  topic: "Fee",
+  contract_says: "The contract sets a monthly fee of 1,200 GBP.",
+  project_says: "The project document states its own terms for the fee.",
+} as const;
+
+// The first project context document as buildAnalysisPrompt (lib/analysis.ts) lays it out: its
+// label, title and type lines, an optional line counting what the stored excerpt omits, its text.
+const FIRST_PROJECT_CONTEXT =
+  /--- BEGIN UNTRUSTED PROJECT CONTEXT 1 ---\nLabel: (project-context-1)\nTitle: .*\nType: .*\n(?:\[The stored excerpt omits \d+ characters from the original document\.\]\n)?([\s\S]*?)\n--- END UNTRUSTED PROJECT CONTEXT 1 ---/;
+
+/**
+ * The stub's one project difference, when the prompt holds project context: the fixture's payment
+ * clause against the first sentence (up to its first full stop, within its first line) of the
+ * first project context document, quoted from the prompt as a model would, so both quotations
+ * verify. Null when the prompt holds no project context.
+ */
+export function stubProjectDifference(prompt: string) {
+  const match = FIRST_PROJECT_CONTEXT.exec(prompt);
+  if (!match) return null;
+  const firstLine = match[2]!.trimStart().split("\n")[0]!;
+  const stop = firstLine.indexOf(". ");
+  const quote = (stop >= 0 ? firstLine.slice(0, stop + 1) : firstLine).trim();
+  if (!quote) return null;
+  return {
+    ...STUB_PROJECT_DIFFERENCE,
+    contract_evidence: { quote: STUB_PAYMENT_QUOTE, segment: "full" },
+    project_evidence: { quote, document: match[1]! },
+  };
+}
+
 /**
  * The fixed analysis, in the JSON shape lib/analysis.ts asks a model for (buildAnalysisPrompt) and
  * parses (AnalysisResultSchema). The fixture is short enough to be one "full" segment. An analysis
- * prompt holding STUB_REVISED_MARKER gets stubRevisedAnalysis() instead.
+ * prompt holding STUB_REVISED_MARKER gets stubRevisedAnalysis() instead, and one holding
+ * STUB_LONG_MARKER or STUB_LONG_SUMMARY (a section of the long fixture, or the merge of its
+ * sections) gets stubLongAnalysis(). A prompt holding project context also gets
+ * `project_differences` with stubProjectDifference(); one without is answered exactly as before,
+ * with no such key.
  */
 export function stubAnalysis(prompt = "") {
-  return prompt.includes(STUB_REVISED_MARKER) ? stubRevisedAnalysis() : fixtureAnalysis();
+  if (prompt.includes(STUB_LONG_MARKER) || prompt.includes(STUB_LONG_SUMMARY)) {
+    return stubLongAnalysis(prompt);
+  }
+  const analysis = prompt.includes(STUB_REVISED_MARKER) ? stubRevisedAnalysis() : fixtureAnalysis();
+  const difference = stubProjectDifference(prompt);
+  return difference ? { ...analysis, project_differences: [difference] } : analysis;
 }
 
 /** The analysis of the fixture contract itself. */
@@ -404,6 +446,318 @@ export function stubRevisedAnalysis() {
     red_flags: analysis.red_flags.filter((flag) => flag.type !== "Late payment interest"),
     next_actions: { ...analysis.next_actions, questions_to_ask: [STUB_REVISED_QUESTION] },
   };
+}
+
+/**
+ * The long fixture (stubLongContract()): the fixture contract followed by STUB_LONG_SCHEDULE_COUNT
+ * schedules, long enough (over the 15,000-code-point CONTRACT_ANALYSIS_LIMIT) that the app analyses
+ * it in several sections and then merges them (analyzeSections in lib/analysis.ts). Every schedule
+ * ends with this line, as a page footer would, so every section's prompt holds it and the stub
+ * answers that prompt with stubLongAnalysis().
+ */
+export const STUB_LONG_MARKER = "Long services agreement, signed-in performance fixture: end of schedule.";
+
+/**
+ * The long analysis's `what_it_is`. The merge prompt holds each section's summary, so this marks the
+ * merge of the long fixture's sections as STUB_LONG_MARKER marks a section.
+ */
+export const STUB_LONG_SUMMARY =
+  "Stub long analysis: a website services agreement with twenty-four schedules of services.";
+
+const LONG_TOPICS = [
+  "Hosting", "Backups", "Security patches", "Content updates", "Analytics", "Search optimisation",
+  "Accessibility", "Email delivery", "Domain management", "Payment gateway", "Translations",
+  "Image library", "Support desk", "Uptime monitoring", "Data exports", "Training", "Design reviews",
+  "Load testing", "Newsletter", "Forms", "Archive", "Mobile layout", "Reporting", "Handover",
+] as const;
+export const STUB_LONG_SCHEDULE_COUNT = LONG_TOPICS.length;
+
+/** How many project differences the long analysis holds: MAX_PROJECT_DIFFERENCES, the stored cap. */
+export const STUB_LONG_DIFFERENCE_COUNT = 12;
+
+// buildAnalysisPrompt asks for at most MAX_PROMPT_PROJECT_DIFFERENCES (lib/project-differences.ts)
+// differences per prompt, and the stub obeys it as a model would.
+const PROMPT_DIFFERENCE_CAP = 8;
+
+/**
+ * The project documents the contract-performance spec adds to the long fixture's project, in the
+ * prompt's order (most recent first, so the spec adds them last to first), as the analysis reads
+ * them: the first two longer than the 3,000-character per-document budget, so the database query
+ * and the prompt cut them; five short ones read whole; and the last cut by what is left of the
+ * 8,000-character total budget. Each document starts with the project quotations of the
+ * differences it holds (`differences`, numbered from 1), which every cut keeps.
+ */
+export const STUB_LONG_PROJECT_DOCUMENTS = [
+  { title: "Statement of work", documentType: "statement_of_work", length: 4_200, differences: [1, 2, 3] },
+  { title: "Client brief", documentType: "brief", length: 3_600, differences: [4, 5] },
+  { title: "Kickoff meeting notes", documentType: "notes", length: 0, differences: [6] },
+  { title: "Week two meeting notes", documentType: "notes", length: 0, differences: [7] },
+  { title: "Support policy", documentType: "policy", length: 0, differences: [8] },
+  { title: "Hosting checklist", documentType: "checklist", length: 0, differences: [9] },
+  { title: "Email from the client", documentType: "email", length: 0, differences: [10] },
+  { title: "Prior agreement", documentType: "prior_contract", length: 2_400, differences: [11, 12] },
+].map(({ title, documentType, length, differences }) => {
+  const quotes = differences.map((number) => longDifferenceProjectQuote(number)).join(" ");
+  // A short document is its quotations and one closing sentence; a long one is padded to `length`.
+  let text = `${quotes} Nothing else in this document concerns the schedules.`;
+  for (let note = 1; text.length < length; note++)
+    text += ` Note ${note}: the ${title.toLowerCase()} repeats the usual working arrangements for this project.`;
+  return { title, documentType, text: length ? text.slice(0, length) : text };
+});
+
+/** The schedule (1-based) whose response-time clause the `number`th long difference quotes. */
+function longDifferenceSchedule(number: number) {
+  return number * 2;
+}
+
+function longDifferenceProjectQuote(number: number) {
+  const topic = LONG_TOPICS[longDifferenceSchedule(number) - 1]!;
+  return `${topic} responses are expected within ${number + 20} business days.`;
+}
+
+/** One schedule of the long fixture: its clauses and the analysis items quoting them. */
+function longSchedule(index: number) {
+  const number = index + 1;
+  const topic = LONG_TOPICS[index]!;
+  const lower = topic.toLowerCase();
+  // The even-numbered schedules hold the differences, so they spread over every section and none
+  // holds more than one prompt may list.
+  const difference = number % 2 === 0 ? number / 2 : null;
+  return {
+    number,
+    topic,
+    finding: {
+      type: `${topic} suspension`,
+      explanation: `Stub finding: the Provider may suspend ${lower} work when an invoice is ${number + 5} days late.`,
+      quote: `For ${lower}, the Provider may suspend work under schedule ${number} without notice if any invoice is more than ${number + 5} days late.`,
+    },
+    question: number <= 10 ? `Stub question: can schedule ${number} allow longer before ${lower} work is suspended?` : null,
+    obligation: {
+      text: `Deliver each ${lower} request under schedule ${number} within ${number + 2} business days`,
+      quote: `The Provider will deliver each ${lower} request under schedule ${number} within ${number + 2} business days of receiving it.`,
+    },
+    keyDate:
+      number <= 15
+        ? {
+            type: "OTHER" as const,
+            date: `${number} June 2027`,
+            quote: `The Provider will send the schedule ${number} ${lower} report on ${number} June 2027.`,
+          }
+        : null,
+    fee:
+      number <= 10
+        ? {
+            text: `${topic} change fee of ${number * 25} GBP`,
+            quote: `The Client must pay the Provider a ${lower} change fee of ${number * 25} GBP for each change request under schedule ${number}.`,
+          }
+        : null,
+    exitRight:
+      number <= 6
+        ? {
+            text: `The Client may end schedule ${number} (${lower}) on ${number * 5} days' written notice`,
+            quote: `The Client may end schedule ${number} on ${number * 5} days' written notice to the Provider.`,
+          }
+        : null,
+    difference:
+      difference === null
+        ? null
+        : {
+            topic: `${topic} response time`,
+            contract_says: `The contract sets the ${lower} response time at ${number + 1} business days.`,
+            project_says: `The project document expects ${lower} responses within ${difference + 20} business days.`,
+            contractQuote: `Schedule ${number} sets the ${lower} response time at ${number + 1} business days.`,
+            projectQuote: longDifferenceProjectQuote(difference),
+          },
+    filler: [
+      `Work under schedule ${number} follows the change procedure in the order form.`,
+      `Each ${lower} request under schedule ${number} names the pages it affects and the person who approves it.`,
+      `The Provider keeps a log of schedule ${number} requests, and the Client may read that log on request.`,
+      `Neither party may hand schedule ${number} work to a subcontractor without the other's written consent, which may not be unreasonably withheld.`,
+      `Records of schedule ${number} work are kept for the length of this agreement and for twelve months after it ends.`,
+    ].join(" "),
+  };
+}
+
+const longSchedules = () => LONG_TOPICS.map((_, index) => longSchedule(index));
+
+/**
+ * The long fixture's text: the fixture contract, then its schedules, each clause on its own
+ * numbered line and each schedule closed by STUB_LONG_MARKER. Every quotation in
+ * stubLongAnalysis() appears in it exactly once, on one line, so it never straddles two sections.
+ */
+export function stubLongContract(): string {
+  const schedules = longSchedules().map((schedule) =>
+    [
+      `Schedule ${schedule.number}. ${schedule.topic}`,
+      `${schedule.number}.1 ${schedule.finding.quote}`,
+      `${schedule.number}.2 ${schedule.obligation.quote}`,
+      schedule.keyDate && `${schedule.number}.3 ${schedule.keyDate.quote}`,
+      schedule.fee && `${schedule.number}.4 ${schedule.fee.quote}`,
+      schedule.exitRight && `${schedule.number}.5 ${schedule.exitRight.quote}`,
+      schedule.difference && `${schedule.number}.6 ${schedule.difference.contractQuote}`,
+      `${schedule.number}.7 ${schedule.filler}`,
+      STUB_LONG_MARKER,
+    ]
+      .filter((line): line is string => Boolean(line))
+      .join("\n"),
+  );
+  const fixture = readFileSync(STUB_CONTRACT_FIXTURE, "utf8").trim();
+  return `${[fixture, "6. Schedules", ...schedules].join("\n\n")}\n`;
+}
+
+// Every project context document in a prompt, by its label, as buildAnalysisPrompt lays them out.
+const PROJECT_CONTEXT_BLOCKS =
+  /--- BEGIN UNTRUSTED PROJECT CONTEXT (\d+) ---\nLabel: (project-context-\d+)\n([\s\S]*?)\n--- END UNTRUSTED PROJECT CONTEXT \1 ---/g;
+
+/** Sets every `segment` label in a stub answer to `label`, the segment the prompt holds. */
+function withSegment<T>(value: T, label: string): T {
+  if (Array.isArray(value)) return value.map((item: unknown) => withSegment(item, label)) as T;
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, key === "segment" ? label : withSegment(item, label)]),
+  ) as T;
+}
+
+/**
+ * The analysis of the long fixture. For one section's prompt (it holds STUB_LONG_MARKER), it lists
+ * only what that section's text states, quoting it under the section's label, as a model would:
+ * the fixture contract's items and facts where the section holds them (the first does), then each
+ * schedule's finding, obligation, key date, fee and exit right, and, when the prompt holds project
+ * context, each difference whose contract clause the section holds and whose project quotation one
+ * of the prompt's documents holds (at most PROMPT_DIFFERENCE_CAP, as the prompt asks). For the merge
+ * prompt (it holds STUB_LONG_SUMMARY and no contract text), it lists everything, without differences:
+ * the app takes red flags, quotations and differences from the sections, not from the merge.
+ * Without a prompt it answers as for the merge.
+ */
+export function stubLongAnalysis(prompt = "") {
+  const section = prompt.includes(STUB_LONG_MARKER);
+  const label = /Contract segment: (full|section-\d+) /.exec(prompt)?.[1] ?? "full";
+  const holds = (quote: string) => !section || prompt.includes(quote);
+  const fixture = withSegment(fixtureAnalysis(), label);
+  const summary = fixture.summary;
+  const evidence = (quote: string) => ({ quote, segment: label });
+  // Each item on its own: a section may end inside a schedule.
+  const schedules = longSchedules();
+  const listed = <T extends { quote: string }>(items: readonly T[]) => items.filter((item) => holds(item.quote));
+  const findings = schedules.filter((schedule) => holds(schedule.finding.quote));
+  const obligations = listed(schedules.map((schedule) => schedule.obligation));
+  const keyDates = listed(schedules.flatMap((schedule) => (schedule.keyDate ? [schedule.keyDate] : [])));
+  const fees = listed(schedules.flatMap((schedule) => (schedule.fee ? [schedule.fee] : [])));
+  const exitRights = listed(schedules.flatMap((schedule) => (schedule.exitRight ? [schedule.exitRight] : [])));
+  const fixtureExitRights = listed(summary.cancellation.exit_right_evidence);
+  const fixtureObligations = listed(fixture.obligation_evidence);
+  const fixtureHeld = holds(STUB_PAYMENT_QUOTE);
+
+  const blocks = [...prompt.matchAll(PROJECT_CONTEXT_BLOCKS)].map((match) => ({
+    label: match[2]!,
+    text: match[3]!,
+  }));
+  const differences = section
+    ? schedules
+        .flatMap((schedule) => (schedule.difference ? [schedule.difference] : []))
+        .flatMap(({ contractQuote, projectQuote, ...difference }) => {
+          const document = blocks.find((block) => block.text.includes(projectQuote));
+          return document && holds(contractQuote)
+            ? [
+                {
+                  ...difference,
+                  contract_evidence: evidence(contractQuote),
+                  project_evidence: { quote: projectQuote, document: document.label },
+                },
+              ]
+            : [];
+        })
+        .slice(0, PROMPT_DIFFERENCE_CAP)
+    : [];
+
+  const analysis = {
+    ...fixture,
+    risk_badge: "HIGH" as const,
+    key_points: [
+      "Stub key point: every schedule may be suspended when an invoice is late.",
+      "Stub key point: each schedule sets its own response time.",
+    ],
+    summary: {
+      what_it_is: STUB_LONG_SUMMARY,
+      payments: {
+        amount: fixtureHeld ? summary.payments.amount : null,
+        frequency: fixtureHeld ? summary.payments.frequency : null,
+        fees: [...listed(summary.payments.fee_evidence).map((item) => item.fee), ...fees.map((fee) => fee.text)],
+        fee_evidence: [
+          ...listed(summary.payments.fee_evidence),
+          ...fees.map((fee) => ({ fee: fee.text, ...evidence(fee.quote), ...STUB_PAYMENT_CLAIM })),
+        ],
+        payment_evidence: fixtureHeld ? summary.payments.payment_evidence : null,
+      },
+      term: holds(STUB_TERM_QUOTE)
+        ? summary.term
+        : { start: null, end: null, minimum_term: null, term_evidence: null },
+      renewal: holds(STUB_RENEWAL_QUOTE)
+        ? summary.renewal
+        : { auto_renew: null, renewal_period: null, renewal_evidence: null },
+      cancellation: {
+        ...(holds(STUB_NOTICE_QUOTE)
+          ? summary.cancellation
+          : { how: "Not specified", notice_period_days: null, notice_period_text: null, notice_evidence: null }),
+        penalties: listed(summary.cancellation.penalty_evidence).map((item) => item.penalty),
+        penalty_evidence: listed(summary.cancellation.penalty_evidence),
+        exit_rights: [
+          ...fixtureExitRights.map((item) => item.exit_right),
+          ...exitRights.map((right) => right.text),
+        ],
+        exit_right_evidence: [
+          ...fixtureExitRights,
+          ...exitRights.map((right) => ({
+            exit_right: right.text,
+            ...evidence(right.quote),
+            held_by: STUB_PAYER,
+            held_by_term: STUB_PAYER_TERM,
+          })),
+        ],
+      },
+    },
+    red_flags: [
+      ...fixture.red_flags.filter((flag) => holds(flag.evidence.quote)),
+      ...findings.map((schedule) => ({
+        type: schedule.finding.type,
+        severity: 6 - (schedule.number % 5),
+        explanation: schedule.finding.explanation,
+        where: `Schedule ${schedule.number}`,
+        confidence: 80,
+        evidence: evidence(schedule.finding.quote),
+      })),
+    ],
+    next_actions: {
+      questions_to_ask: [
+        ...(fixtureHeld ? fixture.next_actions.questions_to_ask : []),
+        ...findings.flatMap((schedule) => (schedule.question ? [schedule.question] : [])),
+      ],
+      email_templates: [],
+    },
+    key_dates: [
+      ...(holds(STUB_KEY_DATE_QUOTE) ? fixture.key_dates : []),
+      ...keyDates.map(({ type, date }) => ({ type, date, derived_from: null })),
+    ],
+    key_date_evidence: [
+      ...listed(fixture.key_date_evidence),
+      ...keyDates.map(({ type, date, quote }) => ({ type, date, ...evidence(quote) })),
+    ],
+    obligations: [
+      ...fixtureObligations.map((item) => item.obligation),
+      ...(fixtureHeld ? [STUB_UNQUOTED_OBLIGATION] : []),
+      ...obligations.map((obligation) => obligation.text),
+    ],
+    obligation_evidence: [
+      ...fixtureObligations,
+      ...obligations.map((obligation) => ({
+        obligation: obligation.text,
+        ...evidence(obligation.quote),
+        owed_by: STUB_OBLIGATION_OWNER,
+        owed_by_term: STUB_OBLIGATION_OWNER_TERM,
+      })),
+    ],
+  };
+  return blocks.length && section ? { ...analysis, project_differences: differences } : analysis;
 }
 
 /**

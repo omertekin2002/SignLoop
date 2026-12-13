@@ -495,11 +495,86 @@ describe("usePrintBrief", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("prints Against your project for a report with project differences", () => {
+    const differences = {
+      project_differences: [
+        {
+          topic: "Renewal",
+          contract_says: "The contract renews automatically.",
+          project_says: "The client brief asks for a fixed term.",
+          contract_citation: RESULT.red_flags![0]!.citation!,
+          project_citation: { document_id: "brief-id", title: "Client brief", quote: "A fixed term." },
+        },
+      ],
+      project_differences_unverified: 1,
+    };
+    const analysis = { ...ANALYSIS, resultJson: { ...RESULT, ...differences } };
+    const { rerender } = render(
+      <PrintBrief
+        contract={CONTRACT}
+        analysis={analysis}
+        latest
+        projectContextChange={{ added: 0, removed: [{ id: "brief-id", title: "Client brief" }] }}
+      />,
+    );
+    const brief = printedBrief();
+    const headings = headingsOf(brief);
+    expect(headings.slice(-2)).toEqual(["h2 Against your project", "h3 Renewal"]);
+    expect(headings.indexOf("h2 Against your project")).toBeGreaterThan(
+      headings.indexOf("h2 Findings and draft emails"),
+    );
+    expect(brief).toHaveTextContent("The contract says: The contract renews automatically.");
+    expect(brief).toHaveTextContent("Your project says: The client brief asks for a fixed term.");
+    expect(brief).toHaveTextContent(
+      "From your project: Client brief (deleted from the project since)",
+    );
+    expect(brief).toHaveTextContent(
+      "1 more possible difference wasn't shown because its quotations couldn't be verified.",
+    );
+    // The contract quotation is verified; the project quotation is its own, never contract text.
+    const quotes = Array.from(brief.querySelectorAll("blockquote")).map((quote) => quote.textContent?.trim());
+    expect(quotes.slice(-2)).toEqual(["shall renew automatically", "A fixed term."]);
+    const projectQuote = brief.querySelectorAll("blockquote")[quotes.length - 1]!;
+    expect(projectQuote.previousElementSibling).toHaveTextContent(
+      /^From your project: Client brief/,
+    );
+
+    // Without `latest`, the deleted marker is left out; the section stays.
+    rerender(<PrintBrief contract={CONTRACT} analysis={analysis} />);
+    expect(printedBrief()).not.toHaveTextContent("deleted from the project since");
+    expect(headingsOf(printedBrief())).toContain("h2 Against your project");
+  });
+
   it("marks an earlier analysis as historical", () => {
     render(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} historical />);
     expect(printedBrief()).toHaveTextContent(
       "Earlier analysis. A newer analysis of this contract exists.",
     );
+  });
+
+  it("marks a sample brief as a fictional sample, with the party as chosen on the sample page", () => {
+    const { rerender } = render(
+      <PrintBrief contract={CONTRACT} analysis={ANALYSIS} party="The Member" latest sample />,
+    );
+    const brief = printedBrief();
+    expect(brief).toHaveTextContent(
+      "Fictional sample. Every name and clause is invented. This brief was built in your browser from SignLoop's fixed sample analysis; nothing was uploaded or saved, and no model ran. It is not legal advice.",
+    );
+    expect(brief).toHaveTextContent("Your party: The Member (chosen on the sample page)");
+    expect(brief).toHaveTextContent(
+      "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief.",
+    );
+    expect(brief).toHaveTextContent("Disclaimer: This is an AI analysis, not legal advice.");
+    expect(brief).not.toHaveTextContent("confirmed by you");
+    expect(brief).not.toHaveTextContent("stored analysis");
+
+    // The printed brief follows the party, and the sample flag.
+    rerender(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} party={null} latest sample />);
+    expect(printedBrief()).not.toHaveTextContent("Your party");
+    expect(printedBrief()).toHaveTextContent("Fictional sample.");
+    rerender(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} party="The Member" latest />);
+    expect(printedBrief()).not.toHaveTextContent("Fictional sample.");
+    expect(printedBrief()).toHaveTextContent("Your party: The Member (confirmed by you)");
   });
 
   it("renders contract and model text as text, never as HTML, links or images", () => {

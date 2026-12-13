@@ -52,6 +52,29 @@ import {
   unclearClarificationDraft,
 } from "@/lib/unclear-clarification";
 import { regionalComparisonsView } from "@/lib/regional-comparisons";
+import { projectDifferenceCitationRef } from "@/lib/project-difference-citations";
+import {
+  PROJECT_DIFFERENCES_EMPTY,
+  PROJECT_DIFFERENCES_HEADING,
+  PROJECT_DIFFERENCES_NOTE,
+  PROJECT_QUOTATION_LABEL,
+  projectDifferencesUnverifiedLine,
+  projectDifferencesView,
+} from "@/lib/project-differences-view";
+import {
+  PROJECT_CONTEXT_DELETED_MARKER,
+  PROJECT_CONTEXT_HEADING,
+  PROJECT_CONTEXT_NOTE,
+  projectContextChangeCaution,
+  projectContextChangeToShow,
+  projectContextNotReadLine,
+  projectContextReadLabel,
+  projectContextTypeLabel,
+  projectContextUsed,
+  projectDocumentRemoved,
+  removedProjectDocumentIds,
+  type ProjectContextChange,
+} from "@/lib/project-context-used";
 import {
   YOUR_SIDE_HEADING,
   YOUR_SIDE_NOTE,
@@ -175,7 +198,25 @@ export type AnalysisBriefInput = {
    * analysis too, so this flag, not `historical`, decides; left out, the brief is unchanged.
    */
   latest?: boolean;
+  /**
+   * How the project's documents changed since the latest analysis read them (the contract's
+   * `projectContextChange`). Used only with `latest`: "Project context used" then carries the
+   * caution and marks each deleted document, and "Against your project" marks the project
+   * quotations from them. Left out or null, the brief is unchanged.
+   */
+  projectContextChange?: ProjectContextChange | null;
+  /**
+   * True only for the public `/sample` page's fixed analysis of a fictional agreement: the brief
+   * then says so after its identity list, names the party as chosen on that page rather than
+   * confirmed, closes with the sample's export line and is saved as `signloop-sample-brief-…`.
+   * Left out, the brief is unchanged.
+   */
+  sample?: boolean;
 };
+
+/** The notice a sample brief carries after its identity list. */
+export const SAMPLE_BRIEF_NOTICE =
+  "**Fictional sample.** Every name and clause is invented. This brief was built in your browser from SignLoop's fixed sample analysis; nothing was uploaded or saved, and no model ran. It is not legal advice.";
 
 function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
@@ -298,10 +339,13 @@ function identitySection(input: AnalysisBriefInput, title: string): string[] {
     `- **Risk level:** ${inline(risk)}`,
   ];
   if (input.party) {
-    lines.push(`- **Your party:** ${inline(input.party)} (confirmed by you)`);
+    lines.push(
+      `- **Your party:** ${inline(input.party)} (${input.sample ? "chosen on the sample page" : "confirmed by you"})`,
+    );
   }
   // The schema restricts a revision to "sha256:" and hex digits, so a code span is safe.
   if (revision.success) lines.push(`- **Source revision:** \`${revision.data}\``);
+  if (input.sample) lines.push("", SAMPLE_BRIEF_NOTICE);
   if (input.contract.status !== "ANALYZED") {
     lines.push(
       "",
@@ -332,6 +376,40 @@ function coverageSection(
     lines.push("No extraction or coverage notices were recorded for this analysis.");
   }
   return lines;
+}
+
+/**
+ * "Project context used": the project documents the analysis read as background and how much of
+ * each, from its stored record. Empty (and left out) when the analysis has no record to show, so a
+ * brief without one is unchanged. With `change` (the latest analysis only), it adds after its note
+ * the caution that the project's documents changed since and marks each deleted document; an analysis
+ * that read none of them then gets the section for the caution alone.
+ */
+function projectContextSection(
+  result: Partial<AnalysisResult>,
+  change: ProjectContextChange | null,
+): string[] {
+  const record = projectContextUsed(result);
+  const caution = change
+    ? projectContextChangeCaution(change, {
+        readDocuments: Boolean(record?.documents.length),
+        rerun: false,
+      })
+    : null;
+  if (!record) return caution ? [`## ${PROJECT_CONTEXT_HEADING}`, "", caution] : [];
+  const removed = removedProjectDocumentIds(change);
+  return [
+    `## ${PROJECT_CONTEXT_HEADING}`,
+    "",
+    PROJECT_CONTEXT_NOTE,
+    "",
+    ...(caution ? [caution, ""] : []),
+    ...record.documents.map(
+      (document) =>
+        `- **${inline(document.title)}** (${inline(projectContextTypeLabel(document.documentType))}): ${projectContextReadLabel(document)}${projectDocumentRemoved(removed, document) ? ` ${PROJECT_CONTEXT_DELETED_MARKER}` : ""}`,
+    ),
+    ...(record.notRead ? [`- ${projectContextNotReadLine(record.notRead)}`] : []),
+  ];
 }
 
 function jurisdictionSection(
@@ -919,6 +997,57 @@ function findingsSection(
     "",
     ...draftEmailLines(result),
   ];
+}
+
+/**
+ * "Against your project": the differences the analysis stored between the contract and the project
+ * documents it read (`projectDifferencesView`), as the contract page's card lists them. Empty (and
+ * left out) unless the analysis stored a `project_differences` list, so a brief without one is
+ * unchanged. Each difference's contract side carries its quotation through `quotation`, like every
+ * other contract quotation; its project side is labelled with the document's title and is never
+ * called a verified quotation, because it is not contract text. With `change` (the latest analysis
+ * only), a quotation from a document deleted from the project since carries the deleted marker.
+ * Display only: nothing here counts towards Before you sign, Your side or the counts.
+ */
+function projectDifferencesSection(
+  result: Partial<AnalysisResult>,
+  contractId: string,
+  change: ProjectContextChange | null,
+): string[] {
+  const view = projectDifferencesView(result);
+  if (!view) return [];
+  const removed = removedProjectDocumentIds(change);
+  const lines = [`## ${PROJECT_DIFFERENCES_HEADING}`, "", PROJECT_DIFFERENCES_NOTE];
+  if (!view.items.length) lines.push("", PROJECT_DIFFERENCES_EMPTY);
+  for (const { index, difference } of view.items) {
+    const project = difference.project_citation;
+    const contractQuote = quotation(
+      result,
+      contractId,
+      projectDifferenceCitationRef(index),
+      difference,
+    );
+    const deleted = projectDocumentRemoved(removed, { id: project.document_id });
+    const documentTitle = text(project.title);
+    lines.push(
+      "",
+      `### ${inline(difference.topic)}`,
+      "",
+      `**The contract says:** ${inline(difference.contract_says)}`,
+      "",
+      ...(contractQuote.length ? contractQuote : [`**${NO_VERIFIED_QUOTATION}**`]),
+      "",
+      `**Your project says:** ${inline(difference.project_says)}`,
+      "",
+      `**${PROJECT_QUOTATION_LABEL}${documentTitle ? ` ${inline(documentTitle)}` : ""}**${deleted ? ` ${PROJECT_CONTEXT_DELETED_MARKER}` : ""}`,
+      "",
+      ...blockquote(project.quote),
+    );
+  }
+  if (view.unverified > 0) {
+    lines.push("", projectDifferencesUnverifiedLine(view.unverified));
+  }
+  return lines;
 }
 
 /**
@@ -1554,6 +1683,12 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     identitySection(input, title),
     overviewSection(result, keyPoints),
     coverageSection(extractionWarning, reportNotices),
+    ...[
+      projectContextSection(
+        result,
+        input.latest ? projectContextChangeToShow(input.projectContextChange) : null,
+      ),
+    ].filter((section) => section.length),
     jurisdictionSection(result, contractId),
     ...[yourSideSection(input)].filter((section) => section.length),
     clarifySection(checklist, result, contractId),
@@ -1564,17 +1699,27 @@ export function renderAnalysisBriefMarkdown(input: AnalysisBriefInput): {
     obligationsSection(result, contractId, input.party ?? null),
     keyDatesSection(result, contractId),
     findingsSection(result, contractId),
+    ...[
+      projectDifferencesSection(
+        result,
+        contractId,
+        input.latest ? projectContextChangeToShow(input.projectContextChange) : null,
+      ),
+    ].filter((section) => section.length),
     [
       "---",
       "",
       `**Disclaimer:** ${inline(text(result.disclaimer) ?? DEFAULT_DISCLAIMER)}`,
       "",
-      "Exported from SignLoop's stored analysis. No new analysis was run to produce this brief.",
+      input.sample
+        ? "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief."
+        : "Exported from SignLoop's stored analysis. No new analysis was run to produce this brief.",
     ],
   ];
   const date = formatDate(input.analysis.createdAt, "yyyy-MM-dd", "", input.timeZone);
+  const prefix = input.sample ? "signloop-sample-brief" : "signloop-brief";
   return {
-    filename: `signloop-brief-${slug(title)}${date ? `-${date}` : ""}.md`,
+    filename: `${prefix}-${slug(title)}${date ? `-${date}` : ""}.md`,
     markdown: `${sections.map((section) => section.join("\n")).join("\n\n")}\n`,
   };
 }

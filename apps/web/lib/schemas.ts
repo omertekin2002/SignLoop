@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { CitationSchema, EvidenceProposalSchema, SourceIdentitySchema } from "@/lib/source-citations";
+import {
+  CitationSchema,
+  EvidenceProposalSchema,
+  MAX_EVIDENCE_QUOTE,
+  SourceIdentitySchema,
+} from "@/lib/source-citations";
 import { calendarNoticeDays } from "@/lib/notice-period";
 import { isSubstantiveText } from "@/lib/substantive-text";
 
@@ -24,6 +29,100 @@ const ProposedJurisdictionSchema = z
   .nullable()
   .optional()
   .catch(null);
+/**
+ * Server-owned, like `source`: which project context documents the analysis prompt held and how
+ * many of each one's characters it read (`buildProjectContextSection` in `lib/analysis.ts` builds it
+ * from the same computation as the prompt). Present only for a contract in a project, with
+ * `documents: []` when the project had none to read. It never holds context text, and
+ * finalizeAnalysisResult replaces whatever the model sends under this name. A malformed record is
+ * dropped rather than failing the analysis.
+ */
+export const ProjectContextDocumentReadSchema = z.object({
+  /** The context document's id, or null when the caller gave none (the evaluation harness). */
+  id: z.string().nullable(),
+  title: z.string(),
+  /** The stored type, such as "prior_contract", or "other". */
+  documentType: z.string(),
+  /** Characters of the document placed in the prompt, omission markers excluded. */
+  charactersRead: z.number().int().nonnegative(),
+  /** The whole document's characters. */
+  charactersTotal: z.number().int().nonnegative(),
+  /** The prompt holds an omission marker for this document: it read less than the whole. */
+  truncated: z.boolean(),
+});
+export type ProjectContextDocumentRead = z.infer<typeof ProjectContextDocumentReadSchema>;
+export const ProjectContextRecordSchema = z.object({
+  documents: z.array(ProjectContextDocumentReadSchema),
+  /** Readable documents the prompt held none of: past the document cap or the shared budget. */
+  notRead: z.number().int().nonnegative(),
+});
+export type ProjectContextRecord = z.infer<typeof ProjectContextRecordSchema>;
+const ProjectContextFieldSchema = ProjectContextRecordSchema.optional().catch(undefined);
+
+/** How a prompt names one project context document: `project-context-<n>`, numbered from 1. */
+export const ProjectContextLabelSchema = z.string().regex(/^project-context-[1-9]\d*$/);
+/**
+ * The model's quotation of one project context document (`project_evidence`): a verbatim run of
+ * the document's text and the label the prompt gave that document.
+ */
+export const ProjectEvidenceProposalSchema = z.object({
+  quote: z.string().min(1).max(MAX_EVIDENCE_QUOTE * 2),
+  document: ProjectContextLabelSchema,
+});
+/**
+ * A server-verified project quotation (`project_citation`): the quotation, found inside one piece of
+ * text the prompt held for the document, with that document's id (null when the caller gave none,
+ * as the evaluation harness does) and title, resolved from the label by the server.
+ */
+export const ProjectCitationSchema = z.object({
+  document_id: z.string().nullable(),
+  title: z.string(),
+  quote: z.string().min(1).max(MAX_EVIDENCE_QUOTE * 2),
+});
+const differenceText = (max: number) => z.string().trim().min(1).max(max);
+/**
+ * The model's claim that the contract and a project document both state something about one topic
+ * and differ: one plain sentence for each side, a quotation of the contract and a quotation of the
+ * project document. `lib/project-differences.ts` reads these from the model's answer.
+ */
+export const ProjectDifferenceProposalSchema = z.object({
+  topic: differenceText(200),
+  contract_says: differenceText(1_000),
+  project_says: differenceText(1_000),
+  contract_evidence: EvidenceProposalSchema,
+  project_evidence: ProjectEvidenceProposalSchema,
+});
+export type ProjectDifferenceProposal = z.infer<typeof ProjectDifferenceProposalSchema>;
+/**
+ * A stored difference: both quotations verified by the server (finalizeAnalysisResult). Only items
+ * whose two quotations verify are stored; the rest are counted in `project_differences_unverified`.
+ */
+export const ProjectDifferenceSchema = z.object({
+  topic: differenceText(200),
+  contract_says: differenceText(1_000),
+  project_says: differenceText(1_000),
+  contract_citation: CitationSchema,
+  project_citation: ProjectCitationSchema,
+});
+export type ProjectDifference = z.infer<typeof ProjectDifferenceSchema>;
+/**
+ * `project_differences` holds the model's proposals until finalizeAnalysisResult replaces them with
+ * verified items, as `red_flags[].evidence` becomes `citation`. Present only for a contract in a
+ * project whose prompt held at least one document; reports stored before it have no key at all. A
+ * malformed entry is dropped, never fatal.
+ */
+const ProjectDifferenceEntrySchema = z.union([
+  ProjectDifferenceSchema,
+  ProjectDifferenceProposalSchema,
+]);
+// Server-owned: how many proposed differences were dropped as malformed, unverifiable or repeated.
+const ProjectDifferencesUnverifiedSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .optional()
+  .catch(undefined);
+
 // The model's quotation of the clause stating a summary fact (`notice_evidence`, `renewal_evidence`,
 // `payment_evidence`, `term_evidence`); attachAnalysisSources replaces it with a server-verified
 // citation (`notice_citation`, `renewal_citation`, `payment_citation`, `term_citation`), or null.
@@ -183,6 +282,7 @@ const ExitRightHolderListSchema = entriesOf(ExitRightHolderSchema);
 const ObligationEvidenceListSchema = entriesOf(ObligationEvidenceSchema);
 const ObligationCitationListSchema = entriesOf(ObligationCitationSchema);
 const ObligationAttributionListSchema = entriesOf(ObligationAttributionSchema);
+const ProjectDifferenceListSchema = entriesOf(ProjectDifferenceEntrySchema);
 
 export const KeyDateTypeSchema = z.enum([
   "RENEWAL",
@@ -216,6 +316,9 @@ const BaseAnalysisResultSchema = z.object({
   comparisons_withheld: ComparisonsWithheldSchema,
   comparison_jurisdiction: ComparisonRegionSchema,
   proposed_jurisdiction: ProposedJurisdictionSchema,
+  project_context: ProjectContextFieldSchema,
+  project_differences: ProjectDifferenceListSchema,
+  project_differences_unverified: ProjectDifferencesUnverifiedSchema,
   risk_badge: z.enum(["LOW", "MEDIUM", "HIGH"]),
 
   key_points: z.array(z.string()),
@@ -399,6 +502,9 @@ export const PartialAnalysisResultSchema = z
     comparisons_withheld: ComparisonsWithheldSchema,
     comparison_jurisdiction: ComparisonRegionSchema,
     proposed_jurisdiction: ProposedJurisdictionSchema,
+    project_context: ProjectContextFieldSchema,
+  project_differences: ProjectDifferenceListSchema,
+  project_differences_unverified: ProjectDifferencesUnverifiedSchema,
     risk_badge: z.enum(["LOW", "MEDIUM", "HIGH"]),
     key_points: z.array(z.string()).optional().default([]),
     summary: z.object({

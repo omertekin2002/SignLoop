@@ -203,8 +203,15 @@ async function executePost(
         progress?.("analyzing");
         timings.outcome = "error";
         const relay = activity ? createAnalysisActivityRelay(activity) : null;
-        const { result, provider, model, promptTokens, completionTokens } =
-          await timings
+        const {
+          result,
+          provider,
+          model,
+          promptTokens,
+          completionTokens,
+          projectContext,
+          projectDocuments,
+        } = await timings
             .measure("generation", () =>
               analyzeText(contractText, region ? { region } : undefined, {
                 primaryModel: selectedPrimaryModel,
@@ -212,11 +219,14 @@ async function executePost(
                 deadline:
                   startedAt + OPERATION_TIMEOUT_MS - ANALYSIS_DEADLINE_MARGIN_MS,
                 contextDocuments: contextDocuments.map((document) => ({
+                  id: document.id,
                   title: document.title,
                   documentType: document.documentType,
                   text: document.extractedText,
                   originalCharacterCount: document.originalCharacterCount,
                 })),
+                // Every row carries the project's count of readable documents, past the limit too.
+                contextDocumentCount: contextDocuments[0]?.readableDocumentCount ?? 0,
                 ...(relay ? { onActivity: relay.report } : {}),
               }),
             )
@@ -230,6 +240,9 @@ async function executePost(
             text: contractText,
             extractionWarning: contract.extractionWarning,
             region: region ?? null,
+            // A contract in a project records what context the analysis read, even none, and the
+            // project quotations it cites are checked against the text the prompt held.
+            ...(projectId ? { projectContext, projectDocuments } : {}),
           },
           contextDocuments,
         );

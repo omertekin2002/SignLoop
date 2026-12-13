@@ -137,6 +137,12 @@ describe("owner-scoped bounded source endpoint", () => {
     `?analysisId=${analysisId}&flag=exit-right--1`,
     `?analysisId=${analysisId}&flag=Exit-right-0`,
     `?analysisId=${analysisId}&flag=exit-rights-0`,
+    `?analysisId=${analysisId}&flag=project-difference`,
+    `?analysisId=${analysisId}&flag=project-difference-`,
+    `?analysisId=${analysisId}&flag=project-difference-1000`,
+    `?analysisId=${analysisId}&flag=project-difference--1`,
+    `?analysisId=${analysisId}&flag=Project-difference-0`,
+    `?analysisId=${analysisId}&flag=project-differences-0`,
   ])("rejects malformed/unbounded requests: %s", async (query) => {
     expect((await get(query)).status).toBe(400);
     expect(getContractSourceForUser).not.toHaveBeenCalled();
@@ -608,6 +614,69 @@ describe("owner-scoped bounded source endpoint", () => {
     });
     expect((await get(keyDate(0))).status).toBe(422);
     expect((await get(keyDate(1))).status).toBe(422);
+  });
+  it("highlights a project difference's contract quotation, by the difference's index, never its project quotation", async () => {
+    const text = "The Client pays 1,200 GBP monthly. Delivery is due on 1 June.";
+    const sourceRevision = contractSourceRevision(text);
+    getContractSourceForUser.mockResolvedValue({
+      revision: sourceRevision,
+      text,
+      totalCharacters: Array.from(text).length,
+      extractionWarning: null,
+      highlightMatches: true,
+    });
+    const contractCitation = (quote: string) => {
+      const start = text.indexOf(quote);
+      return {
+        contract_id: id,
+        revision: sourceRevision,
+        index_unit: "unicode-code-points",
+        status: "verified",
+        quote,
+        start,
+        end: start + Array.from(quote).length,
+      };
+    };
+    const difference = (quote: string) => ({
+      topic: "Topic",
+      contract_says: "The contract says one thing.",
+      project_says: "The project says another.",
+      contract_citation: contractCitation(quote),
+      project_citation: { document_id: "doc-1", title: "Client brief", quote: "Delivery in May." },
+    });
+    getAnalysisForUser.mockResolvedValue({
+      resultJson: {
+        ...attachAnalysisSources({}, id, text),
+        project_differences: [
+          // A leftover proposal: not a stored difference, so it has no quotation to open.
+          {
+            topic: "Topic",
+            contract_says: "x",
+            project_says: "y",
+            contract_evidence: { quote: "The Client pays", segment: "full" },
+            project_evidence: { quote: "Delivery in May.", document: "project-context-1" },
+          },
+          difference("Delivery is due on 1 June."),
+          difference("The Client pays 1,200 GBP monthly."),
+        ],
+      },
+    });
+    const ref = (index: number) =>
+      `?revision=${sourceRevision}&analysisId=${analysisId}&flag=project-difference-${index}`;
+    const second = await get(ref(1));
+    expect(second.status).toBe(200);
+    expect((await second.json()).highlight).toMatchObject({
+      quote: "Delivery is due on 1 June.",
+      start: 35,
+    });
+    const third = await get(ref(2));
+    expect(third.status).toBe(200);
+    expect((await third.json()).highlight).toMatchObject({
+      quote: "The Client pays 1,200 GBP monthly.",
+      start: 0,
+    });
+    expect((await get(ref(0))).status).toBe(422);
+    expect((await get(ref(3))).status).toBe(422);
   });
   it("highlights the clause stating an extra fee, by the fee's index", async () => {
     const text = "Late invoices cost 50 GBP. Set-up costs 300 GBP. The Client pays 1,200 GBP monthly.";

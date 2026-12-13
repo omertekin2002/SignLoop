@@ -122,6 +122,26 @@ describe("useDownloadBrief", () => {
     vi.advanceTimersByTime(60_000);
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:brief");
   });
+  it("downloads a sample brief under a sample filename, marked as a fictional sample", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(
+      <DownloadBriefButton contract={CONTRACT} analysis={ANALYSIS} party="The Member" sample />,
+    );
+
+    await user.click(screen.getByRole("button", BUTTON));
+
+    expect(clicked[0]!.download).toBe("signloop-sample-brief-gym-membership-2026-10-29.md");
+    const markdown = await createObjectURL.mock.calls[0]![0].text();
+    expect(markdown).toContain("**Fictional sample.** Every name and clause is invented.");
+    expect(markdown).toContain("- **Your party:** The Member (chosen on the sample page)\n");
+    expect(markdown).toContain(
+      "Exported from SignLoop's fixed sample analysis. No model ran to produce this brief.",
+    );
+    expect(markdown).not.toContain("confirmed by you");
+    expect(markdown).not.toContain("stored analysis");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("adds the person's decisions under Your decisions, and leaves them out without them", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const analysis = {

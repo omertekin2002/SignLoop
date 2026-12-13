@@ -11,6 +11,7 @@ vi.mock("@/lib/api-client", () => ({
 
 import { ContractDecisionSections } from "@/components/contract-decision-sections";
 import { ContractSourceProvider } from "@/components/contract-source";
+import { ContractSectionDisclosureProvider } from "@/components/contract-section-disclosure";
 import type { AnalysisResult } from "@/lib/schemas";
 
 const EMPTY_LIST = "None identified in this analysis.";
@@ -189,6 +190,385 @@ describe("ContractDecisionSections details", () => {
     rerender(<Sections result={{ disclaimer: 42 }} />);
     expect(blankParagraphs(container)).toHaveLength(0);
     expect(screen.queryByText("42")).not.toBeInTheDocument();
+  });
+});
+
+describe("ContractDecisionSections project context used", () => {
+  const PROJECT_CONTEXT = {
+    documents: [
+      {
+        id: "brief-id",
+        title: "Client brief",
+        documentType: "brief",
+        charactersRead: 3_000,
+        charactersTotal: 41_200,
+        truncated: true,
+      },
+      {
+        id: "prior-id",
+        title: "Prior agreement",
+        documentType: "prior_contract",
+        charactersRead: 1_234,
+        charactersTotal: 1_234,
+        truncated: false,
+      },
+    ],
+    notRead: 2,
+  };
+  const NOTE =
+    "Used as background for the analysis. SignLoop doesn't quote project documents as contract evidence.";
+
+  it("lists each project document with how much of it the analysis read, and the background-only note", () => {
+    renderDetails({ project_context: PROJECT_CONTEXT });
+
+    const used = card("Project context used");
+    expect(used.getByText(NOTE)).toBeInTheDocument();
+    expect(
+      used
+        .getByRole("list", { name: "Project documents read" })
+        .querySelectorAll("li")
+        .length,
+    ).toBe(2);
+    expect(
+      used.getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual([
+      "Client brief (brief) · read 3,000 of 41,200 characters",
+      "Prior agreement (prior contract) · whole document, 1,234 characters",
+    ]);
+    expect(used.getByText("2 more documents weren't read")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Project context used" })).toHaveAttribute(
+      "id",
+      "project-context",
+    );
+  });
+
+  it("loads collapsed behind its document count, keeping the note in view", async () => {
+    const user = userEvent.setup();
+    render(
+      <ContractSectionDisclosureProvider>
+        <Sections result={{ project_context: PROJECT_CONTEXT }} />
+      </ContractSectionDisclosureProvider>,
+    );
+
+    const toggle = screen.getByRole("button", { name: "Project context used: 2 documents" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(card("Project context used").getByText(NOTE)).toBeVisible();
+    expect(screen.queryByRole("list", { name: "Project documents read" })).toBeNull();
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("list", { name: "Project documents read" })).toBeVisible();
+  });
+
+  it("marks each document deleted from the project since, for the latest analysis only", () => {
+    const change = { added: 1, removed: [{ id: "prior-id", title: "Prior agreement" }] };
+    const props = {
+      contractId: "11111111-2222-4333-8444-555555555555",
+      result: { project_context: PROJECT_CONTEXT } as Partial<AnalysisResult>,
+      extractionWarning: null,
+      riskBadge: "MEDIUM",
+      analyzedOn: "Jan 2, 10:00",
+      model: null,
+      stale: false,
+      partyCard: <h2>Which party are you?</h2>,
+      jurisdictionCard: <h2>Jurisdiction</h2>,
+      projectContextChange: change,
+    };
+    const { unmount } = render(<ContractDecisionSections {...props} latest />);
+    expect(
+      card("Project context used").getAllByRole("listitem").map((item) => item.textContent),
+    ).toEqual([
+      "Client brief (brief) · read 3,000 of 41,200 characters",
+      "Prior agreement (prior contract) · whole document, 1,234 characters (deleted from the project since)",
+    ]);
+    unmount();
+
+    // An earlier analysis from history is not what the change describes.
+    render(<ContractDecisionSections {...props} latest={false} />);
+    expect(screen.queryByText(/deleted from the project since/)).toBeNull();
+  });
+
+  it("shows no card for a contract in no project, an older analysis, or a project with nothing read", () => {
+    for (const result of [
+      {},
+      { project_context: { documents: [], notRead: 0 } },
+      { project_context: { documents: "malformed", notRead: 1 } },
+    ]) {
+      const { unmount } = renderDetails(result);
+      expect(screen.queryByRole("region", { name: "Project context used" })).toBeNull();
+      expect(screen.queryByText(NOTE)).toBeNull();
+      unmount();
+    }
+  });
+});
+
+describe("ContractDecisionSections against your project", () => {
+  const CONTRACT_ID = "11111111-2222-4333-8444-555555555555";
+  const ANALYSIS_ID = "22222222-3333-4444-8555-666666666666";
+  const REVISION = `sha256:${"a".repeat(64)}`;
+  const SOURCE = {
+    contract_id: CONTRACT_ID,
+    revision: REVISION,
+    index_unit: "unicode-code-points" as const,
+  };
+  const TEXT = "2. Fees. The Client pays a monthly fee of 1,200 GBP. 5. Delivery is due on 1 June.";
+  const TITLE = "Against your project";
+  const NOTE =
+    "SignLoop compared the contract with the parts of your project documents it read (see Project context used). It lists differences it could quote on both sides; it doesn't say which version is right, and it can't show what either document leaves out.";
+  const FEE_QUOTE = "The Client pays a monthly fee of 1,200 GBP.";
+  const BRIEF_QUOTE = "The budget is 1,000 GBP a month.";
+
+  function citation(quote: string) {
+    const start = TEXT.indexOf(quote);
+    return { ...SOURCE, status: "verified" as const, quote, start, end: start + quote.length };
+  }
+
+  const FEE = {
+    topic: "Monthly fee",
+    contract_says: "The contract sets a monthly fee of 1,200 GBP.",
+    project_says: "The client brief budgets 1,000 GBP a month.",
+    contract_citation: citation(FEE_QUOTE),
+    project_citation: { document_id: "brief-id", title: "Client brief", quote: BRIEF_QUOTE },
+  };
+  const DELIVERY = {
+    topic: "Delivery date",
+    contract_says: "The contract sets delivery for 1 June.",
+    project_says: "The proposal promises delivery in May.",
+    contract_citation: citation("Delivery is due on 1 June."),
+    project_citation: { document_id: "proposal-id", title: "Proposal", quote: "Delivery in May." },
+  };
+  // A leftover proposal: what the model sent before the server verified it.
+  const PROPOSAL = {
+    topic: "Revisions",
+    contract_says: "One round.",
+    project_says: "Two rounds.",
+    contract_evidence: { quote: "one round", segment: "full" },
+    project_evidence: { quote: "two rounds", document: "project-context-1" },
+  };
+
+  function renderCard(
+    extra: Record<string, unknown>,
+    { disclosure = false, latest = false, change = null }: {
+      disclosure?: boolean;
+      latest?: boolean;
+      change?: { added: number; removed: { id: string; title: string }[] } | null;
+    } = {},
+  ) {
+    const result = { source: SOURCE, ...extra } as Partial<AnalysisResult>;
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const sections = (
+      <ContractDecisionSections
+        contractId={CONTRACT_ID}
+        analysisId={ANALYSIS_ID}
+        result={result}
+        extractionWarning={null}
+        riskBadge="MEDIUM"
+        analyzedOn="Jan 2, 10:00"
+        model={null}
+        stale={false}
+        partyCard={<h2>Which party are you?</h2>}
+        jurisdictionCard={<h2>Jurisdiction</h2>}
+        latest={latest}
+        projectContextChange={change}
+      />
+    );
+    return render(
+      <QueryClientProvider client={queryClient}>
+        <ContractSourceProvider contractId={CONTRACT_ID} analysisId={ANALYSIS_ID} result={result}>
+          {disclosure ? (
+            <ContractSectionDisclosureProvider>{sections}</ContractSectionDisclosureProvider>
+          ) : (
+            sections
+          )}
+        </ContractSourceProvider>
+      </QueryClientProvider>,
+    );
+  }
+
+  const items = () =>
+    within(screen.getByRole("list", { name: "Differences from your project" })).getAllByRole(
+      "listitem",
+    );
+
+  beforeEach(() => {
+    mocks.get.mockReset();
+  });
+
+  it("shows each difference's topic, both sentences and both quotations, the project's labelled with its document", () => {
+    renderCard({ project_differences: [FEE, DELIVERY], project_differences_unverified: 0 });
+
+    const card = screen.getByRole("region", { name: TITLE });
+    expect(card).toHaveAttribute("id", "project-differences");
+    expect(within(card).getByText(NOTE)).toBeInTheDocument();
+    const [fee, delivery] = items();
+    const first = within(fee!);
+    expect(first.getByRole("heading", { level: 3, name: "Monthly fee" })).toBeInTheDocument();
+    expect(first.getByRole("heading", { level: 4, name: "The contract says" })).toBeInTheDocument();
+    expect(first.getByText(FEE.contract_says)).toBeInTheDocument();
+    expect(first.getByText(`“${FEE_QUOTE}”`).tagName).toBe("BLOCKQUOTE");
+    expect(first.getByRole("heading", { level: 4, name: "Your project says" })).toBeInTheDocument();
+    expect(first.getByText(FEE.project_says)).toBeInTheDocument();
+    const projectQuote = first.getByText(`“${BRIEF_QUOTE}”`);
+    expect(projectQuote.tagName).toBe("BLOCKQUOTE");
+    // The project quotation is labelled with its document, inside its own figure.
+    expect(first.getByRole("figure", { name: "From your project: Client brief" })).toContainElement(
+      projectQuote,
+    );
+    expect(within(delivery!).getByRole("figure", { name: "From your project: Proposal" })).toBeInTheDocument();
+    // One "View in contract" per difference, and nothing opens the project quotation.
+    expect(first.getAllByRole("button")).toHaveLength(1);
+    expect(first.getByRole("button", { name: /^View in contract/ })).toBeInTheDocument();
+    expect(within(projectQuote.closest("figure")!).queryByRole("button")).toBeNull();
+    expect(screen.queryByText(/more possible difference/)).toBeNull();
+    expect(screen.queryByText(/found no differences/)).toBeNull();
+  });
+
+  it("opens the contract's quotation in the source viewer from View in contract", async () => {
+    mocks.get.mockResolvedValue({
+      data: {
+        contractId: CONTRACT_ID,
+        revision: REVISION,
+        text: TEXT,
+        offset: 0,
+        totalCharacters: TEXT.length,
+        nextOffset: null,
+        previousOffset: null,
+        extractionWarning: null,
+        highlight: citation("Delivery is due on 1 June."),
+      },
+    });
+    renderCard({ project_differences: [PROPOSAL, FEE, DELIVERY] });
+
+    await userEvent.click(
+      within(items()[1]!).getByRole("button", { name: /^View in contract/ }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
+    expect(
+      within(dialog).getByRole("region", { name: "Source passage" }).querySelector("mark"),
+    ).toHaveTextContent("Delivery is due on 1 June.");
+    // Named by its index in the stored list, past the skipped proposal.
+    expect(mocks.get).toHaveBeenCalledWith(
+      `/contracts/${CONTRACT_ID}/source`,
+      expect.objectContaining({
+        params: { offset: 0, revision: REVISION, analysisId: ANALYSIS_ID, flag: "project-difference-2" },
+      }),
+    );
+  });
+
+  it("skips malformed entries without breaking the page, and leaves them out of the count", () => {
+    renderCard(
+      {
+        project_differences: [
+          PROPOSAL,
+          { ...FEE, contract_citation: null },
+          { ...FEE, project_citation: null },
+          "Monthly fee",
+          null,
+          DELIVERY,
+        ],
+      },
+      { disclosure: true },
+    );
+    expect(screen.getByRole("button", { name: `${TITLE}: 1 difference` })).toBeInTheDocument();
+  });
+
+  it("loads collapsed behind its count, and opens from its toggle", async () => {
+    const user = userEvent.setup();
+    renderCard({ project_differences: [FEE, DELIVERY] }, { disclosure: true });
+
+    const toggle = screen.getByRole("button", { name: `${TITLE}: 2 differences` });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("list", { name: "Differences from your project" })).toBeNull();
+    expect(screen.getByText(NOTE)).not.toBeVisible();
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("list", { name: "Differences from your project" })).toBeVisible();
+    expect(screen.getByText(NOTE)).toBeVisible();
+  });
+
+  it("counts the unverified differences in the singular and plural", () => {
+    const { unmount } = renderCard({ project_differences: [FEE], project_differences_unverified: 1 });
+    expect(
+      screen.getByText(
+        "1 more possible difference wasn't shown because its quotations couldn't be verified.",
+      ),
+    ).toBeInTheDocument();
+    unmount();
+    renderCard({ project_differences: [FEE], project_differences_unverified: 3 });
+    expect(
+      screen.getByText(
+        "3 more possible differences weren't shown because their quotations couldn't be verified.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says it found none, never that the contract matches the project", () => {
+    renderCard({ project_differences: [], project_differences_unverified: 2 }, { disclosure: true });
+
+    expect(screen.getByRole("button", { name: `${TITLE}: No differences found` })).toBeInTheDocument();
+    const card = within(screen.getByRole("region", { name: TITLE }));
+    expect(card.getByText("SignLoop found no differences it could quote on both sides.")).toBeInTheDocument();
+    expect(card.getByText(NOTE)).toBeInTheDocument();
+    expect(
+      card.getByText(
+        "2 more possible differences weren't shown because their quotations couldn't be verified.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: TITLE }).textContent).not.toMatch(/\bmatch/i);
+  });
+
+  it("marks a quotation from a document deleted from the project since, for the latest analysis only", () => {
+    const change = { added: 0, removed: [{ id: "BRIEF-ID", title: "Client brief" }] };
+    const { unmount } = renderCard({ project_differences: [FEE, DELIVERY] }, { latest: true, change });
+    const [fee, delivery] = items();
+    expect(
+      within(fee!).getByRole("figure", {
+        name: "From your project: Client brief (deleted from the project since)",
+      }),
+    ).toBeInTheDocument();
+    expect(within(delivery!).queryByText(/deleted from the project since/)).toBeNull();
+    unmount();
+
+    renderCard({ project_differences: [FEE] }, { latest: false, change });
+    expect(screen.queryByText(/deleted from the project since/)).toBeNull();
+  });
+
+  it("sits after Regional comparisons and before Project context used", () => {
+    renderCard({
+      comparisons_withheld: false,
+      normal_in_region: [noticeComparison],
+      project_differences: [FEE],
+      project_context: {
+        documents: [
+          {
+            id: "brief-id",
+            title: "Client brief",
+            documentType: "brief",
+            charactersRead: 120,
+            charactersTotal: 120,
+            truncated: false,
+          },
+        ],
+        notRead: 0,
+      },
+    });
+    const regions = screen
+      .getAllByRole("region")
+      .map((region) => region.getAttribute("id"))
+      .filter(Boolean);
+    expect(regions.slice(-3)).toEqual([
+      "regional-comparisons",
+      "project-differences",
+      "project-context",
+    ]);
+  });
+
+  it("shows no card for a contract in no project or an analysis stored before the list", () => {
+    for (const extra of [{}, { project_differences: null }, { project_differences_unverified: 2 }]) {
+      const { unmount } = renderCard(extra);
+      expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
+      expect(screen.queryByText(NOTE)).toBeNull();
+      unmount();
+    }
   });
 });
 

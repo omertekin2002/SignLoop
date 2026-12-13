@@ -243,6 +243,41 @@
   "coverage_notices": [],
   "comparisons_withheld": true,
   "comparison_jurisdiction": null,
+  "project_context": {
+    "documents": [
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "title": "Client brief (fictional sample)",
+        "documentType": "other",
+        "charactersRead": 346,
+        "charactersTotal": 346,
+        "truncated": false
+      }
+    ],
+    "notRead": 0
+  },
+  "project_differences": [
+    {
+      "topic": "Fee",
+      "contract_says": "The contract sets a monthly fee of 1,200 GBP, invoiced on the first day of each month.",
+      "project_says": "The client brief sets a budget of 1,000 GBP a month for design, hosting and maintenance.",
+      "contract_citation": {
+        "contract_id": "00000000-0000-4000-8000-000000000000",
+        "revision": "sha256:8970e633d81ad614e80f22843fa1a60e618ddf20975b89c6702342543d836e97",
+        "index_unit": "unicode-code-points",
+        "quote": "The Client will pay the Provider a monthly fee of 1,200 GBP, invoiced on the first day of each month.",
+        "start": 365,
+        "end": 466,
+        "status": "verified"
+      },
+      "project_citation": {
+        "document_id": "00000000-0000-4000-8000-000000000002",
+        "title": "Client brief (fictional sample)",
+        "quote": "The Client's budget for website design, hosting and maintenance is 1,000 GBP a month."
+      }
+    }
+  ],
+  "project_differences_unverified": 0,
   "obligation_citations": [
     {
       "obligation": "Design, host and maintain the Client's website",

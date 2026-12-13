@@ -14,6 +14,7 @@
     "test:integration": "bash ./db/test-integration.sh",
     "test:e2e": "playwright test",
     "test:e2e:signed-in": "playwright test --config playwright.signed-in.config.ts",
+    "test:e2e:perf": "playwright test --config playwright.perf.config.ts",
     "check:ocr-trace": "node ./scripts/check-ocr-trace.mjs",
     "storage:cleanup": "bun ./db/cleanup-storage.ts"
   },

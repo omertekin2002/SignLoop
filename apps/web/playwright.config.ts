@@ -10,7 +10,8 @@ const isCI = Boolean(process.env.CI);
 export default defineConfig({
   testDir: "./e2e",
   // The signed-in suite needs real credentials and a database: playwright.signed-in.config.ts.
-  testIgnore: "signed-in/**",
+  // The performance suite needs the CPU to itself: playwright.perf.config.ts.
+  testIgnore: ["signed-in/**", "perf/**"],
   fullyParallel: true,
   forbidOnly: isCI,
   retries: isCI ? 1 : 0,

@@ -128,6 +128,16 @@ export default defineConfig({
       use: { storageState: AUTH_STATE_PATH },
     },
     {
+      // Also after the workspace checks: it adds a project with 8 context documents and a long
+      // contract analysed with the stub model, then measures the contract page with the CPU
+      // throttled. No retries: a retry would hide a slow run, which is what it exists to catch.
+      name: "contract-performance",
+      testMatch: "contract-performance.spec.ts",
+      dependencies: ["workspace"],
+      retries: 0,
+      use: { storageState: AUTH_STATE_PATH },
+    },
+    {
       name: "sign-out",
       testMatch: "sign-out.spec.ts",
       dependencies: [
@@ -141,6 +151,7 @@ export default defineConfig({
         "contract-chat",
         "clarify-decisions",
         "draft-comparison",
+        "contract-performance",
       ],
       use: { storageState: AUTH_STATE_PATH },
     },
