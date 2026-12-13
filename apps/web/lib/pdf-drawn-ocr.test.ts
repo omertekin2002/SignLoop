@@ -186,17 +186,4 @@ describe("OCR of PDF pages drawn as vector paths", () => {
       sparseTextPages: [MAX_PDF_OCR_PAGES + 1, MAX_PDF_OCR_PAGES + 2],
     });
   });
-
-  it("rejects when the caller has aborted, and reads nothing", async () => {
-    const { extractTextFromPdf } = await loadExtraction();
-    const controller = new AbortController();
-    controller.abort();
-
-    await expect(
-      extractTextFromPdf(await buildPdf(["drawn"]), {
-        signal: controller.signal,
-      }),
-    ).rejects.toThrow(/Failed to parse PDF/);
-    expect(mocks.createWorker).not.toHaveBeenCalled();
-  });
 });
