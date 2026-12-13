@@ -17,9 +17,15 @@ export const PDF_MIME_TYPE = "application/pdf";
 export const DOCX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
+/**
+ * The method the drawn-page benchmark entry reports: pages rendered by renderDrawnPage
+ * (lib/pdf-path-raster.ts) and read by OCR, which parseDocument does not do yet.
+ */
+export const DRAWN_PAGE_RENDER_METHOD = "path_raster_ocr";
+
 /** What parseDocument should report for a fixture; a mismatch means the benchmark measured something else. */
 export type ParseBenchExpectation = {
-  method: ExtractionMethod;
+  method: ExtractionMethod | typeof DRAWN_PAGE_RENDER_METHOD;
   sparseTextPages: number[];
   ocrPages: number[];
 };
@@ -185,6 +191,15 @@ export function lineOutline(font: Font, text: string): string {
 }
 
 /**
+ * The lines a vector-only page draws as outlines, top to bottom: the first 30 of synthetic page
+ * `pageIndex` (the mixed PDF uses its page number). Fewer lines than a text page keeps the content
+ * stream small; it is still a full-looking page.
+ */
+export function vectorOnlyPageLines(pageIndex: number): string[] {
+  return pageLines(pageIndex).slice(0, 30);
+}
+
+/**
  * A page whose text is drawn only as filled vector paths: real letter shapes (so a later OCR of
  * the rendered page could read them), but no text operators, fonts or images. This is the page
  * SignLoop cannot read today.
@@ -196,17 +211,14 @@ async function addVectorOnlyPage(
   const font = await dejaVuSans();
   const page = document.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
   const scale = FONT_SIZE / font.unitsPerEm;
-  // Fewer lines than a text page keeps the content stream small; still a full-looking page.
-  pageLines(pageIndex)
-    .slice(0, 30)
-    .forEach((line, index) => {
-      page.drawSvgPath(lineOutline(font, line), {
-        x: MARGIN,
-        y: PAGE_HEIGHT - MARGIN - (index + 1) * LEADING,
-        scale,
-        color: rgb(0, 0, 0),
-      });
+  vectorOnlyPageLines(pageIndex).forEach((line, index) => {
+    page.drawSvgPath(lineOutline(font, line), {
+      x: MARGIN,
+      y: PAGE_HEIGHT - MARGIN - (index + 1) * LEADING,
+      scale,
+      color: rgb(0, 0, 0),
     });
+  });
 }
 
 const range = (from: number, to: number) =>
@@ -375,3 +387,22 @@ export const PARSE_BENCH_FIXTURES: readonly ParseBenchFixture[] = Object.freeze(
     build: buildNearLimitPdf,
   },
 ]);
+
+/**
+ * The benchmark's drawn-page entry: renderDrawnPage renders the mixed PDF's vector-only pages at
+ * DRAWN_PAGE_RENDER_SCALE and OCR reads each one, in its own process like the parse fixtures. It
+ * measures what slice 3 of "Read the whole document" would add to a parse. It is NOT yet part of
+ * parseDocument, which still leaves these pages unread (see vector-only-gap.test.ts).
+ */
+export const DRAWN_PAGE_RENDER_BENCH = Object.freeze({
+  name: "vector-pages-render-ocr",
+  description: `mixed PDF's ${MIXED_PDF_LAYOUT.vectorOnlyPages.length} vector-only pages, rendered and OCR'd (not yet part of parseDocument)`,
+  mimeType: PDF_MIME_TYPE,
+  pages: MIXED_PDF_LAYOUT.vectorOnlyPages,
+  expected: {
+    method: DRAWN_PAGE_RENDER_METHOD,
+    sparseTextPages: [],
+    ocrPages: [...MIXED_PDF_LAYOUT.vectorOnlyPages],
+  } satisfies ParseBenchExpectation,
+  build: buildMixedPdf,
+});
