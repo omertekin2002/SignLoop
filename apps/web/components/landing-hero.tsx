@@ -423,6 +423,7 @@ function Section({
     <section
       data-stage={stage}
       inert={stage !== chapter}
+      tabIndex={-1}
       aria-label={chapters[stage]}
       className={cn(styles.section, stage % 2 === 1 && styles.right)}
     >
@@ -542,6 +543,22 @@ export function LandingHero() {
   const goTo = useSlideSnap(rootRef);
   useReveal(rootRef);
   const atEnd = chapter === lastChapter;
+  // A scene's own "next" button turns inert with its scene, which would drop keyboard focus on the
+  // page body; move focus to the scene it leads to once that scene is active.
+  const focusOnArrival = useRef<number | null>(null);
+  const advanceTo = (index: number) => {
+    focusOnArrival.current = index;
+    goTo(index);
+  };
+  useEffect(() => {
+    const target = focusOnArrival.current;
+    if (target === null) return;
+    focusOnArrival.current = null;
+    if (target !== chapter) return;
+    rootRef.current
+      ?.querySelector<HTMLElement>(`[data-stage="${chapter}"]`)
+      ?.focus({ preventScroll: true });
+  }, [chapter]);
 
   return (
     <main className={styles.tour}>
@@ -590,7 +607,7 @@ export function LandingHero() {
               text="A renewal that rolls over automatically. A late fee that compounds every month. A way out that only works for the other side."
             />
             <Reveal delay={180}>
-              <button className={styles.next} onClick={() => goTo(2)} type="button">
+              <button className={styles.next} onClick={() => advanceTo(2)} type="button">
                 See how it works <ArrowDown />
               </button>
             </Reveal>
@@ -613,7 +630,7 @@ export function LandingHero() {
               </p>
             </Reveal>
             <Reveal delay={180}>
-              <button type="button" onClick={() => goTo(3)} className={styles.next}>
+              <button type="button" onClick={() => advanceTo(3)} className={styles.next}>
                 Explore the analysis <ArrowDown />
               </button>
             </Reveal>

@@ -23,20 +23,20 @@ function useCurrentSection(links: readonly ContractSectionLink[]) {
       const atEnd =
         window.scrollY > 0 &&
         window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2;
+      const threshold = Math.max(84, window.innerHeight * 0.24);
       const active = atEnd
         ? links.at(-1)
         : reverseOrder.find(({ id }) => {
             const section = document.getElementById(id);
-            return (
-              section &&
-              section.getBoundingClientRect().top <= Math.max(84, window.innerHeight * 0.24)
-            );
+            return section && section.getBoundingClientRect().top <= threshold;
           });
-      // Several short sections may share the last viewport. Keep the link the
-      // reader followed selected while its target holds focus there.
+      // Several short sections may share the last viewport, or one row (the compact party and
+      // jurisdiction cards). Keep the link the reader followed selected while its target holds
+      // focus there.
       const target = document.activeElement;
+      const targetTop = target?.getBoundingClientRect().top ?? -1;
       const focused =
-        atEnd && target && target.getBoundingClientRect().top >= 0
+        target && targetTop >= 0 && (atEnd || targetTop <= threshold)
           ? links.find(({ id }) => id === target.id)
           : undefined;
       setCurrent(focused?.id ?? active?.id ?? links[0]?.id);

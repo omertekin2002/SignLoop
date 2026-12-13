@@ -153,6 +153,25 @@ it("opens an uploaded contract directly from the chat header", async () => {
   expect(mocks.uploadContract).toHaveBeenCalledWith(expect.objectContaining({ title: "Lease", file }));
 });
 
+it("moves focus to the opened view when a pick closes the phone sidebar", async () => {
+  mocks.get.mockImplementation(async (url: string) =>
+    url === "/settings"
+      ? { data: { primaryModel: "model", availablePrimaryModels: ["model"] } }
+      : page([]),
+  );
+  const width = window.innerWidth;
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 375 });
+  try {
+    const user = await openDashboard();
+    await user.click(screen.getByRole("button", { name: "Contracts" }));
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { level: 1, name: "Contracts" })).toHaveFocus(),
+    );
+  } finally {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+  }
+});
+
 describe("deleting from the dashboard", () => {
   it("searches chats again when a search sent before a deletion is still unanswered", async () => {
     const list = serveList("/chat/threads");

@@ -86,6 +86,11 @@
   align-items: center;
 }
 
+/* Focused only to carry keyboard focus into a scene; the scene itself is not a control. */
+.section:focus {
+  outline: none;
+}
+
 .right {
   justify-content: flex-end;
 }

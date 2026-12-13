@@ -306,6 +306,15 @@ const Dashboard = ({
   const closeMobileSidebar = () => {
     if (window.innerWidth < 768) setSidebarOpen(false);
   };
+  // Picking Contracts or Projects closes the full-screen phone sidebar, which unmounts the focused
+  // button; move focus to the heading of the view it opened rather than the page body.
+  const workspaceHeading = useRef<HTMLHeadingElement>(null);
+  const focusHeadingOnClose = useRef(false);
+  useEffect(() => {
+    if (sidebarOpen || !focusHeadingOnClose.current) return;
+    focusHeadingOnClose.current = false;
+    workspaceHeading.current?.focus();
+  }, [sidebarOpen]);
   const [openSections, setOpenSections] = useState<SidebarOpenState>({
     contracts: false,
     projects: false,
@@ -868,6 +877,7 @@ const Dashboard = ({
             onClick={() => {
               setActiveTab(tab);
               setSectionOpen(tab, true);
+              focusHeadingOnClose.current = tab !== "chat" && window.innerWidth < 768;
               closeMobileSidebar();
             }}
             {...navigationIntent({ kind: "list", list: tab })}
@@ -1341,7 +1351,9 @@ const Dashboard = ({
             <div className="mb-7 flex flex-col gap-5 pt-8 sm:pt-10 lg:flex-row lg:items-center lg:justify-between">
               <div className="min-w-0">
                 <p className="app-eyebrow">Workspace</p>
-                <h1 className="app-title mt-3">{tabLabels[activeTab]}</h1>
+                <h1 ref={workspaceHeading} tabIndex={-1} className="app-title mt-3">
+                  {tabLabels[activeTab]}
+                </h1>
                 {canUseSavedWorkspace && (
                   <p className="mt-2 text-sm text-muted-foreground">
                     {activeTab === "contracts"
