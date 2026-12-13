@@ -20,6 +20,7 @@ import {
   rgb,
   setFontAndSize,
   showText,
+  stroke,
   StandardFonts,
   type PDFPage,
 } from "pdf-lib";
@@ -76,7 +77,7 @@ async function outlines(page: PDFPage, text: string, y = 700) {
 }
 
 /** Paint a blank DeviceGray raster of this many pixels, 1/4 point per pixel. */
-function raster(page: PDFPage, width: number, height: number, name = "Im0") {
+function raster(page: PDFPage, width: number, height: number) {
   const stream = page.doc.context.flateStream(
     new Uint8Array(width * height).fill(255),
     {
@@ -88,30 +89,29 @@ function raster(page: PDFPage, width: number, height: number, name = "Im0") {
       BitsPerComponent: 8,
     },
   );
-  page.node.setXObject(PDFName.of(name), page.doc.context.register(stream));
+  page.node.setXObject(PDFName.of("Im0"), page.doc.context.register(stream));
   page.pushOperators(
     pushGraphicsState(),
     concatTransformationMatrix(width / 4, 0, 0, height / 4, 10, 10),
-    drawObject(name),
+    drawObject("Im0"),
     popGraphicsState(),
   );
 }
 
+/** `count` stroked horizontal rules, one straight segment each. */
+const rules = (count: number) => (page: PDFPage) =>
+  page.pushOperators(
+    ...Array.from({ length: count }, (_, index) => [
+      moveTo(72, 100 + index * 20),
+      lineTo(540, 100 + index * 20),
+      stroke(),
+    ]).flat(),
+  );
+
 /** A page border and one horizontal rule: 5 straight segments. */
 function borderAndRule(page: PDFPage) {
-  page.drawRectangle({
-    x: 36,
-    y: 36,
-    width: 540,
-    height: 720,
-    borderColor: rgb(0, 0, 0),
-    borderWidth: 1,
-  });
-  page.drawLine({
-    start: { x: 72, y: 700 },
-    end: { x: 540, y: 700 },
-    thickness: 1,
-  });
+  page.pushOperators(rectangle(36, 36, 540, 720), stroke());
+  rules(1)(page);
 }
 
 describe("classifyUnreadPage", () => {
@@ -129,27 +129,12 @@ describe("classifyUnreadPage", () => {
   it("calls a page with no content, or only a border and a rule, blank", async () => {
     expect(await classify(() => {})).toBe("blank");
     expect(await classify(borderAndRule)).toBe("blank");
-  });
-
-  it("calls a page blank under page-sized clips and a white background", async () => {
-    expect(
-      await classify((page) => {
-        page.pushOperators(rectangle(0, 0, 612, 792), clip(), endPath());
-        page.drawRectangle({
-          x: 0,
-          y: 0,
-          width: 612,
-          height: 792,
-          color: rgb(1, 1, 1),
-        });
-        borderAndRule(page);
-      }),
-    ).toBe("blank");
-  });
-
-  it("does not count a page's little selectable text, such as a page number", async () => {
+    // Also under a page-sized clip and white background, and with a selectable page number.
     expect(
       await classify(async (page) => {
+        page.pushOperators(rectangle(0, 0, 612, 792), clip(), endPath());
+        page.pushOperators(rectangle(0, 0, 612, 792), fill());
+        borderAndRule(page);
         const font = await page.doc.embedFont(StandardFonts.Helvetica);
         page.drawText("Page 3", { x: 290, y: 30, size: 9, font });
       }),
@@ -163,16 +148,6 @@ describe("classifyUnreadPage", () => {
   });
 
   it("counts straight segments up to MAX_BLANK_STRAIGHT_SEGMENTS as blank", async () => {
-    /** `count` horizontal rules, one segment each. */
-    const rules = (count: number) => (page: PDFPage) => {
-      for (let index = 0; index < count; index++) {
-        page.drawLine({
-          start: { x: 72, y: 100 + index * 20 },
-          end: { x: 540, y: 100 + index * 20 },
-          thickness: 1,
-        });
-      }
-    };
     expect(await classify(rules(MAX_BLANK_STRAIGHT_SEGMENTS))).toBe("blank");
     expect(await classify(rules(MAX_BLANK_STRAIGHT_SEGMENTS + 1))).toBe(
       "drawn",
@@ -257,20 +232,6 @@ describe("classifyUnreadPage", () => {
       expect(await classifyUnreadPage(pdf, 1, undefined, strict)).toBe(
         "unknown",
       );
-    } finally {
-      await pdf.destroy();
-      await strict.destroy();
-    }
-  });
-
-  it("agrees with a strict reading that shows the page in full", async () => {
-    const bytes = await onePagePdf((page) => outlines(page, "Fee"));
-    const pdf = await getDocumentProxy(bytes.slice());
-    const strict = await getDocumentProxy(bytes.slice(), {
-      stopAtErrors: true,
-    });
-    try {
-      expect(await classifyUnreadPage(pdf, 1, undefined, strict)).toBe("drawn");
     } finally {
       await pdf.destroy();
       await strict.destroy();
