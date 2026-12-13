@@ -61,7 +61,8 @@ describe("SampleContractPage", () => {
     renderPage();
     const banner = region("This is a fictional sample agreement");
     expect(banner).toHaveTextContent("nothing is saved");
-    expect(banner).toHaveTextContent("and so is the client brief it is checked against");
+    expect(banner).toHaveTextContent("The analysis and client brief are examples");
+    expect(banner).toHaveTextContent("No AI model runs here");
     expect(banner).toHaveTextContent("SignLoop is not legal advice");
     expect(within(banner).queryByRole("button", { name: /dismiss|close/i })).toBeNull();
     // Signed out, the one filled action goes to sign-in, which returns to the dashboard.
@@ -82,7 +83,7 @@ describe("SampleContractPage", () => {
       expect(region(name)).toBeInTheDocument();
     expect(page().getByText(SAMPLE_ANALYSIS.summary!.what_it_is)).toBeInTheDocument();
     expect(page().getByText("Ways to end it")).toBeInTheDocument();
-    expect(page().getByText(/Sample analysis, fixed for this page/)).toBeInTheDocument();
+    expect(region("Overview")).not.toHaveTextContent("LLM:");
     expect(mocks.request).not.toHaveBeenCalled();
   });
 
@@ -149,8 +150,8 @@ describe("SampleContractPage", () => {
     expect(card).toHaveTextContent("1,500 GBP");
     expect(card).toHaveTextContent("1,200 GBP");
     expect(within(card).getByText("Late payment interest")).toBeInTheDocument();
-    expect(card).toHaveTextContent("Stub question: can the late-payment interest be reduced?");
-    expect(card).toHaveTextContent("Stub question: why did the monthly fee rise to 1,500 GBP?");
+    expect(card).toHaveTextContent("Can the late-payment interest be reduced?");
+    expect(card).toHaveTextContent("Why did the monthly fee rise to 1,500 GBP?");
     expect(within(card).getByText("Who owes, pays or holds this changed")).toBeInTheDocument();
     // Nothing to carry and nowhere to go: no carry control and no contract page link.
     expect(within(card).queryAllByRole("button", { name: /Carry/ })).toEqual([]);

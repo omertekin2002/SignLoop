@@ -17,13 +17,11 @@ for (const theme of THEMES) {
 
     test("the landing page has no serious accessibility violations", async ({ page }) => {
       await page.goto("/");
-      await expect(page.locator('textarea[aria-label="Chat message"]')).toBeVisible();
-      // Wait for hydration and the typed-out hero heading (see smoke.spec.ts), so the scan sees the
-      // settled page rather than text that is still appearing.
-      await expect(page.locator('h1 span[aria-hidden="true"]').first()).toContainText(
-        "Not guesswork.",
-      );
-      // A first visit opens the privacy notice over the page; scan it, then the page itself.
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText(/Know what\s*you sign\./);
+      await expectNoA11yViolations(page, { theme, structure: true });
+      await page.getByRole("region", { name: "Overview" })
+        .getByRole("link", { name: "Start a review" }).click();
+      // At the boundary to the workspace, check the notice before accepting it.
       const notice = page.getByRole("alertdialog", {
         name: "SignLoop Privacy Notice",
       });
@@ -34,7 +32,7 @@ for (const theme of THEMES) {
       await expect(notice).toBeHidden();
       await expectNoA11yViolations(page, { theme });
 
-      // Signed out, the landing page is the workspace with a temporary chat, sidebar included.
+      // The signed-out workspace includes temporary chat and the sidebar.
       await page.getByRole("button", { name: "Open sidebar" }).click();
       await expect(page.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
       await expectNoA11yViolations(page, { theme });

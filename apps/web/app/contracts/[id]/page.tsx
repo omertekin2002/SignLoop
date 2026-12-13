@@ -1,5 +1,6 @@
 "use client";
 
+import { PageNav } from "@/components/page-nav";
 import { useOperationProgress, isOperationCanceled } from "@/lib/use-operation-progress";
 import { OperationStatus } from "@/components/operation-status";
 import { AnalysisActivityPanel } from "@/components/analysis-activity-panel";
@@ -42,7 +43,7 @@ import {
   ContractDecisionSections,
 } from "@/components/contract-decision-sections";
 import { ContractSectionDisclosureProvider } from "@/components/contract-section-disclosure";
-import { ContractSectionsNav } from "@/components/contract-sections-nav";
+import { ContractLayout } from "@/components/contract-sections-nav";
 import {
   CONTRACT_SECTION_TARGET,
   contractSectionLinks,
@@ -544,16 +545,10 @@ const ContractDetails = () => {
     <main className="app-page pb-12">
       <div className="app-header">
         <OperationStatus stage={analysisOperation.stage} className="mx-auto max-w-7xl px-4 pt-4 sm:px-6 lg:px-8" />
-        <div className="mx-auto max-w-7xl px-4 pb-6 pt-10 sm:px-6 lg:px-8">
-          <Link
-            href="/dashboard"
-            className="mb-6 inline-flex items-center text-nav-label font-semibold uppercase text-muted-foreground transition-colors hover:text-foreground"
-          >
-            <ArrowLeft className="mr-2 h-4 w-4" />
-            Back to Dashboard
-          </Link>
-          <div className="flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
-            <div>
+        <div className="mx-auto max-w-7xl px-4 pb-7 sm:px-6 sm:pb-9 lg:px-8">
+          <PageNav />
+          <div className="flex flex-col items-start gap-5">
+            <div className="min-w-0">
               <p className="app-eyebrow">Contract</p>
               <h1 className="app-title mt-3">{contractTitle}</h1>
               <div className="mt-4 flex items-center gap-2 text-sm text-muted-foreground">
@@ -610,9 +605,7 @@ const ContractDetails = () => {
         </div>
       </div>
 
-      <div className="mx-auto max-w-7xl px-4 py-8 space-y-6 sm:px-6 lg:px-8">
-        <ContractSectionsNav links={sections} />
-
+      <ContractLayout links={sections}>
         {/* Shown before and after analysis: it describes the text the next analysis will read. */}
         {extractionWarning && (
           <div
@@ -851,7 +844,7 @@ const ContractDetails = () => {
             </CardContent>
           </Card>
         )}
-      </div>
+      </ContractLayout>
       {analysis && !isViewingHistoricalAnalysis ? (
         <DraftComparePicker
           contractId={id}

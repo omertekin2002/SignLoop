@@ -143,7 +143,7 @@ const MarkdownImage = ({
       />
       <button
         type="button"
-        className="absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-full border bg-popover/90 text-foreground backdrop-blur transition-colors hover:bg-popover"
+        className="absolute right-3 top-3 inline-flex h-8 w-8 items-center justify-center rounded-button border bg-popover text-foreground transition-colors hover:bg-accent"
         onClick={() => {
           void downloadImageFromSrc(src);
         }}

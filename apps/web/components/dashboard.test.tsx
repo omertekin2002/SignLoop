@@ -8,6 +8,8 @@ import Dashboard from "@/components/dashboard";
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   delete: vi.fn(),
+  push: vi.fn(),
+  uploadContract: vi.fn(),
   toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
   chatPanel: vi.fn(),
   auth: { user: { id: "user" } as { id: string } | null },
@@ -21,6 +23,8 @@ vi.mock("sonner", () => ({ toast: mocks.toast }));
 vi.mock("@workos-inc/authkit-nextjs/components", () => ({
   useAuth: () => ({ user: mocks.auth.user, loading: false, signOut: vi.fn() }),
 }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
+vi.mock("@/lib/upload-contract", () => ({ uploadContract: mocks.uploadContract }));
 vi.mock("next/link", () => ({
   default: ({ children, href }: { children: ReactNode; href: string }) => (
     <a href={href}>{children}</a>
@@ -116,6 +120,37 @@ async function openDashboard(
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.auth.user = { id: "user" };
+});
+
+it("opens an uploaded contract directly from the chat header", async () => {
+  mocks.get.mockImplementation(async (url: string) => {
+    if (url === "/uploads")
+      return { data: { directUpload: null, maxFileSizeBytes: 4 * 1024 * 1024 } };
+    if (url === "/settings")
+      return { data: { primaryModel: "model", availablePrimaryModels: ["model"] } };
+    return page([]);
+  });
+  mocks.uploadContract.mockResolvedValue({ contractId: "new-contract" });
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Dashboard />
+    </QueryClientProvider>,
+  );
+
+  const nav = within(screen.getByRole("navigation", { name: "Workspace" }));
+  await user.click(nav.getByRole("button", { name: "Contracts" }));
+  expect(await screen.findByRole("heading", { name: "No contracts found" })).toBeVisible();
+  await user.click(nav.getByRole("button", { name: "Chat" }));
+  await user.click(screen.getByRole("button", { name: "Upload contract" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Upload Contract" }));
+  await dialog.findByText(/up to 4 MB/);
+  const file = new File(["Fictional lease"], "Lease.txt", { type: "text/plain" });
+  await user.upload(dialog.getByLabelText("Contract File"), file);
+  expect(mocks.push).not.toHaveBeenCalled();
+  await user.click(dialog.getByRole("button", { name: "Upload Contract" }));
+  await waitFor(() => expect(mocks.push).toHaveBeenCalledExactlyOnceWith("/contracts/new-contract"));
+  expect(mocks.uploadContract).toHaveBeenCalledWith(expect.objectContaining({ title: "Lease", file }));
 });
 
 describe("deleting from the dashboard", () => {
@@ -251,6 +286,45 @@ describe("filtering contracts on the dashboard", () => {
     await screen.findByRole("button", { name: "Delete Lease draft" });
     return user;
   }
+
+  it("switches layouts without losing a filtered contract or fetching it again", async () => {
+    const requests = serveContracts(() => page([filed]));
+    const user = await openContracts();
+    const grid = screen.getByRole("button", { name: "Grid view" });
+    const list = screen.getByRole("button", { name: "List view" });
+    const status = screen.getByRole("combobox", { name: "Status" });
+    expect(grid).toHaveAttribute("aria-pressed", "true");
+    await user.selectOptions(status, "analyzed");
+    const link = await screen.findByRole("link", { name: /Warehouse lease/ });
+    await user.click(list);
+    expect(list).toHaveAttribute("aria-pressed", "true");
+    expect(grid).toHaveAttribute("aria-pressed", "false");
+    expect(status).toHaveValue("analyzed");
+    expect(link).toHaveAttribute("href", "/contracts/c");
+    expect(within(link).getByText("Property")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete Warehouse lease" })).toBeEnabled();
+    await user.click(grid);
+    expect(grid).toHaveAttribute("aria-pressed", "true");
+    expect(link).toBeInTheDocument();
+    expect(requests).toHaveLength(1);
+  });
+
+  it("shows the active filter count while the phone controls are collapsed", async () => {
+    serveContracts(() => page([filed]));
+    const user = await openContracts();
+    const toggle = screen.getByRole("button", { name: "Filters" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Status" }), "analyzed");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Added" }), "30d");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveAccessibleName("Filters (2)");
+    await user.click(toggle);
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(toggle).toHaveAccessibleName("Filters");
+  });
 
   it("filters by status and added date, combines them with a search, and clears back to the standalone list", async () => {
     const filtered = serveContracts(() => page([filed]));

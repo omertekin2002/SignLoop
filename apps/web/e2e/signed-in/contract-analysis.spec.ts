@@ -259,7 +259,7 @@ function unclearGroup(page: Page): Locator {
 async function expectStubAnalysis(page: Page) {
   await expect(onScreen(page.getByText(STUB_ANALYSIS_SUMMARY, { exact: true }))).toBeVisible();
   await expect(
-    onScreen(page.getByText("Stub key point: the agreement renews automatically each year.", { exact: true })),
+    onScreen(page.getByText("The agreement renews automatically each year.", { exact: true })),
   ).toBeVisible();
   // The cards in reading order: Overview, the person's party and Jurisdiction, Before you sign, then
   // the detail groups, then the contract's chats and notes. "Which party are you?" has no brief

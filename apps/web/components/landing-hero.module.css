@@ -1,0 +1,496 @@
+.tour {
+  --edge: max(5.6vw, calc((100vw - 1500px) / 2));
+  --bar: clamp(76px, 11dvh, 120px);
+  --landing-vh: calc(100dvh - var(--bar) * 2);
+  --ink: var(--primary-text);
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  height: 100dvh;
+  grid-template-rows: var(--bar) minmax(0, 1fr) var(--bar);
+  overflow: hidden;
+  background: var(--background);
+}
+
+.canvas {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+
+.header,
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--edge);
+}
+
+.header > button,
+.navigation,
+.chapters,
+.scroll,
+.actions,
+.next,
+.eyebrow {
+  display: flex;
+  align-items: center;
+}
+
+.navigation,
+.chapters {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.navigation {
+  gap: clamp(2rem, 3.1vw, 4rem);
+  color: var(--subtle-foreground);
+  font-size: 14px;
+  letter-spacing: -0.015em;
+}
+
+.navigation > * {
+  position: relative;
+  padding: 12px 0;
+  transition: color 160ms;
+}
+
+.navigation > :is(:hover, [aria-current]),
+.scroll:hover,
+.pause:hover {
+  color: var(--foreground);
+}
+
+.navigation [aria-current]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 4px;
+  height: 1px;
+  background: var(--primary-text);
+}
+
+.viewport {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.section {
+  min-height: var(--landing-vh);
+  padding: 24px max(8.3vw, calc((100vw - 1410px) / 2));
+  display: flex;
+  align-items: center;
+}
+
+.right {
+  justify-content: flex-end;
+}
+
+.copy {
+  width: min(45vw, 730px);
+}
+
+.right .copy {
+  width: min(40vw, 650px);
+}
+
+.eyebrow {
+  color: var(--ink);
+  text-transform: uppercase;
+  font-size: clamp(11px, 0.82vw, 14px);
+  letter-spacing: 0.17em;
+  line-height: 1.5;
+  font-weight: 600;
+  gap: 13px;
+}
+
+.eyebrow > span {
+  width: 30px;
+  height: 1px;
+  background: currentColor;
+}
+
+.title,
+.heading {
+  font-size: min(8.1vw, 14.5dvh, 134px);
+  line-height: 0.98;
+  font-weight: 450;
+  letter-spacing: -0.067em;
+  margin: clamp(21px, 3dvh, 36px) 0 0 -0.045em;
+}
+
+.title em {
+  color: var(--ink);
+  font-size: 1.18em;
+  line-height: 0;
+  font-weight: 400;
+  letter-spacing: -0.022em;
+  padding-right: 0.06em;
+}
+
+.heading {
+  font-size: min(6.5vw, 12dvh, 108px);
+  line-height: 1.02;
+}
+
+.description {
+  color: var(--subtle-foreground);
+  font-size: clamp(17px, 1.34vw, 22px);
+  line-height: 1.6;
+  letter-spacing: -0.018em;
+  margin-top: clamp(24px, 3.6dvh, 40px);
+  max-width: min(25em, 39vw);
+  text-wrap: pretty;
+}
+
+.actions,
+.next {
+  margin-top: clamp(28px, 4.4dvh, 48px);
+}
+
+.actions {
+  gap: 12px;
+}
+
+.actions a {
+  gap: 10px;
+  height: clamp(48px, 5.9dvh, 54px);
+  padding: 0 clamp(18px, 1.65vw, 26px);
+  font-size: 15px;
+  letter-spacing: -0.015em;
+}
+
+.actions a:first-child {
+  gap: 18px;
+}
+
+.actions a svg,
+.next svg {
+  width: 18px;
+  height: 18px;
+}
+
+.next {
+  gap: 10px;
+  color: var(--ink);
+  font-weight: 500;
+  width: fit-content;
+  padding: 8px 0;
+}
+
+.next:hover {
+  color: var(--foreground);
+}
+
+.scroll,
+.pause,
+.chapters {
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.scroll {
+  gap: 13px;
+  letter-spacing: -0.01em;
+}
+
+.pause,
+.scroll span {
+  display: grid;
+  place-content: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--input);
+  border-radius: var(--radius-buttons);
+  transition:
+    border-color 180ms,
+    color 180ms;
+  color: var(--subtle-foreground);
+}
+
+.pause:hover,
+.scroll:hover span {
+  border-color: var(--subtle-foreground);
+}
+
+.scroll svg {
+  width: 16px;
+  height: 16px;
+}
+.pause svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.chapters {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.chapters span:first-child {
+  margin-right: 13px;
+  color: var(--foreground);
+}
+.chapters span:last-child {
+  margin-left: 13px;
+}
+.chapters button {
+  padding: 18px 3px;
+}
+.chapters button::before {
+  content: "";
+  display: block;
+  width: clamp(20px, 2.2vw, 40px);
+  height: 2px;
+  background: var(--input);
+  transition: background-color 220ms;
+}
+.chapters button:hover::before {
+  background: var(--muted-foreground);
+}
+.chapters button[aria-current]::before {
+  background: var(--primary-text);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .intro > * {
+    animation: arrive 720ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .intro > :nth-child(2) {
+    animation-delay: 60ms;
+  }
+  .intro > :nth-child(3) {
+    animation-delay: 125ms;
+  }
+  .intro > :nth-child(4) {
+    animation-delay: 185ms;
+  }
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pause {
+    visibility: hidden;
+  }
+}
+
+@media (max-width: 1023px) {
+  .section {
+    padding-inline: var(--edge);
+  }
+  .actions {
+    gap: 10px;
+  }
+  .actions a {
+    padding: 0 17px;
+    font-size: 14px;
+    gap: 7px;
+  }
+  .actions a:first-child {
+    gap: 10px;
+  }
+  .navigation {
+    gap: 24px;
+  }
+  .description {
+    max-width: 41vw;
+  }
+}
+
+@media (max-width: 767px) {
+  .tour {
+    --edge: 5vw;
+    --bar: 72px;
+  }
+  .navigation {
+    display: none;
+  }
+  .scroll {
+    font-size: 0;
+    gap: 0;
+  }
+  .scroll span,
+  .pause {
+    width: 36px;
+    height: 36px;
+  }
+  .chapters button::before {
+    width: 18px;
+  }
+  .chapters span:first-child {
+    margin-right: 6px;
+  }
+  .chapters span:last-child {
+    margin-left: 6px;
+  }
+}
+@media (max-width: 767px) and (min-height: 501px), (max-width: 539px) {
+  .section {
+    justify-content: center;
+    align-items: flex-end;
+    padding-block: 30dvh 12px;
+  }
+  .copy,
+  .right .copy {
+    width: min(100%, 475px);
+    text-align: center;
+  }
+  .eyebrow,
+  .actions {
+    justify-content: center;
+  }
+  .eyebrow {
+    font-size: 10px;
+  }
+  .eyebrow::after {
+    content: "";
+    width: 30px;
+    height: 1px;
+    background: currentColor;
+  }
+  .title,
+  .heading {
+    font-size: min(15vw, 8.4dvh);
+    margin: 16px 0 0;
+    line-height: 1;
+  }
+  .heading {
+    font-size: min(13vw, 7.5dvh);
+  }
+  .description {
+    font-size: clamp(15px, 3.7vw, 17px);
+    line-height: 1.5;
+    margin: 20px auto 0;
+    max-width: 24em;
+    text-wrap: balance;
+  }
+  .actions,
+  .next {
+    margin: 24px auto 0;
+  }
+}
+@media (max-width: 767px) and (max-height: 710px) {
+  .tour {
+    --bar: 56px;
+  }
+  .section {
+    padding-block: 27dvh 8px;
+  }
+  .title,
+  .heading {
+    margin-top: 12px;
+  }
+  .description {
+    font-size: 14px;
+    margin-top: 14px;
+  }
+  .actions,
+  .next {
+    margin-top: 16px;
+  }
+  .actions a {
+    height: 44px;
+  }
+}
+@media (max-width: 390px) {
+  .header a svg {
+    display: none;
+  }
+}
+@media (max-width: 369px) {
+  .actions a {
+    padding: 0 12px;
+    height: 44px;
+    font-size: 13px;
+  }
+  .actions a svg {
+    width: 15px;
+    height: 15px;
+  }
+}
+@media (min-width: 540px) and (max-height: 650px) and (orientation: landscape) {
+  .tour {
+    --bar: 56px;
+  }
+}
+@media (min-width: 540px) and (max-height: 500px) {
+  .tour {
+    --bar: 48px;
+  }
+  .section {
+    padding-block: 10px;
+  }
+  .eyebrow {
+    font-size: 10px;
+  }
+  .title,
+  .heading {
+    font-size: min(7vw, 12dvh);
+    margin-top: 10px;
+  }
+  .description {
+    font-size: 14px;
+    margin-top: 12px;
+    line-height: 1.4;
+    max-width: 44vw;
+  }
+  .actions,
+  .next {
+    margin-top: 16px;
+  }
+  .actions a {
+    height: 38px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+  .actions a svg {
+    display: none;
+  }
+  .right .copy {
+    width: 44vw;
+  }
+}
+@media (min-width: 540px) and (max-height: 360px) {
+  .section {
+    padding-block: 6px;
+  }
+  .eyebrow {
+    display: none;
+  }
+  .title,
+  .heading {
+    margin-top: 0;
+    font-size: 10.5dvh;
+  }
+  .description {
+    font-size: 13px;
+    margin-top: 10px;
+  }
+  .actions,
+  .next {
+    margin-top: 10px;
+  }
+  .next {
+    font-size: 14px;
+    padding-block: 4px;
+  }
+}
+@media (min-width: 768px) and (min-height: 501px) and (max-height: 650px) {
+  .section {
+    padding-block: 18px;
+  }
+}

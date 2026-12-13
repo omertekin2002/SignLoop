@@ -1,8 +1,9 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import { AuthKitProvider } from "@workos-inc/authkit-nextjs/components";
-import { Inter } from "next/font/google";
+import { Inter, Instrument_Serif } from "next/font/google";
 import { Toaster } from "@/components/ui/sonner";
-import Providers from "@/components/providers";
+import Providers, { WorkspaceBoundary } from "@/components/providers";
 import { PrivacyNotice } from "@/components/privacy-notice";
 import "./globals.css";
 
@@ -11,6 +12,14 @@ import "./globals.css";
 const inter = Inter({
   subsets: ["latin"],
   variable: "--font-inter",
+});
+
+const signature = Instrument_Serif({
+  subsets: ["latin"],
+  weight: "400",
+  style: "italic",
+  variable: "--font-signature",
+  preload: false,
 });
 
 export const metadata: Metadata = {
@@ -25,14 +34,18 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={inter.variable} suppressHydrationWarning>
+    <html lang="en" className={`${inter.variable} ${signature.variable}`} suppressHydrationWarning>
       <body className="font-sans antialiased bg-background text-foreground">
         <AuthKitProvider>
           <Providers>
             <div className="relative z-10">
               {children}
-              <PrivacyNotice />
-              <Toaster />
+              <WorkspaceBoundary>
+                <Suspense>
+                  <PrivacyNotice />
+                </Suspense>
+                <Toaster />
+              </WorkspaceBoundary>
             </div>
           </Providers>
         </AuthKitProvider>

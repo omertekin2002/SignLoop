@@ -56,10 +56,7 @@ async function openSample(page: Page) {
   const response = await page.goto("/sample");
   expect(response?.status()).toBe(200);
   await expect(page.getByRole("heading", { level: 1 })).toContainText("fictional sample");
-  // A first visit opens the privacy notice over the page, as on every public page.
-  const notice = page.getByRole("alertdialog", { name: "SignLoop Privacy Notice" });
-  await notice.getByRole("button", { name: "I Understand and Accept" }).click();
-  await expect(notice).toBeHidden();
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
 }
 
 // `CONTRACT_SECTION_IDS` in `lib/contract-sections.ts`: the ids are fixed by design.
@@ -145,7 +142,8 @@ test("the sample shows the analysis, opens quotations, switches party and copies
   await expect(banner).toBeVisible();
   await expect(banner).toContainText("fictional");
   await expect(banner).toContainText("nothing is saved");
-  await expect(banner).toContainText("and so is the client brief it is checked against");
+  await expect(banner).toContainText("The analysis and client brief are examples");
+  await expect(banner).toContainText("No AI model runs here");
   await expect(banner).toContainText("not legal advice");
   await expect(banner.getByRole("button")).toHaveCount(0);
   await expect(banner.getByRole("link", { name: "Upload your own" })).toHaveAttribute("href", "/sign-in");
@@ -665,11 +663,7 @@ for (const [fragment, card, name] of [
     const response = await page.goto(`/sample${fragment}`);
     expect(response?.status()).toBe(200);
     const target = page.locator(fragment);
-    // Open on first render, under the privacy notice a first visit shows.
     await expect(target).toBeVisible();
-    const notice = page.getByRole("alertdialog", { name: "SignLoop Privacy Notice" });
-    await notice.getByRole("button", { name: "I Understand and Accept" }).click();
-    await expect(notice).toBeHidden();
     await expect(toggle(page, card, name)).toHaveAttribute("aria-expanded", "true");
     await expect(target).toBeInViewport();
     // The other reference cards stay closed.
