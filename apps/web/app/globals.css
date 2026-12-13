@@ -374,20 +374,6 @@
   scroll-snap-stop: always;
 }
 
-@keyframes landing-scroll-cue {
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-  50% {
-    transform: translateY(5px);
-  }
-}
-
-.landing-scroll-cue svg {
-  animation: landing-scroll-cue 1.8s cubic-bezier(0.65, 0, 0.35, 1) infinite;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .landing-reveal {
     opacity: 1;
@@ -398,10 +384,6 @@
 
   .landing-lit-word {
     opacity: 1;
-  }
-
-  .landing-scroll-cue svg {
-    animation: none;
   }
 }
 

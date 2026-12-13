@@ -78,11 +78,11 @@ Use the shared [UI components](apps/web/components/ui). The radius increases fro
 
 The [tour](apps/web/components/landing-hero.tsx) at `/` is a separate entry point. **Start a review** opens temporary chat at `/?chat=1`. **View sample** opens the fictional report at `/sample`. Visitors can read the tour, sample and privacy policy before the [privacy notice](apps/web/components/privacy-notice.tsx) appears on first entry to the workspace.
 
-A single [canvas](apps/web/components/constellation.tsx) carries the [3D ribbon](apps/web/components/loop.ts) through six scenes. The same particles form the loop, brain, contract pages, risk chart, network and closing loop. Alternate the artwork and copy on desktop. On portrait phones, centre the artwork above the copy. Keep the header, chapter controls and pause button clear of the text.
+A single [canvas](apps/web/components/constellation.tsx) carries the [3D ribbon](apps/web/components/loop.ts) through six scenes. The same particles form the loop, brain, contract pages, risk chart, network and closing loop. Alternate the artwork and copy on desktop. On portrait phones, centre the artwork above the copy. Keep the header and footer clear of the text.
 
 - Wheel, trackpad and keyboard navigation move through the chapters. Allow a tall chapter to scroll to its end before advancing. Touch uses native scroll snapping.
-- Chapter controls jump directly to a scene. Pause stops idle motion while navigation remains available. Keep inactive chapters out of the tab order.
-- With reduced motion, show each scene as a still, reveal its text immediately and hide the pause control. Skip the 130ms, 3px entrance used by workspace menus and dialogs.
+- Centre a single text button in the footer. **Scroll to explore** advances one scene and becomes **Back to top** on the last scene. Keep inactive chapters out of the tab order.
+- With reduced motion, show each scene as a still and reveal its text immediately. Skip the 130ms, 3px entrance used by workspace menus and dialogs.
 
 ### Workspace patterns
 

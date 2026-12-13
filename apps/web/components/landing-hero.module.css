@@ -18,33 +18,30 @@
   z-index: -1;
 }
 
-.header,
-.footer {
+.header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 var(--edge);
 }
 
+.footer {
+  display: grid;
+  place-items: center;
+}
+
 .header > button,
 .navigation,
-.chapters,
-.scroll,
 .actions,
-.next,
-.eyebrow {
+.next {
   display: flex;
   align-items: center;
 }
 
-.navigation,
-.chapters {
+.navigation {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-}
-
-.navigation {
   gap: clamp(2rem, 3.1vw, 4rem);
   color: var(--subtle-foreground);
   font-size: 14px;
@@ -58,8 +55,7 @@
 }
 
 .navigation > :is(:hover, [aria-current]),
-.scroll:hover,
-.pause:hover {
+.scroll:hover {
   color: var(--foreground);
 }
 
@@ -103,29 +99,13 @@
   width: min(40vw, 650px);
 }
 
-.eyebrow {
-  color: var(--ink);
-  text-transform: uppercase;
-  font-size: clamp(11px, 0.82vw, 14px);
-  letter-spacing: 0.17em;
-  line-height: 1.5;
-  font-weight: 600;
-  gap: 13px;
-}
-
-.eyebrow > span {
-  width: 30px;
-  height: 1px;
-  background: currentColor;
-}
-
 .title,
 .heading {
   font-size: min(8.1vw, 14.5dvh, 134px);
   line-height: 0.98;
   font-weight: 450;
   letter-spacing: -0.067em;
-  margin: clamp(21px, 3dvh, 36px) 0 0 -0.045em;
+  margin-left: -0.045em;
 }
 
 .title em {
@@ -191,76 +171,13 @@
   color: var(--foreground);
 }
 
-.scroll,
-.pause,
-.chapters {
+.scroll {
+  min-height: 44px;
+  padding: 0 16px;
   color: var(--muted-foreground);
   font-size: 13px;
-}
-
-.scroll {
-  gap: 13px;
   letter-spacing: -0.01em;
-}
-
-.pause,
-.scroll span {
-  display: grid;
-  place-content: center;
-  width: 40px;
-  height: 40px;
-  border: 1px solid var(--input);
-  border-radius: var(--radius-buttons);
-  transition:
-    border-color 180ms,
-    color 180ms;
-  color: var(--subtle-foreground);
-}
-
-.pause:hover,
-.scroll:hover span {
-  border-color: var(--subtle-foreground);
-}
-
-.scroll svg {
-  width: 16px;
-  height: 16px;
-}
-.pause svg {
-  width: 14px;
-  height: 14px;
-  fill: currentColor;
-}
-
-.chapters {
-  font-variant-numeric: tabular-nums;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.chapters span:first-child {
-  margin-right: 13px;
-  color: var(--foreground);
-}
-.chapters span:last-child {
-  margin-left: 13px;
-}
-.chapters button {
-  padding: 18px 3px;
-}
-.chapters button::before {
-  content: "";
-  display: block;
-  width: clamp(20px, 2.2vw, 40px);
-  height: 2px;
-  background: var(--input);
-  transition: background-color 220ms;
-}
-.chapters button:hover::before {
-  background: var(--muted-foreground);
-}
-.chapters button[aria-current]::before {
-  background: var(--primary-text);
+  transition: color 180ms;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -273,9 +190,6 @@
   .intro > :nth-child(3) {
     animation-delay: 125ms;
   }
-  .intro > :nth-child(4) {
-    animation-delay: 185ms;
-  }
 }
 @keyframes arrive {
   from {
@@ -285,11 +199,6 @@
   to {
     opacity: 1;
     transform: none;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .pause {
-    visibility: hidden;
   }
 }
 
@@ -324,24 +233,6 @@
   .navigation {
     display: none;
   }
-  .scroll {
-    font-size: 0;
-    gap: 0;
-  }
-  .scroll span,
-  .pause {
-    width: 36px;
-    height: 36px;
-  }
-  .chapters button::before {
-    width: 18px;
-  }
-  .chapters span:first-child {
-    margin-right: 6px;
-  }
-  .chapters span:last-child {
-    margin-left: 6px;
-  }
 }
 @media (max-width: 767px) and (min-height: 501px), (max-width: 539px) {
   .section {
@@ -354,23 +245,13 @@
     width: min(100%, 475px);
     text-align: center;
   }
-  .eyebrow,
   .actions {
     justify-content: center;
-  }
-  .eyebrow {
-    font-size: 10px;
-  }
-  .eyebrow::after {
-    content: "";
-    width: 30px;
-    height: 1px;
-    background: currentColor;
   }
   .title,
   .heading {
     font-size: min(15vw, 8.4dvh);
-    margin: 16px 0 0;
+    margin-left: 0;
     line-height: 1;
   }
   .heading {
@@ -394,10 +275,6 @@
   }
   .section {
     padding-block: 27dvh 8px;
-  }
-  .title,
-  .heading {
-    margin-top: 12px;
   }
   .description {
     font-size: 14px;
@@ -439,13 +316,9 @@
   .section {
     padding-block: 10px;
   }
-  .eyebrow {
-    font-size: 10px;
-  }
   .title,
   .heading {
     font-size: min(7vw, 12dvh);
-    margin-top: 10px;
   }
   .description {
     font-size: 14px;
@@ -473,12 +346,8 @@
   .section {
     padding-block: 6px;
   }
-  .eyebrow {
-    display: none;
-  }
   .title,
   .heading {
-    margin-top: 0;
     font-size: 10.5dvh;
   }
   .description {

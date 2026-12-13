@@ -588,7 +588,6 @@ function shapePoint(shape: Shape, i: number, time: number, out: Vec3) {
 
 type ConstellationProps = {
   className?: string;
-  paused?: boolean;
   /** Scroll stage, 0..CONSTELLATION_STAGES.length-1. Omit for the loop. */
   stageRef?: RefObject<number>;
   /** Element that receives drag-to-spin and click shockwaves. Pointer tilt always follows the window. */
@@ -597,14 +596,8 @@ type ConstellationProps = {
 
 const NON_DRAG_TARGETS = "a,button,input,textarea,select,label,[role=button],h1,h2,h3,p,dt,dd,li";
 
-export function Constellation({ className, stageRef, interactionRef, paused = false }: ConstellationProps) {
+export function Constellation({ className, stageRef, interactionRef }: ConstellationProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const pauseRef = useRef(paused);
-  const restart = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    pauseRef.current = paused;
-    restart.current?.();
-  }, [paused]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -667,7 +660,7 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
 
     const draw = (time: number) => {
       if (!field) return;
-      const motion = !reducedMotion.matches && !pauseRef.current;
+      const motion = !reducedMotion.matches;
       const dt = Math.min(64, lastTime ? time - lastTime : 16);
       lastTime = time;
       const light = document.documentElement.classList.contains("light");
@@ -847,7 +840,7 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
         return;
       }
       draw(time);
-      frame = running() && !reducedMotion.matches && !pauseRef.current ? requestAnimationFrame(loop) : 0;
+      frame = running() && !reducedMotion.matches ? requestAnimationFrame(loop) : 0;
     };
 
     // Reduced motion draws on demand (scroll, resize) instead of every frame.
@@ -892,7 +885,7 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
     };
 
     const onPointerMove = (event: PointerEvent) => {
-      if (event.pointerType === "touch" || reducedMotion.matches || pauseRef.current) return;
+      if (event.pointerType === "touch" || reducedMotion.matches) return;
       const { x, y } = toCanvas(event);
       pointer.x = x;
       pointer.y = y;
@@ -912,7 +905,7 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
     };
 
     const onPointerDown = (event: PointerEvent) => {
-      if (reducedMotion.matches || pauseRef.current) return;
+      if (reducedMotion.matches) return;
       const target = event.target as Element | null;
       if (target?.closest(NON_DRAG_TARGETS)) return;
       if (event.pointerType === "mouse" && event.button === 0) {
@@ -944,7 +937,6 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
 
     const themeObserver = new MutationObserver(requestDraw);
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    restart.current = start;
     reducedMotion.addEventListener("change", start);
 
     return () => {
@@ -958,7 +950,6 @@ export function Constellation({ className, stageRef, interactionRef, paused = fa
       interaction?.removeEventListener("pointerdown", onPointerDown);
       scroller?.removeEventListener("scroll", requestDraw);
       themeObserver.disconnect();
-      restart.current = null;
       reducedMotion.removeEventListener("change", start);
     };
   }, [stageRef, interactionRef]);

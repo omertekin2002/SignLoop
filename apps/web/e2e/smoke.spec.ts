@@ -13,6 +13,18 @@ test.beforeEach(async ({ context }) => {
   );
 });
 
+async function expectScrollButton(page: Page) {
+  const button = page.locator("footer").getByRole("button");
+  await expect(button).toHaveText("Scroll to explore");
+  await expect(button).toBeInViewport();
+  const offset = await button.evaluate((element) => {
+    const { left, width } = element.getBoundingClientRect();
+    return Math.abs(left + width / 2 - window.innerWidth / 2);
+  });
+  expect(offset).toBeLessThan(1);
+  return button;
+}
+
 test("the landing page renders and runs its client bundle without errors", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -22,11 +34,10 @@ test("the landing page renders and runs its client bundle without errors", async
   await expect(page).toHaveTitle("SignLoop");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(/Know what\s*you sign\./);
   await expect(page.getByRole("alertdialog")).toHaveCount(0);
-  const pause = page.getByRole("button", { name: "Pause animation" });
   await expect(page.getByRole("button", { name: "Switch to light mode" })).toBeEnabled();
-  await pause.click();
-  await page.getByRole("button", { name: "Play animation" }).click();
-  await expect(pause).toBeVisible();
+  const scroll = await expectScrollButton(page);
+  await scroll.click();
+  await expect(page.getByRole("region", { name: "Fine print" })).toBeInViewport({ ratio: 0.99 });
   expect(pageErrors).toEqual([]);
 });
 
@@ -49,14 +60,13 @@ for (const path of ["/", "/sample"]) {
       await route.continue();
     });
 
-    const analysis = page.getByRole("button", { name: "Go to Analysis" });
     const expectSelection = () => path === "/"
-      ? expect(analysis).toHaveAttribute("aria-current", "step")
+      ? expect(page.getByRole("region", { name: "Fine print" })).toBeInViewport({ ratio: 0.99 })
       : expect(page.locator("#your-party").getByRole("status")).toHaveText(`You are ${STUB_PAYEE}.`);
     try {
       await page.goto(path, { waitUntil: "domcontentloaded" });
       await expect.poll(() => waiting).toBe(true);
-      if (path === "/") await analysis.click();
+      if (path === "/") await page.getByRole("button", { name: "Scroll to explore" }).click();
       else await page.getByRole("radio", { name: STUB_PAYEE }).click();
       await expectSelection();
     } finally {
@@ -118,16 +128,21 @@ test("starting a review requires consent and question starters preserve the draf
   expect(chats).toEqual([]);
 });
 
-test("the keyboard and chapter buttons move between whole scenes with reduced motion", async ({ page }) => {
+test("the keyboard and footer button move between whole scenes with reduced motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Switch to light mode" })).toBeEnabled();
   await page.keyboard.press("PageDown");
   await expect(page.locator('[data-stage="1"]')).toBeInViewport({ ratio: 0.99 });
-  await page.getByRole("button", { name: "Go to Analysis" }).click();
-  await expect(page.locator('[data-stage="3"]')).toBeInViewport({ ratio: 0.99 });
+  await page.getByRole("button", { name: "Scroll to explore" }).click();
+  await expect(page.locator('[data-stage="2"]')).toBeInViewport({ ratio: 0.99 });
   await page.keyboard.press("End");
   const finalSection = page.locator('section[data-stage="5"]');
+  await expect(finalSection).toBeInViewport({ ratio: 0.99 });
+  await page.getByRole("button", { name: "Back to top" }).click();
+  await expect(page.locator('[data-stage="0"]')).toBeInViewport({ ratio: 0.99 });
+  await expect(page.getByRole("button", { name: "Scroll to explore" })).toBeFocused();
+  await page.keyboard.press("End");
   await expect(finalSection).toBeInViewport({ ratio: 0.99 });
   await expect(finalSection.locator(".bg-primary")).toHaveText("Start a review");
   await finalSection.getByRole("link", { name: "View sample" }).click();
@@ -143,8 +158,9 @@ test("a phone can jump through the tour and open a section from the sample menu"
     await page.getByRole("button", { name: "Open navigation" }).click();
     await page.getByRole("menuitem", { name: "How it works" }).click();
     await expect(page.locator('[data-stage="1"]')).toBeInViewport({ ratio: 0.99 });
-    await page.getByRole("button", { name: "Go to Questions" }).click();
-    await expect(page.locator('[data-stage="4"]')).toBeInViewport({ ratio: 0.99 });
+    const scroll = await expectScrollButton(page);
+    await scroll.tap();
+    await expect(page.locator('[data-stage="2"]')).toBeInViewport({ ratio: 0.99 });
     await page.getByRole("button", { name: "SignLoop home" }).click();
     await expect(page.locator('[data-stage="0"]')).toBeInViewport({ ratio: 0.99 });
     await page.getByRole("region", { name: "Overview" })

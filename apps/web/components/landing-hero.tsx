@@ -7,15 +7,12 @@ import Link from "next/link";
 import {
   ArrowDown,
   ArrowRight,
-  ArrowUp,
   ArrowUpRight,
   FileText,
   House,
   PanelsTopLeft,
   ShieldCheck,
   Menu,
-  Pause,
-  Play,
 } from "lucide-react";
 import { SignLoopWordmark } from "@/components/brand";
 import { findScrollParent } from "@/components/scroll-parent";
@@ -59,7 +56,7 @@ function useScrollStage(rootRef: React.RefObject<HTMLDivElement | null>) {
     const scroller = root ? findScrollParent(root) : null;
     if (!root || !scroller) return;
 
-    // Publish the stage in the scroll event so a paused canvas has the right
+    // Publish the stage in the scroll event so the reduced-motion canvas has the right
     // position on its single scheduled paint (before the next animation frame).
     const update = () => {
       const scrollerRect = scroller.getBoundingClientRect();
@@ -440,15 +437,6 @@ function Section({
   );
 }
 
-function Eyebrow({ children }: { children: ReactNode }) {
-  return (
-    <p className={styles.eyebrow}>
-      <span aria-hidden="true" />
-      {children}
-    </p>
-  );
-}
-
 function ReviewActions() {
   return (
     <div className={styles.actions}>
@@ -542,11 +530,10 @@ function TourHeader({ chapter, goTo }: { chapter: number; goTo: (index: number) 
   );
 }
 
-// A single canvas sits behind all six scenes. Scrolling, paging and the chapter
-// buttons drive the same fractional stage, including when the viewport resizes.
+// A single canvas sits behind all six scenes. Scrolling and navigation drive
+// the same fractional stage, including when the viewport resizes.
 export function LandingHero() {
   const rootRef = useRef<HTMLDivElement>(null);
-  const [paused, setPaused] = useState(false);
   const { stageRef, chapter, viewportHeight } = useScrollStage(rootRef);
   const goTo = useSlideSnap(rootRef);
   useReveal(rootRef);
@@ -570,12 +557,7 @@ export function LandingHero() {
 
   return (
     <main className={styles.tour}>
-      <Constellation
-        className={styles.canvas}
-        stageRef={stageRef}
-        interactionRef={rootRef}
-        paused={paused}
-      />
+      <Constellation className={styles.canvas} stageRef={stageRef} interactionRef={rootRef} />
       <TourHeader chapter={chapter} goTo={goTo} />
       <div className={styles.viewport}>
         <div
@@ -586,7 +568,6 @@ export function LandingHero() {
         >
           <Section chapter={chapter} stage={0}>
             <div className={styles.intro}>
-              <Eyebrow>AI contract review</Eyebrow>
               <h1 className={styles.title}>
                 Know what
                 <br />
@@ -601,9 +582,6 @@ export function LandingHero() {
           </Section>
           <Section chapter={chapter} stage={1}>
             <Reveal>
-              <Eyebrow>The fine print</Eyebrow>
-            </Reveal>
-            <Reveal delay={60}>
               <h2 className={styles.heading}>
                 What did you
                 <br />
@@ -614,7 +592,7 @@ export function LandingHero() {
               className={styles.description}
               text="A renewal that rolls over automatically. A late fee that compounds every month. A way out that only works for the other side."
             />
-            <Reveal delay={180}>
+            <Reveal delay={120}>
               <button className={styles.next} onClick={() => advanceTo(2)} type="button">
                 See how it works <ArrowDown />
               </button>
@@ -622,22 +600,19 @@ export function LandingHero() {
           </Section>
           <Section chapter={chapter} stage={2}>
             <Reveal>
-              <Eyebrow>01 / Documents</Eyebrow>
-            </Reveal>
-            <Reveal delay={60}>
               <h2 className={styles.heading}>
                 Start with
                 <br />
                 the original.
               </h2>
             </Reveal>
-            <Reveal delay={120}>
+            <Reveal delay={60}>
               <p className={styles.description}>
                 Paste a clause into chat or sign in to upload a PDF, Word document, scan or photo.
                 SignLoop flags pages it can’t read.
               </p>
             </Reveal>
-            <Reveal delay={180}>
+            <Reveal delay={120}>
               <button type="button" onClick={() => advanceTo(3)} className={styles.next}>
                 Explore the analysis <ArrowDown />
               </button>
@@ -645,22 +620,19 @@ export function LandingHero() {
           </Section>
           <Section chapter={chapter} stage={3}>
             <Reveal>
-              <Eyebrow>02 / Analysis</Eyebrow>
-            </Reveal>
-            <Reveal delay={60}>
               <h2 className={styles.heading}>
                 See what’s
                 <br />
                 at stake.
               </h2>
             </Reveal>
-            <Reveal delay={120}>
+            <Reveal delay={60}>
               <p className={styles.description}>
                 Review risks, payment terms and deadlines. Pick your side to see what you owe, what
                 you’re owed and how you can exit.
               </p>
             </Reveal>
-            <Reveal delay={180}>
+            <Reveal delay={120}>
               <Link href="/sample#before-you-sign" className={styles.next}>
                 See sample findings <ArrowUpRight />
               </Link>
@@ -668,22 +640,19 @@ export function LandingHero() {
           </Section>
           <Section chapter={chapter} stage={4}>
             <Reveal>
-              <Eyebrow>03 / Follow-up</Eyebrow>
-            </Reveal>
-            <Reveal delay={60}>
               <h2 className={styles.heading}>
                 Ask about
                 <br />
                 any clause.
               </h2>
             </Reveal>
-            <Reveal delay={120}>
+            <Reveal delay={60}>
               <p className={styles.description}>
                 Ask a question in your own words. Check quotations against the contract, compare
                 drafts and keep a record of what you’ve decided.
               </p>
             </Reveal>
-            <Reveal delay={180}>
+            <Reveal delay={120}>
               <Link href="/?chat=1" className={styles.next}>
                 Ask SignLoop <ArrowUpRight />
               </Link>
@@ -691,22 +660,19 @@ export function LandingHero() {
           </Section>
           <Section chapter={chapter} stage={5}>
             <Reveal>
-              <Eyebrow>Get started</Eyebrow>
-            </Reveal>
-            <Reveal delay={60}>
               <h2 className={styles.heading}>
                 Read it with
                 <br />
                 fresh eyes.
               </h2>
             </Reveal>
-            <Reveal delay={120}>
+            <Reveal delay={60}>
               <p className={styles.description}>
                 Try a temporary chat without an account, or explore a fictional agreement from
                 either side.
               </p>
             </Reveal>
-            <Reveal delay={180}>
+            <Reveal delay={120}>
               <ReviewActions />
             </Reveal>
           </Section>
@@ -715,33 +681,10 @@ export function LandingHero() {
       <footer className={styles.footer}>
         <button
           type="button"
-          className={cn(styles.scroll, !atEnd && !paused && "landing-scroll-cue")}
+          className={styles.scroll}
           onClick={() => goTo(atEnd ? 0 : chapter + 1)}
         >
-          <span>{atEnd ? <ArrowUp /> : <ArrowDown />}</span>
           {atEnd ? "Back to top" : "Scroll to explore"}
-        </button>
-        <nav aria-label="Tour chapters" className={styles.chapters}>
-          <span>0{chapter + 1}</span>
-          {chapters.map((name, index) => (
-            <button
-              key={name}
-              type="button"
-              aria-label={`Go to ${name}`}
-              title={name}
-              aria-current={chapter === index ? "step" : undefined}
-              onClick={() => goTo(index)}
-            />
-          ))}
-          <span>0{chapters.length}</span>
-        </nav>
-        <button
-          type="button"
-          className={styles.pause}
-          aria-label={paused ? "Play animation" : "Pause animation"}
-          onClick={() => setPaused(!paused)}
-        >
-          {paused ? <Play /> : <Pause />}
         </button>
       </footer>
     </main>
