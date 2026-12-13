@@ -59,15 +59,15 @@ export function DeleteAccountCard() {
   };
 
   return (
-    <Card>
+    <Card className="settings-row">
       <CardHeader>
-        <CardTitle>Delete account</CardTitle>
+        <CardTitle as="h2">Delete account</CardTitle>
         <CardDescription>
           Permanently delete your account and everything in it. This cannot be
           undone.
         </CardDescription>
       </CardHeader>
-      <CardContent>
+      <CardContent className="md:text-right">
         <AlertDialog open={open} onOpenChange={handleOpenChange}>
           <AlertDialogTrigger asChild>
             <Button variant="destructive">Delete account</Button>

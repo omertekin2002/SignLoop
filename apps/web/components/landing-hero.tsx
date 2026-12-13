@@ -1,33 +1,37 @@
 "use client";
 
-import {
-  useEffect,
-  useRef,
-  useState,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useAuth } from "@workos-inc/authkit-nextjs/components";
 import Link from "next/link";
-import { ArrowDown, ArrowRight } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  ArrowUpRight,
+  FileText,
+  House,
+  PanelsTopLeft,
+  ShieldCheck,
+  Menu,
+  Pause,
+  Play,
+} from "lucide-react";
+import { SignLoopWordmark } from "@/components/brand";
 import { Constellation, findScrollParent } from "@/components/constellation";
-import { TypingAnimation } from "@/components/typing-animation";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import styles from "./landing-hero.module.css";
 
-const manifesto = [
-  "Every contract hides something. A renewal that rolls over in silence. An indemnity with no cap. A termination clause written for the other side.",
-  "Reading every line takes hours you don't have. Skimming costs you later.",
-];
-
-const formats = ["PDF", "DOCX", "DOC", "TXT", "MD", "JPG", "PNG", "TIFF"];
-
-const analysisOutputs = [
-  "Red flags, ranked by severity",
-  "Obligations, parties, and key dates",
-  "Plain-language risks, grounded in quoted contract text",
-  "Next actions you can take today",
-];
+const chapters = ["Overview", "Fine print", "Documents", "Analysis", "Questions", "Start a review"];
+const lastChapter = chapters.length - 1;
 
 const smoothstep = (edge0: number, edge1: number, value: number) => {
   const t = Math.min(1, Math.max(0, (value - edge0) / (edge1 - edge0)));
@@ -39,6 +43,7 @@ const smoothstep = (edge0: number, edge1: number, value: number) => {
 // centres, so a slide glide spends almost all of its time mid-morph.
 function useScrollStage(rootRef: React.RefObject<HTMLDivElement | null>) {
   const stageRef = useRef(0);
+  const [chapter, setChapter] = useState(0);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
 
   useEffect(() => {
@@ -46,23 +51,15 @@ function useScrollStage(rootRef: React.RefObject<HTMLDivElement | null>) {
     const scroller = root ? findScrollParent(root) : null;
     if (!root || !scroller) return;
 
-    let frame = 0;
+    // Publish the stage in the scroll event so a paused canvas has the right
+    // position on its single scheduled paint (before the next animation frame).
     const update = () => {
-      frame = 0;
       const scrollerRect = scroller.getBoundingClientRect();
       const height = scroller.clientHeight;
-      const sections = Array.from(
-        root.querySelectorAll<HTMLElement>("[data-stage]"),
-      );
+      const sections = Array.from(root.querySelectorAll<HTMLElement>("[data-stage]"));
       const anchors = sections.map((section) => {
         const rect = section.getBoundingClientRect();
-        return (
-          rect.top -
-          scrollerRect.top +
-          scroller.scrollTop +
-          rect.height / 2 -
-          height / 2
-        );
+        return rect.top - scrollerRect.top + scroller.scrollTop + rect.height / 2 - height / 2;
       });
       const position = scroller.scrollTop;
       let stage = 0;
@@ -72,71 +69,67 @@ function useScrollStage(rootRef: React.RefObject<HTMLDivElement | null>) {
           const start = anchors[index]!;
           const end = anchors[index + 1]!;
           if (position < end) {
-            stage =
-              index +
-              smoothstep(
-                0.05,
-                0.95,
-                (position - start) / Math.max(1, end - start),
-              );
+            stage = index + smoothstep(0.05, 0.95, (position - start) / Math.max(1, end - start));
             break;
           }
         }
       }
+      const nextChapter = Math.round(stage);
+      if (nextChapter !== Math.round(stageRef.current)) setChapter(nextChapter);
       stageRef.current = stage;
     };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(update);
-    };
-
     const resizeObserver = new ResizeObserver(() => {
       setViewportHeight(scroller.clientHeight);
-      schedule();
+      update();
     });
     resizeObserver.observe(scroller);
     resizeObserver.observe(root);
-    scroller.addEventListener("scroll", schedule, { passive: true });
+    scroller.addEventListener("scroll", update, { passive: true });
     update();
 
     return () => {
-      cancelAnimationFrame(frame);
       resizeObserver.disconnect();
-      scroller.removeEventListener("scroll", schedule);
+      scroller.removeEventListener("scroll", update);
     };
   }, [rootRef]);
 
-  return { stageRef, viewportHeight };
+  return { stageRef, chapter, viewportHeight };
 }
 
 // Long and evenly paced so the morph between shapes gets room to play out.
-const GLIDE_MS = 2000;
-const SETTLE_MS = 500;
+const GLIDE_MS = 1000;
+const SETTLE_MS = 330;
 const easeInOutSine = (t: number) => -(Math.cos(Math.PI * t) - 1) / 2;
 
 // Scroll range in which a slide is at rest. A slide that fits the viewport rests at one position
 // (centred); a taller one rests anywhere from its top edge to its bottom edge.
 type Slide = { start: number; end: number };
 
-// Sections carry 64px of vertical padding each side, so overflow up to this much only trims
-// padding when centred; treating those as tall slides would cost an extra gesture for nothing.
-const PADDING_OVERFLOW = 120;
+// Small amounts of overflow only trim the section padding.
+const PADDING_OVERFLOW = 36;
 
 // Pages the landing one slide at a time so it never rests between shapes. Wheels, trackpads, and
 // keys glide to the next slide, and one gesture moves one slide however hard it flicks; scrollbar
 // drags and focus or find-in-page jumps settle onto the nearest slide. Touch devices use native
 // CSS snapping instead (`.landing-snap`), which feels right under a finger.
 function useSlideSnap(rootRef: React.RefObject<HTMLDivElement | null>) {
+  const navigate = useRef<(index: number) => void>(() => {});
   useEffect(() => {
     const root = rootRef.current;
     const scroller = root ? findScrollParent(root) : null;
     if (!root || !scroller) return;
 
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     if (window.matchMedia("(pointer: coarse)").matches) {
       scroller.classList.add("landing-snap");
+      navigate.current = (index) => {
+        root.querySelector<HTMLElement>(`[data-stage="${index}"]`)?.scrollIntoView({
+          block: "center",
+          behavior: reducedMotion.matches ? "instant" : "smooth",
+        });
+      };
       return () => scroller.classList.remove("landing-snap");
     }
-
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
     // Frame-by-frame scrollTop writes would each start a smooth scroll under `scroll-smooth`.
     const previousBehavior = scroller.style.scrollBehavior;
     scroller.style.scrollBehavior = "auto";
@@ -157,18 +150,15 @@ function useSlideSnap(rootRef: React.RefObject<HTMLDivElement | null>) {
       const max = scroller.scrollHeight - height;
       const offset = scroller.scrollTop - scroller.getBoundingClientRect().top;
       const clamp = (value: number) => Math.min(max, Math.max(0, value));
-      return Array.from(
-        root.querySelectorAll<HTMLElement>("[data-stage]"),
-        (section) => {
-          const rect = section.getBoundingClientRect();
-          const top = rect.top + offset;
-          if (rect.height <= height + PADDING_OVERFLOW) {
-            const anchor = clamp(top + rect.height / 2 - height / 2);
-            return { start: anchor, end: anchor };
-          }
-          return { start: clamp(top), end: clamp(top + rect.height - height) };
-        },
-      );
+      return Array.from(root.querySelectorAll<HTMLElement>("[data-stage]"), (section) => {
+        const rect = section.getBoundingClientRect();
+        const top = rect.top + offset;
+        if (rect.height <= height + PADDING_OVERFLOW) {
+          const anchor = clamp(top + rect.height / 2 - height / 2);
+          return { start: anchor, end: anchor };
+        }
+        return { start: clamp(top), end: clamp(top + rect.height - height) };
+      });
     };
 
     const glideTo = (target: number, duration = GLIDE_MS) => {
@@ -184,11 +174,22 @@ function useSlideSnap(rootRef: React.RefObject<HTMLDivElement | null>) {
       const startedAt = performance.now();
       const step = (now: number) => {
         const t = Math.min(1, (now - startedAt) / duration);
-        scroller.scrollTop = from + distance * easeInOutSine(t);
-        if (t < 1) animation = requestAnimationFrame(step);
-        else animating = false;
+        const position = from + distance * easeInOutSine(t);
+        // Release the wheel as soon as the destination is within a pixel.
+        if (Math.abs(target - position) < 1) {
+          scroller.scrollTop = target;
+          animating = false;
+        } else {
+          scroller.scrollTop = position;
+          animation = requestAnimationFrame(step);
+        }
       };
       animation = requestAnimationFrame(step);
+    };
+
+    navigate.current = (index) => {
+      const target = slides()[index];
+      if (target) glideTo(target.start);
     };
 
     // Moves one step: through the rest of a tall slide first (by `amount`), then to the next slide.
@@ -203,9 +204,7 @@ function useSlideSnap(rootRef: React.RefObject<HTMLDivElement | null>) {
         const edge = direction > 0 ? current.end : current.start;
         if ((edge - position) * direction > 2) {
           const target =
-            direction > 0
-              ? Math.min(edge, position + amount)
-              : Math.max(edge, position - amount);
+            direction > 0 ? Math.min(edge, position + amount) : Math.max(edge, position - amount);
           if (smooth) glideTo(target, SETTLE_MS);
           else scroller.scrollTop = target;
           return "inside";
@@ -224,17 +223,14 @@ function useSlideSnap(rootRef: React.RefObject<HTMLDivElement | null>) {
       if (event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
       event.preventDefault();
       const now = performance.now();
-      const unit =
-        event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
       const delta = event.deltaY * unit;
       const magnitude = Math.abs(delta);
       const quiet = now - lastWheel > 160;
       const average =
-        recentDeltas.reduce((sum, value) => sum + value, 0) /
-        Math.max(1, recentDeltas.length);
+        recentDeltas.reduce((sum, value) => sum + value, 0) / Math.max(1, recentDeltas.length);
       // Momentum only decays, so a delta well above the recent average is a new swipe.
-      const surge =
-        recentDeltas.length > 0 && magnitude > 20 && magnitude > average * 1.6;
+      const surge = recentDeltas.length > 0 && magnitude > 20 && magnitude > average * 1.6;
       lastWheel = now;
       recentDeltas.push(magnitude);
       if (recentDeltas.length > 6) recentDeltas.shift();
@@ -258,10 +254,10 @@ function useSlideSnap(rootRef: React.RefObject<HTMLDivElement | null>) {
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
-      if (!scroller.getClientRects().length) return; // chat tab hidden
+      if (!scroller.getClientRects().length) return;
       // Only when nothing else owns the keyboard: focus is on the page body or the landing itself.
       const active = document.activeElement;
-      if (active && active !== document.body && !root.contains(active)) return;
+      if (active && active !== document.body && !scroller.parentElement?.contains(active)) return;
       if (event.key === " " && active?.closest("button, a, [role=button]")) return;
 
       const page = scroller.clientHeight * 0.85;
@@ -270,9 +266,7 @@ function useSlideSnap(rootRef: React.RefObject<HTMLDivElement | null>) {
         event.key === "PageDown" ||
         (event.key === " " && !event.shiftKey);
       const up =
-        event.key === "ArrowUp" ||
-        event.key === "PageUp" ||
-        (event.key === " " && event.shiftKey);
+        event.key === "ArrowUp" || event.key === "PageUp" || (event.key === " " && event.shiftKey);
       if (down) advance(1, page, true);
       else if (up) advance(-1, page, true);
       else if (event.key === "Home") glideTo(slides()[0]?.start ?? 0);
@@ -322,7 +316,8 @@ function useSlideSnap(rootRef: React.RefObject<HTMLDivElement | null>) {
     resizeObserver.observe(scroller);
     resizeObserver.observe(root);
 
-    scroller.addEventListener("wheel", onWheel, { passive: false });
+    const shell = scroller.parentElement!;
+    shell.addEventListener("wheel", onWheel, { passive: false });
     scroller.addEventListener("scroll", onScroll, { passive: true });
     scroller.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("pointerup", onPointerUp);
@@ -332,7 +327,7 @@ function useSlideSnap(rootRef: React.RefObject<HTMLDivElement | null>) {
       cancelAnimationFrame(animation);
       window.clearTimeout(settleTimer);
       resizeObserver.disconnect();
-      scroller.removeEventListener("wheel", onWheel);
+      shell.removeEventListener("wheel", onWheel);
       scroller.removeEventListener("scroll", onScroll);
       scroller.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("pointerup", onPointerUp);
@@ -340,6 +335,7 @@ function useSlideSnap(rootRef: React.RefObject<HTMLDivElement | null>) {
       scroller.style.scrollBehavior = previousBehavior;
     };
   }, [rootRef]);
+  return (index: number) => navigate.current(index);
 }
 
 // Fades and lifts `[data-reveal]` children into place, and starts `[data-lit]` paragraphs lighting
@@ -416,277 +412,330 @@ function LitParagraph({
 
 function Section({
   stage,
-  align,
+  chapter,
   children,
 }: {
   stage: number;
-  align: "left" | "right" | "center";
+  chapter: number;
   children: ReactNode;
 }) {
   return (
     <section
       data-stage={stage}
-      className={cn(
-        "relative mx-auto flex min-h-[var(--landing-vh)] w-full max-w-page flex-col justify-center px-6 py-16 sm:px-10 lg:px-16",
-        align === "center" && "items-center text-center",
-        align === "right" && "lg:items-end",
-      )}
+      inert={stage !== chapter}
+      tabIndex={-1}
+      aria-label={chapters[stage]}
+      className={cn(styles.section, stage % 2 === 1 && styles.right)}
     >
-      <div
-        className={cn(
-          "w-full",
-          align === "center" ? "max-w-[860px]" : "max-w-[520px]",
-        )}
-      >
-        {children}
-      </div>
+      <div className={styles.copy}>{children}</div>
     </section>
   );
 }
 
-function focusComposer() {
-  document
-    .querySelector<HTMLTextAreaElement>('textarea[aria-label="Chat message"]')
-    ?.focus();
+function Eyebrow({ children }: { children: ReactNode }) {
+  return (
+    <p className={styles.eyebrow}>
+      <span aria-hidden="true" />
+      {children}
+    </p>
+  );
 }
 
-// Dala-style landing: one fixed 3D constellation behind a column of sections. Scrolling morphs
-// it brain → dust → contract stack → risk skyline → routing network → SignLoop mark; the pointer
-// tilts it, dragging spins it, and clicks send a shockwave through it.
-// `backdrop` is a layer behind the whole chat panel (slides and composer). The constellation renders
-// there rather than inside the scroller, so it isn't clipped at the composer's top edge.
-export function LandingHero({ backdrop }: { backdrop: HTMLElement | null }) {
+function ReviewActions() {
+  return (
+    <div className={styles.actions}>
+      <Button asChild size="lg" className="group">
+        <Link href="/?chat=1">
+          Start a review
+          <ArrowRight className="transition-transform motion-safe:group-hover:translate-x-1" />
+        </Link>
+      </Button>
+      <Button asChild size="lg" variant="outline" className="bg-transparent">
+        <Link href="/sample" prefetch={false}>
+          <FileText />
+          View sample
+        </Link>
+      </Button>
+    </div>
+  );
+}
+
+function TourHeader({ chapter, goTo }: { chapter: number; goTo: (index: number) => void }) {
+  const { user } = useAuth();
+  return (
+    <header className={styles.header}>
+      <button type="button" onClick={() => goTo(0)} aria-label="SignLoop home">
+        <SignLoopWordmark className="max-sm:text-xl max-[359px]:text-lg" />
+      </button>
+      <nav className={styles.navigation} aria-label="Main">
+        <button
+          type="button"
+          aria-current={chapter === 0 ? "page" : undefined}
+          onClick={() => goTo(0)}
+        >
+          Overview
+        </button>
+        <button
+          type="button"
+          aria-current={chapter > 0 ? "page" : undefined}
+          onClick={() => goTo(1)}
+        >
+          How it works
+        </button>
+        <Link href="/privacy">Privacy</Link>
+      </nav>
+      <div className="flex items-center gap-1 sm:gap-4">
+        <ThemeToggle iconOnly />
+        <Button variant="outline" asChild className="gap-2 bg-transparent px-4 max-[359px]:px-3">
+          {user ? (
+            <Link href="/dashboard" prefetch={false}>
+              Workspace <ArrowUpRight />
+            </Link>
+          ) : (
+            <a href="/sign-in">
+              Sign in <ArrowUpRight />
+            </a>
+          )}
+        </Button>
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Open navigation"
+              className="-mr-2 md:hidden"
+            >
+              <Menu />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuItem onSelect={() => goTo(0)} aria-current={chapter === 0 ? "page" : undefined}>
+              <House aria-hidden /> Overview
+            </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => goTo(1)} aria-current={chapter > 0 ? "page" : undefined}>
+              <PanelsTopLeft aria-hidden /> How it works
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem asChild>
+              <Link href="/?chat=1"><ArrowRight aria-hidden /> Start a review</Link>
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <Link href="/sample" prefetch={false}>
+                <FileText aria-hidden /> View sample
+              </Link>
+            </DropdownMenuItem>
+            <DropdownMenuItem asChild>
+              <Link href="/privacy"><ShieldCheck aria-hidden /> Privacy</Link>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    </header>
+  );
+}
+
+// A single canvas sits behind all six scenes. Scrolling, paging and the chapter
+// buttons drive the same fractional stage, including when the viewport resizes.
+export function LandingHero() {
   const rootRef = useRef<HTMLDivElement>(null);
-  const [isHeroTitleComplete, setIsHeroTitleComplete] = useState(false);
-  const { stageRef, viewportHeight } = useScrollStage(rootRef);
-  useSlideSnap(rootRef);
+  const [paused, setPaused] = useState(false);
+  const { stageRef, chapter, viewportHeight } = useScrollStage(rootRef);
+  const goTo = useSlideSnap(rootRef);
   useReveal(rootRef);
+  const atEnd = chapter === lastChapter;
+  // A scene's own "next" button turns inert with its scene, which would drop keyboard focus on the
+  // page body; move focus to the scene it leads to once that scene is active.
+  const focusOnArrival = useRef<number | null>(null);
+  const advanceTo = (index: number) => {
+    focusOnArrival.current = index;
+    goTo(index);
+  };
+  useEffect(() => {
+    const target = focusOnArrival.current;
+    if (target === null) return;
+    focusOnArrival.current = null;
+    if (target !== chapter) return;
+    rootRef.current
+      ?.querySelector<HTMLElement>(`[data-stage="${chapter}"]`)
+      ?.focus({ preventScroll: true });
+  }, [chapter]);
 
   return (
-    <div
-      ref={rootRef}
-      className="relative -mx-4 -my-6 overflow-x-clip"
-      style={
-        {
-          "--landing-vh": viewportHeight
-            ? `${viewportHeight}px`
-            : "calc(100dvh - 8.5rem)",
-        } as CSSProperties
-      }
-    >
-      {backdrop &&
-        createPortal(
-          <Constellation stageRef={stageRef} interactionRef={rootRef} />,
-          backdrop,
-        )}
-
-      <div className="relative">
-        <section
-          data-stage={0}
-          className="mx-auto flex min-h-[var(--landing-vh)] w-full max-w-page flex-col justify-center px-6 py-12 sm:px-10 lg:px-16"
+    <main className={styles.tour}>
+      <Constellation
+        className={styles.canvas}
+        stageRef={stageRef}
+        interactionRef={rootRef}
+        paused={paused}
+      />
+      <TourHeader chapter={chapter} goTo={goTo} />
+      <div className={styles.viewport}>
+        <div
+          ref={rootRef}
+          style={
+            { "--landing-vh": viewportHeight ? `${viewportHeight}px` : undefined } as CSSProperties
+          }
         >
-          <div className="flex max-w-[620px] flex-col items-start text-left">
-            <h1 className="min-h-[4.8em] whitespace-pre-wrap text-heading-sm font-normal sm:min-h-[3.3em] sm:text-heading lg:text-heading-lg">
-              <TypingAnimation
-                text={"Review contracts with precision.\nNot guesswork."}
-                initialDelay={250}
-                typeSpeed={40}
-                persistCursor={false}
-                onComplete={() => setIsHeroTitleComplete(true)}
-                className="whitespace-pre-wrap"
-                cursorClassName="text-primary"
-              />
-            </h1>
-
-            <div
-              className={cn(
-                "mt-8 max-w-[480px] space-y-4 opacity-0",
-                isHeroTitleComplete && "animate-fade-in-up",
-              )}
-              style={{ animationDelay: "0.1s" }}
-            >
-              <p className="app-eyebrow">SignLoop is now in beta</p>
-              <p className="text-body font-extralight text-foreground">
-                SignLoop combines document ingestion, structured analysis
-                workflows, model routing, and chat into one legal workspace.
+          <Section chapter={chapter} stage={0}>
+            <div className={styles.intro}>
+              <Eyebrow>AI contract review</Eyebrow>
+              <h1 className={styles.title}>
+                Know what
+                <br />
+                you <em className="signature">sign.</em>
+              </h1>
+              <p className={styles.description}>
+                Spot hidden risks, understand key terms, and get clear answers about your contracts
+                in plain English.
               </p>
+              <ReviewActions />
             </div>
-
-            {/* Revealed with the paragraph above; `invisible` until then keeps the link out of the
-                tab order while it is still transparent. */}
-            <div
-              className={cn(
-                "mt-6 max-w-[480px] opacity-0",
-                isHeroTitleComplete ? "animate-fade-in-up" : "invisible",
-              )}
-              style={{ animationDelay: "0.3s" }}
-            >
-              <Link
-                href="/sample"
-                prefetch={false}
-                className="inline-flex items-center gap-2 text-sm text-foreground underline decoration-foreground/40 underline-offset-4 transition-colors hover:decoration-foreground"
-              >
-                See a sample contract first
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </Link>
-              <p className="mt-2 text-sm text-muted-foreground">
-                A fictional agreement and its analysis. No upload or account
-                needed.
+          </Section>
+          <Section chapter={chapter} stage={1}>
+            <Reveal>
+              <Eyebrow>The fine print</Eyebrow>
+            </Reveal>
+            <Reveal delay={60}>
+              <h2 className={styles.heading}>
+                What did you
+                <br />
+                just agree to?
+              </h2>
+            </Reveal>
+            <LitParagraph
+              className={styles.description}
+              text="A renewal that rolls over automatically. A late fee that compounds every month. A way out that only works for the other side."
+            />
+            <Reveal delay={180}>
+              <button className={styles.next} onClick={() => advanceTo(2)} type="button">
+                See how it works <ArrowDown />
+              </button>
+            </Reveal>
+          </Section>
+          <Section chapter={chapter} stage={2}>
+            <Reveal>
+              <Eyebrow>01 / Documents</Eyebrow>
+            </Reveal>
+            <Reveal delay={60}>
+              <h2 className={styles.heading}>
+                Start with
+                <br />
+                the original.
+              </h2>
+            </Reveal>
+            <Reveal delay={120}>
+              <p className={styles.description}>
+                Paste a clause into chat or sign in to upload a PDF, Word document, scan or photo.
+                SignLoop flags pages it can’t read.
               </p>
-            </div>
-          </div>
-
-          <div
-            className={cn(
-              "mt-16 flex items-center gap-3 text-caption uppercase tracking-[0.04em] text-muted-foreground opacity-0",
-              isHeroTitleComplete && "animate-fade-in-up",
-            )}
-            style={{ animationDelay: "0.6s" }}
-          >
-            <span className="landing-scroll-cue relative flex h-8 w-5 justify-center rounded-full border border-input">
-              <ArrowDown className="mt-1.5 h-3 w-3" />
-            </span>
-            Scroll to explore
-          </div>
-        </section>
-
-        <Section stage={1} align="center">
-          <Reveal>
-            <p className="app-eyebrow mb-8">The problem</p>
-          </Reveal>
-          <div className="space-y-10">
-            {manifesto.map((paragraph, index) => (
-              <LitParagraph
-                key={paragraph}
-                text={paragraph}
-                delay={index * 900}
-                className="text-heading-2xs font-normal sm:text-subheading lg:text-heading-sm"
-              />
-            ))}
-          </div>
-        </Section>
-
-        <Section stage={2} align="left">
-          <Reveal>
-            <h2 className="text-heading-sm font-normal lg:text-heading-lg">
-              Bring your documents.
-            </h2>
-          </Reveal>
-          <Reveal delay={80}>
-            <p className="app-lede mt-8">
-              Drop in a PDF, a Word file, or a phone photo of a signed page.
-              SignLoop extracts document text and reads images and scanned PDF
-              pages with OCR. If a page can&apos;t be read, the upload&apos;s
-              warning names it.
-            </p>
-          </Reveal>
-          <Reveal delay={160}>
-            <ul
-              className="mt-10 flex flex-wrap gap-2"
-              aria-label="Supported formats"
-            >
-              {formats.map((format) => (
-                <li
-                  key={format}
-                  className="rounded-full border border-input px-3 py-1 text-caption tracking-[0.04em] text-subtle-foreground"
-                >
-                  {format}
-                </li>
-              ))}
-            </ul>
-          </Reveal>
-        </Section>
-
-        <Section stage={3} align="right">
-          <Reveal>
-            <h2 className="text-heading-sm font-normal lg:text-heading-lg">
-              Risk, clause by clause.
-            </h2>
-          </Reveal>
-          <Reveal delay={80}>
-            <p className="app-lede mt-8">
-              Structured analysis rates each contract low, medium, or high risk,
-              then shows its working. The clauses that matter rise to the top.
-              Long documents are analyzed section by section and merged, with
-              coverage notices for any section that could not be read.
-            </p>
-          </Reveal>
-          <Reveal delay={160}>
-            <ul className="mt-10 divide-y divide-border border-y border-border">
-              {analysisOutputs.map((output, index) => (
-                <li
-                  key={output}
-                  className="flex items-baseline gap-5 py-4 text-body font-extralight"
-                >
-                  <span className="text-caption tabular-nums text-primary-text">
-                    0{index + 1}
-                  </span>
-                  {output}
-                </li>
-              ))}
-            </ul>
-          </Reveal>
-        </Section>
-
-        <Section stage={4} align="left">
-          <Reveal>
-            <h2 className="text-heading-sm font-normal lg:text-heading-lg">
-              Model choice, with fallback.
-            </h2>
-          </Reveal>
-          <Reveal delay={80}>
-            <p className="app-lede mt-8">
-              Choose a model in Settings. If it cannot start answering, SignLoop
-              can try a fallback. A response interrupted after it begins needs a
-              retry.
-            </p>
-          </Reveal>
-          <Reveal delay={160}>
-            <p className="app-lede mt-6">
-              Then keep talking. Ask chat to find and read your saved contracts.
-              Project reference documents inform structured analysis through
-              bounded excerpts.
-            </p>
-          </Reveal>
-        </Section>
-
-        <Section stage={5} align="center">
-          <Reveal>
-            <h2 className="text-heading-sm font-normal sm:text-heading">
-              Your contracts have the answers.
-              <br />
-              Ask SignLoop to find them.
-            </h2>
-          </Reveal>
-          <Reveal
-            delay={160}
-            className="mt-10 flex flex-wrap justify-center gap-3"
-          >
-            <Button type="button" size="lg" onClick={focusComposer}>
-              Start a review
-              <ArrowRight className="h-4 w-4" />
-            </Button>
-            <Button asChild size="lg" variant="outline">
-              <Link href="/sample" prefetch={false}>
-                See a sample contract
+            </Reveal>
+            <Reveal delay={180}>
+              <button type="button" onClick={() => advanceTo(3)} className={styles.next}>
+                Explore the analysis <ArrowDown />
+              </button>
+            </Reveal>
+          </Section>
+          <Section chapter={chapter} stage={3}>
+            <Reveal>
+              <Eyebrow>02 / Analysis</Eyebrow>
+            </Reveal>
+            <Reveal delay={60}>
+              <h2 className={styles.heading}>
+                See what’s
+                <br />
+                at stake.
+              </h2>
+            </Reveal>
+            <Reveal delay={120}>
+              <p className={styles.description}>
+                Review risks, payment terms and deadlines. Pick your side to see what you owe, what
+                you’re owed and how you can exit.
+              </p>
+            </Reveal>
+            <Reveal delay={180}>
+              <Link href="/sample#before-you-sign" prefetch={false} className={styles.next}>
+                See sample findings <ArrowUpRight />
               </Link>
-            </Button>
-          </Reveal>
-          <Reveal delay={200} className="mt-4">
-            <p className="text-sm text-muted-foreground">
-              The sample is a fictional agreement: no upload or account needed.
-            </p>
-          </Reveal>
-          <Reveal delay={240} className="mt-12">
-            <Link
-              href="/privacy"
-              className="text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-            >
-              Privacy policy
-            </Link>
-          </Reveal>
-        </Section>
+            </Reveal>
+          </Section>
+          <Section chapter={chapter} stage={4}>
+            <Reveal>
+              <Eyebrow>03 / Follow-up</Eyebrow>
+            </Reveal>
+            <Reveal delay={60}>
+              <h2 className={styles.heading}>
+                Ask about
+                <br />
+                any clause.
+              </h2>
+            </Reveal>
+            <Reveal delay={120}>
+              <p className={styles.description}>
+                Ask a question in your own words. Check quotations against the contract, compare
+                drafts and keep a record of what you’ve decided.
+              </p>
+            </Reveal>
+            <Reveal delay={180}>
+              <Link href="/?chat=1" className={styles.next}>
+                Ask SignLoop <ArrowUpRight />
+              </Link>
+            </Reveal>
+          </Section>
+          <Section chapter={chapter} stage={5}>
+            <Reveal>
+              <Eyebrow>Get started</Eyebrow>
+            </Reveal>
+            <Reveal delay={60}>
+              <h2 className={styles.heading}>
+                Read it with
+                <br />
+                fresh eyes.
+              </h2>
+            </Reveal>
+            <Reveal delay={120}>
+              <p className={styles.description}>
+                Try a temporary chat without an account, or explore a fictional agreement from
+                either side.
+              </p>
+            </Reveal>
+            <Reveal delay={180}>
+              <ReviewActions />
+            </Reveal>
+          </Section>
+        </div>
       </div>
-    </div>
+      <footer className={styles.footer}>
+        <button
+          type="button"
+          className={cn(styles.scroll, !atEnd && !paused && "landing-scroll-cue")}
+          onClick={() => goTo(atEnd ? 0 : chapter + 1)}
+        >
+          <span>{atEnd ? <ArrowUp /> : <ArrowDown />}</span>
+          {atEnd ? "Back to top" : "Scroll to explore"}
+        </button>
+        <nav aria-label="Tour chapters" className={styles.chapters}>
+          <span>0{chapter + 1}</span>
+          {chapters.map((name, index) => (
+            <button
+              key={name}
+              type="button"
+              aria-label={`Go to ${name}`}
+              title={name}
+              aria-current={chapter === index ? "step" : undefined}
+              onClick={() => goTo(index)}
+            />
+          ))}
+          <span>0{chapters.length}</span>
+        </nav>
+        <button
+          type="button"
+          className={styles.pause}
+          aria-label={paused ? "Play animation" : "Pause animation"}
+          onClick={() => setPaused(!paused)}
+        >
+          {paused ? <Play /> : <Pause />}
+        </button>
+      </footer>
+    </main>
   );
 }

@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { expectNoA11yViolations } from "./axe";
 import { expectNoCspViolations, recordCspViolations } from "./csp";
 import { E2E_ORIGIN, E2E_REDIRECT_URI, E2E_WORKOS_CLIENT_ID } from "./placeholder-env";
+import { STUB_PAYEE } from "./stub-model-server";
 
 // Keep the browser on the local server: a regression that redirects a public page to WorkOS, or
 // a new third-party request, fails here instead of depending on the network.
@@ -19,14 +20,52 @@ test("the landing page renders and runs its client bundle without errors", async
   const response = await page.goto("/");
   expect(response?.status()).toBe(200);
   await expect(page).toHaveTitle("SignLoop");
-  await expect(page.locator('textarea[aria-label="Chat message"]')).toBeVisible();
-  // The hero heading's visible copy is typed out on the client (the server renders it empty, with
-  // the full text only in an sr-only span), so seeing all of it proves hydration ran.
-  await expect(page.locator('h1 span[aria-hidden="true"]').first()).toContainText("Not guesswork.");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(/Know what\s*you sign\./);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  const pause = page.getByRole("button", { name: "Pause animation" });
+  await expect(page.getByRole("button", { name: "Switch to light mode" })).toBeEnabled();
+  await pause.click();
+  await page.getByRole("button", { name: "Play animation" }).click();
+  await expect(pause).toBeVisible();
   expect(pageErrors).toEqual([]);
 });
 
 const SAMPLE_BANNER = "This is a fictional sample agreement";
+
+// AuthKit reads the session with a server action after hydration. Hold that action until the
+// visitor has interacted, then check the choice again once the session has settled.
+for (const path of ["/", "/sample"]) {
+  test(`${path} keeps an early selection when the session finishes loading`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let waiting = false;
+    await page.route(path, async (route) => {
+      const request = route.request();
+      if (request.method() === "POST" && request.headers()["next-action"]) {
+        waiting = true;
+        await gate;
+      }
+      await route.continue();
+    });
+
+    const analysis = page.getByRole("button", { name: "Go to Analysis" });
+    const expectSelection = () => path === "/"
+      ? expect(analysis).toHaveAttribute("aria-current", "step")
+      : expect(page.locator("#your-party").getByRole("status")).toHaveText(`You are ${STUB_PAYEE}.`);
+    try {
+      await page.goto(path, { waitUntil: "domcontentloaded" });
+      await expect.poll(() => waiting).toBe(true);
+      if (path === "/") await analysis.click();
+      else await page.getByRole("radio", { name: STUB_PAYEE }).click();
+      await expectSelection();
+    } finally {
+      release();
+    }
+    await page.waitForLoadState("networkidle");
+    await expectSelection();
+  });
+}
 
 async function acceptPrivacyNotice(page: Page) {
   const notice = page.getByRole("alertdialog", { name: "SignLoop Privacy Notice" });
@@ -42,50 +81,98 @@ async function expectSamplePage(page: Page) {
   await expect(banner.getByRole("link", { name: "Upload your own" })).toHaveAttribute("href", "/sign-in");
 }
 
-test("the hero's sample link is revealed with the hero copy and leads to /sample", async ({ page }) => {
-  // Hold the page's timers so the heading is not typed out yet: the copy under it is still hidden.
-  await page.clock.install();
-  await page.clock.pauseAt(new Date(Date.now() + 1_000));
+test("the sample can be read from the intro without entering the workspace", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator('textarea[aria-label="Chat message"]')).toBeVisible();
-  const heroLink = page.locator('section[data-stage="0"] a[href="/sample"]');
-  await expect(heroLink).toHaveCount(1);
-  // Transparent and `visibility: hidden`, so it is neither seen nor reachable with Tab.
-  await expect(heroLink).toBeHidden();
-  await expect(heroLink).toHaveCSS("visibility", "hidden");
-
-  await page.clock.resume();
-  await expect(page.locator('h1 span[aria-hidden="true"]').first()).toContainText("Not guesswork.");
-  await acceptPrivacyNotice(page);
-  const link = page.getByRole("link", { name: "See a sample contract first" });
-  await expect(link).toBeVisible();
+  const hero = page.locator('section[data-stage="0"]');
+  const link = hero.getByRole("link", { name: "View sample" });
   await expect(link).toHaveAttribute("href", "/sample");
-  // The hero has no filled button of its own.
-  await expect(page.locator('section[data-stage="0"] .bg-primary')).toHaveCount(0);
+  await expect(hero.locator(".bg-primary")).toHaveText("Start a review");
   await link.click();
+  await expectSamplePage(page);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+});
+
+test("starting a review requires consent and question starters preserve the draft without sending it", async ({ page }) => {
+  const chats: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/chat") chats.push(request.method());
+  });
+  await page.goto("/");
+  await page.getByRole("region", { name: "Overview" })
+    .getByRole("link", { name: "Start a review" }).click();
+  const message = page.locator('textarea[aria-label="Chat message"]');
+  await expect(message).toBeDisabled();
+  await acceptPrivacyNotice(page);
+  const send = page.getByRole("button", { name: "Send message" });
+  await expect(send).toBeDisabled();
+  await message.fill("This contract renews in May.");
+  await expect(send).toBeEnabled();
+  await page.getByRole("button", { name: "Find deadlines" }).click();
+  await expect(message).toHaveValue(/^This contract renews in May\.\s+List the payment dates/);
+  await expect(message).toBeFocused();
+  await page.getByRole("button", { name: "New temporary chat" }).click();
+  await page.getByRole("button", { name: "Keep conversation" }).click();
+  await expect(message).toHaveValue(/renews in May/);
+  await page.goto("/?q=Explain+my+notice+period");
+  await expect(message).toHaveValue("Explain my notice period");
+  expect(chats).toEqual([]);
+});
+
+test("the keyboard and chapter buttons move between whole scenes with reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Switch to light mode" })).toBeEnabled();
+  await page.keyboard.press("PageDown");
+  await expect(page.locator('[data-stage="1"]')).toBeInViewport({ ratio: 0.99 });
+  await page.getByRole("button", { name: "Go to Analysis" }).click();
+  await expect(page.locator('[data-stage="3"]')).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press("End");
+  const finalSection = page.locator('section[data-stage="5"]');
+  await expect(finalSection).toBeInViewport({ ratio: 0.99 });
+  await expect(finalSection.locator(".bg-primary")).toHaveText("Start a review");
+  await finalSection.getByRole("link", { name: "View sample" }).click();
   await expectSamplePage(page);
 });
 
-test("the final landing section links to /sample beside its one filled button", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.locator('h1 span[aria-hidden="true"]').first()).toContainText("Not guesswork.");
-  await acceptPrivacyNotice(page);
-
-  const finalSection = page.locator('section[data-stage="5"]');
-  const link = finalSection.getByRole("link", { name: "See a sample contract", exact: true });
-  await link.scrollIntoViewIfNeeded();
-  await expect(link).toBeInViewport();
-  await expect(finalSection.getByRole("button", { name: "Start a review" })).toBeVisible();
-  // "Start a review" stays the section's only filled primary.
-  await expect(finalSection.locator(".bg-primary")).toHaveCount(1);
-  await expect(finalSection.locator(".bg-primary")).toHaveText("Start a review");
-  await link.click();
-  await expectSamplePage(page);
+test("a phone can jump through the tour and open a section from the sample menu", async ({ browser }) => {
+  const page = await browser.newPage({ viewport: { width: 375, height: 720 }, hasTouch: true });
+  try {
+    await page.route((url) => url.origin !== E2E_ORIGIN, (route) => route.abort());
+    await page.goto(E2E_ORIGIN);
+    await expect(page.getByRole("button", { name: "Switch to light mode" })).toBeEnabled();
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    await page.getByRole("menuitem", { name: "How it works" }).click();
+    await expect(page.locator('[data-stage="1"]')).toBeInViewport({ ratio: 0.99 });
+    await page.getByRole("button", { name: "Go to Questions" }).click();
+    await expect(page.locator('[data-stage="4"]')).toBeInViewport({ ratio: 0.99 });
+    await page.getByRole("button", { name: "SignLoop home" }).click();
+    await expect(page.locator('[data-stage="0"]')).toBeInViewport({ ratio: 0.99 });
+    await page.getByRole("region", { name: "Overview" })
+      .getByRole("link", { name: "View sample" }).click();
+    await expectSamplePage(page);
+    const sections = page.getByRole("button", { name: "Sections", exact: true });
+    await sections.click();
+    await page.getByRole("link", { name: "Key dates", exact: true }).click();
+    await expect(page.locator("#key-dates")).toBeFocused();
+    await expect(page.locator("#key-dates")).toHaveAttribute("data-state", "open");
+    await expect(sections).toBeInViewport();
+    await expect(sections).toHaveAttribute("aria-expanded", "false");
+    await sections.click();
+    await page.keyboard.press("Escape");
+    await expect(sections).toBeFocused();
+    await expect(sections).toHaveAttribute("aria-expanded", "false");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.getByRole("button", { name: "Expand all" }).click();
+    await expect(page.locator("#red-flags")).toHaveAttribute("data-state", "open");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  } finally {
+    await page.close();
+  }
 });
 
 test("signed out, the Contracts tab links to /sample and the Projects tab doesn't", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.locator('h1 span[aria-hidden="true"]').first()).toContainText("Not guesswork.");
+  await page.goto("/?chat=1");
   await acceptPrivacyNotice(page);
   await page.getByRole("button", { name: "Open sidebar" }).click();
 
@@ -151,15 +238,14 @@ test("responses carry the security headers from next.config.js", async ({ reques
 test("the landing page raises no CSP violations, through the whole 3D scroll", async ({ page }) => {
   const violations = await recordCspViolations(page);
   await page.goto("/");
-  await expect(page.locator('h1 span[aria-hidden="true"]').first()).toContainText("Not guesswork.");
-  const notice = page.getByRole("alertdialog", { name: "SignLoop Privacy Notice" });
-  await notice.getByRole("button", { name: "I Understand and Accept" }).click();
-  await expect(notice).toBeHidden();
-  // The constellation morphs through its shapes as the landing page scrolls.
-  for (let step = 0; step < 12; step++) {
+  await expect(page.getByRole("button", { name: "Switch to light mode" })).toBeEnabled();
+  for (let step = 1; step <= 5; step++) {
     await page.mouse.wheel(0, 800);
-    await page.waitForTimeout(100);
+    await expect(page.locator(`[data-stage="${step}"]`)).toBeInViewport({ ratio: 0.999 });
   }
+  await page.getByRole("region", { name: "Start a review" })
+    .getByRole("link", { name: "Start a review" }).click();
+  await acceptPrivacyNotice(page);
   await page.getByRole("button", { name: "Open sidebar" }).click();
   await expect(page.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
   await page.waitForLoadState("networkidle");

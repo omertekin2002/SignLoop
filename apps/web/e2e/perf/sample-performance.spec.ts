@@ -72,9 +72,12 @@ test(`/sample loads and responds within budget with the CPU throttled ${CPU_THRO
       const response = await page.goto("/sample");
       expect(response?.status()).toBe(200);
       await expect(page.getByRole("heading", { level: 1 })).toContainText("fictional sample");
+      // The public sample no longer waits on a consent dialog. The theme control is enabled
+      // at hydration, which can finish after an initial network idle on a throttled CPU.
+      await expect(page.getByRole("button", { name: "Switch to light mode" })).toBeEnabled();
       await page.waitForLoadState("networkidle");
       await settle(page);
-      // Read before the first input: an input ends LCP, and accepting the notice is one.
+      // The first interaction ends LCP collection.
       const load = await readLoadMetrics(page);
       results.load = load;
       expect.soft(load.lcpMs, "load: no largest-contentful-paint entry").not.toBeNull();
@@ -84,11 +87,6 @@ test(`/sample loads and responds within budget with the CPU throttled ${CPU_THRO
       expect
         .soft(load.scriptBytes, `load: scripts over ${SCRIPT_BYTES_BUDGET} bytes (baseline ${SCRIPT_BYTES_BASELINE} + 20%)`)
         .toBeLessThanOrEqual(SCRIPT_BYTES_BUDGET);
-
-      // A first visit opens the privacy notice over the page, as on every public page.
-      const notice = page.getByRole("alertdialog", { name: "SignLoop Privacy Notice" });
-      await notice.getByRole("button", { name: "I Understand and Accept" }).click();
-      await expect(notice).toBeHidden();
     });
 
     // The party switch: a first pick, then Change party, which reopens it, and the other side.

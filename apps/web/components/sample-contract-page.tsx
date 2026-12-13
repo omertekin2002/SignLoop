@@ -3,11 +3,12 @@
 import { useId, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@workos-inc/authkit-nextjs/components";
-import { ArrowLeft, FlaskConical, GitCompareArrows, Upload } from "lucide-react";
+import { FlaskConical, GitCompareArrows, Upload } from "lucide-react";
+import { PageNav } from "@/components/page-nav";
 import { BriefExportMenu } from "@/components/brief-export-menu";
 import { ContractDecisionSections } from "@/components/contract-decision-sections";
 import { ContractSectionDisclosureProvider } from "@/components/contract-section-disclosure";
-import { ContractSectionsNav } from "@/components/contract-sections-nav";
+import { ContractLayout } from "@/components/contract-sections-nav";
 import {
   DraftComparisonCard,
   DraftComparisonView,
@@ -42,7 +43,6 @@ import {
   SAMPLE_CONTRACT_TEXT,
   SAMPLE_CONTRACT_TITLE,
   SAMPLE_EARLIER_CONTRACT_TITLE,
-  SAMPLE_MODEL_LINE,
 } from "@/lib/sample-contract";
 import { cn } from "@/lib/utils";
 
@@ -58,23 +58,21 @@ function SampleBanner() {
     // A section named by its heading is a region landmark.
     <section
       aria-labelledby={headingId}
-      className="flex flex-col gap-4 rounded-card border border-highlight/40 bg-highlight/[0.06] px-5 py-4 text-sm text-foreground md:flex-row md:items-center md:justify-between"
+      className="flex flex-col gap-3 rounded-lg border bg-card p-4 text-xs leading-relaxed text-muted-foreground sm:px-5 md:flex-row md:items-center md:justify-between md:gap-8"
     >
       <div className="flex gap-3">
-        <FlaskConical className="mt-0.5 h-5 w-5 shrink-0 text-highlight" aria-hidden="true" />
-        <div className="space-y-1">
-          <h2 id={headingId} className="font-medium text-highlight">
+        <FlaskConical className="mt-0.5 size-4 shrink-0 text-primary-text" aria-hidden="true" />
+        <div className="max-w-[46rem] space-y-0.5">
+          <h2 id={headingId} className="text-[14px] font-medium text-foreground">
             This is a fictional sample agreement
           </h2>
           <p>
-            Every name and clause in it is invented, and so is the client brief
-            it is checked against. Nothing on this page is uploaded and nothing
-            is saved: the party you pick and the drafts you edit stay in this
-            tab. SignLoop is not legal advice.
+            The analysis and client brief are examples. No AI model runs here,
+            nothing is uploaded and nothing is saved. SignLoop is not legal advice.
           </p>
         </div>
       </div>
-      <Button asChild className="shrink-0 self-start md:self-center">
+      <Button asChild className="shrink-0 self-start max-md:ml-7 md:self-center">
         {/* Signed out, sign-in returns to the dashboard, where uploads start. */}
         <Link href={user ? "/dashboard" : "/sign-in"} prefetch={false}>
           <Upload className="mr-2 h-4 w-4" aria-hidden="true" />
@@ -93,9 +91,8 @@ function SampleJurisdiction() {
       <CardHeader>
         <CardTitle as="h2">Jurisdiction</CardTitle>
         <CardDescription>
-          On your own contracts you confirm a jurisdiction, and later analyses
-          compare terms with common practice there. The sample keeps the
-          analysis&apos;s proposal as it is.
+          When you confirm the jurisdiction of a saved contract, future analyses
+          compare its terms with local practice. The sample keeps the analysis&apos;s proposal as it is.
         </CardDescription>
       </CardHeader>
       <CardContent className="text-sm">
@@ -186,8 +183,7 @@ function SamplePartySwitch({
         </CardTitle>
         {compact ? null : (
           <CardDescription>
-            Try the sample from either side. On your own contracts this choice is
-            saved with the contract; here it stays on this page.
+            Try the sample from either side to see its payments, obligations and exit rights. Your choice stays in this tab.
           </CardDescription>
         )}
       </CardHeader>
@@ -226,10 +222,10 @@ function SamplePartySwitch({
                   <label
                     key={choice.value || "not-set"}
                     className={cn(
-                      "inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-button border px-4 py-2 transition-colors focus-within:ring-2 focus-within:ring-ring",
+                      "inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-button border px-3 py-2 text-[14px] transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
                       checked
-                        ? "border-primary bg-primary/10 text-foreground"
-                        : "border-input text-muted-foreground hover:border-foreground/40 hover:text-foreground",
+                        ? "border-foreground/50 bg-muted text-foreground"
+                        : "border-input text-subtle-foreground hover:border-foreground/40 hover:bg-muted hover:text-foreground",
                     )}
                   >
                     <input
@@ -249,7 +245,7 @@ function SamplePartySwitch({
                         if (next !== null && !arrowKey.current) close();
                         onChange(next);
                       }}
-                      className="h-4 w-4 accent-primary focus-visible:outline-none"
+                      className="size-3.5 accent-primary focus-visible:outline-none"
                     />
                     {choice.label}
                   </label>
@@ -349,27 +345,17 @@ export function SampleContractPage({ comparison }: { comparison: DraftComparison
     >
       <main className="app-page pb-12">
         <div className="app-header">
-          <div className="mx-auto max-w-7xl space-y-8 px-4 pb-6 pt-10 sm:px-6 lg:px-8">
+          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <PageNav home />
             <SampleBanner />
-            <div>
-              <Link
-                href="/"
-                className="mb-6 inline-flex items-center text-nav-label font-semibold uppercase text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" />
-                Back to SignLoop
-              </Link>
-              <div className="flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
-                <div>
-                  <p className="app-eyebrow">Sample contract</p>
-                  <h1 className="app-title mt-3">{SAMPLE_CONTRACT_TITLE}</h1>
-                  <p className="mt-4 text-sm text-muted-foreground">
-                    A fixed analysis of an invented agreement, to show what
-                    SignLoop does with a contract.
-                  </p>
-                </div>
+            <div className="py-6 sm:py-8">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <h1 className="app-title md:text-[36px]">
+                  {SAMPLE_CONTRACT_TITLE.replace(" (fictional sample)", "")}
+                  <span className="sr-only"> (fictional sample)</span>
+                </h1>
                 {/* Outline actions only: the banner's Upload your own is the page's one filled one. */}
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center w-full gap-2 sm:w-auto max-sm:[&>button:last-child]:basis-full max-sm:[&>button]:flex-1 max-sm:[&>button]:px-2 max-[350px]:[&>button]:gap-1">
                   <OpenContractSource />
                   <BriefExportMenu brief={brief} />
                   <Button
@@ -377,6 +363,7 @@ export function SampleContractPage({ comparison }: { comparison: DraftComparison
                     type="button"
                     variant="outline"
                     aria-expanded={comparing}
+                    className="aria-expanded:bg-secondary"
                     aria-controls={comparing ? CONTRACT_SECTION_IDS.compare : undefined}
                     onClick={() => setComparing((open) => !open)}
                   >
@@ -389,33 +376,31 @@ export function SampleContractPage({ comparison }: { comparison: DraftComparison
           </div>
         </div>
 
-        <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
-          {/* Which reference cards are open: the nav, the cards and Before you sign share it. */}
-          <ContractSectionDisclosureProvider>
-          <ContractSectionsNav links={sections} />
-          {/* Where the contract page puts its comparison: ahead of Overview. */}
-          {comparing ? (
-            <SampleDraftComparison comparison={comparison} onStop={stopComparing} />
-          ) : null}
-          <ContractDecisionSections
-            contractId={SAMPLE_CONTRACT_ID}
-            analysisId={null}
-            chatAvailable={false}
-            result={SAMPLE_ANALYSIS}
-            extractionWarning={null}
-            riskBadge={SAMPLE_ANALYSIS.risk_badge ?? "UNKNOWN"}
-            analyzedOn={SAMPLE_ANALYZED_ON}
-            model={SAMPLE_MODEL_LINE}
-            stale={false}
-            party={youParty}
-            latest
-            partyCard={
-              <SamplePartySwitch parties={parties} party={youParty} onChange={setParty} />
-            }
-            jurisdictionCard={<SampleJurisdiction />}
-          />
-          </ContractSectionDisclosureProvider>
-        </div>
+        <ContractSectionDisclosureProvider>
+          <ContractLayout links={sections}>
+            {/* Where the contract page puts its comparison: ahead of Overview. */}
+            {comparing ? (
+              <SampleDraftComparison comparison={comparison} onStop={stopComparing} />
+            ) : null}
+            <ContractDecisionSections
+              contractId={SAMPLE_CONTRACT_ID}
+              analysisId={null}
+              chatAvailable={false}
+              result={SAMPLE_ANALYSIS}
+              extractionWarning={null}
+              riskBadge={SAMPLE_ANALYSIS.risk_badge ?? "UNKNOWN"}
+              analyzedOn={SAMPLE_ANALYZED_ON}
+              model={null}
+              stale={false}
+              party={youParty}
+              latest
+              partyCard={
+                <SamplePartySwitch parties={parties} party={youParty} onChange={setParty} />
+              }
+              jurisdictionCard={<SampleJurisdiction />}
+            />
+          </ContractLayout>
+        </ContractSectionDisclosureProvider>
       </main>
     </ContractSourceProvider>
   );

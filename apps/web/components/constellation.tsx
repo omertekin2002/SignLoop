@@ -1,29 +1,27 @@
 "use client";
 
 import { useEffect, useRef, type RefObject } from "react";
+import { createStrands, drawStrands, loopPoint } from "@/components/loop";
 import { cn } from "@/lib/utils";
 
-// Dala's signature imagery (DESIGN.md "Hero Constellation Visualization"), taken into 3D: one cloud
-// of tiny outlined triangles that morphs between shapes as the landing page scrolls — brain, loose
-// dust, a contract stack, a risk skyline, a routing network, and finally the SignLoop mark.
-// Canvas-drawn and batched per colour/depth bucket so a frame is ~24 strokes, not one per particle.
-
+// One particle field morphs between the loop, brain, document, risk chart and network.
+// Points are batched by colour and depth to keep the draw calls independent of the count.
 const PALETTE = [
-  { color: "#8052ff", weight: 0.32 }, // 0 Electric Iris
-  { color: "#a98bff", weight: 0.12 }, // 1 Iris, lifted
-  { color: "#4d7cff", weight: 0.16 }, // 2 blue
-  { color: "#d15cff", weight: 0.12 }, // 3 magenta
-  { color: "#1fae90", weight: 0.14 }, // 4 Deep Verdant, lifted to read on the void
-  { color: "#ffb829", weight: 0.14 }, // 5 Saffron Spark
+  { color: "#e9a572", weight: 0.32 }, // copper
+  { color: "#ffecd2", weight: 0.12 }, // highlights
+  { color: "#a3b9cc", weight: 0.16 }, // steel
+  { color: "#f08b76", weight: 0.12 }, // coral
+  { color: "#82b9ab", weight: 0.14 }, // green
+  { color: "#f4be61", weight: 0.14 }, // amber
 ] as const;
 
-// Same hues, deepened so thin 1px strokes hold up on the light theme's paper-white canvas.
-const LIGHT_COLORS = ["#6a3cf0", "#8566f2", "#3563e0", "#b53ae0", "#12806a", "#d48c00"] as const;
+// Thin strokes need darker inks on paper.
+const LIGHT_COLORS = ["#a25d32", "#78523d", "#486589", "#b5382d", "#147565", "#b8820c"] as const;
 
-const IRIS = 0;
-const IRIS_LIFT = 1;
+const COPPER = 0;
+const PEARL = 1;
 const BLUE = 2;
-const MAGENTA = 3;
+const CORAL = 3;
 const VERDANT = 4;
 const SAFFRON = 5;
 
@@ -32,7 +30,7 @@ const TAU = Math.PI * 2;
 const CAMERA = 3.4;
 
 /** Shapes in scroll order; `stageRef` indexes into this list (fractional values morph). */
-export const CONSTELLATION_STAGES = ["brain", "dust", "document", "skyline", "network", "mark"] as const;
+export const CONSTELLATION_STAGES = ["loop", "brain", "document", "skyline", "network", "loop"] as const;
 
 type Vec3 = [number, number, number];
 
@@ -47,15 +45,13 @@ type Shape = {
 type Pose = { x: number; scale: number; alpha: number; yaw: number; pitch: number; sway: number };
 
 const DESKTOP_POSES: Pose[] = [
-  { x: 0.73, scale: 1, alpha: 1, yaw: -0.25, pitch: 0.1, sway: 0.3 },
-  { x: 0.5, scale: 1.05, alpha: 0.75, yaw: 0.4, pitch: 0.1, sway: 0.25 },
-  { x: 0.72, scale: 0.95, alpha: 1, yaw: -0.45, pitch: 0.12, sway: 0.3 },
+  { x: 0.718, scale: 0.84, alpha: 1, yaw: -0.04, pitch: 0.02, sway: 0.16 },
+  { x: 0.27, scale: 0.87, alpha: 1, yaw: -0.25, pitch: 0.1, sway: 0.3 },
+  { x: 0.72, scale: 0.95, alpha: 1, yaw: 0.4, pitch: 0.12, sway: 0.18 },
   { x: 0.26, scale: 0.74, alpha: 1, yaw: 0.3, pitch: 0.28, sway: 0.2 },
-  { x: 0.72, scale: 0.95, alpha: 1, yaw: 0.2, pitch: 0.25, sway: 0.9 },
-  { x: 0.5, scale: 0.85, alpha: 0.6, yaw: 0, pitch: 0.08, sway: 0.45 },
+  { x: 0.72, scale: 0.9, alpha: 1, yaw: 0.2, pitch: 0.25, sway: 0.6 },
+  { x: 0.242, scale: 0.76, alpha: 1, yaw: 0.12, pitch: 0.05, sway: 0.2 },
 ];
-
-const MOBILE_ALPHA = 0.35;
 
 // Seeded so every shape is identical across resizes and remounts.
 function mulberry32(seed: number) {
@@ -128,12 +124,12 @@ const BRAIN_PARTS = [
 ] as const;
 
 const REGION_COLORS: Record<BrainRegion, [number, number]> = {
-  frontal: [IRIS, IRIS_LIFT],
-  parietal: [BLUE, IRIS],
-  occipital: [MAGENTA, IRIS],
+  frontal: [COPPER, PEARL],
+  parietal: [BLUE, COPPER],
+  occipital: [CORAL, COPPER],
   temporal: [SAFFRON, SAFFRON],
   cerebellum: [VERDANT, VERDANT],
-  stem: [IRIS_LIFT, BLUE],
+  stem: [PEARL, BLUE],
 };
 
 // Sylvian fissure: the groove rising from the front of the temporal lobe toward the back.
@@ -197,7 +193,7 @@ function buildBrain(count: number, baseColors: Uint8Array, ambient: Uint8Array, 
 
     const [primary, secondary] = REGION_COLORS[region];
     const roll = random();
-    const color = roll < 0.8 ? primary : roll < 0.93 ? secondary : IRIS_LIFT;
+    const color = roll < 0.8 ? primary : roll < 0.93 ? secondary : PEARL;
     points.push([x, y, z, color]);
   }
 
@@ -215,12 +211,21 @@ function buildBrain(count: number, baseColors: Uint8Array, ambient: Uint8Array, 
   return { positions: shape.positions, colors: shape.colors };
 }
 
-function buildDust(count: number, baseColors: Uint8Array): Shape {
-  const random = mulberry32(0xd057);
+function buildLoop(count: number, ambient: Uint8Array, dust: Float32Array): Shape {
+  const random = mulberry32(0xb17);
   const shape = new ShapeWriter(count);
-  for (let i = 0; i < count; i += 1) {
-    const [x, y, z] = dustPoint(random);
-    shape.push(x, y, z, baseColors[i] ?? 0);
+  for (let i = 0; i < count; i++) {
+    if (ambient[i]) {
+      shape.push(dust[i * 3]!, dust[i * 3 + 1]!, dust[i * 3 + 2]!, random() > 0.6 ? PEARL : COPPER);
+      continue;
+    }
+    const t = random() * TAU;
+    const spread = random() ** 5;
+    const across = (2 * random() - 1) * (1 + spread * 1.35);
+    const lift = (random() - 0.5) * (0.11 + spread * 0.46);
+    const [x, y, z] = loopPoint(t, across, lift);
+    const color = random() < 0.32 ? PEARL : random() < 0.56 ? COPPER : x > 0 ? CORAL : BLUE;
+    shape.push(x, y, z, color);
   }
   return shape;
 }
@@ -281,7 +286,7 @@ function buildDocument(count: number, ambient: Uint8Array, dust: Float32Array, b
       else if (t < width + height) [px, py] = [width / 2, t - width - height / 2];
       else if (t < 2 * width + height) [px, py] = [width / 2 - (t - width - height), height / 2];
       else [px, py] = [-width / 2, height / 2 - (t - 2 * width - height)];
-      put(px + page.dx, py + page.dy, page.dz, front ? IRIS_LIFT : BLUE);
+      put(px + page.dx, py + page.dy, page.dz, front ? PEARL : BLUE);
     }
     const textBudget = budget - outline;
     for (let i = 0; i < textBudget; i += 1) {
@@ -290,12 +295,12 @@ function buildDocument(count: number, ambient: Uint8Array, dust: Float32Array, b
       const px = -inner / 2 + random() * inner * line.length;
       // Word gaps: skip particles that land in a gap and resample once along the line.
       const word = Math.sin(px * 38 + line.y * 17) > 0.82 ? px + 0.03 : px;
-      const color = !front ? IRIS : line.flagged ? SAFFRON : line.heading ? IRIS_LIFT : random() < 0.7 ? IRIS : BLUE;
+      const color = !front ? COPPER : line.flagged ? SAFFRON : line.heading ? PEARL : random() < 0.7 ? COPPER : BLUE;
       put(word + page.dx, line.y + (random() - 0.5) * 0.018 + page.dy, page.dz + (random() - 0.5) * 0.02, color);
     }
   }
   // Rounding leftovers join the front page's text.
-  while (written < total) put((random() - 0.5) * 0.8, (random() - 0.5) * 1.2, 0, IRIS);
+  while (written < total) put((random() - 0.5) * 0.8, (random() - 0.5) * 1.2, 0, COPPER);
 
   for (let i = 0; i < count; i += 1) {
     if (!ambient[i]) continue;
@@ -306,7 +311,7 @@ function buildDocument(count: number, ambient: Uint8Array, dust: Float32Array, b
 }
 
 // A grouped 3D bar chart: three rows of six clause bars whose heights climb left → right and are
-// coloured by risk (verdant → saffron → magenta). Bars are crisp wireframe boxes with lit lids,
+// coloured by risk (green → amber → coral). Bars are crisp wireframe boxes with lit lids,
 // standing on floor axes so the whole thing reads as a chart, not a skyline.
 function buildSkyline(count: number, ambient: Uint8Array, dust: Float32Array, baseColors: Uint8Array): Shape {
   const random = mulberry32(0x5c1e);
@@ -337,7 +342,7 @@ function buildSkyline(count: number, ambient: Uint8Array, dust: Float32Array, ba
       const cz = (row - (rows - 1) / 2) * spacingZ;
       const h = heights[row]![column]!;
       const top = floor - h;
-      const color = h > 0.7 ? MAGENTA : h > 0.34 ? SAFFRON : VERDANT;
+      const color = h > 0.7 ? CORAL : h > 0.34 ? SAFFRON : VERDANT;
       const corners: [number, number][] = [
         [-half, -half],
         [half, -half],
@@ -359,12 +364,12 @@ function buildSkyline(count: number, ambient: Uint8Array, dust: Float32Array, ba
   const right = ((columnsX - 1) / 2) * spacingX + 0.2;
   const front = ((rows - 1) / 2) * spacingZ + 0.26;
   const back = -((rows - 1) / 2) * spacingZ - 0.26;
-  addSegment([left, floor, front], [right, floor, front], IRIS_LIFT, 1.4);
-  addSegment([left, floor, front], [left, floor, back], IRIS_LIFT, 1.4);
-  addSegment([left, floor, back], [left, floor - 1.2, back], IRIS_LIFT, 1.4);
+  addSegment([left, floor, front], [right, floor, front], PEARL, 1.4);
+  addSegment([left, floor, front], [left, floor, back], PEARL, 1.4);
+  addSegment([left, floor, back], [left, floor - 1.2, back], PEARL, 1.4);
   for (let tick = 1; tick <= 4; tick += 1) {
     const y = floor - tick * 0.28;
-    addSegment([left, y, back], [left + 0.08, y, back], IRIS_LIFT, 1.5);
+    addSegment([left, y, back], [left + 0.08, y, back], PEARL, 1.5);
   }
 
   const lengthTotal = segments.reduce((sum, segment) => sum + segment.length, 0);
@@ -417,14 +422,14 @@ function spherePoint(random: () => number, radius: number): Vec3 {
 // A routing hub linked to six model nodes; edge particles stream outward along the links.
 function buildNetwork(count: number, ambient: Uint8Array, dust: Float32Array, baseColors: Uint8Array): Shape {
   const random = mulberry32(0x2e7);
-  const nodeColors = [BLUE, VERDANT, SAFFRON, MAGENTA, IRIS_LIFT, VERDANT];
+  const nodeColors = [BLUE, VERDANT, SAFFRON, CORAL, PEARL, VERDANT];
   const nodes: Vec3[] = nodeColors.map((_, index) => {
     const angle = (index / nodeColors.length) * TAU + 0.3;
     return [Math.cos(angle) * 1.05, Math.sin(angle * 2) * 0.28 + (index % 2 ? 0.22 : -0.22), Math.sin(angle) * 0.75];
   });
   const edges: [Vec3, Vec3, number][] = nodes.map((node, index) => [[0, 0, 0], node, nodeColors[index]!]);
   for (let index = 0; index < nodes.length; index += 2) {
-    edges.push([nodes[index]!, nodes[(index + 1) % nodes.length]!, IRIS]);
+    edges.push([nodes[index]!, nodes[(index + 1) % nodes.length]!, COPPER]);
   }
 
   const positions = new Float32Array(count * 3);
@@ -442,7 +447,7 @@ function buildNetwork(count: number, ambient: Uint8Array, dust: Float32Array, ba
     const roll = random();
     if (roll < 0.26) {
       positions.set(spherePoint(random, 0.3), i * 3);
-      colors[i] = random() < 0.75 ? IRIS : IRIS_LIFT;
+      colors[i] = random() < 0.75 ? COPPER : PEARL;
     } else if (roll < 0.6) {
       const node = Math.floor(random() * nodes.length);
       const [nx, ny, nz] = nodes[node]!;
@@ -463,85 +468,13 @@ function buildNetwork(count: number, ambient: Uint8Array, dust: Float32Array, ba
   return { positions, colors, flow: { from, to, offset, on } };
 }
 
-// The SignLoop arrow mark (app/icon.svg), extruded, with the iris → verdant gradient.
-const MARK: [number, number][] = [
-  [10, 1.5],
-  [18.5, 18.5],
-  [10, 13.4],
-  [1.5, 18.5],
-];
-
-function insideMark(x: number, y: number) {
-  let inside = false;
-  for (let i = 0, j = MARK.length - 1; i < MARK.length; j = i, i += 1) {
-    const [xi, yi] = MARK[i]!;
-    const [xj, yj] = MARK[j]!;
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
-
-function buildMark(count: number, ambient: Uint8Array, dust: Float32Array, baseColors: Uint8Array): Shape {
-  const random = mulberry32(0x4a2c);
-  const toUnit = (value: number) => (value - 10) / 7.6;
-  const depth = 0.16;
-  const perimeter = MARK.map((point, index) => {
-    const next = MARK[(index + 1) % MARK.length]!;
-    return { a: point, b: next, length: Math.hypot(next[0] - point[0], next[1] - point[1]) };
-  });
-  const perimeterTotal = perimeter.reduce((sum, edge) => sum + edge.length, 0);
-  const gradient = (x: number, y: number) => {
-    const t = clamp01(((x + y) / 20 - 0.35) / 0.65);
-    return t < 0.3 ? IRIS : t < 0.55 ? IRIS_LIFT : t < 0.75 ? BLUE : VERDANT;
-  };
-
-  const positions = new Float32Array(count * 3);
-  const colors = new Uint8Array(count);
-  for (let i = 0; i < count; i += 1) {
-    if (ambient[i]) {
-      positions.set([dust[i * 3]!, dust[i * 3 + 1]!, dust[i * 3 + 2]!], i * 3);
-      colors[i] = baseColors[i] ?? 0;
-      continue;
-    }
-    let sx: number;
-    let sy: number;
-    let z: number;
-    if (random() < 0.42) {
-      // Edges and side walls.
-      let roll = random() * perimeterTotal;
-      let edge = perimeter[0]!;
-      for (const candidate of perimeter) {
-        roll -= candidate.length;
-        if (roll <= 0) {
-          edge = candidate;
-          break;
-        }
-      }
-      const t = random();
-      sx = lerp(edge.a[0], edge.b[0], t);
-      sy = lerp(edge.a[1], edge.b[1], t);
-      z = random() < 0.6 ? (random() < 0.5 ? -depth : depth) : (random() * 2 - 1) * depth;
-    } else {
-      do {
-        sx = 1.5 + random() * 17;
-        sy = 1.5 + random() * 17;
-      } while (!insideMark(sx, sy));
-      z = random() < 0.5 ? -depth : depth;
-    }
-    positions.set([toUnit(sx), toUnit(sy) + 0.05, z], i * 3);
-    colors[i] = gradient(sx, sy);
-  }
-  return { positions, colors };
-}
-
 type Field = {
   count: number;
   shapes: Shape[];
   scatter: Float32Array; // per-particle unit vector for the mid-morph bloom
   delay: Float32Array; // per-particle morph stagger, 0..1
   size: Float32Array;
-  rotation: Float32Array;
-  spin: Float32Array;
+  ambient: Uint8Array;
   phase: Float32Array;
   // Screen-space kinetic offset (px) and velocity, sprung back to rest.
   offset: Float32Array;
@@ -556,8 +489,6 @@ function createField(count: number): Field {
   const scatter = new Float32Array(count * 3);
   const delay = new Float32Array(count);
   const size = new Float32Array(count);
-  const rotation = new Float32Array(count);
-  const spin = new Float32Array(count);
   const phase = new Float32Array(count);
 
   for (let i = 0; i < count; i += 1) {
@@ -565,24 +496,23 @@ function createField(count: number): Field {
     ambient[i] = random() < 0.1 ? 1 : 0;
     dust.set(dustPoint(random), i * 3);
     scatter.set(spherePoint(random, 1), i * 3);
-    size[i] = 1.6 + random() * 2.6;
-    rotation[i] = random() * TAU;
-    spin[i] = (random() - 0.5) * 0.0008;
+    size[i] = 0.65 + random() ** 3 * 2.25;
     phase[i] = random() * TAU;
   }
 
+  const loop = buildLoop(count, ambient, dust);
   const shapes = [
+    loop,
     buildBrain(count, baseColors, ambient, dust),
-    buildDust(count, baseColors),
     buildDocument(count, ambient, dust, baseColors),
     buildSkyline(count, ambient, dust, baseColors),
     buildNetwork(count, ambient, dust, baseColors),
-    buildMark(count, ambient, dust, baseColors),
+    loop,
   ];
 
   // Morphs sweep left → right with noise, so shapes dissolve and re-form rather than cross-fade.
-  const brain = shapes[0]!.positions;
-  for (let i = 0; i < count; i += 1) delay[i] = 0.55 * random() + 0.45 * clamp01((brain[i * 3]! + 1.2) / 2.4);
+  const first = loop.positions;
+  for (let i = 0; i < count; i += 1) delay[i] = 0.55 * random() + 0.45 * clamp01((first[i * 3]! + 1.2) / 2.4);
 
   return {
     count,
@@ -590,8 +520,7 @@ function createField(count: number): Field {
     scatter,
     delay,
     size,
-    rotation,
-    spin,
+    ambient,
     phase,
     offset: new Float32Array(count * 2),
     velocity: new Float32Array(count * 2),
@@ -614,7 +543,8 @@ function shapePoint(shape: Shape, i: number, time: number, out: Vec3) {
 
 type ConstellationProps = {
   className?: string;
-  /** Scroll stage, 0..CONSTELLATION_STAGES.length-1. Omit for the static brain. */
+  paused?: boolean;
+  /** Scroll stage, 0..CONSTELLATION_STAGES.length-1. Omit for the loop. */
   stageRef?: RefObject<number>;
   /** Element that receives drag-to-spin and click shockwaves. Pointer tilt always follows the window. */
   interactionRef?: RefObject<HTMLElement | null>;
@@ -622,8 +552,14 @@ type ConstellationProps = {
 
 const NON_DRAG_TARGETS = "a,button,input,textarea,select,label,[role=button],h1,h2,h3,p,dt,dd,li";
 
-export function Constellation({ className, stageRef, interactionRef }: ConstellationProps) {
+export function Constellation({ className, stageRef, interactionRef, paused = false }: ConstellationProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const pauseRef = useRef(paused);
+  const restart = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    pauseRef.current = paused;
+    restart.current?.();
+  }, [paused]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -631,10 +567,13 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
     if (!canvas || !context) return;
 
     const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const strands = createStrands();
     let field: Field | null = null;
+    let elapsed = 0;
     let width = 0;
     let height = 0;
-    // The canvas can extend past the scrolling slides (behind the composer); shapes stay centred on
+    let stacked = false;
+    // The canvas can extend past the scrolling slides (behind the navigation); shapes stay centred on
     // the slide viewport, which starts `viewTop` px down the canvas and is `viewHeight` px tall.
     let viewTop = 0;
     let viewHeight = 0;
@@ -658,32 +597,34 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
       const ratio = Math.min(window.devicePixelRatio || 1, 2);
       width = rect.width;
       height = rect.height;
+      // Match the stacked copy in landing-hero.module.css, including landscape phones.
+      stacked = width < 540 || (width < 768 && height > 500);
       const view = scroller?.getBoundingClientRect();
       viewTop = view ? view.top - rect.top : 0;
       viewHeight = view?.height || height;
       canvas.width = Math.max(1, Math.round(width * ratio));
       canvas.height = Math.max(1, Math.round(height * ratio));
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
-      const count = Math.round(Math.min(2600, Math.max(900, (width * height) / 380)));
+      const count = Math.round(Math.min(7000, Math.max(3000, (width * height) / 155)));
       if (!field || Math.abs(count - field.count) > 200) field = createField(count);
     };
 
     const pose = (index: number): Pose => {
       const desktop = DESKTOP_POSES[Math.min(DESKTOP_POSES.length - 1, Math.max(0, index))]!;
-      if (width >= 1024) return desktop;
-      return { ...desktop, x: 0.5, alpha: MOBILE_ALPHA * (index === 1 ? 1.4 : 1) };
+      if (!stacked) return desktop;
+      return { ...desktop, x: 0.49, scale: 0.96 };
     };
 
     const draw = (time: number) => {
       if (!field) return;
-      const motion = !reducedMotion.matches;
+      const motion = !reducedMotion.matches && !pauseRef.current;
       const dt = Math.min(64, lastTime ? time - lastTime : 16);
       lastTime = time;
       const light = document.documentElement.classList.contains("light");
 
       // Ease the stage toward the scroll position; reduced motion snaps between whole shapes.
       const target = stageRef?.current ?? 0;
-      stage = motion ? stage + (target - stage) * (1 - Math.exp(-dt / 240)) : Math.round(target);
+      stage = motion ? stage + (target - stage) * (1 - Math.exp(-dt / 105)) : Math.round(target);
       if (Math.abs(target - stage) < 0.0005) stage = target;
       const fromIndex = Math.min(field.shapes.length - 1, Math.floor(stage));
       const toIndex = Math.min(field.shapes.length - 1, fromIndex + 1);
@@ -693,8 +634,14 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
       const a = pose(fromIndex);
       const b = pose(toIndex);
       const posed = easeInOutCubic(progress);
+      const silk = lerp(
+        CONSTELLATION_STAGES[fromIndex] === "loop" ? 1 : 0,
+        CONSTELLATION_STAGES[toIndex] === "loop" ? 1 : 0,
+        posed,
+      );
 
       // Pointer tilt and drag spin (with inertia) layer over each shape's resting pose.
+      if (motion) elapsed += dt;
       const nx = pointer.active ? (pointer.x / width) * 2 - 1 : 0;
       const ny = pointer.active ? (pointer.y / height) * 2 - 1 : 0;
       pointer.tiltX += (nx - pointer.tiltX) * (1 - Math.exp(-dt / 400));
@@ -703,20 +650,21 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
         drag.yaw += drag.velocity * dt;
         drag.velocity *= Math.exp(-dt / 900);
       }
-      const clock = motion ? time : 0;
+      const clock = elapsed;
       const sway = lerp(a.sway, b.sway, posed);
       const yaw =
-        lerp(a.yaw, b.yaw, posed) + Math.sin(clock * 0.00012) * sway + pointer.tiltX * 0.45 + drag.yaw;
-      const pitch = lerp(a.pitch, b.pitch, posed) + Math.sin(clock * 0.00009) * 0.06 + pointer.tiltY * 0.22;
+        lerp(a.yaw, b.yaw, posed) + Math.sin(clock * 0.00012) * sway + pointer.tiltX * 0.2 + drag.yaw;
+      const pitch = lerp(a.pitch, b.pitch, posed) + Math.sin(clock * 0.00009) * 0.06 + pointer.tiltY * 0.14;
       const cosYaw = Math.cos(yaw);
       const sinYaw = Math.sin(yaw);
       const cosPitch = Math.cos(pitch);
       const sinPitch = Math.sin(pitch);
 
-      const unit =
-        Math.min(width >= 1024 ? width * 0.21 : width * 0.38, viewHeight * 0.36) * lerp(a.scale, b.scale, posed);
+      const unit = (stacked
+        ? Math.min(width * 0.35, height * (height <= 710 ? 0.125 : 0.145))
+        : Math.min(width * 0.215, viewHeight * 0.445, 400)) * lerp(a.scale, b.scale, posed);
       const originX = width * lerp(a.x, b.x, posed);
-      const originY = viewTop + viewHeight * 0.5;
+      const originY = viewTop + (stacked ? Math.max(height * 0.14, (viewHeight - 330) * 0.5) : viewHeight * 0.5);
       const alphaScale = lerp(a.alpha, b.alpha, posed) * (light ? 1.35 : 1);
 
       const buckets = PALETTE.map(({ color }, index) =>
@@ -731,7 +679,7 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
       while (waves.length && now - waves[0]!.start > 1400) waves.shift();
       const spring = 1 - Math.exp(-dt / 260);
       const damping = Math.exp(-dt / 110);
-      const repelRadius = 110;
+      const repelRadius = 82;
 
       for (let i = 0; i < field.count; i += 1) {
         const local: number = motion ? easeInOutCubic(clamp01((progress - field.delay[i]! * 0.5) / 0.5)) : progress;
@@ -741,12 +689,12 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
         let z = point[2];
         if (local > 0) {
           shapePoint(to, i, clock, next);
-          const bloom = Math.sin(local * Math.PI) * 0.55;
+          const bloom = Math.sin(local * Math.PI) * 0.84;
           x = lerp(x, next[0], local) + field.scatter[i * 3]! * bloom;
           y = lerp(y, next[1], local) + field.scatter[i * 3 + 1]! * bloom;
           z = lerp(z, next[2], local) + field.scatter[i * 3 + 2]! * bloom;
         }
-        const drift = motion ? Math.sin(clock * 0.0006 + field.phase[i]!) * 0.012 : 0;
+        const drift = motion ? Math.sin(clock * 0.0006 + field.phase[i]!) * 0.006 : 0;
         x += drift;
         y += drift * 0.6;
 
@@ -801,26 +749,22 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
 
         if (px < -20 || px > width + 20 || py < -20 || py > height + 20) continue;
 
-        const size = field.size[i]! * perspective;
-        const angle = field.rotation[i]! + clock * field.spin[i]!;
+        const size = field.size[i]! * perspective * (stacked ? 0.56 : 0.78) * (field.ambient[i] ? 1 : 1.65 - 0.65 * silk);
         const color = (local > 0.5 ? to : from).colors[i] ?? 0;
-        const depth = Math.min(DEPTH_BUCKETS - 1, Math.max(0, Math.floor(((rz + 1.1) / 2.2) * DEPTH_BUCKETS)));
+        const depth = field.ambient[i] ? 0 : Math.min(DEPTH_BUCKETS - 1, Math.max(0, Math.floor(((rz + 1.1) / 2.2) * DEPTH_BUCKETS)));
         const path = buckets[color]?.[depth]?.path;
-        if (!path) continue;
-        path.moveTo(px + Math.cos(angle) * size, py + Math.sin(angle) * size);
-        path.lineTo(px + Math.cos(angle + TAU / 3) * size, py + Math.sin(angle + TAU / 3) * size);
-        path.lineTo(px + Math.cos(angle + (2 * TAU) / 3) * size, py + Math.sin(angle + (2 * TAU) / 3) * size);
-        path.closePath();
+        if (path) path.rect(px, py, size, size);
       }
 
       context.clearRect(0, 0, width, height);
-      context.lineWidth = 1;
-      context.lineJoin = "miter";
+      if (silk > 0) {
+        drawStrands(context, strands, originX, originY, unit, cosYaw, sinYaw, cosPitch, sinPitch, CAMERA, silk, light, clock);
+      }
       for (const colorBuckets of buckets) {
         for (const bucket of colorBuckets) {
           context.globalAlpha = bucket.alpha;
-          context.strokeStyle = bucket.color;
-          context.stroke(bucket.path);
+          context.fillStyle = bucket.color;
+          context.fill(bucket.path);
         }
       }
       context.globalAlpha = 1;
@@ -831,7 +775,7 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
 
     const loop = (time: number) => {
       draw(time);
-      frame = running() && !reducedMotion.matches ? requestAnimationFrame(loop) : 0;
+      frame = running() && !reducedMotion.matches && !pauseRef.current ? requestAnimationFrame(loop) : 0;
     };
 
     // Reduced motion draws on demand (scroll, resize) instead of every frame.
@@ -868,7 +812,7 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
     };
 
     const onPointerMove = (event: PointerEvent) => {
-      if (event.pointerType === "touch") return;
+      if (event.pointerType === "touch" || reducedMotion.matches || pauseRef.current) return;
       const { x, y } = toCanvas(event);
       pointer.x = x;
       pointer.y = y;
@@ -888,6 +832,7 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
     };
 
     const onPointerDown = (event: PointerEvent) => {
+      if (reducedMotion.matches || pauseRef.current) return;
       const target = event.target as Element | null;
       if (target?.closest(NON_DRAG_TARGETS)) return;
       if (event.pointerType === "mouse" && event.button === 0) {
@@ -917,6 +862,9 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
     // The stage ref changes on scroll; reduced motion needs a nudge to redraw.
     scroller?.addEventListener("scroll", requestDraw, { passive: true });
 
+    const themeObserver = new MutationObserver(requestDraw);
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    restart.current = start;
     reducedMotion.addEventListener("change", start);
 
     return () => {
@@ -928,6 +876,8 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
       document.documentElement.removeEventListener("pointerleave", onPointerLeave);
       interaction?.removeEventListener("pointerdown", onPointerDown);
       scroller?.removeEventListener("scroll", requestDraw);
+      themeObserver.disconnect();
+      restart.current = null;
       reducedMotion.removeEventListener("change", start);
     };
   }, [stageRef, interactionRef]);
@@ -941,7 +891,7 @@ export function Constellation({ className, stageRef, interactionRef }: Constella
   );
 }
 
-/** Nearest ancestor that scrolls vertically; the landing page lives inside the chat viewport. */
+/** Nearest ancestor that scrolls vertically; both the canvas and tour share this viewport. */
 export function findScrollParent(element: HTMLElement): HTMLElement | null {
   let current = element.parentElement;
   while (current) {

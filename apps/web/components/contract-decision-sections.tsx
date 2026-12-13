@@ -1,6 +1,5 @@
 import { useEffect, useId, type ReactNode } from "react";
 import {
-  AlertTriangle,
   Calendar,
   ChevronDown,
   ClipboardList,
@@ -94,8 +93,8 @@ import {
 
 const NONE_IDENTIFIED = "None identified in this analysis.";
 const NOT_SPECIFIED = "Not specified";
-const BOX = "rounded-lg bg-muted/40 p-4";
-const LABEL = "mb-1 flex items-center gap-1 text-sm font-medium text-muted-foreground";
+const BOX = "rounded-lg bg-muted/60 p-4";
+const LABEL = "mb-2 flex items-center gap-2 text-[13px] font-medium text-muted-foreground";
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -142,6 +141,7 @@ function DecisionCard({
   icon,
   description,
   descriptionClassName,
+  metadata,
   toggle,
   children,
 }: {
@@ -150,6 +150,7 @@ function DecisionCard({
   icon?: ReactNode;
   description?: string;
   descriptionClassName?: string;
+  metadata?: ReactNode;
   toggle?: string | null;
   children: ReactNode;
 }) {
@@ -167,7 +168,7 @@ function DecisionCard({
   }, [openFromHash]);
 
   const heading = (
-    <CardTitle as="h2" id={titleId} className="flex items-center gap-2">
+    <CardTitle as="h2" id={titleId} className="flex items-center gap-2.5 [&>svg]:shrink-0 [&>svg]:text-subtle-foreground">
       {icon}
       {title}
     </CardTitle>
@@ -182,8 +183,13 @@ function DecisionCard({
       aria-labelledby={titleId}
       className={CONTRACT_SECTION_TARGET}
     >
-      <CardHeader>
-        {collapsible ? (
+      <CardHeader className={cn(!open && "py-4 sm:py-4")}>
+        {metadata ? (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {heading}
+            {metadata}
+          </div>
+        ) : collapsible ? (
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             {heading}
             <button
@@ -194,7 +200,7 @@ function DecisionCard({
               // obligations", or "Hide Payments and fees".
               aria-label={toggle === null ? `${open ? "Hide" : "Show"} ${title}` : `${title}: ${toggle}`}
               onClick={() => disclosure.setOpen(section, !open)}
-              className="-mr-2 inline-flex min-h-8 items-center gap-1.5 rounded-button px-2 text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex min-h-8 items-center gap-2 rounded-md border px-2.5 text-xs font-medium text-subtle-foreground transition-colors hover:border-input hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {toggle === null ? (open ? "Hide" : "Show") : toggle}
               <ChevronDown
@@ -244,7 +250,7 @@ function Group({
   );
 }
 
-const ICON = "h-5 w-5";
+const ICON = "size-[18px]";
 const SMALL_ICON = "h-4 w-4";
 
 function Overview({
@@ -278,25 +284,29 @@ function Overview({
   );
 
   return (
-    <DecisionCard section="overview" title="Overview" icon={<FileText className={ICON} aria-hidden="true" />}>
-      <div className="space-y-6">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <Badge
-            className={`px-4 py-1 text-lg ${getRiskColor(riskBadge, { hover: true })}`}
-          >
-            {riskBadge || "UNKNOWN"}
+    <DecisionCard
+      section="overview"
+      title="Overview"
+      icon={<FileText className={ICON} aria-hidden />}
+      metadata={
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <Badge className={cn("order-last", getRiskColor(riskBadge))}>
+            <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
+            <span>{riskBadge || "UNKNOWN"}</span> risk
           </Badge>
-          <p className="text-muted-foreground">Analyzed on {analyzedOn}</p>
+          <p className="text-xs text-muted-foreground">Analyzed on {analyzedOn}</p>
           {model && (
             <p className="text-xs text-muted-foreground">LLM: {model}</p>
           )}
         </div>
-
-        <div className="grid gap-4 md:grid-cols-2">
-          <Group title="What it is" className={BOX}>
+      }
+    >
+      <div className="space-y-5">
+        <div className="grid gap-4 border-y py-5 leading-relaxed md:grid-cols-[1.45fr_1fr] md:gap-6">
+          <Group title="What it is">
             <p>{whatItIs}</p>
           </Group>
-          <Group title="Parties" className={BOX}>
+          <Group title="Parties" className="md:border-l md:pl-6">
             <TextList values={result.parties} />
           </Group>
         </div>
@@ -325,13 +335,13 @@ function Overview({
             </p>
           )}
           {keyPoints.length > 0 ? (
-            <ul className="space-y-4">
+            <ul className="space-y-2">
               {keyPoints.map((point, idx) => (
                 <li
                   key={idx}
-                  className="flex items-start gap-3 rounded-lg bg-muted/60 p-3"
+                  className="flex items-start gap-3"
                 >
-                  <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-highlight" />
+                  <span className="mt-[0.625rem] h-px w-3 shrink-0 bg-primary-text" aria-hidden />
                   <span className="leading-relaxed text-foreground/90">
                     {point}
                   </span>
@@ -651,9 +661,9 @@ function Findings({ result }: { result: Partial<AnalysisResult> }) {
             tabIndex={-1}
             className="scroll-mt-6 rounded-lg border bg-card p-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex-1">
-                <div className="mb-2 flex items-center gap-2">
+            <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
+              <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                <div className="mb-2 flex flex-wrap items-center gap-2">
                   <Badge variant="outline" className="text-xs">
                     {type}
                   </Badge>
@@ -671,7 +681,7 @@ function Findings({ result }: { result: Partial<AnalysisResult> }) {
                   </p>
                 )}
               </div>
-              <div className="flex flex-col items-end gap-1">
+              <div className="flex shrink-0 items-center gap-2 sm:flex-col sm:items-end sm:gap-1">
                 <span className="text-xs text-muted-foreground">Severity</span>
                 {severity !== null ? (
                   <div className="flex items-center gap-1">
@@ -976,7 +986,7 @@ export function ContractDecisionSections({
                 key={idx}
                 className="flex items-start gap-3 rounded-lg border bg-card p-3"
               >
-                <div className="rounded-full bg-primary/10 p-2">
+                <div className="rounded-md bg-muted p-2">
                   <Calendar className="h-4 w-4 text-primary" />
                 </div>
                 <div className="min-w-0">

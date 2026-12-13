@@ -7,6 +7,7 @@ import {
   useRef,
   type ReactNode,
 } from "react";
+import { BookOpenText } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { apiClient, getApiErrorMessage, type ApiError } from "@/lib/api-client";
 import {
@@ -268,7 +269,7 @@ export function ContractSourceProvider({
                 <>
                   <nav
                     aria-label="Source text pages"
-                    className="flex flex-wrap items-center justify-between gap-3 text-sm"
+                    className="flex flex-wrap items-center justify-between gap-2 text-xs max-sm:[&>button]:flex-1 max-sm:[&>button]:px-1"
                   >
                     <Button
                       variant="outline"
@@ -278,7 +279,7 @@ export function ContractSourceProvider({
                     >
                       Previous passage
                     </Button>
-                    <p className="text-muted-foreground">
+                    <p className="text-muted-foreground max-sm:order-first max-sm:basis-full">
                       Characters {page.offset + 1}–{page.offset + chars.length}{" "}
                       of {page.totalCharacters}
                     </p>
@@ -298,7 +299,7 @@ export function ContractSourceProvider({
                     tabIndex={0}
                     role="region"
                     aria-label="Source passage"
-                    className="max-h-[50dvh] overflow-y-auto whitespace-pre-wrap break-words rounded-card border p-4 text-sm leading-relaxed [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="max-h-[50dvh] overflow-y-auto whitespace-pre-wrap break-words rounded-lg border bg-background p-4 text-sm leading-7 sm:p-6 [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {canHighlight ? (
                       <>
@@ -326,7 +327,7 @@ export function OpenContractSource() {
   const source = useContext(SourceContext);
   return (
     <Button variant="outline" onClick={() => source?.open()}>
-      View source text
+      <BookOpenText aria-hidden /> View source text
     </Button>
   );
 }
@@ -342,7 +343,7 @@ function QuotedSource({
   const citation = source?.citation(citationRef);
   return citation ? (
     <div className="mt-3 space-y-2">
-      <blockquote className="whitespace-pre-wrap break-words text-sm text-subtle-foreground">
+      <blockquote className="whitespace-pre-wrap break-words border-l-2 border-input pl-3 text-sm leading-relaxed text-subtle-foreground">
         “{citation.quote}”
       </blockquote>
       <Button
@@ -893,7 +894,7 @@ export function KeyDateSource({ index }: { index: number }) {
 
 /** The blockquote of either side of a project difference, so the two read as a pair. */
 export const DIFFERENCE_QUOTATION =
-  "whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-sm text-subtle-foreground";
+  "whitespace-pre-wrap break-words border-l-2 border-input pl-3 text-sm leading-relaxed text-subtle-foreground";
 
 /**
  * A project difference's contract side: the verified contract quotation stored with the difference

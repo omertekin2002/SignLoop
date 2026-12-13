@@ -90,6 +90,11 @@ describe("UploadDialog", () => {
     await user.upload(fileInput, makeFile("Office Lease.v2.pdf", 2048));
 
     expect(screen.getByText("Office Lease.v2.pdf")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", {
+        name: "Change selected file: Office Lease.v2.pdf 2.0 KB",
+      }),
+    ).toBeEnabled();
     expect(screen.getByText("2.0 KB")).toBeInTheDocument();
     expect(screen.queryByText(PROMPT)).not.toBeInTheDocument();
     expect(nameInput).toHaveValue("Office Lease.v2");

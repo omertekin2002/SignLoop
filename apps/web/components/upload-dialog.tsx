@@ -1,6 +1,9 @@
 "use client";
 
-import { useOperationProgress, isOperationCanceled } from "@/lib/use-operation-progress";
+import {
+  useOperationProgress,
+  isOperationCanceled,
+} from "@/lib/use-operation-progress";
 import { OperationStatus } from "@/components/operation-status";
 
 import { uploadContract } from "@/lib/upload-contract";
@@ -9,6 +12,7 @@ import { useState, useRef } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -23,11 +27,12 @@ import { toast } from "sonner";
 import { getApiErrorMessage } from "@/lib/api-client";
 import { EarlierDraftNotFoundError } from "@/lib/errors";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
-import { cn, formatFileSize } from "@/lib/utils";
+import { DocumentPicker } from "@/components/document-picker";
 import { formatUploadLimit, uploadConfigOptions } from "@/lib/upload-client";
-import { Upload, File, Loader2 } from "lucide-react";
+import { Upload, Loader2 } from "lucide-react";
 
-const ACCEPTED_FILE_TYPES = ".pdf,.txt,.md,.markdown,.doc,.docx,.jpg,.jpeg,.png,.gif,.webp,.tif,.tiff";
+const ACCEPTED_FILE_TYPES =
+  ".pdf,.txt,.md,.markdown,.doc,.docx,.jpg,.jpeg,.png,.gif,.webp,.tif,.tiff";
 
 /** Shown when the earlier draft was deleted before the revised draft could be linked to it. */
 export const EARLIER_DRAFT_GONE =
@@ -50,10 +55,17 @@ function revisedName(revisionOf: UploadDialogProps["revisionOf"]): string {
   return revisionOf ? `${revisionOf.title} (revised)` : "";
 }
 
-export function UploadDialog({ children, revisionOf, projectId, onUploaded }: UploadDialogProps) {
+export function UploadDialog({
+  children,
+  revisionOf,
+  projectId,
+  onUploaded,
+}: UploadDialogProps) {
   const [open, setOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
-  const [contractName, setContractName] = useState(() => revisedName(revisionOf));
+  const [contractName, setContractName] = useState(() =>
+    revisedName(revisionOf),
+  );
   const [linkError, setLinkError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const dragDepth = useRef(0);
@@ -121,18 +133,25 @@ export function UploadDialog({ children, revisionOf, projectId, onUploaded }: Up
     }
     const selectedFile = files[0];
     if (!selectedFile) return;
-    const extension = selectedFile.name.slice(selectedFile.name.lastIndexOf(".")).toLowerCase();
+    const extension = selectedFile.name
+      .slice(selectedFile.name.lastIndexOf("."))
+      .toLowerCase();
     if (!ACCEPTED_FILE_TYPES.split(",").includes(extension)) {
-      toast.error("Unsupported file type. Choose a PDF, DOC, DOCX, TXT, Markdown, or supported image file.");
+      toast.error(
+        "Unsupported file type. Choose a PDF, DOC, DOCX, TXT, Markdown, or supported image file.",
+      );
       return;
     }
     if (uploadConfig && selectedFile.size > uploadConfig.maxFileSizeBytes) {
-      toast.error(`File too large. Maximum size is ${formatUploadLimit(uploadConfig)}.`);
+      toast.error(
+        `File too large. Maximum size is ${formatUploadLimit(uploadConfig)}.`,
+      );
       return;
     }
     setFile(selectedFile);
     // Default contract name to filename without extension; a revised draft keeps "‹title› (revised)".
-    if (!revisionOf) setContractName(selectedFile.name.replace(/\.[^/.]+$/, ""));
+    if (!revisionOf)
+      setContractName(selectedFile.name.replace(/\.[^/.]+$/, ""));
   };
 
   const handleUpload = () => {
@@ -149,19 +168,22 @@ export function UploadDialog({ children, revisionOf, projectId, onUploaded }: Up
   };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => {
-      if (!next) {
-        operation.cancel();
-        resetDrag();
-        setLinkError(null);
-      } else if (revisionOf && !contractName.trim()) {
-        setContractName(revisedName(revisionOf));
-      }
-      setOpen(next);
-    }}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) {
+          operation.cancel();
+          resetDrag();
+          setLinkError(null);
+        } else if (revisionOf && !contractName.trim()) {
+          setContractName(revisedName(revisionOf));
+        }
+        setOpen(next);
+      }}
+    >
       <DialogTrigger asChild>{children}</DialogTrigger>
       <DialogContent
-        className="sm:max-w-[425px]"
+        className="sm:max-w-[480px]"
         onDragEnter={(event) => {
           if (!event.dataTransfer.types.includes("Files")) return;
           event.preventDefault();
@@ -171,7 +193,9 @@ export function UploadDialog({ children, revisionOf, projectId, onUploaded }: Up
         onDragOver={(event) => {
           if (!event.dataTransfer.types.includes("Files")) return;
           event.preventDefault();
-          event.dataTransfer.dropEffect = uploadMutation.isPending ? "none" : "copy";
+          event.dataTransfer.dropEffect = uploadMutation.isPending
+            ? "none"
+            : "copy";
         }}
         onDragLeave={(event) => {
           if (!event.dataTransfer.types.includes("Files")) return;
@@ -188,64 +212,29 @@ export function UploadDialog({ children, revisionOf, projectId, onUploaded }: Up
       >
         <DialogHeader>
           <DialogTitle className="break-words">
-            {revisionOf ? `Upload revised draft of ${revisionOf.title}` : "Upload Contract"}
+            {revisionOf
+              ? `Upload revised draft of ${revisionOf.title}`
+              : "Upload Contract"}
           </DialogTitle>
           <DialogDescription>
             {revisionOf
               ? "Upload the new version as its own contract. Its page links back to this draft, so you can compare the two once both are analysed."
-              : "Upload a PDF, Word document, image, or text file to start analysis."}
+              : "Choose a file, then give the contract a name you’ll recognize."}
           </DialogDescription>
         </DialogHeader>
-        <div className="grid gap-4 py-4">
-          <div className="grid gap-2">
-            <Label htmlFor="name">Contract Name</Label>
-            <Input
-              id="name"
-              value={contractName}
-              onChange={(e) => setContractName(e.target.value)}
-              placeholder="e.g. Employment Agreement"
+        <div className="grid min-w-0 grid-cols-1 gap-4">
+          <div className="grid min-w-0 grid-cols-1 gap-2">
+            <Label className="sr-only" htmlFor="file">
+              Contract File
+            </Label>
+            <DocumentPicker
+              kind="upload"
+              file={file}
+              config={uploadConfig}
+              dragging={isDragging}
               disabled={uploadMutation.isPending}
+              onBrowse={() => fileInputRef.current?.click()}
             />
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="file">Contract File</Label>
-            <button
-              type="button"
-              className={cn(
-                "flex w-full cursor-pointer flex-col items-center justify-center rounded-card border border-dashed p-6 transition-colors disabled:cursor-not-allowed disabled:opacity-50",
-                isDragging
-                  ? "border-primary bg-primary/10"
-                  : "border-input hover:border-primary/60 hover:bg-foreground/[0.03]",
-              )}
-              onClick={() => fileInputRef.current?.click()}
-              disabled={uploadMutation.isPending}
-            >
-              {file && !isDragging ? (
-                <div className="text-center">
-                  <File className="h-8 w-8 mx-auto text-primary mb-2" />
-                  <p className="text-sm font-medium">
-                    <span className="sr-only">Change selected file: </span>
-                    {file.name}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {formatFileSize(file.size)}
-                  </p>
-                </div>
-              ) : (
-                <div className="text-center">
-                  <Upload className="h-8 w-8 mx-auto text-muted-foreground mb-2" />
-                  <p className="text-sm font-medium">
-                    {isDragging ? "Drop file here" : "Drag and drop or click to select file"}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    PDF, DOC, DOCX, TXT, Markdown, or images
-                    {uploadConfig
-                      ? ` up to ${formatUploadLimit(uploadConfig)}`
-                      : ""}
-                  </p>
-                </div>
-              )}
-            </button>
             <input
               ref={fileInputRef}
               id="file"
@@ -259,6 +248,16 @@ export function UploadDialog({ children, revisionOf, projectId, onUploaded }: Up
               }}
             />
           </div>
+          <div className="grid gap-2">
+            <Label htmlFor="name">Contract Name</Label>
+            <Input
+              id="name"
+              value={contractName}
+              onChange={(e) => setContractName(e.target.value)}
+              placeholder="e.g. Employment Agreement"
+              disabled={uploadMutation.isPending}
+            />
+          </div>
         </div>
         {linkError ? (
           <p role="alert" className="text-sm text-destructive">
@@ -267,6 +266,11 @@ export function UploadDialog({ children, revisionOf, projectId, onUploaded }: Up
         ) : null}
         <OperationStatus stage={operation.stage} />
         <DialogFooter>
+          <DialogClose asChild>
+            <Button type="button" variant="outline">
+              Cancel
+            </Button>
+          </DialogClose>
           <Button
             onClick={handleUpload}
             disabled={!file || !contractName.trim() || uploadMutation.isPending}
@@ -277,7 +281,9 @@ export function UploadDialog({ children, revisionOf, projectId, onUploaded }: Up
                 Working…
               </>
             ) : (
-              "Upload Contract"
+              <>
+                <Upload aria-hidden /> Upload Contract
+              </>
             )}
           </Button>
         </DialogFooter>

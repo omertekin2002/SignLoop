@@ -6,6 +6,8 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useDownloadBrief, type BriefSource } from "@/components/download-brief";
@@ -30,18 +32,20 @@ export function BriefExportMenu({ brief }: { brief: BriefSource }) {
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <Button variant="outline">
-              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              <Download aria-hidden />
               Export
-              <ChevronDown className="ml-2 h-4 w-4" aria-hidden="true" />
+              <ChevronDown className="text-muted-foreground" aria-hidden />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" collisionPadding={16} className="w-48">
+          <DropdownMenuContent align="end" collisionPadding={16} className="w-52">
+            <DropdownMenuLabel>Decision brief</DropdownMenuLabel>
+            <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={download}>
-              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              <Download aria-hidden />
               Download brief
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={print}>
-              <Printer className="mr-2 h-4 w-4" aria-hidden="true" />
+              <Printer aria-hidden />
               Print brief
             </DropdownMenuItem>
           </DropdownMenuContent>

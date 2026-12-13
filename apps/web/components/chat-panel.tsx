@@ -68,18 +68,21 @@ import {
   type ThreadMessageLike,
 } from "@assistant-ui/react";
 import {
-  Bot,
+  ArrowUp,
+  ArrowUpRight,
+  CalendarClock,
+  Clock,
+  MessageSquareText,
   Check,
   Copy,
   FileText,
   Loader2,
   Paperclip,
-  Send,
-  Sparkles,
+  ShieldAlert,
   Square,
 } from "lucide-react";
-import { LandingHero } from "@/components/landing-hero";
 import { Button } from "@/components/ui/button";
+import { SignLoopMark } from "@/components/brand";
 import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { createOperationGuard } from "@/lib/operation-guard";
@@ -475,7 +478,7 @@ const MessageCopyButton = ({ className }: { className?: string }) => {
       aria-label={copied ? "Copied to clipboard" : "Copy message"}
       title={copied ? "Copied" : "Copy"}
       className={cn(
-        "inline-flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "inline-flex h-7 w-7 items-center justify-center rounded-button text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
     >
@@ -509,13 +512,11 @@ const ChatMessage = () => {
       <MessagePrimitive.If assistant>
         <div className="mr-auto relative flex w-full flex-col gap-2">
           <div className="flex items-center gap-2">
-            <div className="flex h-8 w-8 select-none items-center justify-center rounded-full border">
-              <Bot className="h-4 w-4 text-primary" />
-            </div>
+            <SignLoopMark className="size-7" />
             <AssistantModelLabel />
           </div>
           {/* Dala: assistant copy floats on the void — no bubble, border, or shadow. */}
-          <div className="flex w-full flex-col gap-1 py-1 pl-10">
+          <div className="flex w-full flex-col gap-1 py-1 sm:pl-9">
             <SearchActivity />
             <MessagePrimitive.Content
               components={{
@@ -537,7 +538,28 @@ const ChatMessage = () => {
   );
 };
 
-/** Start the landing composition at the top and follow new content only for conversations. */
+const REVIEW_STARTERS = [
+  {
+    title: "Spot risks",
+    icon: ShieldAlert,
+    hint: "Flag terms to question",
+    question: "Which terms could put me at risk? Quote the relevant clauses and suggest questions to ask before signing.",
+  },
+  {
+    title: "Find deadlines",
+    icon: CalendarClock,
+    hint: "Track payments and renewals",
+    question: "List the payment dates, renewal deadlines and notice periods, and explain who needs to act on each one.",
+  },
+  {
+    title: "Explain a clause",
+    icon: MessageSquareText,
+    hint: "Get a plain-English example",
+    question: "Explain this clause in plain English and give an example of when it would apply.",
+  },
+];
+
+/** Follow new content only for conversations. */
 function ChatViewport({ children }: { children: ReactNode }) {
   const hasMessages = useThread((state) => state.messages.length > 0);
 
@@ -546,7 +568,7 @@ function ChatViewport({ children }: { children: ReactNode }) {
       autoScroll={hasMessages}
       scrollToBottomOnInitialize={hasMessages}
       scrollToBottomOnThreadSwitch={hasMessages}
-      className="flex-1 overflow-y-auto px-4 py-6 scroll-smooth"
+      className="min-h-0 flex-1 overflow-y-auto px-4 py-6 motion-safe:scroll-smooth has-[[data-chat-intro]]:flex-none [@media(max-height:600px)]:py-3"
     >
       {children}
     </ThreadPrimitive.Viewport>
@@ -643,7 +665,6 @@ type ChatPanelProps = {
   onThreadSelected?: (threadId: string | null) => void;
   temporary?: boolean;
   temporarySessionKey?: number;
-  landingHero?: boolean;
   initialPrompt?: string;
   active?: boolean;
   onContentChange?: (hasContent: boolean) => void;
@@ -682,7 +703,6 @@ export function ChatPanel({
   onThreadSelected,
   temporary = false,
   temporarySessionKey = 0,
-  landingHero = false,
   initialPrompt,
   active = true,
   onContentChange,
@@ -697,9 +717,6 @@ export function ChatPanel({
   const usageNote = composerUsageNote(usageQuery.data?.account);
   const quotaExhausted = usageQuery.data?.account.remaining === 0;
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const [landingBackdrop, setLandingBackdrop] = useState<HTMLDivElement | null>(
-    null,
-  );
   const [persistenceWarning, setPersistenceWarning] = useState(false);
   const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
@@ -1387,6 +1404,14 @@ export function ChatPanel({
     }
   };
 
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const addQuestion = (question: string) => {
+    const composer = runtime.thread.composer;
+    const draft = composer.getState().text;
+    // A starter only edits the draft. Keep anything the person has already pasted.
+    composer.setText(draft.trim() ? `${draft}\n\n${question}` : `${question}\n\n`);
+    inputRef.current?.focus();
+  };
   const composerDisabled =
     !privacyAcknowledged ||
     isLoadingOlder ||
@@ -1400,14 +1425,6 @@ export function ChatPanel({
         "relative isolate flex h-full min-h-0 w-full flex-col overflow-hidden rounded-none border-0 bg-transparent",
       )}
     >
-      {landingHero ? (
-        // Landing constellation layer: spans the slides and the composer, behind both.
-        <div
-          ref={setLandingBackdrop}
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 -z-10"
-        />
-      ) : null}
       <CardContent className="flex h-full min-h-0 flex-1 flex-col p-0 sm:p-0">
         <AssistantRuntimeProvider runtime={runtime}>
           {!temporary && activeThreadQuery.data?.hasMore && (
@@ -1420,7 +1437,7 @@ export function ChatPanel({
               {isLoadingOlder ? "Loading…" : "Load older messages"}
             </Button>
           )}
-          <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col overflow-hidden">
+          <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col overflow-hidden has-[[data-chat-intro]]:overflow-y-auto has-[[data-chat-intro]]:before:my-auto has-[[data-chat-intro]]:after:my-auto has-[[data-chat-intro]]:after:pb-8">
             <ReplyStatusAnnouncer />
             <ChatViewport>
               {isHydratingThread ? (
@@ -1460,32 +1477,25 @@ export function ChatPanel({
               ) : (
                 <>
                   <ThreadPrimitive.Empty>
-                    {temporary && landingHero ? (
-                      <LandingHero backdrop={landingBackdrop} />
-                    ) : (
-                      <div className="flex h-full flex-col items-center justify-center space-y-4 text-center pb-20">
-                        <Sparkles className="h-6 w-6 text-primary" />
-                        <div className="space-y-2 max-w-[400px]">
-                          <h2 className="text-heading-2xs">
-                            How can I help you today?
-                          </h2>
-                          {!temporary ? (
-                            <p className="text-sm text-muted-foreground leading-relaxed">
-                              Start a conversation about reviewing your
-                              contracts, spotting clauses, or navigating
-                              negotiation points.
-                            </p>
-                          ) : (
-                            <p className="text-sm text-muted-foreground leading-relaxed">
-                              Temporary chat is not saved to your history.
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    )}
+                    <div data-chat-intro="" className="mx-auto max-w-3xl space-y-3 text-center">
+                      <h1 className="text-balance text-[clamp(32px,6vw,48px)] font-medium leading-[1.12] tracking-[-0.05em]">
+                        {scopeFocus ? (
+                          "Ask about this contract"
+                        ) : (
+                          <>What are you <em className="signature text-[1.17em] leading-none text-primary-text">reviewing?</em></>
+                        )}
+                      </h1>
+                      <p className="mx-auto max-w-xl text-pretty text-[14px] leading-relaxed text-muted-foreground sm:text-sm">
+                        {scopeFocus
+                          ? "Ask about a payment, deadline or clause in the contract below."
+                          : user
+                            ? "Paste a clause, attach a file or ask a question about your terms."
+                            : "Paste a clause or ask a question. Remove sensitive details first."}
+                      </p>
+                    </div>
                   </ThreadPrimitive.Empty>
 
-                  <div className="mx-auto w-full max-w-4xl">
+                  <div className="mx-auto w-full max-w-3xl">
                     <ThreadPrimitive.Messages
                       components={{ Message: ChatMessage }}
                     />
@@ -1526,24 +1536,7 @@ export function ChatPanel({
                   </div>
                 </div>
               ) : null}
-              <div className="mx-auto flex w-full max-w-3xl items-end gap-2 rounded-card border border-input bg-popover p-2 transition-colors focus-within:border-primary/70">
-                <ComposerPrimitive.AddAttachment asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="h-9 w-9 shrink-0"
-                    disabled={composerDisabled || !user}
-                    title={
-                      user
-                        ? "Attach PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP (4 MB each)"
-                        : "Sign in to attach files"
-                    }
-                  >
-                    <Paperclip className="h-4 w-4" />
-                    <span className="sr-only">Attach files</span>
-                  </Button>
-                </ComposerPrimitive.AddAttachment>
+              <div className="mx-auto w-full max-w-3xl rounded-card border border-input bg-card p-2.5 transition-colors focus-within:border-ring sm:p-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap gap-2 px-2">
                     <ComposerPrimitive.Attachments
@@ -1551,8 +1544,9 @@ export function ChatPanel({
                     />
                   </div>
                   <ComposerPrimitive.Input
+                    ref={inputRef}
                     className={cn(
-                      "block min-h-9 max-h-60 w-full resize-none bg-transparent px-2 py-[7px] text-[15px] leading-[22px] text-foreground outline-none",
+                      "block min-h-16 max-h-[min(30dvh,16rem)] w-full resize-none bg-transparent px-2 py-1 text-base leading-6 text-foreground outline-none",
                       "placeholder:text-muted-foreground",
                       "composer-input-no-scrollbar",
                     )}
@@ -1569,23 +1563,51 @@ export function ChatPanel({
                         ? "Loading conversation..."
                         : isThreadUnavailable
                           ? "Conversation unavailable"
-                          : "Ask SignLoop..."
+                          : "Ask SignLoop or paste contract text…"
                     }
                     submitMode="enter"
                     rows={1}
                   />
                 </div>
 
-                <div className="flex shrink-0">
+                <div className="mt-2 flex items-center gap-2">
+                  {user ? (
+                    <ComposerPrimitive.AddAttachment asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-9 px-2 text-subtle-foreground"
+                        disabled={composerDisabled}
+                        title="Attach PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP (4 MB each)"
+                      >
+                        <Paperclip />
+                        Attach files
+                      </Button>
+                    </ComposerPrimitive.AddAttachment>
+                  ) : (
+                    <a
+                      href="/sign-in"
+                      className="inline-flex h-9 items-center gap-2 rounded-button px-2 text-xs font-medium text-subtle-foreground hover:bg-muted hover:text-foreground"
+                    >
+                      <Paperclip className="size-4" aria-hidden="true" />
+                      Sign in to attach files
+                    </a>
+                  )}
+                  {temporary && (
+                    <span className="hidden items-center gap-1.5 border-l pl-4 text-xs text-muted-foreground sm:inline-flex">
+                      <Clock className="size-3.5" aria-hidden="true" /> Temporary chat
+                    </span>
+                  )}
+                  <span className="flex-1" />
                   <ThreadPrimitive.If running={false}>
-                    <ComposerPrimitive.Send asChild>
+                    <ComposerPrimitive.Send asChild disabled={composerDisabled || quotaExhausted}>
                       <Button
                         type="button"
                         size="icon"
-                        disabled={composerDisabled || quotaExhausted}
-                        className="h-9 w-9 shrink-0"
+                        className="size-9 shrink-0 [&_svg]:size-[18px]"
                       >
-                        <Send className="h-4 w-4" />
+                        <ArrowUp />
                         <span className="sr-only">Send message</span>
                       </Button>
                     </ComposerPrimitive.Send>
@@ -1606,7 +1628,7 @@ export function ChatPanel({
                   </ThreadPrimitive.If>
                 </div>
               </div>
-              <div className="mx-auto mt-2 max-w-3xl text-center text-caption text-muted-foreground">
+              <div className="mx-auto mt-3 max-w-3xl text-center text-caption text-muted-foreground">
                 {isHydratingThread
                   ? "Conversation history is loading. Sending is disabled until it finishes."
                   : temporary
@@ -1617,6 +1639,28 @@ export function ChatPanel({
                 <span aria-live="polite">{usageNote}</span>
               </div>
             </ComposerPrimitive.Root>
+            {!scopeFocus && !isHydratingThread && !isThreadUnavailable && (
+              <ThreadPrimitive.Empty>
+                <div className="shrink-0 px-4 pt-4 sm:px-6 sm:pt-5">
+                  <div className="mx-auto grid max-w-3xl gap-2 sm:grid-cols-3 sm:gap-3">
+                    {REVIEW_STARTERS.map(({ title, hint, icon: Icon, question }) => (
+                      <button
+                        key={title}
+                        type="button"
+                        disabled={composerDisabled}
+                        onClick={() => addQuestion(question)}
+                        className="group flex min-h-12 items-center gap-3 rounded-lg border px-4 py-3 text-left transition-colors hover:border-input hover:bg-card disabled:opacity-50 sm:grid sm:grid-cols-[1fr_auto] sm:gap-0 sm:py-4"
+                      >
+                        <Icon aria-hidden className="size-[17px] text-primary-text" />
+                        <ArrowUpRight aria-hidden className="ml-auto size-4 text-muted-foreground transition-colors group-hover:text-foreground max-sm:order-last" />
+                        <span className="col-span-2 text-[14px] font-medium sm:mt-4">{title}</span>
+                        <span className="col-span-2 mt-0.5 hidden text-xs text-muted-foreground sm:block">{hint}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </ThreadPrimitive.Empty>
+            )}
           </ThreadPrimitive.Root>
         </AssistantRuntimeProvider>
       </CardContent>

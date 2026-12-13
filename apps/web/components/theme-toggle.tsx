@@ -18,7 +18,7 @@ export function useIsClient() {
 }
 
 // Sidebar row that flips between light and dark. The full light/dark/system choice lives in Settings.
-export function ThemeToggle() {
+export function ThemeToggle({ iconOnly = false }: { iconOnly?: boolean }) {
   const { resolvedTheme, setTheme } = useTheme();
   const isClient = useIsClient();
   const isLight = isClient && resolvedTheme === "light";
@@ -29,12 +29,17 @@ export function ThemeToggle() {
       type="button"
       variant="ghost"
       aria-label={`Switch to ${label.toLowerCase()}`}
-      className="w-full justify-start text-muted-foreground hover:text-foreground"
+      size={iconOnly ? "icon" : "default"}
+      className={
+        iconOnly
+          ? "size-10 text-subtle-foreground hover:text-foreground [&_svg]:size-[19px]"
+          : "w-full justify-start text-muted-foreground hover:text-foreground"
+      }
       onClick={() => setTheme(isLight ? "dark" : "light")}
       disabled={!isClient}
     >
-      {isLight ? <Moon className="mr-3 h-4 w-4" /> : <Sun className="mr-3 h-4 w-4" />}
-      <span>{label}</span>
+      {isLight ? <Moon /> : <Sun />}
+      {!iconOnly && <span>{label}</span>}
     </Button>
   );
 }

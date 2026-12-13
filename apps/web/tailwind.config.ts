@@ -92,7 +92,7 @@ export default {
         primary: {
           DEFAULT: token("primary"),
           foreground: token("primary-foreground"),
-          // Iris for text: --primary deepened (light) or lifted (dark) to keep 4.5:1 on tints.
+          // Copper text and small details use a separate ink from filled actions.
           text: token("primary-text"),
         },
         secondary: {
@@ -138,13 +138,13 @@ export default {
             "--tw-prose-body": "var(--foreground)",
             "--tw-prose-headings": "var(--foreground)",
             "--tw-prose-lead": "var(--subtle-foreground)",
-            "--tw-prose-links": "var(--highlight)",
+            "--tw-prose-links": "var(--primary-text)",
             "--tw-prose-bold": "var(--foreground)",
             "--tw-prose-counters": "var(--muted-foreground)",
             "--tw-prose-bullets": "var(--muted-foreground)",
             "--tw-prose-hr": "var(--border)",
             "--tw-prose-quotes": "var(--subtle-foreground)",
-            "--tw-prose-quote-borders": "var(--primary)",
+            "--tw-prose-quote-borders": "var(--input)",
             "--tw-prose-captions": "var(--muted-foreground)",
             "--tw-prose-code": "var(--foreground)",
             "--tw-prose-pre-code": "var(--subtle-foreground)",
