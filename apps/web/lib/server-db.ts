@@ -92,16 +92,21 @@ export async function claimGenerationOperation(
   kind: "contract" | "chat",
   id: string,
   seconds: number,
+  allowTaskReplay = false,
 ): Promise<(() => Promise<void>) | null> {
   await ensureSchema();
   const entityKey = `${kind}:${userId}:${canonicalUuid(id)}`;
   const token = randomUUID();
   const { rowCount } = await sql.query(
     `INSERT INTO generation_operations(entity_key, token, expires_at)
-     VALUES ($1, $2, clock_timestamp() + $3 * interval '1 second')
+     SELECT $1, $2, clock_timestamp() + $3 * interval '1 second'
+     WHERE $4 OR NOT EXISTS (
+       SELECT 1 FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
+       WHERE t.id=$5 AND t.user_id=$6 AND r.completed_at IS NULL
+     )
      ON CONFLICT (entity_key) DO UPDATE SET token = excluded.token, expires_at = excluded.expires_at
      WHERE generation_operations.expires_at < clock_timestamp() RETURNING token`,
-    [entityKey, token, seconds],
+    [entityKey, token, seconds, kind !== "chat" || allowTaskReplay, isUuid(id) ? id : null, userId],
   );
   if (!rowCount) return null;
   return async () => {
@@ -3448,7 +3453,10 @@ export async function deleteProjectForUser(input: {
 // context documents queues their stored objects in the storage_deletions outbox (012's triggers).
 const DELETE_ACCOUNT_STATEMENTS = [
   "DELETE FROM chat_messages m USING chat_threads t WHERE t.id = m.thread_id AND t.user_id = $1",
-  // Cascades to chat_attachments and chat_files.
+  // Cascades to chat_attachments, chat_files and background tasks (chat_runs), whose commands,
+  // events, actions, attempts, source captures and draft files cascade from the run in turn. The
+  // thread row locks before its runs, and a worker still writing a run is waited for and swept.
+  // Its delayed writes then fail their foreign keys or match no row, so nothing is recreated.
   "DELETE FROM chat_threads WHERE user_id = $1",
   "DELETE FROM analyses a USING contracts c WHERE c.id = a.contract_id AND c.user_id = $1",
   "DELETE FROM contract_files WHERE user_id = $1 OR contract_id IN (SELECT id FROM contracts WHERE user_id = $1)",
@@ -3493,7 +3501,7 @@ export async function deleteAccountForUser(
     }
     // Admission rows are keyed by the one-way hash of the owner ID.
     await client.query("DELETE FROM chat_admissions WHERE principal = $1", [principal]);
-    await client.query("DELETE FROM chat_request_budgets WHERE bucket = $1", [principal]);
+    await client.query("DELETE FROM chat_request_budgets WHERE bucket IN ($1, 'tasks:' || $1)", [principal]);
     if (!options.keepLogin) {
       await client.query(
         `INSERT INTO revoked_auth_identities(provider, subject_hash)
@@ -3593,13 +3601,147 @@ export type AccountExportData = {
     createdAt: string;
   }>;
   chatImages: Array<{ id: string; threadId: string; sizeBytes: number; createdAt: string }>;
+  chatRuns: AccountExportChatRun[];
+  /** The owner's commands to a task, with only their kind and any text they typed. */
+  chatRunInstructions: Array<{
+    runId: string;
+    kind: ChatRunInstructionKind;
+    text: string | null;
+    createdAt: string;
+  }>;
+  /** The task's progress updates, as the chat showed them. */
+  chatRunProgress: Array<{ runId: string; status: string; message: string; createdAt: string }>;
+  /** Changes that needed the owner's decision, once approved or declined, without inputs or results. */
+  chatRunActions: Array<{
+    runId: string;
+    id: string;
+    tool: string;
+    effect: string;
+    state: string;
+    receiptSummary: string | null;
+    createdAt: string;
+    updatedAt: string;
+  }>;
+  chatRunSources: Array<{
+    runId: string;
+    id: string;
+    url: string;
+    title: string;
+    /** The HTTP status the page answered with. */
+    httpStatus: number;
+    passage: string;
+    /** SHA-256 of the passage, in hex. */
+    digest: string;
+    capturedAt: string;
+  }>;
+  /** Every draft file version; bytes are read one at a time with getChatRunFileForUser. */
+  chatRunFiles: Array<{
+    runId: string;
+    id: string;
+    fileId: string;
+    revision: number;
+    filename: string;
+    mediaType: string;
+    sizeBytes: number;
+    /** SHA-256 of the bytes, in hex. */
+    digest: string;
+    /** True once the version was delivered as the chat download with the same id. */
+    published: boolean;
+    createdAt: string;
+  }>;
   settings: Omit<UserSettingsRecord, "userId"> | null;
+};
+
+export type AccountExportRunRequirement = {
+  id: string;
+  /** Which of the owner's instructions it came from: 0 is the request, then each change. */
+  instruction: number | null;
+  criterion: string;
+  evidence: string | null;
+  dependsOn: string[];
+  exception: string | null;
+};
+
+export type AccountExportRunCheck = {
+  requirementId: string;
+  goalVersion: number | null;
+  status: string;
+  feedback: string | null;
+  sourceIds: string[];
+};
+
+const optionalString = (value: unknown) => (typeof value === "string" ? value : null);
+const stringList = (value: unknown) =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+
+// Named fields only. Anything else a checkpoint keeps beside them stays private.
+function exportRunRequirements(value: unknown): AccountExportRunRequirement[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) =>
+    isRecord(item) && typeof item.id === "string" && typeof item.criterion === "string"
+      ? [{
+          id: item.id,
+          instruction: Number.isSafeInteger(item.instruction) ? (item.instruction as number) : null,
+          criterion: item.criterion,
+          evidence: optionalString(item.evidence),
+          dependsOn: stringList(item.dependsOn),
+          exception: optionalString(item.exception),
+        }]
+      : [],
+  );
+}
+
+function exportRunChecks(value: unknown): AccountExportRunCheck[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) =>
+    isRecord(item) && typeof item.requirementId === "string" && typeof item.status === "string"
+      ? [{
+          requirementId: item.requirementId,
+          goalVersion: Number.isSafeInteger(item.goalVersion) ? (item.goalVersion as number) : null,
+          status: item.status,
+          feedback: optionalString(item.feedback),
+          sourceIds: stringList(item.sourceIds),
+        }]
+      : [],
+  );
+}
+
+// Owner command kinds. Any other command body is internal and stays out of the export.
+const CHAT_RUN_INSTRUCTION_KINDS = ["pause", "resume", "stop", "steer", "queue_next", "approval"] as const;
+export type ChatRunInstructionKind = (typeof CHAT_RUN_INSTRUCTION_KINDS)[number];
+
+/**
+ * A background task from a saved chat: what the owner asked for, the goal's requirements and
+ * checks, and where it got to. Leases, dispatch and workflow state, digests, usage, the private
+ * checkpoint and its candidate answers are never read.
+ */
+export type AccountExportChatRun = {
+  id: string;
+  threadId: string;
+  status: string;
+  /** The latest progress line the chat showed. */
+  statusMessage: string;
+  budgetMinutes: number;
+  goalVersion: number;
+  requestText: string | null;
+  /** Descriptors of the files attached to the request, whose bytes export with the chat's files. */
+  requestFiles: ChatFileInfo[];
+  requirements: AccountExportRunRequirement[];
+  /** Each requirement's checks, without the verifier or the digest of the answer it checked. */
+  checks: AccountExportRunCheck[];
+  assumptions: string[];
+  userMessageId: string | null;
+  assistantMessageId: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  deadlineAt: string | null;
+  completedAt: string | null;
 };
 
 // Every query is scoped to the owner, directly or through an owned parent, with the same reach as
 // DELETE_ACCOUNT_STATEMENTS. Operational rows (leases, admissions, budgets, the storage outbox and
-// the login mapping) are never read. Chat file and image bytes stay in the database; the archive
-// loads them one at a time with getChatFileForUser and getChatImageForUser.
+// the login mapping) are never read, nor are a task's leases, dispatch state, attempts, usage,
+// private checkpoint, tool inputs and results. Chat file, image and task draft bytes stay in the
+// database; the archive loads them one at a time with getChatFileForUser, getChatImageForUser
+// and getChatRunFileForUser.
 const ACCOUNT_EXPORT_QUERIES = {
   contracts: `SELECT id, project_id AS "projectId", title, status, text_content AS "textContent",
       extraction_warning AS "extractionWarning", confirmed_jurisdiction AS "confirmedJurisdiction",
@@ -3649,6 +3791,48 @@ const ACCOUNT_EXPORT_QUERIES = {
       a.created_at AS "createdAt"
     FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id
     WHERE t.user_id = $1 ORDER BY a.created_at, a.id`,
+  // Only named JSON fields are read from a task's input and checkpoint. Its ledgers below follow
+  // the task's order, so each groups under its task in one pass.
+  chatRuns: `SELECT r.id, r.thread_id AS "threadId", r.status, r.last_message AS "statusMessage",
+      r.budget_minutes AS "budgetMinutes", r.goal_version AS "goalVersion",
+      CASE WHEN jsonb_typeof(r.input_json->'text') = 'string' THEN r.input_json->>'text' END AS "requestText",
+      r.input_json->'files' AS "requestFiles", r.work_json->'requirements' AS requirements,
+      r.work_json->'checks' AS checks, r.work_json->'assumptions' AS assumptions,
+      r.user_message_id AS "userMessageId",
+      r.assistant_message_id AS "assistantMessageId", r.created_at AS "createdAt",
+      r.started_at AS "startedAt", r.deadline_at AS "deadlineAt", r.completed_at AS "completedAt"
+    FROM chat_runs r JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 ORDER BY r.created_at, r.id`,
+  chatRunInstructions: `SELECT c.run_id AS "runId", c.body->>'type' AS kind,
+      CASE WHEN jsonb_typeof(c.body->'text') = 'string' THEN c.body->>'text' END AS text,
+      c.created_at AS "createdAt"
+    FROM chat_run_commands c JOIN chat_runs r ON r.id = c.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1
+      AND c.body->>'type' IN (${CHAT_RUN_INSTRUCTION_KINDS.map((kind) => `'${kind}'`).join(", ")})
+    ORDER BY r.created_at, r.id, c.seq`,
+  chatRunProgress: `SELECT e.run_id AS "runId", e.status, e.message, e.created_at AS "createdAt"
+    FROM chat_run_events e JOIN chat_runs r ON r.id = e.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 ORDER BY r.created_at, r.id, e.seq`,
+  // Reads and private drafts need no decision. A receipt contributes only its public summary.
+  chatRunActions: `SELECT a.run_id AS "runId", a.id, a.tool, a.effect, a.state,
+      CASE WHEN jsonb_typeof(a.receipt_json->'summary') = 'string'
+        THEN left(a.receipt_json->>'summary', 2000) END AS "receiptSummary",
+      a.created_at AS "createdAt", a.updated_at AS "updatedAt"
+    FROM chat_run_actions a JOIN chat_runs r ON r.id = a.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 AND a.effect IN ('local', 'external')
+      AND a.state IN ('succeeded', 'failed', 'unknown', 'denied')
+    ORDER BY r.created_at, r.id, a.batch, a.ordinal`,
+  chatRunSources: `SELECT s.run_id AS "runId", s.id, s.source_url AS url, s.title, s.status AS "httpStatus",
+      s.passage, s.digest, s.captured_at AS "capturedAt"
+    FROM chat_run_sources s JOIN chat_runs r ON r.id = s.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 ORDER BY r.created_at, r.id, s.captured_at, s.id`,
+  // Publishing keeps a version's id as its chat download's id (migration 030).
+  chatRunFiles: `SELECT f.run_id AS "runId", f.id, f.file_id AS "fileId", f.revision, f.filename,
+      f.media_type AS "mediaType", octet_length(f.file_data) AS "sizeBytes", f.digest,
+      EXISTS (SELECT 1 FROM chat_files cf WHERE cf.id = f.id AND cf.thread_id = r.thread_id) AS published,
+      f.created_at AS "createdAt"
+    FROM chat_run_files f JOIN chat_runs r ON r.id = f.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 ORDER BY r.created_at, r.id, f.created_at, f.revision, f.id`,
   settings: `SELECT primary_model AS "primaryModel", personality, updated_at AS "updatedAt"
     FROM user_settings WHERE user_id = $1`,
 } as const;
@@ -3706,6 +3890,28 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
       }),
       chatFiles: await read(ACCOUNT_EXPORT_QUERIES.chatFiles),
       chatImages: await read(ACCOUNT_EXPORT_QUERIES.chatImages),
+      chatRuns: (
+        await read<
+          Omit<AccountExportChatRun, "requestFiles" | "requirements" | "checks" | "assumptions"> & {
+            requestFiles: unknown;
+            requirements: unknown;
+            checks: unknown;
+            assumptions: unknown;
+          }
+        >(ACCOUNT_EXPORT_QUERIES.chatRuns)
+      ).map((run) => ({
+        ...run,
+        // Descriptor fields only: the parser drops anything else the input kept.
+        requestFiles: parseChatFileInfos(run.requestFiles),
+        requirements: exportRunRequirements(run.requirements),
+        checks: exportRunChecks(run.checks),
+        assumptions: stringList(run.assumptions),
+      })),
+      chatRunInstructions: await read(ACCOUNT_EXPORT_QUERIES.chatRunInstructions),
+      chatRunProgress: await read(ACCOUNT_EXPORT_QUERIES.chatRunProgress),
+      chatRunActions: await read(ACCOUNT_EXPORT_QUERIES.chatRunActions),
+      chatRunSources: await read(ACCOUNT_EXPORT_QUERIES.chatRunSources),
+      chatRunFiles: await read(ACCOUNT_EXPORT_QUERIES.chatRunFiles),
       settings: (await read<Omit<UserSettingsRecord, "userId">>(ACCOUNT_EXPORT_QUERIES.settings))[0] ?? null,
     };
     await client.query("COMMIT");
@@ -3716,6 +3922,25 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
   } finally {
     client.release();
   }
+}
+
+/** One draft file version's bytes, only through the owner's chat and its task. */
+export async function getChatRunFileForUser(
+  userId: string,
+  threadId: string,
+  runId: string,
+  versionId: string,
+): Promise<Buffer | null> {
+  await ensureSchema();
+  const { rows } = await sql.query<{ data: Buffer }>(
+    `SELECT f.file_data AS data
+     FROM chat_run_files f
+     JOIN chat_runs r ON r.id = f.run_id
+     JOIN chat_threads t ON t.id = r.thread_id
+     WHERE t.user_id = $1 AND t.id = $2 AND r.id = $3 AND f.id = $4`,
+    [userId, threadId, runId, versionId],
+  );
+  return rows[0]?.data ?? null;
 }
 
 export async function getUserSettingsByUserId(
@@ -4348,8 +4573,7 @@ export async function getChatTurnByTurnId(
     : null;
 }
 
-/** Atomically append a turn and generated files under the owning thread's row lock. */
-export async function appendChatMessagesToThread(input: {
+export type SavedChatTurn = {
   userId: string;
   threadId: string;
   /**
@@ -4371,9 +4595,57 @@ export async function appendChatMessagesToThread(input: {
     content: string;
     metadata?: JsonObject | null;
   }>;
-}): Promise<ChatMessageRecord[]> {
-  await ensureSchema();
+};
 
+/** Called under the owner's chat_threads row lock. Interrupted turns leave room for a retry. */
+export async function prepareChatTurnInTransaction(
+  client: VercelPoolClient, userId: string, threadId: string, turnId: string | null,
+): Promise<ChatMessageRecord[] | null> {
+  // A retry can race past the route's replay check. Under the thread lock, a turn id that is
+  // already saved means this turn was stored once: return it rather than store it twice. An
+  // interrupted turn holds no finished answer, so its rows give way to this attempt, which keeps
+  // one copy of the question and leaves no partial reply behind.
+  if (turnId) {
+    const existing = await findChatTurn(userId, threadId, turnId, client);
+    if (existing.length && !isInterruptedChatTurn(existing)) {
+      return existing;
+    }
+    if (existing.length) {
+      await client.query(
+        "DELETE FROM chat_messages WHERE thread_id = $1 AND id = ANY($2::uuid[])",
+        [threadId, existing.map((message) => message.id)],
+      );
+      // A partial reply's generated images were moved into chat_attachments when it was saved.
+      // Its text can also repeat an earlier answer's image link, so delete only images that no
+      // remaining message in the thread still shows.
+      const imageIds = existing.flatMap((message) =>
+        message.role === "assistant"
+          ? [...message.content.matchAll(
+              /\/api\/chat\/threads\/[0-9a-f-]{36}\/images\/([0-9a-f-]{36})\)/gi,
+            )].map((match) => match[1]!)
+          : [],
+      );
+      if (imageIds.length) {
+        await client.query(
+          `DELETE FROM chat_attachments a
+           WHERE a.thread_id = $1 AND a.id = ANY($2::uuid[])
+             AND NOT EXISTS (
+               SELECT 1 FROM chat_messages m
+               WHERE m.thread_id = $1 AND m.role = 'assistant'
+                 AND strpos(m.content, '/images/' || a.id::text || ')') > 0
+             )`,
+          [threadId, imageIds],
+        );
+      }
+    }
+  }
+  return null;
+}
+
+/** Caller holds the owner's chat_threads lock and commits the messages with any associated run. */
+export async function appendChatTurnInTransaction(
+  client: VercelPoolClient, input: SavedChatTurn,
+): Promise<ChatMessageRecord[]> {
   const turnId = input.turnId || null;
   const cleanedMessages = input.messages
     .map((message) => {
@@ -4402,6 +4674,100 @@ export async function appendChatMessagesToThread(input: {
     return [];
   }
 
+  const existing = await prepareChatTurnInTransaction(client, input.userId, input.threadId, turnId);
+  if (existing) return existing;
+
+  // Original uploads are staged under this thread; generated downloads commit with the turn.
+  for (const file of input.generatedFiles ?? []) {
+    await client.query(
+      "INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content) VALUES ($1, $2, $3, $4, decode($5, 'base64'), $6)",
+      [file.id, input.threadId, file.name, file.mediaType, file.data, file.text],
+    );
+  }
+
+  // Contract row locks serialize receipt validation with uploads/deletions. If a deletion
+  // already committed, the missing row invalidates the transcript before it can be inserted.
+  const revisions = await currentContractRevisions(
+    input.userId, cleanedMessages.map((message) => message.metadata ?? {}), client,
+  );
+  for (const message of cleanedMessages) {
+    if (message.metadata) {
+      message.metadata = validateContractReplay(message.metadata, revisions) as typeof message.metadata;
+    }
+  }
+
+  // Move every inline generated image out of the transcript text into chat_attachments, so a
+  // reply that mixes prose and images stays small and each image is served by its own route.
+  const inlineImage =
+    /!\[Generated image\]\(data:image\/png;base64,([A-Za-z0-9+/=]+)\)/g;
+  for (const message of cleanedMessages) {
+    if (message.role !== "assistant") continue;
+    const images = [...message.content.matchAll(inlineImage)];
+    if (!images.length) continue;
+    const replacements = new Map<string, string>();
+    for (const image of images) {
+      if (replacements.has(image[0])) continue;
+      const imageId = randomUUID();
+      await client.query(
+        "INSERT INTO chat_attachments(id, thread_id, image_data) VALUES ($1, $2, decode($3, 'base64'))",
+        [imageId, input.threadId, image[1]!],
+      );
+      replacements.set(
+        image[0],
+        `![Generated image](/api/chat/threads/${input.threadId}/images/${imageId})`,
+      );
+    }
+    message.content = message.content.replace(
+      inlineImage,
+      (match) => replacements.get(match) ?? match,
+    );
+  }
+
+  const posResult = await client.query(
+    `SELECT coalesce(max(position), 0)::integer AS "basePosition"
+     FROM chat_messages WHERE thread_id = $1`,
+    [input.threadId],
+  );
+  const basePosition: number = posResult.rows[0]?.basePosition ?? 0;
+
+  // Insert all messages in one round-trip. WITH ORDINALITY yields a 1-based `ord`, so
+  // `basePosition + ord` reproduces the previous `basePosition + idx + 1` sequencing and order.
+  // metadata is passed as a text[] of JSON (or null) and cast to jsonb per row.
+  const inserted = await client.query(
+    `INSERT INTO chat_messages (thread_id, role, content, position, metadata_json)
+     SELECT $1, role, content, $2 + ord, metadata::jsonb
+     FROM unnest($3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS t(role, content, metadata, ord)
+     RETURNING id, thread_id AS "threadId", role, content, position, created_at AS "createdAt", metadata_json AS metadata`,
+    [
+      input.threadId,
+      basePosition,
+      cleanedMessages.map((message) => message.role),
+      cleanedMessages.map((message) => message.content),
+      cleanedMessages.map((message) =>
+        message.metadata ? JSON.stringify(message.metadata) : null,
+      ),
+    ],
+  );
+
+  await client.query(
+    `UPDATE chat_threads SET updated_at = now(),
+       title = CASE WHEN $3::integer = 0 AND title = 'New chat' AND $4::text IS NOT NULL
+         THEN $4 ELSE title END
+     WHERE id = $1 AND user_id = $2`,
+    [
+      input.threadId,
+      input.userId,
+      basePosition,
+      input.generatedTitle?.trim() || null,
+    ],
+  );
+
+  return inserted.rows.map((row) => mapChatMessageRow(row, "omit"));
+}
+
+/** Atomically append a short turn and generated files under the owning thread's row lock. */
+export async function appendChatMessagesToThread(input: SavedChatTurn): Promise<ChatMessageRecord[]> {
+  await ensureSchema();
   // Use a dedicated client with a transaction + row-level lock to prevent
   // concurrent inserts from producing duplicate position values.
   const client = await sql.connect();
@@ -4421,134 +4787,15 @@ export async function appendChatMessagesToThread(input: {
       throw new ChatThreadNotFoundError();
     }
 
-    // A retry can race past the route's replay check. Under the thread lock, a turn id that is
-    // already saved means this turn was stored once: return it rather than store it twice. An
-    // interrupted turn holds no finished answer, so its rows give way to this attempt, which keeps
-    // one copy of the question and leaves no partial reply behind.
-    if (turnId) {
-      const existing = await findChatTurn(input.userId, input.threadId, turnId, client);
-      if (existing.length && !isInterruptedChatTurn(existing)) {
-        await client.query("COMMIT");
-        return existing;
-      }
-      if (existing.length) {
-        await client.query(
-          "DELETE FROM chat_messages WHERE thread_id = $1 AND id = ANY($2::uuid[])",
-          [input.threadId, existing.map((message) => message.id)],
-        );
-        // A partial reply's generated images were moved into chat_attachments when it was saved.
-        // Its text can also repeat an earlier answer's image link, so delete only images that no
-        // remaining message in the thread still shows.
-        const imageIds = existing.flatMap((message) =>
-          message.role === "assistant"
-            ? [...message.content.matchAll(
-                /\/api\/chat\/threads\/[0-9a-f-]{36}\/images\/([0-9a-f-]{36})\)/gi,
-              )].map((match) => match[1]!)
-            : [],
-        );
-        if (imageIds.length) {
-          await client.query(
-            `DELETE FROM chat_attachments a
-             WHERE a.thread_id = $1 AND a.id = ANY($2::uuid[])
-               AND NOT EXISTS (
-                 SELECT 1 FROM chat_messages m
-                 WHERE m.thread_id = $1 AND m.role = 'assistant'
-                   AND strpos(m.content, '/images/' || a.id::text || ')') > 0
-               )`,
-            [input.threadId, imageIds],
-          );
-        }
-      }
-    }
-
-    // Original uploads are staged under this thread; generated downloads commit with the turn.
-    for (const file of input.generatedFiles ?? []) {
-      await client.query(
-        "INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content) VALUES ($1, $2, $3, $4, decode($5, 'base64'), $6)",
-        [file.id, input.threadId, file.name, file.mediaType, file.data, file.text],
-      );
-    }
-
-    // Contract row locks serialize receipt validation with uploads/deletions. If a deletion
-    // already committed, the missing row invalidates the transcript before it can be inserted.
-    const revisions = await currentContractRevisions(
-      input.userId, cleanedMessages.map((message) => message.metadata ?? {}), client,
-    );
-    for (const message of cleanedMessages) {
-      if (message.metadata) {
-        message.metadata = validateContractReplay(message.metadata, revisions) as typeof message.metadata;
-      }
-    }
-
-    // Move every inline generated image out of the transcript text into chat_attachments, so a
-    // reply that mixes prose and images stays small and each image is served by its own route.
-    const inlineImage =
-      /!\[Generated image\]\(data:image\/png;base64,([A-Za-z0-9+/=]+)\)/g;
-    for (const message of cleanedMessages) {
-      if (message.role !== "assistant") continue;
-      const images = [...message.content.matchAll(inlineImage)];
-      if (!images.length) continue;
-      const replacements = new Map<string, string>();
-      for (const image of images) {
-        if (replacements.has(image[0])) continue;
-        const imageId = randomUUID();
-        await client.query(
-          "INSERT INTO chat_attachments(id, thread_id, image_data) VALUES ($1, $2, decode($3, 'base64'))",
-          [imageId, input.threadId, image[1]!],
-        );
-        replacements.set(
-          image[0],
-          `![Generated image](/api/chat/threads/${input.threadId}/images/${imageId})`,
-        );
-      }
-      message.content = message.content.replace(
-        inlineImage,
-        (match) => replacements.get(match) ?? match,
-      );
-    }
-
-    const posResult = await client.query(
-      `SELECT coalesce(max(position), 0)::integer AS "basePosition"
-       FROM chat_messages WHERE thread_id = $1`,
+    const active = await client.query(
+      "SELECT id FROM chat_runs WHERE thread_id = $1 AND completed_at IS NULL",
       [input.threadId],
     );
-    const basePosition: number = posResult.rows[0]?.basePosition ?? 0;
-
-    // Insert all messages in one round-trip. WITH ORDINALITY yields a 1-based `ord`, so
-    // `basePosition + ord` reproduces the previous `basePosition + idx + 1` sequencing and order.
-    // metadata is passed as a text[] of JSON (or null) and cast to jsonb per row.
-    const inserted = await client.query(
-      `INSERT INTO chat_messages (thread_id, role, content, position, metadata_json)
-       SELECT $1, role, content, $2 + ord, metadata::jsonb
-       FROM unnest($3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS t(role, content, metadata, ord)
-       RETURNING id, thread_id AS "threadId", role, content, position, created_at AS "createdAt", metadata_json AS metadata`,
-      [
-        input.threadId,
-        basePosition,
-        cleanedMessages.map((message) => message.role),
-        cleanedMessages.map((message) => message.content),
-        cleanedMessages.map((message) =>
-          message.metadata ? JSON.stringify(message.metadata) : null,
-        ),
-      ],
-    );
-
-    await client.query(
-      `UPDATE chat_threads SET updated_at = now(),
-         title = CASE WHEN $3::integer = 0 AND title = 'New chat' AND $4::text IS NOT NULL
-           THEN $4 ELSE title END
-       WHERE id = $1 AND user_id = $2`,
-      [
-        input.threadId,
-        input.userId,
-        basePosition,
-        input.generatedTitle?.trim() || null,
-      ],
-    );
-
+    if (active.rowCount) throw new Error("A task is already running in this chat.");
+    const stored = await appendChatTurnInTransaction(client, input);
     input.signal?.throwIfAborted();
     await client.query("COMMIT");
-    return inserted.rows.map((row) => mapChatMessageRow(row, "omit"));
+    return stored;
   } catch (err) {
     // Swallow rollback failures: when the try failed because the connection died, ROLLBACK throws
     // too and would replace `err` with a generic connection error, hiding the real cause.
@@ -4870,7 +5117,12 @@ export async function saveChatFileForUser(input: {
     await client.query("BEGIN");
     const owned = await client.query("SELECT id FROM chat_threads WHERE id = $1 AND user_id = $2 FOR UPDATE", [input.threadId, input.userId]);
     if (!owned.rowCount) { await client.query("ROLLBACK"); return null; }
-    const count = await client.query<{ count: number }>("SELECT count(*)::integer AS count FROM chat_files WHERE thread_id = $1", [input.threadId]);
+    // Reserve the two possible downloads of each accepted task, including a queued follow-up.
+    const count = await client.query<{ count: number }>(
+      `SELECT (SELECT count(*) FROM chat_files WHERE thread_id=$1)::integer +
+        2 * (SELECT count(*) FROM chat_runs WHERE thread_id=$1 AND completed_at IS NULL)::integer AS count`,
+      [input.threadId],
+    );
     if (count.rows[0]!.count >= 100) throw new Error("This chat has reached its 100-file limit. Start a new chat.");
     const file = input.file;
     await client.query("INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content, warning) VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -4951,7 +5203,8 @@ export async function deleteChatThreadForUser(input: {
         // A fresh statement after the row lock sees messages committed by an earlier appender.
         const deleted = await client.query(
           `DELETE FROM chat_threads WHERE id = $1 AND user_id = $2
-           AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE thread_id = $1)`,
+           AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE thread_id = $1)
+           AND NOT EXISTS (SELECT 1 FROM chat_runs WHERE thread_id = $1)`,
           [input.threadId, input.userId],
         );
         await client.query("COMMIT");

@@ -1,0 +1,195 @@
+import type { ModelMessage } from "ai";
+import type { ChatFileInfo } from "@/lib/chat-files-constants";
+import type { ChatPlanItem } from "@/lib/chat-plan";
+import type { ProgressEntry, TaskBudgetMinutes, TaskUsage } from "./budget";
+
+// The browser imports only these wire types. Private checkpoints never cross the boundary.
+export const FINISHED = [
+  "completed",
+  "partial",
+  "blocked",
+  "cancelled",
+  "failed",
+] as const;
+export type EndStatus = (typeof FINISHED)[number];
+export type RunStatus =
+  | EndStatus
+  | "queued"
+  | "starting"
+  | "working"
+  | "verifying"
+  | "waiting"
+  | "paused"
+  | "needs_input"
+  | "stopping";
+export function isFinished(status: RunStatus): status is EndStatus {
+  return (FINISHED as readonly string[]).includes(status);
+}
+export type RunInput = {
+  text: string;
+  files: ChatFileInfo[];
+  budgetMinutes: TaskBudgetMinutes;
+  focusContractId?: string;
+};
+export type RunCommand =
+  | { type: "pause" | "resume" | "stop" }
+  | { type: "steer" | "queue_next"; text: string };
+export type RunEvent = {
+  seq: number;
+  version: number;
+  status: RunStatus;
+  message: string;
+  createdAt: string;
+};
+export type Requirement = {
+  id: string;
+  instruction: number;
+  criterion: string;
+  evidence: string;
+  dependsOn: string[];
+  exception?: string;
+};
+export type Verdict = {
+  requirementId: string;
+  goalVersion: number;
+  verifier: string;
+  candidateDigest: string;
+  status: "passed" | "failed" | "exception" | "unverified";
+  feedback: string;
+  sourceIds: string[];
+};
+export type FileRef = {
+  id: string;
+  fileId: string;
+  revision: number;
+  digest: string;
+  name: string;
+  mediaType: string;
+  size: number;
+};
+export type SourceRef = {
+  id: string;
+  url: string;
+  title: string;
+  status: number;
+};
+export type RunSnapshot = {
+  id: string;
+  threadId: string;
+  turnId: string;
+  version: number;
+  goalVersion: number;
+  lastSeq: number;
+  status: RunStatus;
+  message: string;
+  input: RunInput;
+  amendments: string[];
+  requirements: { id: string; criterion: string; checked: boolean }[];
+  assumptions: string[];
+  files: Pick<FileRef, "name" | "size" | "id" | "revision">[];
+  sources: SourceRef[];
+  queued: string | null;
+  remainingMs: number;
+  asOf: string;
+  expiresAt: string | null;
+};
+
+export type Proposal = {
+  callId: string;
+  tool: string;
+  input: unknown;
+  effect: "read" | "draft" | "local" | "external";
+};
+export type RunAction = Proposal & {
+  id: string;
+  batch: number;
+  ordinal: number;
+  goalVersion: number;
+  state:
+    | "pending"
+    | "executing"
+    | "proposed"
+    | "denied"
+    | "succeeded"
+    | "failed"
+    | "obsolete"
+    | "unknown";
+  result: unknown;
+  receipt: unknown;
+  digest: string;
+};
+export type SourceCapture = SourceRef & {
+  passage: string;
+  digest: string;
+  actionId: string;
+};
+export type RunCandidate = {
+  text: string;
+  files: FileRef[];
+  goalVersion: number;
+};
+/** No authorization is ever inferred from model-authored plan items or message text. */
+export type RunWork = {
+  amendments: string[];
+  requirements: Requirement[];
+  checks: Verdict[];
+  assumptions: string[];
+  history: ModelMessage[];
+  progress: ProgressEntry[];
+  next: "plan" | "decide" | "act" | "verify" | "review" | "publish" | "finish";
+  batch?: number;
+  pending?: ModelMessage[];
+  candidate?: RunCandidate;
+  reviewedDigest?: string;
+  feedback?: string;
+  plan?: ChatPlanItem[];
+  question?: string;
+  ending?: { status: Exclude<EndStatus, "completed">; reason: string };
+  retries?: number;
+};
+export const initialWork = (): RunWork => ({
+  amendments: [],
+  requirements: [],
+  checks: [],
+  assumptions: [],
+  history: [],
+  progress: [],
+  next: "plan",
+});
+export type RunRow = {
+  id: string;
+  threadId: string;
+  userId: string;
+  turnId: string;
+  input: RunInput;
+  inputDigest: string;
+  version: number;
+  goalVersion: number;
+  status: RunStatus;
+  lastSeq: number;
+  commandSeq: number;
+  message: string;
+  work: RunWork;
+  usage: TaskUsage;
+  generation: number;
+  slot: string | null;
+  leaseLive: boolean;
+  dispatchKey: string;
+  workflowId: string | null;
+  remainingMs: number;
+  wakeInMs: number;
+  asOf: Date;
+  expiresAt: Date | null;
+  runtimeVersion: number;
+};
+export type Dispatch = { id: string; dispatchKey: string };
+export type WorkerIdentity = Dispatch & { workflowId: string };
+export type Lease = WorkerIdentity & {
+  userId: string;
+  threadId: string;
+  version: number;
+  generation: number;
+  goalVersion: number;
+  operation: string;
+  actionId?: string;
+};

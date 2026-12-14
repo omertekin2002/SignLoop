@@ -58,6 +58,7 @@ import {
   deleteContractForUser,
   deleteProjectForUser,
   getChatImageForUser,
+  getChatRunFileForUser,
   saveChatFileForUser,
   getChatFileForUser,
   getChatDocumentsForUser,
@@ -110,6 +111,7 @@ import { boundCanonicalChatHistory } from "./chat-history-bounds";
 import { admissionLimits, type AdmissionResult } from "./inference-policy";
 import { createAccountExport } from "./account-export";
 import { json, unzip } from "./test-unzip";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -139,6 +141,156 @@ const TEST_OWNERS = [
   "search-owner", "search-paging-owner", "settings-owner", "text-search-intruder",
   "text-search-owner", "text-search-paging-owner", "title-owner", "title-update-owner", "turn-intruder", "turn-owner",
 ];
+
+/**
+ * Seed every migration-030 table for one chat: a finished task with commands, events, read and
+ * decided actions, an attempt, a source capture and two draft versions (the second published as
+ * the chat download with its id), and a leased task still working. Every value an export must
+ * leave out contains "-secret-".
+ */
+async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: string; assistant: string }) {
+  const db = pool.current!;
+  const secret = (name: string) => `${name}-secret-${tag}`;
+  const requestFile = { id: crypto.randomUUID(), name: "brief.txt", mediaType: "text/plain", size: 5, text: secret("file-text") };
+  const requirement = {
+    id: "price", instruction: 0, criterion: `Monthly price ${tag}`, evidence: "The vendor's pricing page",
+    dependsOn: [], note: secret("requirement"),
+  };
+  const check = {
+    requirementId: "price", goalVersion: 2, verifier: secret("verifier"), candidateDigest: secret("candidate-digest"),
+    status: "passed", feedback: `Matches ${tag}`, sourceIds: ["source-1"],
+  };
+  const assumptions = [`Prices in USD ${tag}`];
+  // What the export keeps of them: named fields only.
+  const requirements = [{ id: "price", instruction: 0, criterion: requirement.criterion, evidence: requirement.evidence, dependsOn: [], exception: null }];
+  const checks = [{ requirementId: "price", goalVersion: 2, status: "passed", feedback: check.feedback, sourceIds: ["source-1"] }];
+  const completedRunId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_runs(thread_id, turn_id, input_json, input_digest, budget_minutes, status, goal_version,
+       state_version, work_json, previous_work, usage_json, event_seq, command_seq, last_message, workflow_id,
+       started_at, deadline_at, completed_at, user_message_id, assistant_message_id)
+     VALUES ($1, gen_random_uuid(), $2, $3, 30, 'completed', 2, 4, $4, $5, $6, 2, 3, $7, $8,
+       now() - interval '20 minutes', now() + interval '10 minutes', now(), $9, $10)
+     RETURNING id`,
+    [
+      threadId,
+      { text: `Compare ${tag}`, files: [requestFile], replay: secret("input") },
+      "c".repeat(64),
+      {
+        amendments: [`Amend ${tag}`], requirements: [requirement], checks: [check], assumptions,
+        history: [{ role: "assistant", content: secret("history") }], candidate: { text: secret("candidate") },
+        next: "finish",
+      },
+      { candidate: secret("previous") },
+      { modelCalls: 3, note: secret("usage") },
+      `Verified ${tag}`,
+      secret("workflow"),
+      messageIds?.user ?? crypto.randomUUID(),
+      messageIds?.assistant ?? crypto.randomUUID(),
+    ],
+  )).rows[0]!.id;
+  const actions = (await db.query<{ id: string; effect: string }>(
+    `INSERT INTO chat_run_actions(run_id, goal_version, batch, ordinal, call_id, tool, input_json, digest, effect,
+       state, result_json, receipt_json)
+     VALUES ($1, 1, 1, 1, 'call-read', 'read_page', $2, 'digest-read', 'read', 'succeeded', $3, NULL),
+       ($1, 2, 2, 1, 'call-save', 'save_note', $2, 'digest-save', 'local', 'succeeded', $3, $4),
+       ($1, 2, 2, 2, 'call-send', 'send_email', $2, 'digest-send', 'external', 'denied', NULL, NULL)
+     RETURNING id, effect`,
+    [
+      completedRunId,
+      { arguments: secret("action-input") },
+      { output: secret("action-result") },
+      { summary: `Saved note ${tag}`, signature: secret("receipt"), revision: 3 },
+    ],
+  )).rows;
+  const actionId = (effect: string) => actions.find((action) => action.effect === effect)!.id;
+  await db.query(
+    `INSERT INTO chat_run_commands(run_id, command_id, seq, digest, body, applied_version)
+     SELECT $1, gen_random_uuid(), seq, 'digest-command', body, seq + 1
+     FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS t(body, seq)`,
+    [completedRunId, JSON.stringify([
+      { type: "steer", text: `Amend ${tag}`, signature: secret("command") },
+      { type: "approval", actionId: actionId("local"), decision: "approve", token: secret("approval") },
+      { type: "internal_wake", text: secret("internal") },
+    ])],
+  );
+  await db.query(
+    `INSERT INTO chat_run_events(run_id, seq, state_version, status, message)
+     VALUES ($1, 1, 2, 'working', $2), ($1, 2, 4, 'completed', $3)`,
+    [completedRunId, `Reading ${tag}`, `Verified ${tag}`],
+  );
+  await db.query(
+    `INSERT INTO chat_run_attempts(run_id, generation, action_id, operation, reservation, charged, outcome, finished_at)
+     VALUES ($1, 1, $2, 'read_page', $3, $3, 'saved', now())`,
+    [completedRunId, actionId("read"), { pageReads: 1, slot: secret("reservation") }],
+  );
+  const passage = `Costs $9 a month ${tag}`;
+  const sourceId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_sources(run_id, action_id, source_url, title, passage, status, digest)
+     VALUES ($1, $2, $3, $4, $5, 200, encode(sha256(convert_to($5, 'UTF8')), 'hex'))
+     RETURNING id`,
+    [completedRunId, actionId("read"), `https://vendor.test/${tag}`, `Pricing ${tag}`, passage],
+  )).rows[0]!.id;
+  const drafts = [Buffer.from(`Draft ${tag}`), Buffer.from(`Checked ${tag}`)];
+  const fileId = crypto.randomUUID();
+  const versionIds = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_files(run_id, file_id, revision, filename, media_type, file_data, text_content)
+     VALUES ($1, $2, 1, 'draft.txt', 'text/plain', $3, 'Draft'), ($1, $2, 2, 'draft.txt', 'text/plain', $4, 'Checked')
+     RETURNING id`,
+    [completedRunId, fileId, drafts[0], drafts[1]],
+  )).rows.map((row) => row.id);
+  // Publishing delivers the checked version as the chat download with the same id.
+  await db.query(
+    `INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content)
+     SELECT id, $2, filename, media_type, file_data, text_content FROM chat_run_files WHERE id = $1`,
+    [versionIds[1], threadId],
+  );
+  const activeRunId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_runs(thread_id, turn_id, input_json, input_digest, budget_minutes, status, last_message,
+       work_json, started_at, deadline_at, lease_generation, lease_until, slot_token, workflow_id)
+     VALUES ($1, gen_random_uuid(), $2, $3, 60, 'working', $4, $5, now(), now() + interval '60 minutes', 1,
+       now() + interval '1 minute', gen_random_uuid(), $6)
+     RETURNING id`,
+    [
+      threadId,
+      { text: `Follow up ${tag}` },
+      "e".repeat(64),
+      `Working ${tag}`,
+      { candidate: secret("active-candidate") },
+      secret("active-workflow"),
+    ],
+  )).rows[0]!.id;
+  await db.query(
+    "INSERT INTO chat_run_events(run_id, seq, state_version, status, message) VALUES ($1, 1, 1, 'working', $2)",
+    [activeRunId, `Working ${tag}`],
+  );
+  await db.query(
+    "INSERT INTO chat_run_attempts(run_id, generation, operation, reservation) VALUES ($1, 1, 'model', $2)",
+    [activeRunId, { modelCalls: 1, slot: secret("active-reservation") }],
+  );
+  return {
+    completedRunId, activeRunId, runIds: [completedRunId, activeRunId], requestFile, requirements, checks, assumptions,
+    localActionId: actionId("local"), deniedActionId: actionId("external"), sourceId, passage, fileId,
+    versionIds, drafts,
+  };
+}
+
+/** Rows in each migration-030 table for these tasks, by run id so a missed cascade shows up. */
+async function chatRunRows(runIds: string[]) {
+  const count = async (table: string) =>
+    (await pool.current!.query<{ count: number }>(
+      `SELECT count(*)::integer AS count FROM ${table} WHERE ${table === "chat_runs" ? "id" : "run_id"} = ANY($1::uuid[])`,
+      [runIds],
+    )).rows[0]!.count;
+  return {
+    chatRuns: await count("chat_runs"),
+    chatRunCommands: await count("chat_run_commands"),
+    chatRunEvents: await count("chat_run_events"),
+    chatRunActions: await count("chat_run_actions"),
+    chatRunAttempts: await count("chat_run_attempts"),
+    chatRunSources: await count("chat_run_sources"),
+    chatRunFiles: await count("chat_run_files"),
+  };
+}
 
 describe.skipIf(!connectionString)("database integration", () => {
   it("persists visual inputs privately, restores them for follow-ups, and deletes their bytes with the chat", async () => {
@@ -5000,6 +5152,8 @@ describe.skipIf(!connectionString)("database integration", () => {
       await upsertUserSettings({ userId, personality: "bare-llm" });
       expect(await claimGenerationOperation(userId, "contract", contracts[0]!.id, 60)).toBeTypeOf("function");
       expect(await claimGenerationOperation(userId, "chat", thread.id, 60)).toBeTypeOf("function");
+      // Acceptance holds this lease. A later short turn cannot start alongside a live task.
+      const runs = await seedChatRuns(thread.id, crypto.randomUUID());
       await pool.current!.query(
         "INSERT INTO chat_admissions(token, principal, expires_at) VALUES ($1, $2, now() + interval '1 minute')",
         [crypto.randomUUID(), principal],
@@ -5009,7 +5163,7 @@ describe.skipIf(!connectionString)("database integration", () => {
         [principal],
       );
       return {
-        userId, principal, projectIds: [project.id], threadIds: [thread.id],
+        userId, principal, projectIds: [project.id], threadIds: [thread.id], runs,
         contractIds: contracts.map((item) => item.id), storageKeys: [contextKey, ...fileKeys, legacyKey],
       };
     }
@@ -5035,6 +5189,7 @@ describe.skipIf(!connectionString)("database integration", () => {
       messages: await count("chat_messages", "thread_id = ANY($1::uuid[])", [account.threadIds]),
       attachments: await count("chat_attachments", "thread_id = ANY($1::uuid[])", [account.threadIds]),
       chatFiles: await count("chat_files", "thread_id = ANY($1::uuid[])", [account.threadIds]),
+      ...(await chatRunRows(account.runs.runIds)),
       settings: await count("user_settings", "user_id = $1", [account.userId]),
       leases: await count("generation_operations", "entity_key LIKE '%:' || $1 || ':%'", [account.userId]),
       admissions: await count("chat_admissions", "principal = $1", [account.principal]),
@@ -5054,11 +5209,57 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect(Object.values(keptBefore).every((rows) => rows > 0)).toBe(true);
     expect(await queued(deleted)).toEqual([]);
 
-    // Data first: the login mapping stays until WorkOS has deleted the user.
-    await deleteAccountForUser(deleted.userId, { keepLogin: true });
+    // Deleting one chat takes its tasks and every task ledger with it, and only its owner can.
+    const doomedThread = await createChatThreadForUser({ userId: deleted.userId });
+    const doomedRuns = await seedChatRuns(doomedThread.id, crypto.randomUUID());
+    expect(Object.values(await chatRunRows(doomedRuns.runIds)).every((rows) => rows > 0)).toBe(true);
+    expect(await deleteChatThreadForUser({ userId: kept.userId, threadId: doomedThread.id })).toBe(false);
+    expect(Object.values(await chatRunRows(doomedRuns.runIds)).every((rows) => rows > 0)).toBe(true);
+    expect(await deleteChatThreadForUser({ userId: deleted.userId, threadId: doomedThread.id })).toBe(true);
+    expect(Object.values(await chatRunRows(doomedRuns.runIds)).every((rows) => rows === 0)).toBe(true);
+    expect(await count("chat_files", "id = $1", [doomedRuns.versionIds[1]])).toBe(0);
+    const deletedBefore = await rowsOf(deleted);
+    expect(Object.values(deletedBefore).every((rows) => rows > 0)).toBe(true);
+
+    // Data first: the login mapping stays until WorkOS has deleted the user. A worker still
+    // writing the active task when the deletion starts is waited for, and its writes are swept.
+    const worker = await pool.current!.connect();
+    try {
+      await worker.query("BEGIN");
+      await worker.query(
+        "UPDATE chat_runs SET last_message = 'Late progress', event_seq = event_seq + 1 WHERE id = $1 AND lease_generation = 1",
+        [deleted.runs.activeRunId],
+      );
+      await worker.query(
+        "INSERT INTO chat_run_events(run_id, seq, state_version, status, message) VALUES ($1, 2, 1, 'working', 'Late progress')",
+        [deleted.runs.activeRunId],
+      );
+      const deletion = deleteAccountForUser(deleted.userId, { keepLogin: true });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await worker.query("COMMIT");
+      await deletion;
+    } finally {
+      worker.release();
+    }
     const { identities, users, ...data } = await rowsOf(deleted);
     expect({ identities, users }).toEqual({ identities: 1, users: 1 });
     expect(Object.values(data).every((rows) => rows === 0)).toBe(true);
+
+    // A worker that outlived the deletion matches no task and cannot write one back.
+    expect((await pool.current!.query(
+      "UPDATE chat_runs SET status = 'verifying' WHERE id = $1 AND lease_generation = 1",
+      [deleted.runs.activeRunId],
+    )).rowCount).toBe(0);
+    // 23503: the foreign key, not another constraint, refuses them.
+    await expect(pool.current!.query(
+      "INSERT INTO chat_run_events(run_id, seq, state_version, status, message) VALUES ($1, 3, 1, 'working', 'Too late')",
+      [deleted.runs.activeRunId],
+    )).rejects.toMatchObject({ code: "23503" });
+    await expect(pool.current!.query(
+      `INSERT INTO chat_runs(thread_id, turn_id, input_json, input_digest, budget_minutes, status)
+       VALUES ($1, gen_random_uuid(), '{}', $2, 30, 'queued')`,
+      [deleted.threadIds[0], "f".repeat(64)],
+    )).rejects.toMatchObject({ code: "23503" });
 
     // A write already under way when the final deletion starts is waited for and swept.
     const late = await pool.current!.connect();
@@ -5161,7 +5362,7 @@ describe.skipIf(!connectionString)("database integration", () => {
       const unnoted = await createContractForUser({ userId, title: "Unnoted" });
       const thread = await createChatThreadForUser({ userId, title: "Questions" });
       const webSources = [{ number: 1, title: "Source", url: "https://source.test" }];
-      await appendChatMessagesToThread({ userId, threadId: thread.id, messages: [
+      const turn = await appendChatMessagesToThread({ userId, threadId: thread.id, messages: [
         { role: "user", content: "Draw it" },
         {
           role: "assistant",
@@ -5175,13 +5376,14 @@ describe.skipIf(!connectionString)("database integration", () => {
       const chatBytes = Buffer.from(`Notes ${tag}`);
       const chatFile = { id: crypto.randomUUID(), name: "notes.txt", mediaType: "text/plain", size: chatBytes.length, text: "Notes" };
       await saveChatFileForUser({ userId, threadId: thread.id, file: chatFile, data: chatBytes });
+      const runs = await seedChatRuns(thread.id, tag, { user: turn[0]!.id, assistant: turn[1]!.id });
       await upsertUserSettings({ userId, personality: "bare-llm" });
       expect(await claimGenerationOperation(userId, "contract", contract.id, 60)).toBeTypeOf("function");
       await pool.current!.query(
         "INSERT INTO chat_admissions(token, principal, expires_at) VALUES ($1, $2, now() + interval '1 minute')",
         [crypto.randomUUID(), principal],
       );
-      return { userId, principal, tag, project, contextDocument, contextBytes, contract, unnoted, notes, uploads, thread, chatFile, chatBytes, webSources };
+      return { userId, principal, tag, project, contextDocument, contextBytes, contract, unnoted, notes, uploads, thread, chatFile, chatBytes, webSources, turn, runs };
     }
 
     try {
@@ -5217,18 +5419,87 @@ describe.skipIf(!connectionString)("database integration", () => {
       expect(data.chatMessages.map((row) => row.role)).toEqual(["user", "assistant"]);
       expect(data.chatMessages[1]!.webSources).toEqual(owner.webSources);
       expect(data.chatMessages[1]).not.toHaveProperty("agentMessages");
-      expect(data.chatFiles.map((row) => [row.id, row.sizeBytes])).toEqual([[owner.chatFile.id, owner.chatBytes.length]]);
+      // The published draft version is also the chat's download.
+      expect(data.chatFiles.map((row) => [row.id, row.sizeBytes])).toEqual([
+        [owner.chatFile.id, owner.chatBytes.length],
+        [owner.runs.versionIds[1], owner.runs.drafts[1]!.length],
+      ]);
       expect(data.chatImages).toHaveLength(1);
       expect(data.settings).toMatchObject({ personality: "bare-llm", primaryModel: null });
 
+      // Tasks: the request, goal, owner instructions, progress, decided changes, captured sources
+      // and every draft version, in task order.
+      const { requestFile, requirements, checks, assumptions } = owner.runs;
+      expect(data.chatRuns).toEqual([
+        {
+          id: owner.runs.completedRunId, threadId: owner.thread.id, status: "completed",
+          statusMessage: `Verified ${owner.tag}`, budgetMinutes: 30, goalVersion: 2,
+          requestText: `Compare ${owner.tag}`,
+          requestFiles: [{ id: requestFile.id, name: requestFile.name, mediaType: requestFile.mediaType, size: requestFile.size }],
+          requirements, checks, assumptions, userMessageId: owner.turn[0]!.id, assistantMessageId: owner.turn[1]!.id,
+          createdAt: expect.any(Date), startedAt: expect.any(Date), deadlineAt: expect.any(Date), completedAt: expect.any(Date),
+        },
+        {
+          id: owner.runs.activeRunId, threadId: owner.thread.id, status: "working",
+          statusMessage: `Working ${owner.tag}`, budgetMinutes: 60, goalVersion: 1,
+          requestText: `Follow up ${owner.tag}`, requestFiles: [], requirements: [], checks: [], assumptions: [],
+          userMessageId: null, assistantMessageId: null,
+          createdAt: expect.any(Date), startedAt: expect.any(Date), deadlineAt: expect.any(Date), completedAt: null,
+        },
+      ]);
+      expect(data.chatRunInstructions.map((row) => [row.runId, row.kind, row.text])).toEqual([
+        [owner.runs.completedRunId, "steer", `Amend ${owner.tag}`],
+        [owner.runs.completedRunId, "approval", null],
+      ]);
+      expect(data.chatRunProgress.map((row) => [row.runId, row.status, row.message])).toEqual([
+        [owner.runs.completedRunId, "working", `Reading ${owner.tag}`],
+        [owner.runs.completedRunId, "completed", `Verified ${owner.tag}`],
+        [owner.runs.activeRunId, "working", `Working ${owner.tag}`],
+      ]);
+      expect(data.chatRunActions.map((row) => [row.id, row.tool, row.effect, row.state, row.receiptSummary])).toEqual([
+        [owner.runs.localActionId, "save_note", "local", "succeeded", `Saved note ${owner.tag}`],
+        [owner.runs.deniedActionId, "send_email", "external", "denied", null],
+      ]);
+      expect(data.chatRunSources).toEqual([{
+        runId: owner.runs.completedRunId, id: owner.runs.sourceId, url: `https://vendor.test/${owner.tag}`,
+        title: `Pricing ${owner.tag}`, httpStatus: 200, passage: owner.runs.passage,
+        digest: createHash("sha256").update(owner.runs.passage).digest("hex"), capturedAt: expect.any(Date),
+      }]);
+      expect(data.chatRunFiles.map((row) => [row.id, row.fileId, row.revision, row.filename, row.sizeBytes, row.digest, row.published])).toEqual(
+        owner.runs.drafts.map((bytes, index) => [
+          owner.runs.versionIds[index], owner.runs.fileId, index + 1, "draft.txt", bytes.length,
+          createHash("sha256").update(bytes).digest("hex"), index === 1,
+        ]),
+      );
+      // Draft bytes are read only through the owner's chat and task.
+      const [versionId] = owner.runs.versionIds;
+      expect(await getChatRunFileForUser(owner.userId, owner.thread.id, owner.runs.completedRunId, versionId!)).toEqual(owner.runs.drafts[0]);
+      expect(await getChatRunFileForUser(other.userId, owner.thread.id, owner.runs.completedRunId, versionId!)).toBeNull();
+      expect(await getChatRunFileForUser(owner.userId, owner.thread.id, owner.runs.activeRunId, versionId!)).toBeNull();
+      expect(await getChatRunFileForUser(owner.userId, other.thread.id, owner.runs.completedRunId, versionId!)).toBeNull();
+
       const exportedText = JSON.stringify(data);
-      for (const id of [other.userId, other.tag, other.project.id, other.contract.id, other.unnoted.id, other.thread.id, other.chatFile.id]) {
+      for (const id of [
+        other.userId, other.tag, other.project.id, other.contract.id, other.unnoted.id, other.thread.id, other.chatFile.id,
+        ...other.runs.runIds, ...other.runs.versionIds, other.runs.sourceId,
+      ]) {
         expect(exportedText).not.toContain(id);
       }
       // Leases, admissions and the login mapping are never read.
       expect(exportedText).not.toContain(owner.principal);
       expect(exportedText).not.toContain(owner.userId);
       expect(exportedText).not.toContain("private replay");
+      // Nor are a task's private checkpoint, candidates, signatures, tokens, tool inputs and results,
+      // attempts, usage, internal commands or dispatch and lease state.
+      expect(exportedText).not.toContain("-secret-");
+      const { rows: [operational] } = await pool.current!.query<{ values: string[] }>(
+        `SELECT array_agg(v) AS values FROM chat_runs r,
+           LATERAL unnest(ARRAY[r.turn_id::text, r.dispatch_key::text, r.slot_token::text, r.input_digest]) AS v
+         WHERE r.id = ANY($1::uuid[]) AND v IS NOT NULL`,
+        [owner.runs.runIds],
+      );
+      expect(operational!.values.length).toBeGreaterThanOrEqual(7);
+      for (const value of operational!.values) expect(exportedText).not.toContain(value);
 
       // The archive built from it holds every original file byte-for-byte, and no storage keys.
       const entries = await unzip(createAccountExport({ userId: owner.userId, data, exportedAt: new Date() }));
@@ -5263,18 +5534,45 @@ describe.skipIf(!connectionString)("database integration", () => {
       expect(entries.get(`${root}/files/projects/${owner.project.id}/_brief.txt`)).toEqual(owner.contextBytes);
       expect(entries.get(`${root}/files/chats/${owner.thread.id}/notes.txt`)).toEqual(owner.chatBytes);
       expect(entries.get(`${root}/files/chats/${owner.thread.id}/${data.chatImages[0]!.id}.png`)).toEqual(png);
+      const tasksJson = (chatsJson[0] as unknown as {
+        tasks: Array<{
+          id: string;
+          request: { text: string | null; files: unknown[] };
+          instructions: unknown[];
+          progress: unknown[];
+          actions: unknown[];
+          sources: Array<{ id: string; passage: string }>;
+          files: Array<{ id: string; path: string; published: boolean }>;
+        }>;
+      }).tasks;
+      expect(tasksJson.map((task) => [task.id, task.request.text, task.instructions.length, task.progress.length, task.actions.length])).toEqual([
+        [owner.runs.completedRunId, `Compare ${owner.tag}`, 2, 2, 2],
+        [owner.runs.activeRunId, `Follow up ${owner.tag}`, 0, 1, 0],
+      ]);
+      expect(tasksJson[0]!.sources.map((source) => [source.id, source.passage])).toEqual([[owner.runs.sourceId, owner.runs.passage]]);
+      const taskFolder = `files/chats/${owner.thread.id}/tasks/${owner.runs.completedRunId}`;
+      expect(tasksJson[0]!.files.map((file) => [file.id, file.path, file.published])).toEqual([
+        [owner.runs.versionIds[0], `${taskFolder}/draft.txt`, false],
+        [owner.runs.versionIds[1], `${taskFolder}/draft (2).txt`, true],
+      ]);
+      expect(entries.get(`${root}/${taskFolder}/draft.txt`)).toEqual(owner.runs.drafts[0]);
+      expect(entries.get(`${root}/${taskFolder}/draft (2).txt`)).toEqual(owner.runs.drafts[1]);
+      expect(entries.get(`${root}/files/chats/${owner.thread.id}/draft.txt`)).toEqual(owner.runs.drafts[1]);
       const archiveText = [...entries.values()].map((entry) => entry.toString("latin1")).join("\n");
       expect(archiveText).not.toContain("export-file-");
       expect(archiveText).not.toContain("export-context-");
       expect(archiveText).not.toContain(other.userId);
       expect(archiveText).not.toContain(other.tag);
+      expect(archiveText).not.toContain("-secret-");
       expect(entries.get(`${root}/README.txt`)!.toString()).not.toContain("could not be found");
 
       // An account with nothing in it exports empty collections.
       const empty = await getAccountExportForUser(await resolveWorkOSUserId({ id: `user_${crypto.randomUUID()}` }));
       expect(empty).toEqual({
         contracts: [], contractFiles: [], contractNotes: [], clarifyDecisions: [], analyses: [], projects: [], contextDocuments: [],
-        chatThreads: [], chatMessages: [], chatFiles: [], chatImages: [], settings: null,
+        chatThreads: [], chatMessages: [], chatFiles: [], chatImages: [],
+        chatRuns: [], chatRunInstructions: [], chatRunProgress: [], chatRunActions: [], chatRunSources: [], chatRunFiles: [],
+        settings: null,
       });
     } finally {
       vi.unstubAllEnvs();

@@ -1,0 +1,362 @@
+import { randomUUID } from "node:crypto";
+import { sql, type VercelPoolClient } from "@vercel/postgres";
+import { ensureSchema } from "@/lib/server-db";
+import { parseChatPlanItems } from "@/lib/chat-plan";
+import {
+  claimTaskSlot,
+  releaseTaskSlot,
+  reserveDailyOperation,
+} from "./admission";
+import {
+  reserveUsage,
+  settleUsage,
+  taskTimePhase,
+  TASK_LIMITS,
+  type TaskUsage,
+} from "./budget";
+import { lockRun, milestone, RunError, runTransaction } from "./store";
+import {
+  saveCapture,
+  saveDraft,
+  saveProposals,
+  type NewCapture,
+  type NewDraft,
+} from "./artifacts";
+import {
+  isFinished,
+  type RunRow,
+  type Lease,
+  type RunWork,
+  type Proposal,
+} from "./types";
+
+export const LEASE_SECONDS = 120;
+export const OPERATION_MS = 90_000;
+export type Operation = {
+  kind:
+    | "plan"
+    | "decision"
+    | "read"
+    | "draft"
+    | "verify"
+    | "review"
+    | "reconcile"
+    | "effect"
+    | "finish";
+  amount?: Partial<TaskUsage>;
+  actionId?: string;
+};
+export type StepResult = {
+  work: RunWork;
+  message: string;
+  status?: "working" | "verifying" | "waiting" | "needs_input";
+  delayMs?: number;
+  usage?: Partial<TaskUsage>;
+  failure?: boolean;
+  proposals?: Proposal[];
+  action?: {
+    result: unknown;
+    receipt?: unknown;
+    sources?: NewCapture[];
+    drafts?: NewDraft[];
+  };
+};
+
+export function assertSameRun(
+  row: RunRow,
+  ref: {
+    version: number;
+    goalVersion: number;
+    workflowId: string | null;
+    dispatchKey: string;
+  },
+) {
+  if (
+    isFinished(row.status) ||
+    row.status === "queued" ||
+    !ref.workflowId ||
+    row.workflowId !== ref.workflowId ||
+    row.dispatchKey !== ref.dispatchKey ||
+    row.version !== ref.version ||
+    row.goalVersion !== ref.goalVersion ||
+    row.runtimeVersion !== 1
+  )
+    throw new RunError("stale");
+}
+
+export async function lockedAttempt(db: VercelPoolClient, lease: Lease) {
+  const row = await lockRun(db, lease);
+  assertSameRun(row, lease);
+  if (!row.leaseLive || row.generation !== lease.generation || !row.slot)
+    throw new RunError("stale");
+  return row;
+}
+
+async function retireAttempt(db: VercelPoolClient, run: RunRow) {
+  if (!run.slot) return;
+  // Keep the entire reservation for an attempt whose outcome was lost.
+  await db.query(
+    `UPDATE chat_run_attempts SET outcome='uncertain',charged=reservation,finished_at=clock_timestamp()
+    WHERE run_id=$1 AND generation=$2 AND outcome IS NULL`,
+    [run.id, run.generation],
+  );
+  await db.query(
+    `UPDATE chat_run_actions SET state=CASE WHEN effect IN ('local','external') THEN 'unknown' ELSE 'pending' END
+    WHERE run_id=$1 AND state='executing'`,
+    [run.id],
+  );
+  await releaseTaskSlot(db, run.slot);
+}
+
+/** Fence late results. Never acquire a new scheduler generation or reset usage here. */
+export async function claimOperation(
+  snapshot: RunRow,
+  op: Operation,
+): Promise<Lease> {
+  return runTransaction(async (db) => {
+    const row = await lockRun(db, snapshot);
+    assertSameRun(row, snapshot);
+    if (row.leaseLive || row.generation !== snapshot.generation)
+      throw new RunError("stale");
+    const phase = taskTimePhase(row.remainingMs, row.input.budgetMinutes);
+    const finalizing = op.kind === "finish";
+    const waiting = row.status === "paused" || row.status === "needs_input";
+    if (waiting && (!finalizing || !row.expiresAt || row.expiresAt > row.asOf))
+      throw new RunError("stale");
+    if (row.status === "stopping" && !finalizing && op.kind !== "reconcile")
+      throw new RunError("stale");
+    if (!finalizing && op.kind !== "reconcile") {
+      if (
+        phase === "expired" ||
+        (phase === "delivery" && !["review", "verify"].includes(op.kind))
+      )
+        throw new RunError("budget");
+      if (row.wakeInMs > 0) throw new RunError("stale");
+    }
+    await retireAttempt(db, row);
+    const reservation = finalizing ? {} : { ...op.amount, attempts: 1 };
+    const usage = reserveUsage(row.usage, reservation);
+    if (!usage) throw new RunError("budget");
+    if (op.actionId) {
+      const { rowCount } = await db.query(
+        `UPDATE chat_run_actions SET state='executing',updated_at=clock_timestamp()
+        WHERE run_id=$1 AND id=$2 AND goal_version=$3 AND state='pending' AND effect=$4
+          AND effect IN ('read','draft')`,
+        [row.id, op.actionId, row.goalVersion, op.kind],
+      );
+      if (!rowCount) throw new RunError("stale");
+    }
+    const token = randomUUID();
+    const generation = row.generation + 1;
+    await db.query(
+      `UPDATE chat_runs SET usage_json=$2,lease_generation=$3,slot_token=$4,
+      lease_until=clock_timestamp()+$5::integer*interval '1 second',recover_at=clock_timestamp()+interval '3 minutes'
+      WHERE id=$1`,
+      [row.id, JSON.stringify(usage), generation, token, LEASE_SECONDS],
+    );
+    await db.query(
+      `INSERT INTO chat_run_attempts(run_id,generation,action_id,operation,reservation)
+     VALUES($1,$2,$3,$4,$5)`,
+      [
+        row.id,
+        generation,
+        op.actionId ?? null,
+        op.kind,
+        JSON.stringify(reservation),
+      ],
+    );
+    // No slot is needed to publish a previously checked result, cancel or report a hard limit.
+    if (
+      !finalizing &&
+      !(await claimTaskSlot(db, row.userId, token, LEASE_SECONDS))
+    )
+      throw new RunError("capacity");
+    if (!finalizing && !(await reserveDailyOperation(db, row.userId)))
+      throw new RunError("budget");
+    return {
+      id: row.id,
+      userId: row.userId,
+      threadId: row.threadId,
+      version: row.version,
+      goalVersion: row.goalVersion,
+      generation,
+      workflowId: row.workflowId!,
+      dispatchKey: row.dispatchKey,
+      operation: op.kind,
+      actionId: op.actionId,
+    };
+  });
+}
+
+/** Used immediately before dispatch and by the abort watcher during slow external operations. */
+export async function isAttemptCurrent(lease: Lease): Promise<boolean> {
+  await ensureSchema();
+  const result = await sql.query(
+    `SELECT 1 FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
+    WHERE r.id=$1 AND t.user_id=$2 AND r.thread_id=$3 AND r.state_version=$4 AND r.lease_generation=$5
+      AND r.workflow_id=$6 AND r.dispatch_key=$7 AND r.lease_until>clock_timestamp() AND r.completed_at IS NULL
+      AND r.status NOT IN ('paused','stopping','needs_input') AND r.deadline_at>clock_timestamp()`,
+    [
+      lease.id,
+      lease.userId,
+      lease.threadId,
+      lease.version,
+      lease.generation,
+      lease.workflowId,
+      lease.dispatchKey,
+    ],
+  );
+  return Boolean(result.rowCount);
+}
+
+/** A command invalidates a running call. The old holder can surrender its own capacity
+ * and mark the attempt uncertain, never save output or release another holder's slot. */
+export async function surrenderAttempt(lease: Lease) {
+  return runTransaction(async (db) => {
+    const row = await lockRun(db, lease);
+    if (
+      row.generation !== lease.generation ||
+      !row.leaseLive ||
+      !row.slot ||
+      row.workflowId !== lease.workflowId
+    )
+      return;
+    await retireAttempt(db, row);
+    await db.query(
+      "UPDATE chat_runs SET lease_until=NULL,slot_token=NULL WHERE id=$1",
+      [row.id],
+    );
+  });
+}
+
+export async function completeAttempt(
+  db: VercelPoolClient,
+  run: RunRow,
+  actual: Partial<TaskUsage>,
+  failed = false,
+) {
+  const { rows } = await db.query<{ reservation: Partial<TaskUsage> }>(
+    "SELECT reservation FROM chat_run_attempts WHERE run_id=$1 AND generation=$2 AND outcome IS NULL",
+    [run.id, run.generation],
+  );
+  if (!rows[0]) throw new RunError("stale");
+  const { reservation } = rows[0];
+  const usage = settleUsage(run.usage, reservation, actual);
+  await db.query(
+    `UPDATE chat_run_attempts SET finished_at=clock_timestamp(),outcome=$3,charged=$4
+    WHERE run_id=$1 AND generation=$2`,
+    [
+      run.id,
+      run.generation,
+      failed ? "failed" : "saved",
+      JSON.stringify({ ...reservation, ...actual }),
+    ],
+  );
+  await releaseTaskSlot(db, run.slot!);
+  return usage;
+}
+
+/** Persist all results, budget reconciliation, checkpoint and visible progress in one commit. */
+export async function saveStep(lease: Lease, result: StepResult) {
+  await runTransaction(async (db) => {
+    const run = await lockedAttempt(db, lease);
+    if (
+      lease.operation === "finish" ||
+      Boolean(result.action) !== Boolean(lease.actionId)
+    )
+      throw new RunError("invalid");
+    const { work } = result;
+    if (JSON.stringify(work.amendments) !== JSON.stringify(run.work.amendments))
+      throw new RunError("invalid");
+    if (result.proposals) {
+      if (work.batch !== lease.generation || work.next !== "act")
+        throw new RunError("invalid");
+      await saveProposals(db, run, result.proposals);
+    }
+    let bytes = 0;
+    if (lease.actionId && result.action) {
+      const {
+        result: output,
+        receipt,
+        sources = [],
+        drafts = [],
+      } = result.action;
+      if (
+        (drafts.length && lease.operation !== "draft") ||
+        (sources.length && lease.operation !== "read")
+      )
+        throw new RunError("invalid");
+      for (const source of sources) {
+        await saveCapture(db, run, lease.actionId, source);
+        bytes += Buffer.byteLength(source.passage);
+      }
+      for (const draft of drafts) {
+        const ref = await saveDraft(db, run, draft);
+        bytes += ref.size;
+      }
+      const { rowCount } = await db.query(
+        `UPDATE chat_run_actions SET result_json=$3,receipt_json=$4,state=$5,updated_at=clock_timestamp()
+        WHERE run_id=$1 AND id=$2 AND state='executing' AND goal_version=$6`,
+        [
+          run.id,
+          lease.actionId,
+          JSON.stringify(output),
+          JSON.stringify(receipt ?? null),
+          result.failure ? "failed" : "succeeded",
+          run.goalVersion,
+        ],
+      );
+      if (!rowCount) throw new RunError("stale");
+    }
+    if (
+      work.plan &&
+      JSON.stringify(work.plan) !== JSON.stringify(run.work.plan)
+    ) {
+      const items = parseChatPlanItems(work.plan);
+      if (!items) throw new RunError("invalid");
+      await db.query(
+        `UPDATE chat_threads SET plan_json=$3,plan_updated_at=greatest(date_trunc('milliseconds',clock_timestamp()),
+        coalesce(plan_updated_at,'-infinity'::timestamptz)+interval '1 millisecond') WHERE id=$1 AND user_id=$2`,
+        [run.threadId, run.userId, JSON.stringify({ items })],
+      );
+    }
+    const delay = Math.max(0, Math.min(result.delayMs ?? 0, 90_000));
+    const status = result.status ?? "working";
+    const actual = {
+      ...result.usage,
+      ...(result.action
+        ? {
+            storedBytes: bytes,
+            draftRevisions: result.action.drafts?.length ?? 0,
+          }
+        : {}),
+    };
+    const usage = await completeAttempt(db, run, actual, result.failure);
+    if (
+      usage.storedBytes > TASK_LIMITS.storedBytes ||
+      usage.draftRevisions > TASK_LIMITS.draftRevisions
+    )
+      throw new RunError("budget");
+    const { rowCount } = await db.query(
+      `UPDATE chat_runs SET status=$2,previous_work=work_json,work_json=$3,usage_json=$4,
+      last_message=$5,state_version=state_version+1,lease_until=NULL,slot_token=NULL,
+      frozen_at=CASE WHEN $2='needs_input' THEN clock_timestamp() ELSE NULL END,
+      next_wake_at=clock_timestamp()+$6::integer*interval '1 millisecond',
+      recover_at=clock_timestamp()+$6::integer*interval '1 millisecond'+interval '3 minutes'
+      WHERE id=$1 AND lease_generation=$7 AND state_version=$8 AND lease_until>clock_timestamp() AND goal_version=$9`,
+      [
+        run.id,
+        status,
+        JSON.stringify(work),
+        JSON.stringify(usage),
+        result.message.slice(0, 500),
+        delay,
+        lease.generation,
+        lease.version,
+        lease.goalVersion,
+      ],
+    );
+    if (!rowCount) throw new RunError("stale");
+    await milestone(db, run.id);
+  });
+}

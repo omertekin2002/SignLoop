@@ -2,16 +2,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountExportData } from "@/lib/server-db";
 import { json, unzip } from "@/lib/test-unzip";
 
-const { auth, getAccountExportForUser, getChatFileForUser, getChatImageForUser, readObject } = vi.hoisted(() => ({
+const { auth, getAccountExportForUser, getChatFileForUser, getChatImageForUser, getChatRunFileForUser, readObject } = vi.hoisted(() => ({
   auth: vi.fn(),
   getAccountExportForUser: vi.fn(),
   getChatFileForUser: vi.fn(),
   getChatImageForUser: vi.fn(),
+  getChatRunFileForUser: vi.fn(),
   readObject: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({ auth }));
-vi.mock("@/lib/server-db", () => ({ getAccountExportForUser, getChatFileForUser, getChatImageForUser }));
+vi.mock("@/lib/server-db", () => ({ getAccountExportForUser, getChatFileForUser, getChatImageForUser, getChatRunFileForUser }));
 vi.mock("@/lib/object-storage", () => ({ readObject }));
 
 import { GET } from "@/app/api/account/export/route";
@@ -31,6 +32,12 @@ const empty: AccountExportData = {
   chatMessages: [],
   chatFiles: [],
   chatImages: [],
+  chatRuns: [],
+  chatRunInstructions: [],
+  chatRunProgress: [],
+  chatRunActions: [],
+  chatRunSources: [],
+  chatRunFiles: [],
   settings: null,
 };
 
@@ -38,6 +45,8 @@ const contractPdf = Uint8Array.from({ length: 50_000 }, (_, index) => (index * 7
 const contextDocx = Uint8Array.of(80, 75, 3, 4, 9, 9);
 const chatText = Buffer.from("Chat notes");
 const chatPng = Buffer.from([137, 80, 78, 71, 1, 2, 3]);
+const draftOne = Buffer.from("Draft table");
+const draftTwo = Buffer.from("Checked table");
 
 const stored = new Map<string, Uint8Array<ArrayBuffer>>([
   ["https://store.private.blob.vercel-storage.com/contracts/c1/lease.pdf", contractPdf],
@@ -84,6 +93,39 @@ const workspace: AccountExportData = {
   ],
   chatFiles: [{ id: "cf1", threadId: "t1", filename: "notes.txt", mediaType: "text/plain", sizeBytes: chatText.length, warning: null, createdAt: at }],
   chatImages: [{ id: "i1", threadId: "t1", sizeBytes: chatPng.length, createdAt: at }],
+  chatRuns: [
+    {
+      id: "r1", threadId: "t1", status: "completed", statusMessage: "Verified 8 of 8 prices", budgetMinutes: 30, goalVersion: 2,
+      requestText: "Compare eight products", requestFiles: [{ id: "cf1", name: "notes.txt", mediaType: "text/plain", size: chatText.length }],
+      requirements: [{ id: "price", instruction: 0, criterion: "Monthly price per vendor", evidence: "Vendor pricing page", dependsOn: [], exception: null }],
+      checks: [{ requirementId: "price", goalVersion: 2, status: "passed", feedback: "Matches the page", sourceIds: ["s1"] }],
+      assumptions: ["Prices in USD"],
+      userMessageId: "m1", assistantMessageId: "m2", createdAt: at, startedAt: at, deadlineAt: at, completedAt: at,
+    },
+    {
+      id: "r2", threadId: "t1", status: "queued", statusMessage: "Starting your task", budgetMinutes: 60, goalVersion: 1,
+      requestText: "Then draft an email", requestFiles: [], requirements: [], checks: [], assumptions: [],
+      userMessageId: null, assistantMessageId: null, createdAt: at, startedAt: null, deadlineAt: null, completedAt: null,
+    },
+  ],
+  chatRunInstructions: [
+    { runId: "r1", kind: "steer", text: "Use monthly prices", createdAt: at },
+    { runId: "r1", kind: "approval", text: null, createdAt: at },
+  ],
+  chatRunProgress: [
+    { runId: "r1", status: "working", message: "Read 3 sources", createdAt: at },
+    { runId: "r1", status: "completed", message: "Verified 8 of 8 prices", createdAt: at },
+  ],
+  chatRunActions: [
+    { runId: "r1", id: "act1", tool: "save_note", effect: "local", state: "succeeded", receiptSummary: "Saved a note", createdAt: at, updatedAt: at },
+  ],
+  chatRunSources: [
+    { runId: "r1", id: "s1", url: "https://vendor.test/pricing", title: "Pricing", httpStatus: 200, passage: "$9 per user", digest: "d".repeat(64), capturedAt: at },
+  ],
+  chatRunFiles: [
+    { runId: "r1", id: "v1", fileId: "file1", revision: 1, filename: "table.txt", mediaType: "text/plain", sizeBytes: draftOne.length, digest: "1".repeat(64), published: false, createdAt: at },
+    { runId: "r1", id: "v2", fileId: "file1", revision: 2, filename: "table.txt", mediaType: "text/plain", sizeBytes: draftTwo.length, digest: "2".repeat(64), published: true, createdAt: at },
+  ],
   settings: { primaryModel: null, personality: "bare-llm", updatedAt: at },
 };
 
@@ -100,6 +142,11 @@ function signedIn(data: AccountExportData) {
   );
   getChatImageForUser.mockImplementation(async (userId: string, threadId: string, imageId: string) =>
     userId === "owner" && threadId === "t1" && imageId === "i1" ? chatPng : null,
+  );
+  getChatRunFileForUser.mockImplementation(async (userId: string, threadId: string, runId: string, versionId: string) =>
+    userId === "owner" && threadId === "t1" && runId === "r1"
+      ? ({ v1: draftOne, v2: draftTwo } as Record<string, Buffer>)[versionId] ?? null
+      : null,
   );
 }
 
@@ -199,6 +246,37 @@ describe("GET /api/account/export", () => {
         ],
         files: [{ id: "cf1", filename: "notes.txt", mediaType: "text/plain", sizeBytes: chatText.length, warning: null, createdAt: at, path: "files/chats/t1/notes.txt" }],
         images: [{ id: "i1", sizeBytes: chatPng.length, createdAt: at, path: "files/chats/t1/i1.png" }],
+        tasks: [
+          {
+            id: "r1", status: "completed", statusMessage: "Verified 8 of 8 prices", budgetMinutes: 30, goalVersion: 2,
+            requirements: [{ id: "price", instruction: 0, criterion: "Monthly price per vendor", evidence: "Vendor pricing page", dependsOn: [], exception: null }],
+            checks: [{ requirementId: "price", goalVersion: 2, status: "passed", feedback: "Matches the page", sourceIds: ["s1"] }],
+            assumptions: ["Prices in USD"],
+            userMessageId: "m1", assistantMessageId: "m2", createdAt: at, startedAt: at, deadlineAt: at, completedAt: at,
+            request: { text: "Compare eight products", files: [{ id: "cf1", name: "notes.txt", mediaType: "text/plain", size: chatText.length }] },
+            instructions: [
+              { kind: "steer", text: "Use monthly prices", createdAt: at },
+              { kind: "approval", text: null, createdAt: at },
+            ],
+            progress: [
+              { status: "working", message: "Read 3 sources", createdAt: at },
+              { status: "completed", message: "Verified 8 of 8 prices", createdAt: at },
+            ],
+            actions: [{ id: "act1", tool: "save_note", effect: "local", state: "succeeded", receiptSummary: "Saved a note", createdAt: at, updatedAt: at }],
+            sources: [{ id: "s1", url: "https://vendor.test/pricing", title: "Pricing", httpStatus: 200, passage: "$9 per user", digest: "d".repeat(64), capturedAt: at }],
+            files: [
+              { id: "v1", fileId: "file1", revision: 1, filename: "table.txt", mediaType: "text/plain", sizeBytes: draftOne.length, digest: "1".repeat(64), published: false, createdAt: at, path: "files/chats/t1/tasks/r1/table.txt" },
+              { id: "v2", fileId: "file1", revision: 2, filename: "table.txt", mediaType: "text/plain", sizeBytes: draftTwo.length, digest: "2".repeat(64), published: true, createdAt: at, path: "files/chats/t1/tasks/r1/table (2).txt" },
+            ],
+          },
+          {
+            id: "r2", status: "queued", statusMessage: "Starting your task", budgetMinutes: 60, goalVersion: 1,
+            requirements: [], checks: [], assumptions: [], userMessageId: null, assistantMessageId: null,
+            createdAt: at, startedAt: null, deadlineAt: null, completedAt: null,
+            request: { text: "Then draft an email", files: [] },
+            instructions: [], progress: [], actions: [], sources: [], files: [],
+          },
+        ],
       },
     ]);
     expect(json(entries, `${root}/settings.json`)).toEqual({ primaryModel: null, personality: "bare-llm", updatedAt: at });
@@ -208,12 +286,17 @@ describe("GET /api/account/export", () => {
     expect(entries.get(`${root}/files/projects/p1/brief.docx`)!.equals(Buffer.from(contextDocx))).toBe(true);
     expect(entries.get(`${root}/files/chats/t1/notes.txt`)!.equals(chatText)).toBe(true);
     expect(entries.get(`${root}/files/chats/t1/i1.png`)!.equals(chatPng)).toBe(true);
+    // Every draft version of a task's file is its own file, read through the owner-scoped lookup.
+    expect(entries.get(`${root}/files/chats/t1/tasks/r1/table.txt`)!.equals(draftOne)).toBe(true);
+    expect(entries.get(`${root}/files/chats/t1/tasks/r1/table (2).txt`)!.equals(draftTwo)).toBe(true);
 
     // The legacy file without a contract was gone from storage: listed, not invented.
     const readme = entries.get(`${root}/README.txt`)!.toString();
     expect(readme).toContain('"revisionOf" is the id of the earlier draft');
     expect(readme).toContain('"confirmedParty" is the');
     expect(readme).toContain('"plan" is the');
+    expect(readme).toContain('"tasks" are the background tasks');
+    expect(readme).toContain("files/chats/<chat id>/tasks/<task id>/");
     expect(readme).toContain("These files were deleted or could not be found");
     expect(readme).toContain("  files/contracts/unlinked/old.pdf");
     expect(entries.has(`${root}/files/contracts/unlinked/old.pdf`)).toBe(false);
@@ -221,6 +304,8 @@ describe("GET /api/account/export", () => {
     // Chat bytes are read through the owner-scoped lookups.
     expect(getChatFileForUser).toHaveBeenCalledWith("owner", "t1", "cf1");
     expect(getChatImageForUser).toHaveBeenCalledWith("owner", "t1", "i1");
+    expect(getChatRunFileForUser).toHaveBeenCalledWith("owner", "t1", "r1", "v1");
+    expect(getChatRunFileForUser).toHaveBeenCalledWith("owner", "t1", "r1", "v2");
     expect(readObject).toHaveBeenCalledWith("context/p1/brief.docx", expect.any(AbortSignal));
 
     // Internal storage locations and the owner ID never reach the archive.
@@ -230,6 +315,8 @@ describe("GET /api/account/export", () => {
     expect(text).not.toContain("context/p1/brief.docx");
     expect(text).not.toContain('"owner"');
     expect(text).not.toContain("userId");
+    expect(text).not.toContain('"runId"');
+    expect(text).not.toContain('"requestText"');
   });
 
   it("returns JSON 500 when the export cannot be read", async () => {

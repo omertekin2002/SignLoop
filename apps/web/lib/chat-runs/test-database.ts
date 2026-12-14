@@ -1,0 +1,59 @@
+// Import this fixture before server-db in each PostgreSQL task suite. No real provider,
+// account credentials or configured database are used by these tests.
+import { afterAll, beforeAll, describe, vi } from "vitest";
+import { Pool } from "pg";
+import { randomUUID } from "node:crypto";
+import { runMigrations } from "../../db/migrations.js";
+const connectionString = process.env.SIGNLOOP_TEST_DATABASE_URL;
+const { pool } = vi.hoisted(() => ({ pool: { current: null as Pool | null } }));
+vi.mock("@vercel/postgres", () => {
+  const sql = Object.assign(
+    (strings: TemplateStringsArray, ...values: unknown[]) =>
+      pool.current!.query(
+        strings.reduce(
+          (query, part, index) => query + (index ? "$" + index : "") + part,
+          "",
+        ),
+        values,
+      ),
+    {
+      query: (query: string, values?: unknown[]) =>
+        pool.current!.query(query, values),
+      connect: () => pool.current!.connect(),
+    },
+  );
+  return { sql };
+});
+import { createChatThreadForUser } from "../server-db";
+// eslint-disable-next-line turbo/no-undeclared-env-vars -- Disposable database launcher, outside Turbo.
+if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
+  throw new Error("Missing disposable PostgreSQL.");
+export const database = describe.skipIf(!connectionString);
+export function setupTaskDatabase() {
+  beforeAll(async () => {
+    const url = new URL(connectionString!);
+    if (url.hostname !== "localhost" || url.pathname !== "/signloop_test")
+      throw new Error("Disposable local database required.");
+    pool.current = new Pool({ connectionString, max: 12 });
+    const client = await pool.current.connect();
+    try {
+      await runMigrations(client);
+    } finally {
+      client.release();
+    }
+    vi.stubEnv("SKIP_SCHEMA_BOOTSTRAP", "1");
+    vi.stubEnv("CHAT_DAILY_REQUEST_LIMIT", "1000");
+    vi.stubEnv("CHAT_CONCURRENCY_LIMIT", "8");
+  });
+  afterAll(async () => {
+    await pool.current?.end();
+    vi.unstubAllEnvs();
+  });
+}
+export const db = () => pool.current!;
+export async function taskOwner() {
+  const userId = "tasks-" + randomUUID();
+  await db().query("INSERT INTO application_users(id) VALUES ($1)", [userId]);
+  const thread = await createChatThreadForUser({ userId });
+  return { userId, threadId: thread.id };
+}

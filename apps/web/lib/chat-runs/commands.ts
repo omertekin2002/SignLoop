@@ -1,0 +1,187 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
+import {
+  canonicalDigest,
+  charge,
+  insertRun,
+  lockRun,
+  milestone,
+  RunError,
+  runTransaction,
+} from "./store";
+import {
+  initialWork,
+  isFinished,
+  type RunCommand,
+  type RunStatus,
+} from "./types";
+
+const change = z
+  .string()
+  .min(1)
+  .max(MAX_CHAT_MESSAGE_LENGTH)
+  .refine((s) => s.trim().length > 0 && !s.includes("\0"));
+export const commandSchema = z.strictObject({
+  commandId: z.uuid(),
+  expectedVersion: z.number().int().positive(),
+  action: z.discriminatedUnion("type", [
+    z.strictObject({ type: z.literal("pause") }),
+    z.strictObject({ type: z.literal("resume") }),
+    z.strictObject({ type: z.literal("stop") }),
+    z.strictObject({ type: z.literal("steer"), text: change }),
+    z.strictObject({ type: z.literal("queue_next"), text: change }),
+  ]),
+});
+export type CommandSubmission = {
+  commandId: string;
+  expectedVersion: number;
+  action: RunCommand;
+};
+
+export async function submitCommand(
+  userId: string,
+  id: string,
+  submission: CommandSubmission,
+) {
+  const { commandId, expectedVersion, action } =
+    commandSchema.parse(submission);
+  const fingerprint = canonicalDigest(action);
+  return runTransaction(async (db) => {
+    const thread = await db.query<{ threadId: string }>(
+      `SELECT t.id AS "threadId" FROM chat_threads t JOIN chat_runs r ON r.thread_id=t.id
+        WHERE r.id=$1 AND t.user_id=$2`,
+      [id, userId],
+    );
+    if (!thread.rows[0]) throw new RunError("gone");
+    const run = await lockRun(db, {
+      userId,
+      id,
+      threadId: thread.rows[0].threadId,
+    });
+    const existing = await db.query<{
+      digest: string;
+      seq: number;
+      version: number;
+    }>(
+      `SELECT digest,seq,applied_version AS version FROM chat_run_commands WHERE run_id=$1 AND command_id=$2`,
+      [id, commandId],
+    );
+    if (existing.rows[0]) {
+      const old = existing.rows[0];
+      if (old.digest !== fingerprint) throw new RunError("conflict");
+      return { seq: old.seq, appliedVersion: old.version, duplicate: true };
+    }
+    if (
+      isFinished(run.status) ||
+      run.status === "queued" ||
+      run.status === "stopping"
+    )
+      throw new RunError("conflict");
+    if (
+      action.type !== "stop" &&
+      (expectedVersion !== run.version ||
+        run.commandSeq >= 100 ||
+        (run.expiresAt && run.expiresAt <= run.asOf))
+    )
+      throw new RunError("stale");
+    let status: RunStatus = run.status;
+    let message = run.message;
+    let work = run.work;
+    let goalVersion = run.goalVersion;
+    const isQueue = action.type === "queue_next";
+    switch (action.type) {
+      case "pause":
+        if (run.status === "paused" || run.status === "needs_input")
+          throw new RunError("conflict");
+        status = "paused";
+        message = "Paused. Resume within 24 hours.";
+        break;
+      case "resume":
+        if (run.status !== "paused") throw new RunError("conflict");
+        status = "working";
+        message = "Resuming your task";
+        break;
+      case "stop":
+        status = "stopping";
+        message = "Stopping your task";
+        break;
+      case "steer":
+        if (run.work.amendments.length >= 12) throw new RunError("capacity");
+        goalVersion++;
+        // Invalidate every verdict and proposal. Preserve the source and draft ledgers and
+        // complete exchanges, never a pending call without its result.
+        work = {
+          ...initialWork(),
+          history: run.work.history,
+          amendments: [...run.work.amendments, action.text],
+        };
+        status = run.status === "paused" ? "paused" : "working";
+        message = "Updated the goal. The affected results need a fresh check.";
+        break;
+      case "queue_next":
+        if (
+          (
+            await db.query(
+              "SELECT id FROM chat_runs WHERE thread_id=$1 AND status='queued'",
+              [run.threadId],
+            )
+          ).rowCount
+        )
+          throw new RunError("conflict");
+        await insertRun(
+          db,
+          run.threadId,
+          randomUUID(),
+          {
+            text: action.text,
+            files: [],
+            budgetMinutes: run.input.budgetMinutes,
+          },
+          true,
+        );
+        break;
+    }
+    const seq = run.commandSeq + 1;
+    // Queueing a separate question must not invalidate work in flight on this one.
+    const version = run.version + (isQueue ? 0 : 1);
+    if (action.type === "stop" || action.type === "steer") {
+      await db.query(
+        `UPDATE chat_run_actions SET state=CASE WHEN effect IN ('local','external') AND state='executing'
+          THEN 'unknown' ELSE 'obsolete' END, updated_at=clock_timestamp()
+        WHERE run_id=$1 AND state IN ('pending','executing','proposed')`,
+        [id],
+      );
+    }
+    await db.query(
+      `INSERT INTO chat_run_commands(run_id,command_id,seq,digest,body,applied_version)
+      VALUES ($1,$2,$3,$4,$5,$6)`,
+      [id, commandId, seq, fingerprint, JSON.stringify(action), version],
+    );
+    await db.query(
+      `UPDATE chat_runs SET command_seq=$2,state_version=$3,status=$4,goal_version=$5,
+      work_json=$6,previous_work=CASE WHEN goal_version<>$5 THEN NULL ELSE previous_work END,
+      last_message=$7,
+      deadline_at=CASE WHEN frozen_at IS NOT NULL AND $4 NOT IN ('paused','needs_input')
+        THEN deadline_at+(clock_timestamp()-frozen_at) ELSE deadline_at END,
+      frozen_at=CASE WHEN $4 IN ('paused','needs_input') THEN coalesce(frozen_at,clock_timestamp()) ELSE NULL END,
+      next_wake_at=CASE WHEN $8 THEN next_wake_at ELSE clock_timestamp() END,
+      recover_at=CASE WHEN $8 THEN recover_at WHEN workflow_id IS NULL THEN clock_timestamp()
+        ELSE least(recover_at,clock_timestamp()+interval '90 seconds') END
+      WHERE id=$1`,
+      [
+        id,
+        seq,
+        version,
+        status,
+        goalVersion,
+        JSON.stringify(work),
+        message,
+        isQueue,
+      ],
+    );
+    await milestone(db, id);
+    if (isQueue) await charge(db, userId);
+    return { seq, appliedVersion: version, duplicate: false };
+  });
+}

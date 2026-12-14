@@ -1,0 +1,397 @@
+import { createHash, randomUUID } from "node:crypto";
+import { sql, type VercelPoolClient } from "@vercel/postgres";
+import {
+  ensureSchema,
+  prepareChatTurnInTransaction,
+  type ChatMessageRecord,
+} from "@/lib/server-db";
+import { savedChatFile, MAX_CHAT_FILES_PER_MESSAGE, type ChatFileInfo } from "@/lib/chat-files-constants";
+import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
+import type { AccountQuota, AdmissionRejection } from "@/lib/inference-policy";
+import { chargeTaskRequest } from "./admission";
+import { EMPTY_USAGE } from "./budget";
+import {
+  initialWork,
+  type RunInput,
+  type RunRow,
+  type RunSnapshot,
+  type RunEvent,
+  type Dispatch,
+  type WorkerIdentity,
+} from "./types";
+
+export class RunError extends Error {
+  constructor(
+    readonly code:
+      | "gone"
+      | "conflict"
+      | "stale"
+      | "budget"
+      | "invalid"
+      | "quota"
+      | "capacity"
+      | "unverified",
+    readonly rejection?: AdmissionRejection,
+  ) {
+    super("Task " + code);
+  }
+}
+
+export const digest = (input: string | Uint8Array) =>
+  createHash("sha256").update(input).digest("hex");
+
+// Stable across key order changes and PostgreSQL JSONB round trips.
+export function canonicalDigest(value: unknown): string {
+  return digest(
+    JSON.stringify(value, (_, v) =>
+      v && typeof v === "object" && !Array.isArray(v)
+        ? Object.fromEntries(
+            Object.keys(v)
+              .sort()
+              .map((k) => [k, v[k]]),
+          )
+        : v,
+    ),
+  );
+}
+
+export async function runTransaction<T>(
+  operation: (db: VercelPoolClient) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  await ensureSchema();
+  const db = await sql.connect();
+  try {
+    signal?.throwIfAborted();
+    await db.query("BEGIN");
+    const result = await operation(db);
+    signal?.throwIfAborted();
+    await db.query("COMMIT");
+    return result;
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    db.release();
+  }
+}
+
+export const RUN_COLUMNS = `r.id, r.thread_id AS "threadId", t.user_id AS "userId", r.turn_id AS "turnId",
+  r.input_json AS input, r.input_digest AS "inputDigest", r.state_version AS version, r.goal_version AS "goalVersion",
+  r.status, r.event_seq AS "lastSeq", r.command_seq AS "commandSeq", r.last_message AS message, r.work_json AS work,
+  r.usage_json AS usage, r.lease_generation AS generation, r.slot_token AS slot,
+  coalesce(r.lease_until > clock_timestamp(),false) AS "leaseLive", r.dispatch_key AS "dispatchKey",
+  r.workflow_id AS "workflowId", r.runtime_version AS "runtimeVersion",
+  greatest(0,extract(epoch FROM (r.deadline_at - coalesce(r.frozen_at, r.completed_at, clock_timestamp()))) * 1000)::integer AS "remainingMs",
+  greatest(0,extract(epoch FROM (r.next_wake_at - clock_timestamp())) * 1000)::integer AS "wakeInMs",
+  clock_timestamp() AS "asOf", r.frozen_at + interval '24 hours' AS "expiresAt"`;
+
+export type Owner = { userId: string; threadId: string };
+export async function lockThread(
+  db: VercelPoolClient,
+  { userId, threadId }: Owner,
+) {
+  if (
+    !(
+      await db.query("SELECT id FROM application_users WHERE id=$1 FOR SHARE", [
+        userId,
+      ])
+    ).rowCount
+  )
+    throw new RunError("gone");
+  const thread = await db.query<{ focus: string | null }>(
+    "SELECT focus_contract_id AS focus FROM chat_threads WHERE id=$1 AND user_id=$2 FOR UPDATE",
+    [threadId, userId],
+  );
+  if (!thread.rows[0]) throw new RunError("gone");
+  return thread.rows[0];
+}
+
+export async function lockRun(
+  db: VercelPoolClient,
+  ref: Owner & { id: string },
+) {
+  await lockThread(db, ref);
+  const { rows } = await db.query<RunRow>(
+    `SELECT ${RUN_COLUMNS} FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
+      WHERE t.user_id=$1 AND r.id=$2 AND t.id=$3 FOR UPDATE OF r`,
+    [ref.userId, ref.id, ref.threadId],
+  );
+  if (!rows[0]) throw new RunError("gone");
+  return rows[0];
+}
+
+export async function milestone(db: VercelPoolClient, id: string) {
+  await db.query(
+    `WITH bumped AS (
+    UPDATE chat_runs SET event_seq=event_seq+1 WHERE id=$1
+    RETURNING id, event_seq, state_version, status, last_message
+  ) INSERT INTO chat_run_events(run_id,seq,state_version,status,message)
+    SELECT * FROM bumped`,
+    [id],
+  );
+  await db.query(
+    `DELETE FROM chat_run_events WHERE run_id=$1 AND seq <=
+    (SELECT event_seq-128 FROM chat_runs WHERE id=$1)`,
+    [id],
+  );
+}
+
+export function inputDigest(input: RunInput) {
+  return canonicalDigest({
+    text: input.text,
+    files: input.files.map((f) => f.id.toLowerCase()).sort(),
+    budgetMinutes: input.budgetMinutes,
+    focusContractId: input.focusContractId?.toLowerCase(),
+  });
+}
+
+export async function insertRun(
+  db: VercelPoolClient,
+  threadId: string,
+  turnId: string,
+  input: RunInput,
+  queued = false,
+) {
+  // Derive every descriptor from the locked thread, including after a long upload.
+  if (
+    !input.text.trim() ||
+    input.text.includes("\0") ||
+    input.text.length > MAX_CHAT_MESSAGE_LENGTH ||
+    input.files.length > MAX_CHAT_FILES_PER_MESSAGE ||
+    ![30, 60].includes(input.budgetMinutes)
+  )
+    throw new RunError("invalid");
+  const ids = input.files.map((f) => f.id.toLowerCase());
+  const docs = await db.query<ChatFileInfo>(
+    `SELECT id, filename AS name, media_type AS "mediaType", octet_length(file_data) AS size, warning
+     FROM chat_files WHERE thread_id=$1 AND id=ANY($2::uuid[]) AND media_type NOT LIKE 'image/%'
+     ORDER BY array_position($2::uuid[],id)`,
+    [threadId, ids],
+  );
+  if (docs.rows.length !== ids.length) throw new RunError("invalid");
+  const canonical = {
+    ...input,
+    files: docs.rows.map((f) => savedChatFile(f, threadId)),
+  };
+  const occupied = await db.query<{ n: number }>(
+    `SELECT
+    (SELECT count(*) FROM chat_files WHERE thread_id=$1)::integer +
+    (SELECT count(*) FROM chat_runs WHERE thread_id=$1 AND completed_at IS NULL)::integer*2 AS n`,
+    [threadId],
+  );
+  if (occupied.rows[0]!.n > 98) throw new RunError("capacity");
+  const id = randomUUID();
+  await db.query(
+    `INSERT INTO chat_runs
+    (id,thread_id,turn_id,input_json,input_digest,budget_minutes,status,work_json,usage_json,started_at,deadline_at,last_message)
+    VALUES ($1,$2,$3,$4::jsonb,$5,$6::smallint,$7,$8,$9,
+      CASE WHEN $10 THEN NULL ELSE clock_timestamp() END,
+      CASE WHEN $10 THEN NULL ELSE clock_timestamp()+$6::smallint*interval '1 minute' END,$11)`,
+    [
+      id,
+      threadId,
+      turnId,
+      JSON.stringify(canonical),
+      inputDigest(canonical),
+      input.budgetMinutes,
+      queued ? "queued" : "starting",
+      JSON.stringify(initialWork()),
+      JSON.stringify(EMPTY_USAGE),
+      queued,
+      queued ? "Queued for the next turn" : "Starting your task",
+    ],
+  );
+  await db.query("UPDATE chat_threads SET updated_at=now() WHERE id=$1", [
+    threadId,
+  ]);
+  await milestone(db, id);
+  return id;
+}
+
+export async function charge(db: VercelPoolClient, userId: string) {
+  const result = await chargeTaskRequest(db, userId);
+  if ("reason" in result) throw new RunError("quota", result);
+  return result.quota;
+}
+
+export type AcceptedTask =
+  | { id: string; duplicate: boolean; quota?: AccountQuota }
+  | { replay: ChatMessageRecord[] };
+export async function acceptRun(
+  owner: Owner,
+  turnId: string,
+  input: RunInput,
+  signal?: AbortSignal,
+): Promise<AcceptedTask> {
+  return runTransaction(async (db) => {
+    const thread = await lockThread(db, owner);
+    const { rows } = await db.query<{
+      id: string;
+      turnId: string;
+      digest: string;
+    }>(
+      `SELECT id,turn_id AS "turnId",input_digest AS digest FROM chat_runs WHERE thread_id=$1
+       AND (turn_id=$2 OR completed_at IS NULL)`,
+      [owner.threadId, turnId],
+    );
+    const match = rows.find((row) => row.turnId === turnId.toLowerCase());
+    if (match) {
+      if (match.digest !== inputDigest(input)) throw new RunError("conflict");
+      return { id: match.id, duplicate: true };
+    }
+    if (rows.length || thread.focus || input.focusContractId)
+      throw new RunError("conflict");
+    const replay = await prepareChatTurnInTransaction(
+      db,
+      owner.userId,
+      owner.threadId,
+      turnId.toLowerCase(),
+    );
+    if (replay) {
+      if (replay[0]?.content !== input.text.trim())
+        throw new RunError("conflict");
+      return { replay };
+    }
+    const id = await insertRun(db, owner.threadId, turnId, input);
+    // The global quota lock is held only until COMMIT. A refusal rolls back the outbox too.
+    return { id, duplicate: false, quota: await charge(db, owner.userId) };
+  }, signal);
+}
+
+/** This lookup is intentionally unavailable to the HTTP client. Only a worker holding
+ * the registered workflow id and the current generation key may enter the loop. */
+export async function loadWorkerRun(
+  worker: WorkerIdentity,
+): Promise<RunRow | null> {
+  await ensureSchema();
+  const { rows } = await sql.query<RunRow>(
+    `SELECT ${RUN_COLUMNS} FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
+      JOIN application_users u ON u.id=t.user_id
+      WHERE r.id=$1 AND r.dispatch_key=$2 AND r.workflow_id=$3 AND r.completed_at IS NULL
+        AND r.status<>'queued' AND r.runtime_version=1`,
+    [worker.id, worker.dispatchKey, worker.workflowId],
+  );
+  return rows[0] ?? null;
+}
+
+export async function getActiveRunId({ userId, threadId }: Owner) {
+  await ensureSchema();
+  const { rows } = await sql.query<{ id: string; turnId: string }>(
+    `SELECT r.id,r.turn_id AS "turnId" FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
+     WHERE t.user_id=$1 AND t.id=$2 AND r.completed_at IS NULL AND r.status<>'queued'`,
+    [userId, threadId],
+  );
+  return rows[0] ?? null;
+}
+
+/** Immutable public projection at a single cursor. Never spread private work into a response. */
+export async function getRunSnapshot(
+  userId: string,
+  id: string,
+): Promise<RunSnapshot | null> {
+  await ensureSchema();
+  const { rows } = await sql.query<
+    RunRow & Pick<RunSnapshot, "sources" | "files" | "queued">
+  >(
+    `SELECT ${RUN_COLUMNS},
+     coalesce((SELECT jsonb_agg(s) FROM (
+       SELECT id,title,source_url AS url,status FROM chat_run_sources WHERE run_id=r.id
+       ORDER BY captured_at DESC,id LIMIT 8) s),'[]') AS sources,
+     coalesce((SELECT jsonb_agg(f) FROM (
+       SELECT DISTINCT ON(file_id) id, filename AS name, revision, octet_length(file_data) AS size
+       FROM chat_run_files WHERE run_id=r.id ORDER BY file_id,revision DESC) f),'[]') AS files,
+     (SELECT input_json->>'text' FROM chat_runs q WHERE q.thread_id=t.id AND q.status='queued') AS queued
+     FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id WHERE t.user_id=$1 AND r.id=$2`,
+    [userId, id],
+  );
+  const run = rows[0];
+  if (!run) return null;
+  return {
+    id: run.id,
+    threadId: run.threadId,
+    turnId: run.turnId,
+    version: run.version,
+    goalVersion: run.goalVersion,
+    status: run.status,
+    lastSeq: run.lastSeq,
+    message: run.message,
+    input: run.input,
+    amendments: run.work.amendments,
+    requirements: run.work.requirements.map(({ id, criterion }) => ({
+      id,
+      criterion,
+      checked: run.work.checks.some(
+        (check) =>
+          check.goalVersion === run.goalVersion &&
+          check.requirementId === id &&
+          (check.status === "passed" || check.status === "exception"),
+      ),
+    })),
+    assumptions: run.work.assumptions,
+    files: run.files,
+    sources: run.sources,
+    queued: run.queued,
+    remainingMs: run.remainingMs,
+    asOf: new Date(run.asOf).toISOString(),
+    expiresAt: run.expiresAt ? new Date(run.expiresAt).toISOString() : null,
+  };
+}
+
+export async function getRunEvents(userId: string, id: string, after: number) {
+  await ensureSchema();
+  const { rows } = await sql.query<{
+    lastSeq: number;
+    finished: boolean;
+    events: RunEvent[];
+  }>(
+    `SELECT r.event_seq AS "lastSeq", r.completed_at IS NOT NULL AS finished,
+      coalesce((SELECT jsonb_agg(e ORDER BY e.seq) FROM (
+        SELECT seq,state_version AS version,status,message,created_at AS "createdAt"
+        FROM chat_run_events WHERE run_id=r.id AND seq>$3 ORDER BY seq LIMIT 128) e),'[]') AS events
+     FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id WHERE t.user_id=$1 AND r.id=$2`,
+    [userId, id, after],
+  );
+  const data = rows[0];
+  if (!data) return null;
+  if (
+    after > data.lastSeq ||
+    (after < data.lastSeq && data.events[0]?.seq !== after + 1)
+  )
+    throw new RunError("stale");
+  return data;
+}
+
+// The outbox lives on the run. Ambiguous starts keep their key. A scheduler that
+// disappeared after confirmation loses its generation before a replacement starts.
+export async function claimDispatches(
+  id?: string,
+  limit = 8,
+): Promise<Dispatch[]> {
+  await ensureSchema();
+  const { rows } = await sql.query<Dispatch>(
+    `WITH due AS (SELECT id FROM chat_runs WHERE completed_at IS NULL AND status<>'queued'
+       AND runtime_version=1 AND ($1::uuid IS NULL OR id=$1)
+       AND recover_at<=clock_timestamp() AND (delivery_until IS NULL OR delivery_until<=clock_timestamp())
+       AND (lease_until IS NULL OR lease_until<=clock_timestamp())
+       ORDER BY recover_at,id LIMIT $2 FOR UPDATE SKIP LOCKED)
+     UPDATE chat_runs r SET
+       dispatch_key=CASE WHEN workflow_id IS NOT NULL THEN gen_random_uuid() ELSE dispatch_key END,
+       workflow_id=NULL, delivery_attempts=delivery_attempts+1,
+       delivery_until=clock_timestamp()+interval '30 seconds',
+       recover_at=clock_timestamp()+interval '30 seconds'
+     FROM due WHERE r.id=due.id RETURNING r.id, r.dispatch_key AS "dispatchKey"`,
+    [id ?? null, Math.max(1, Math.min(16, limit))],
+  );
+  return rows;
+}
+
+export async function confirmDispatch(ref: WorkerIdentity): Promise<boolean> {
+  await ensureSchema();
+  const { rowCount } = await sql.query(
+    `UPDATE chat_runs SET workflow_id=$3, delivery_until=NULL,recover_at=clock_timestamp()+interval '3 minutes'
+     WHERE id=$1 AND dispatch_key=$2 AND completed_at IS NULL AND (workflow_id IS NULL OR workflow_id=$3)`,
+    [ref.id, ref.dispatchKey, ref.workflowId],
+  );
+  return Boolean(rowCount);
+}
