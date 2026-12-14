@@ -47,8 +47,8 @@ const stored = new Map<string, Uint8Array<ArrayBuffer>>([
 
 const workspace: AccountExportData = {
   contracts: [
-    { id: "c1", projectId: "p1", title: "Lease", status: "ANALYZED", textContent: "Clause 1.", extractionWarning: null, confirmedJurisdiction: "Ontario", jurisdictionConfirmedAt: at, confirmedParty: "Example Studio Ltd", partyConfirmedAt: at, revisionOf: null, createdAt: at, updatedAt: at },
-    { id: "c2", projectId: "p1", title: "Lease v2", status: "DRAFT", textContent: null, extractionWarning: null, confirmedJurisdiction: null, jurisdictionConfirmedAt: null, confirmedParty: null, partyConfirmedAt: null, revisionOf: "c1", createdAt: at, updatedAt: at },
+    { id: "c1", projectId: "p1", title: "Lease", status: "ANALYZED", textContent: "Clause 1.", extractionWarning: null, pageCoverage: { version: 1, pageCount: 3, ocrPages: [2], unreadPages: [{ page: 3, reason: "ocr_cap" }] }, confirmedJurisdiction: "Ontario", jurisdictionConfirmedAt: at, confirmedParty: "Example Studio Ltd", partyConfirmedAt: at, revisionOf: null, createdAt: at, updatedAt: at },
+    { id: "c2", projectId: "p1", title: "Lease v2", status: "DRAFT", textContent: null, extractionWarning: null, pageCoverage: null, confirmedJurisdiction: null, jurisdictionConfirmedAt: null, confirmedParty: null, partyConfirmedAt: null, revisionOf: "c1", createdAt: at, updatedAt: at },
   ],
   contractFiles: [
     { id: "f1", contractId: "c1", fileName: "lease.pdf", contentType: "application/pdf", sizeBytes: contractPdf.length, extractionMethod: "pdf_text", extractionConfidence: null, createdAt: at, storageKey: "https://store.private.blob.vercel-storage.com/contracts/c1/lease.pdf" },
@@ -162,7 +162,7 @@ describe("GET /api/account/export", () => {
 
     expect(json(entries, `${root}/contracts.json`)).toEqual([
       {
-        id: "c1", projectId: "p1", title: "Lease", status: "ANALYZED", text: "Clause 1.", extractionWarning: null, confirmedJurisdiction: "Ontario", jurisdictionConfirmedAt: at, confirmedParty: "Example Studio Ltd", partyConfirmedAt: at, revisionOf: null, createdAt: at, updatedAt: at,
+        id: "c1", projectId: "p1", title: "Lease", status: "ANALYZED", text: "Clause 1.", extractionWarning: null, pageCoverage: { version: 1, pageCount: 3, ocrPages: [2], unreadPages: [{ page: 3, reason: "ocr_cap" }] }, confirmedJurisdiction: "Ontario", jurisdictionConfirmedAt: at, confirmedParty: "Example Studio Ltd", partyConfirmedAt: at, revisionOf: null, createdAt: at, updatedAt: at,
         files: [
           { id: "f1", fileName: "lease.pdf", contentType: "application/pdf", sizeBytes: contractPdf.length, extractionMethod: "pdf_text", extractionConfidence: null, uploadedAt: at, path: "files/contracts/c1/lease.pdf" },
           { id: "f2", fileName: "../lease.pdf", contentType: "application/pdf", sizeBytes: 1, extractionMethod: null, extractionConfidence: null, uploadedAt: at, path: "files/contracts/c1/_lease.pdf" },
@@ -174,7 +174,7 @@ describe("GET /api/account/export", () => {
         ],
       },
       {
-        id: "c2", projectId: "p1", title: "Lease v2", status: "DRAFT", text: null, extractionWarning: null, confirmedJurisdiction: null, jurisdictionConfirmedAt: null, confirmedParty: null, partyConfirmedAt: null, revisionOf: "c1", createdAt: at, updatedAt: at,
+        id: "c2", projectId: "p1", title: "Lease v2", status: "DRAFT", text: null, extractionWarning: null, pageCoverage: null, confirmedJurisdiction: null, jurisdictionConfirmedAt: null, confirmedParty: null, partyConfirmedAt: null, revisionOf: "c1", createdAt: at, updatedAt: at,
         files: [],
         notes: null,
         decisions: [],
@@ -214,6 +214,7 @@ describe("GET /api/account/export", () => {
     expect(readme).toContain('"revisionOf" is the id of the earlier draft');
     expect(readme).toContain('"confirmedParty" is the');
     expect(readme).toContain('"plan" is the');
+    expect(readme).toContain('"pageCoverage" says how an uploaded PDF was read');
     expect(readme).toContain("These files were deleted or could not be found");
     expect(readme).toContain("  files/contracts/unlinked/old.pdf");
     expect(entries.has(`${root}/files/contracts/unlinked/old.pdf`)).toBe(false);

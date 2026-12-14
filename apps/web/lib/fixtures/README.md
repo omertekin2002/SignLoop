@@ -94,7 +94,7 @@ bun --no-env-file run test lib/image-extraction.integration.test.ts lib/pdf-extr
 ## Generated parse benchmark fixtures
 
 `../parse-bench/fixtures.ts` builds the parse benchmark's documents in memory
-when `bun run bench:parse` or `../parse-bench/vector-only-gap.test.ts` runs;
+when `bun run bench:parse` or `../parse-bench/vector-only-pages.test.ts` runs;
 none is committed. They are built with pdf-lib 1.17.1 (no metadata, dates or
 document ID, saved with `useObjectStreams: false`, so each PDF is
 byte-for-byte repeatable) and the docx package (whose timestamps make DOCX

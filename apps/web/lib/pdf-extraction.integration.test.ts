@@ -73,8 +73,11 @@ describe("real PDF extraction", () => {
         "3. Term. This Agreement starts on the Effective Date and lasts twelve months. " +
         "4. Termination. Either party may terminate on sixty days written notice.",
       method: "pdf_parse",
+      pageCount: 3,
       confidence: 66,
       sparseTextPages: [2],
+      // The 8×8 raster is too small to hold content, so the page is classified blank.
+      unreadPageReasons: [{ page: 2, reason: "blank" }],
     });
   });
 
@@ -95,8 +98,11 @@ describe("real PDF extraction", () => {
         "3. Fees. The Customer will pay a monthly fee of 2,000 USD in advance. " +
         "4. Termination. Either party may end this Exhibit on thirty days written notice.",
       method: "pdf_parse",
+      pageCount: 3,
       confidence: 66,
       sparseTextPages: [1],
+      // Nothing but its few words of text is drawn on the page.
+      unreadPageReasons: [{ page: 1, reason: "blank" }],
     });
   });
   it("extracts visible FreeText values even when they are absent from the page text layer", async () => {
@@ -364,8 +370,10 @@ describe("real PDF extraction", () => {
     expect(result).toEqual({
       text: "",
       method: "pdf_scanned",
+      pageCount: 1,
       confidence: 0,
       sparseTextPages: [1],
+      unreadPageReasons: [{ page: 1, reason: "image_unusable" }],
     });
   });
 
@@ -383,8 +391,10 @@ describe("real PDF extraction", () => {
     expect(result).toEqual({
       text: "",
       method: "pdf_scanned",
+      pageCount: 1,
       confidence: 0,
       sparseTextPages: [1],
+      unreadPageReasons: [{ page: 1, reason: "image_unusable" }],
     });
   });
 
@@ -407,8 +417,10 @@ describe("real PDF extraction", () => {
     expect(result).toEqual({
       text: "",
       method: "pdf_scanned",
+      pageCount: 1,
       confidence: 0,
       sparseTextPages: [1],
+      unreadPageReasons: [{ page: 1, reason: "image_unusable" }],
     });
   });
 
@@ -436,8 +448,10 @@ describe("real PDF extraction", () => {
     expect(result).toEqual({
       text: "",
       method: "pdf_scanned",
+      pageCount: 1,
       confidence: 0,
       sparseTextPages: [1],
+      unreadPageReasons: [{ page: 1, reason: "image_unusable" }],
     });
   });
 
@@ -474,8 +488,11 @@ describe("real PDF extraction", () => {
     expect(result).toEqual({
       text: "",
       method: "pdf_scanned",
+      pageCount: 1,
       confidence: 0,
       sparseTextPages: [1],
+      // The strict reading shows PDF.js left the over-limit scan out, so nothing is said of the page.
+      unreadPageReasons: [{ page: 1, reason: "unknown" }],
     });
   });
 

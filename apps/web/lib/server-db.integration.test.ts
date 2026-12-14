@@ -345,6 +345,60 @@ describe.skipIf(!connectionString)("database integration", () => {
     ).toBe(warning);
   });
 
+  it("stores a PDF upload's per-page coverage and serves it from contract detail and the export, null for other files", async () => {
+    const pdf = await contract();
+    const text = await contract();
+    const corrupt = await contract();
+    const pageCoverage = {
+      version: 1 as const,
+      pageCount: 5,
+      ocrPages: [2],
+      unreadPages: [
+        { page: 4, reason: "ocr_cap" as const },
+        { page: 5, reason: "unknown" as const },
+      ],
+    };
+    const upload = (contractId: string, contentType: string) => ({
+      userId: "owner",
+      contractId,
+      projectId: null,
+      title: "Test",
+      fileName: "agreement",
+      storageKey: `page-coverage-${contractId}`,
+      bucket: "test",
+      contentType,
+      sizeBytes: 100,
+      extractionMethod: null,
+      extractionConfidence: null,
+      text: "Readable clause text.",
+    });
+    expect(
+      await saveContractUploadForUser({ ...upload(pdf.id, "application/pdf"), pageCoverage }),
+    ).toBe("saved");
+    expect(
+      await saveContractUploadForUser({ ...upload(text.id, "text/plain"), pageCoverage: null }),
+    ).toBe("saved");
+    expect(await saveContractUploadForUser(upload(corrupt.id, "application/pdf"))).toBe("saved");
+    // A stored value that does not parse reads as no coverage, never as a claim about pages.
+    await pool.current!.query(
+      `UPDATE contracts SET page_coverage_json = '{"version":1,"pageCount":2,"ocrPages":[3],"unreadPages":[]}'::jsonb
+       WHERE id = $1`,
+      [corrupt.id],
+    );
+
+    expect((await getContractByIdForUser("owner", pdf.id))?.pageCoverage).toEqual(pageCoverage);
+    expect((await getContractByIdForUser("owner", text.id))?.pageCoverage).toBeNull();
+    expect((await getContractByIdForUser("owner", corrupt.id))?.pageCoverage).toBeNull();
+    expect(await getContractByIdForUser("intruder", pdf.id)).toBeNull();
+
+    const exported = new Map(
+      (await getAccountExportForUser("owner")).contracts.map((row) => [row.id, row.pageCoverage]),
+    );
+    expect(exported.get(pdf.id)).toEqual(pageCoverage);
+    expect(exported.get(text.id)).toBeNull();
+    expect(exported.get(corrupt.id)).toBeNull();
+  });
+
   it("returns analysis coverage counts in contract detail without the text, in code points", async () => {
     const item = await contract();
     const textless = await getContractByIdForUser("owner", item.id);

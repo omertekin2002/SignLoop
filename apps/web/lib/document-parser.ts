@@ -44,12 +44,16 @@ export async function parseDocument(
       confidence:
         typeof extracted.confidence === "number" ? extracted.confidence : null,
       sparseTextPages: extracted.sparseTextPages ?? [],
+      ...(extracted.unreadPageReasons?.length
+        ? { unreadPageReasons: extracted.unreadPageReasons }
+        : {}),
       ...(extracted.ocrPages?.length
         ? {
             ocrPages: extracted.ocrPages,
             ocrConfidence: extracted.ocrConfidence,
           }
         : {}),
+      ...(extracted.pageCount ? { pageCount: extracted.pageCount } : {}),
     };
   } catch (error: unknown) {
     if (

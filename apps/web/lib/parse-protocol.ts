@@ -5,12 +5,13 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { z } from "zod";
+import { UNREAD_PAGE_REASONS } from "@/lib/unread-pages";
 import { MAX_MULTIPART_UPLOAD_FILE_SIZE } from "@/lib/upload-constants";
 
 // The contract between the upload routes and the parse-only function (app/api/internal/parse):
 // where it lives, how a call is signed, and the shapes of its request and answer. It imports only
-// node:crypto, zod and the dependency-free upload limits, so both sides can share it without
-// pulling in parsers or the database.
+// node:crypto, zod, the dependency-free upload limits and the unread-page reasons, so both sides
+// can share it without pulling in parsers or the database.
 
 export const PARSE_ROUTE = "/api/internal/parse";
 
@@ -61,9 +62,22 @@ export const parseOutcomeSchema = z.discriminatedUnion("ok", [
     method: z.enum(EXTRACTION_METHODS),
     confidence: z.number().nullable(),
     sparseTextPages: z.array(z.number().int().positive()),
+    // Why each of sparseTextPages was not read. Optional: an answer without it gets the generic
+    // wording.
+    unreadPageReasons: z
+      .array(
+        z.object({
+          page: z.number().int().positive(),
+          reason: z.enum(UNREAD_PAGE_REASONS),
+        }),
+      )
+      .optional(),
     // PDF pages read by OCR (method pdf_ocr) and their mean OCR confidence.
     ocrPages: z.array(z.number().int().positive()).optional(),
     ocrConfidence: z.number().min(0).max(100).optional(),
+    // A PDF's page count (pdf.numPages), on every PDF method. Optional: non-PDF answers and an
+    // older parse function's answers leave it out, and then no per-page coverage is recorded.
+    pageCount: z.number().int().positive().optional(),
   }),
   z.object({
     ok: z.literal(false),

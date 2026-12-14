@@ -110,6 +110,27 @@ describe("requestParse", () => {
     expect(bytesMatchParseRequest(signed!, buffer)).toBe(true);
   });
 
+  it("passes why each unread page was not read through, and accepts an answer without it", async () => {
+    const withReasons = {
+      ...parsed,
+      method: "pdf_ocr",
+      confidence: 83,
+      sparseTextPages: [4, 11],
+      unreadPageReasons: [
+        { page: 4, reason: "blank" },
+        { page: 11, reason: "ocr_cap" },
+      ],
+      ocrPages: [1, 2, 3],
+      ocrConfidence: 91,
+    };
+    fetchMock.mockResolvedValueOnce(Response.json(withReasons));
+    expect(await call()).toEqual(withReasons);
+
+    const { unreadPageReasons: _omitted, ...withoutReasons } = withReasons;
+    fetchMock.mockResolvedValueOnce(Response.json(withoutReasons));
+    expect(await call()).toEqual(withoutReasons);
+  });
+
   it("passes typed parse errors through", async () => {
     const limit = { ok: false, kind: "limit", message: "PDF has too many pages." };
     fetchMock.mockResolvedValue(Response.json(limit));
@@ -122,6 +143,10 @@ describe("requestParse", () => {
     ["a redirect (Deployment Protection's login)", () => new Response(null, { status: 307, headers: { location: "https://vercel.com/sso" } })],
     ["a crashed function", () => new Response("FUNCTION_INVOCATION_FAILED", { status: 500 })],
     ["an answer of the wrong shape", () => Response.json({ ok: true, text: 42 })],
+    [
+      "an unread page reason outside the closed set",
+      () => Response.json({ ...parsed, sparseTextPages: [2], unreadPageReasons: [{ page: 2, reason: "skipped" }] }),
+    ],
     ["invalid JSON", () => new Response("{", { status: 200 })],
   ])("reports %s as unavailable", async (_label, respond) => {
     fetchMock.mockResolvedValue(respond());

@@ -129,6 +129,7 @@ async function executePost(
       contractId: id,
       text: extracted.text,
       extractionWarning: extracted.extractionWarning,
+      pageCoverage: extracted.pageCoverage,
       projectId: contract.projectId,
       title: contract.title,
       fileName: prepared.fileName,

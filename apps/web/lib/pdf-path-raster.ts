@@ -17,7 +17,7 @@ import {
 // non-rectangular clips) is left to the caller as unread.
 
 /**
- * The scale slice 3 renders drawn pages at: 200 dpi (PDF units are 1/72 inch). Body text of 10 pt
+ * The scale PDF OCR renders drawn pages at: 200 dpi (PDF units are 1/72 inch). Body text of 10 pt
  * comes out about 28 pixels tall, which Tesseract reads well, and a US Letter page is 1,700 × 2,200.
  */
 export const DRAWN_PAGE_RENDER_SCALE = 200 / 72;

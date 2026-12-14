@@ -7,8 +7,8 @@ import { encodePng } from "@/lib/png-encode";
 import { MAX_PDF_OCR_PAGES } from "@/lib/text-extraction";
 import { MAX_DIRECT_UPLOAD_FILE_SIZE } from "@/lib/upload-constants";
 
-// Synthetic documents for the parse benchmark (`bun run bench:parse`) and the vector-only gap test
-// (`vector-only-gap.test.ts`). Every fixture is built in memory from fixed text with the installed
+// Synthetic documents for the parse benchmark (`bun run bench:parse`) and the vector-only pages test
+// (`vector-only-pages.test.ts`). Every fixture is built in memory from fixed text with the installed
 // pdf-lib and docx packages, plus two committed files: `lib/fixtures/pdf-ocr-raster-page.pdf` (the
 // scanned page) and `lib/fonts/DejaVuSans.ttf` (outlines for the vector-only pages). Nothing is
 // random except a seeded generator, and no fixture holds a user document.
@@ -17,15 +17,9 @@ export const PDF_MIME_TYPE = "application/pdf";
 export const DOCX_MIME_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 
-/**
- * The method the drawn-page benchmark entry reports: pages rendered by renderDrawnPage
- * (lib/pdf-path-raster.ts) and read by OCR, which parseDocument does not do yet.
- */
-export const DRAWN_PAGE_RENDER_METHOD = "path_raster_ocr";
-
 /** What parseDocument should report for a fixture; a mismatch means the benchmark measured something else. */
 export type ParseBenchExpectation = {
-  method: ExtractionMethod | typeof DRAWN_PAGE_RENDER_METHOD;
+  method: ExtractionMethod;
   sparseTextPages: number[];
   ocrPages: number[];
 };
@@ -200,9 +194,9 @@ export function vectorOnlyPageLines(pageIndex: number): string[] {
 }
 
 /**
- * A page whose text is drawn only as filled vector paths: real letter shapes (so a later OCR of
- * the rendered page could read them), but no text operators, fonts or images. This is the page
- * SignLoop cannot read today.
+ * A page whose text is drawn only as filled vector paths: real letter shapes, but no text
+ * operators, fonts or images. Parsing renders it (renderDrawnPage in lib/pdf-path-raster.ts) and
+ * reads it by OCR.
  */
 async function addVectorOnlyPage(
   document: PDFDocument,
@@ -246,8 +240,8 @@ export async function buildScannedPdf(): Promise<Uint8Array> {
 }
 
 /**
- * The mixed PDF's page layout. Its vector-only pages are today's known gap: they have neither
- * selectable text nor a raster, so OCR never sees them and they stay flagged as sparse.
+ * The mixed PDF's page layout. Its vector-only pages have neither selectable text nor a raster, so
+ * OCR reads them from a rendering of their paths; the scanned page is read from its raster.
  */
 export const MIXED_PDF_LAYOUT = Object.freeze({
   pages: 8,
@@ -365,9 +359,12 @@ export const PARSE_BENCH_FIXTURES: readonly ParseBenchFixture[] = Object.freeze(
     mimeType: PDF_MIME_TYPE,
     expected: {
       method: "pdf_ocr",
-      // Today's known gap: the vector-only pages are never read.
-      sparseTextPages: [...MIXED_PDF_LAYOUT.vectorOnlyPages],
-      ocrPages: [MIXED_PDF_LAYOUT.scannedPage],
+      // The scanned page is read from its raster, the vector-only pages from a rendering.
+      sparseTextPages: [],
+      ocrPages: [
+        MIXED_PDF_LAYOUT.scannedPage,
+        ...MIXED_PDF_LAYOUT.vectorOnlyPages,
+      ],
     },
     build: buildMixedPdf,
   },
@@ -387,22 +384,3 @@ export const PARSE_BENCH_FIXTURES: readonly ParseBenchFixture[] = Object.freeze(
     build: buildNearLimitPdf,
   },
 ]);
-
-/**
- * The benchmark's drawn-page entry: renderDrawnPage renders the mixed PDF's vector-only pages at
- * DRAWN_PAGE_RENDER_SCALE and OCR reads each one, in its own process like the parse fixtures. It
- * measures what slice 3 of "Read the whole document" would add to a parse. It is NOT yet part of
- * parseDocument, which still leaves these pages unread (see vector-only-gap.test.ts).
- */
-export const DRAWN_PAGE_RENDER_BENCH = Object.freeze({
-  name: "vector-pages-render-ocr",
-  description: `mixed PDF's ${MIXED_PDF_LAYOUT.vectorOnlyPages.length} vector-only pages, rendered and OCR'd (not yet part of parseDocument)`,
-  mimeType: PDF_MIME_TYPE,
-  pages: MIXED_PDF_LAYOUT.vectorOnlyPages,
-  expected: {
-    method: DRAWN_PAGE_RENDER_METHOD,
-    sparseTextPages: [],
-    ocrPages: [...MIXED_PDF_LAYOUT.vectorOnlyPages],
-  } satisfies ParseBenchExpectation,
-  build: buildMixedPdf,
-});
