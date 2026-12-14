@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockLanguageModelV4 } from "ai/test";
-import { simulateReadableStream } from "ai";
+import { simulateReadableStream, tool } from "ai";
+import { z } from "zod";
 import { compactAgentMessages } from "./chat-agent-history";
 
 const mocks = vi.hoisted(() => ({
@@ -1052,5 +1053,814 @@ describe("caller-controlled error reporting", () => {
     });
     setTimeout(() => controller.abort(reason), 10);
     await expect(reply).rejects.toBe(reason);
+  });
+});
+
+describe("verifyAnswer repair pass", () => {
+  function textStep(text: string) {
+    return {
+      stream: simulateReadableStream({
+        initialDelayInMs: null,
+        chunkDelayInMs: null,
+        chunks: [
+          { type: "text-start", id: "text" },
+          { type: "text-delta", id: "text", delta: text },
+          { type: "text-end", id: "text" },
+          {
+            type: "finish",
+            finishReason: { unified: "stop", raw: undefined },
+            usage,
+          },
+        ],
+      }),
+    };
+  }
+
+  it("emits no revision chunk and runs once when verifyAnswer returns null", async () => {
+    const model = sequencedModel([textStep("Verified answer.")]);
+    mocks.responses.mockReturnValue(model);
+    const verifyAnswer = vi.fn(async () => null);
+    const chunks: ChatReplyStreamChunk[] = [];
+    for await (const chunk of engine.generateChatReplyStream(messages, {
+      ...options(),
+      verifyAnswer,
+    })) {
+      chunks.push(chunk);
+    }
+
+    expect(verifyAnswer).toHaveBeenCalledExactlyOnceWith("Verified answer.");
+    expect(model.doStreamCalls).toHaveLength(1);
+    expect(chunks.map((chunk) => chunk.type)).toEqual(["delta", "done"]);
+    const done = chunks.at(-1);
+    expect(done?.type === "done" && done.reply.message).toBe("Verified answer.");
+  });
+
+  it("runs at most one repair pass with feedback appended, streams repair tool calls, and emits a revision chunk", async () => {
+    const readText = vi.fn(async () => ({
+      clause: "The monthly fee is 1,200 GBP.",
+    }));
+    const model = sequencedModel([
+      textStep("Draft answer claiming 9,999 GBP."),
+      toolStep(1, "inspect_clause", { topic: "fee" }),
+      textStep("Corrected answer: the monthly fee is 1,200 GBP."),
+    ]);
+    mocks.responses.mockReturnValue(model);
+    const verifyAnswer = vi.fn(
+      async () => "Quote mismatch: verify the fee clause and rewrite.",
+    );
+    const chunks: ChatReplyStreamChunk[] = [];
+    for await (const chunk of engine.generateChatReplyStream(messages, {
+      ...options(),
+      tools: {
+        extensions: [
+          {
+            toolNames: ["inspect_clause"],
+            createTools: ({ onEvidence }) => ({
+              inspect_clause: tool({
+                description: "Inspect a clause",
+                inputSchema: z.object({ topic: z.string() }),
+                execute: async () => {
+                  const res = await readText();
+                  onEvidence(res.clause);
+                  return res;
+                },
+              }),
+            }),
+          },
+        ],
+      },
+      verifyAnswer,
+    })) {
+      chunks.push(chunk);
+    }
+
+    // verifyAnswer ran exactly once (never looped a second time).
+    expect(verifyAnswer).toHaveBeenCalledExactlyOnceWith(
+      "Draft answer claiming 9,999 GBP.",
+    );
+    // 1 initial step + 2 steps in the repair pass (tool call + final text).
+    expect(model.doStreamCalls).toHaveLength(3);
+    // The repair pass prompt appended the draft assistant answer and feedback user message.
+    const repairPrompt = model.doStreamCalls[1]?.prompt ?? [];
+    expect(repairPrompt).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ role: "assistant" }),
+        expect.objectContaining({
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "Quote mismatch: verify the fee clause and rewrite.",
+            },
+          ],
+        }),
+      ]),
+    );
+    // Pass 1 streamed delta; repair pass streamed tool progress (not raw deltas) and yielded revision.
+    expect(chunks.map((chunk) => chunk.type)).toEqual([
+      "delta",
+      "tool",
+      "tool",
+      "revision",
+      "done",
+    ]);
+    const revision = chunks.find((chunk) => chunk.type === "revision");
+    expect(revision).toEqual({
+      type: "revision",
+      text: "Corrected answer: the monthly fee is 1,200 GBP.",
+    });
+    const done = chunks.at(-1);
+    expect(done?.type).toBe("done");
+    if (done?.type === "done") {
+      expect(done.reply.message).toBe(
+        "Corrected answer: the monthly fee is 1,200 GBP.",
+      );
+      expect(done.reply.toolActivity).toEqual([
+        {
+          id: "call-1",
+          tool: "inspect_clause",
+          query: "",
+          status: "complete",
+        },
+      ]);
+      // Compacted replay keeps the repair pass's tool exchange and never leaks the feedback user message.
+      expect(
+        done.reply.agentMessages?.every(
+          (message) => message.role === "assistant" || message.role === "tool",
+        ),
+      ).toBe(true);
+      expect(done.reply.figures).toBe("ok");
+    }
+  });
+
+  it("does not execute a tool excluded from the repair pass even if the model calls it", async () => {
+    const save = vi.fn(async () => ({ saved: true }));
+    const model = sequencedModel([
+      textStep("Unverified draft."),
+      toolStep(1, "save_notes", {}),
+      textStep("Corrected quotation."),
+    ]);
+    mocks.responses.mockReturnValue(model);
+    const reply = await engine.generateChatReply(messages, {
+      ...options(),
+      tools: {
+        extensions: [
+          {
+            toolNames: ["save_notes", "check_quotes"],
+            createTools: () => ({
+              save_notes: tool({ inputSchema: z.object({}), execute: save }),
+              check_quotes: tool({
+                inputSchema: z.object({}),
+                execute: async () => [],
+              }),
+            }),
+          },
+        ],
+      },
+      verifyAnswer: async () => "Fix the quotation.",
+      repairTools: ["check_quotes"],
+    });
+    expect(model.doStreamCalls[0]?.tools?.map((t) => t.name)).toContain(
+      "save_notes",
+    );
+    expect(model.doStreamCalls[1]?.tools?.map((t) => t.name)).toEqual([
+      "check_quotes",
+    ]);
+    expect(save).not.toHaveBeenCalled();
+    expect(reply.message).toBe("Corrected quotation.");
+  });
+
+  it("returns the repaired answer from non-streaming generateChatReply", async () => {
+    const model = sequencedModel([
+      textStep("Unverified draft."),
+      textStep("Repaired final answer."),
+    ]);
+    mocks.responses.mockReturnValue(model);
+    const verifyAnswer = vi.fn(async () => "Fix the quotation.");
+
+    const reply = await engine.generateChatReply(messages, {
+      ...options(),
+      verifyAnswer,
+    });
+
+    expect(verifyAnswer).toHaveBeenCalledTimes(1);
+    expect(model.doStreamCalls).toHaveLength(2);
+    expect(reply.message).toBe("Repaired final answer.");
+  });
+
+  it("aborts promptly if the turn signal fires while verifyAnswer is pending", async () => {
+    const model = sequencedModel([textStep("Draft.")]);
+    mocks.responses.mockReturnValue(model);
+    const controller = new AbortController();
+    const reason = new DOMException("Cancelled", "AbortError");
+    const run = engine.generateChatReply(messages, {
+      ...options(),
+      signal: controller.signal,
+      rethrowAbortReason: true,
+      verifyAnswer: () => new Promise<string | null>(() => {}),
+    });
+    setTimeout(() => controller.abort(reason), 10);
+    await expect(run).rejects.toBe(reason);
+    expect(model.doStreamCalls).toHaveLength(1);
+  });
+});
+
+describe("tool approval pause and resume", () => {
+  const APPROVAL_SECRET = "test-approval-secret-123456";
+
+  function textStep(text: string) {
+    return {
+      stream: simulateReadableStream({
+        initialDelayInMs: null,
+        chunkDelayInMs: null,
+        chunks: [
+          { type: "text-start", id: "text" },
+          { type: "text-delta", id: "text", delta: text },
+          { type: "text-end", id: "text" },
+          {
+            type: "finish",
+            finishReason: { unified: "stop", raw: undefined },
+            usage,
+          },
+        ],
+      }),
+    };
+  }
+
+  function approvalOptions(
+    execute: (input: { title: string; body: string }) => Promise<{ saved: boolean; id: string }>,
+    secret: string = APPROVAL_SECRET,
+  ): engine.ChatEngineOptions {
+    return {
+      ...options(),
+      toolApproval: { write_note: "user-approval" },
+      experimental_toolApprovalSecret: secret,
+      tools: {
+        extensions: [
+          {
+            toolNames: ["write_note"],
+            describeInput: (_tool, input) =>
+              typeof (input as { title?: unknown })?.title === "string"
+                ? String((input as { title: string }).title)
+                : "",
+            createTools: () => ({
+              write_note: tool({
+                description: "Persist a note for the contract",
+                inputSchema: z.object({
+                  title: z.string(),
+                  body: z.string(),
+                }),
+                execute,
+              }),
+            }),
+          },
+        ],
+      },
+    };
+  }
+
+  it("pauses for user approval and completes the full approval round trip on resume", async () => {
+    const execute = vi.fn(async (input: { title: string; body: string }) => ({
+      saved: true,
+      id: `note:${input.title}`,
+    }));
+    const noteInput = {
+      title: "Renewal notice",
+      body: "30 days written notice before expiry.",
+    };
+
+    // Pass 1: model requests write_note; engine pauses before execution.
+    const pass1Model = sequencedModel([toolStep(0, "write_note", noteInput)]);
+    mocks.responses.mockReturnValue(pass1Model);
+
+    const pass1Chunks: ChatReplyStreamChunk[] = [];
+    for await (const chunk of engine.generateChatReplyStream(
+      [{ role: "user", content: "Save a note about the renewal notice." }],
+      approvalOptions(execute),
+    )) {
+      pass1Chunks.push(chunk);
+    }
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(pass1Model.doStreamCalls).toHaveLength(1);
+
+    const toolChunk = pass1Chunks.find((chunk) => chunk.type === "tool");
+    expect(toolChunk).toEqual({
+      type: "tool",
+      activity: {
+        id: "call-0",
+        tool: "write_note",
+        query: "Renewal notice",
+        status: "running",
+      },
+    });
+
+    const approvalChunk = pass1Chunks.find(
+      (chunk) => chunk.type === "approval",
+    );
+    expect(approvalChunk?.type).toBe("approval");
+    if (approvalChunk?.type !== "approval")
+      throw new Error("missing approval chunk");
+    expect(approvalChunk.request.tool).toBe("write_note");
+    expect(approvalChunk.request.input).toEqual(noteInput);
+    expect(approvalChunk.request.approvalId).toBeTruthy();
+
+    const pass1Done = pass1Chunks.at(-1);
+    expect(pass1Done?.type).toBe("done");
+    if (pass1Done?.type !== "done") throw new Error("missing pass 1 done");
+    const pass1Reply = pass1Done.reply;
+    expect(pass1Reply.message).toBe("");
+    expect(pass1Reply.pendingApprovals).toEqual([approvalChunk.request]);
+    expect(pass1Reply.agentMessages).toBeDefined();
+
+    const assistantParts = pass1Reply.agentMessages?.flatMap((message) =>
+      message.role === "assistant" && Array.isArray(message.content)
+        ? message.content
+        : [],
+    );
+    const signedRequest = assistantParts?.find(
+      (part) => part.type === "tool-approval-request",
+    ) as
+      | {
+          type: "tool-approval-request";
+          approvalId: string;
+          toolCallId: string;
+          signature?: string;
+        }
+      | undefined;
+    expect(signedRequest).toBeDefined();
+    expect(signedRequest?.approvalId).toBe(approvalChunk.request.approvalId);
+    expect(signedRequest?.toolCallId).toBe("call-0");
+    expect(typeof signedRequest?.signature).toBe("string");
+    expect(signedRequest?.signature?.length).toBeGreaterThan(0);
+
+    // Pass 2: resume with approval; execute runs once and model produces the final answer.
+    const pass2Model = sequencedModel([
+      textStep("Saved your renewal notice note (note:Renewal notice)."),
+    ]);
+    mocks.responses.mockReturnValue(pass2Model);
+
+    const pass2Chunks: ChatReplyStreamChunk[] = [];
+    for await (const chunk of engine.generateChatReplyStream(
+      [
+        { role: "user", content: "Save a note about the renewal notice." },
+        {
+          role: "assistant",
+          content: pass1Reply.message,
+          awaitingApproval: true,
+          agentMessages: pass1Reply.agentMessages,
+          approvalResponses: [
+            {
+              approvalId: approvalChunk.request.approvalId,
+              approved: true,
+            },
+          ],
+        },
+      ],
+      approvalOptions(execute),
+    )) {
+      pass2Chunks.push(chunk);
+    }
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledWith(noteInput, expect.anything());
+    expect(pass2Model.doStreamCalls).toHaveLength(1);
+    expect(JSON.stringify(pass2Model.doStreamCalls[0]?.prompt)).toContain(
+      "note:Renewal notice",
+    );
+
+    const pass2Deltas = pass2Chunks
+      .filter((chunk) => chunk.type === "delta")
+      .map((chunk) => chunk.text)
+      .join("");
+    expect(pass2Deltas).toBe(
+      "Saved your renewal notice note (note:Renewal notice).",
+    );
+
+    const pass2Done = pass2Chunks.at(-1);
+    expect(pass2Done?.type).toBe("done");
+    if (pass2Done?.type !== "done") throw new Error("missing pass 2 done");
+    expect(pass2Done.reply.message).toBe(
+      "Saved your renewal notice note (note:Renewal notice).",
+    );
+    expect(pass2Done.reply.pendingApprovals).toBeUndefined();
+    expect(pass2Done.reply.toolActivity).toEqual([
+      {
+        id: "call-0",
+        tool: "write_note",
+        query: "Renewal notice",
+        status: "complete",
+      },
+    ]);
+
+    const mergedPartTypes = pass2Done.reply.agentMessages?.flatMap((message) =>
+      Array.isArray(message.content)
+        ? message.content.map((part) => part.type)
+        : [],
+    );
+    expect(mergedPartTypes).toEqual(
+      expect.arrayContaining([
+        "tool-call",
+        "tool-approval-request",
+        "tool-approval-response",
+        "tool-result",
+      ]),
+    );
+  });
+
+  it("handles owner denial cleanly without ever executing the gated tool", async () => {
+    const execute = vi.fn(async () => ({ saved: true, id: "should-not-run" }));
+    const noteInput = { title: "Delete clause", body: "Remove indemnity" };
+
+    mocks.responses.mockReturnValue(
+      sequencedModel([toolStep(0, "write_note", noteInput)]),
+    );
+    const pass1Reply = await engine.generateChatReply(
+      [{ role: "user", content: "Save that note." }],
+      approvalOptions(execute),
+    );
+    expect(execute).not.toHaveBeenCalled();
+    const pending = pass1Reply.pendingApprovals?.[0];
+    expect(pending).toBeDefined();
+
+    const pass2Model = sequencedModel([
+      textStep("Understood — I did not save the note because you declined."),
+    ]);
+    mocks.responses.mockReturnValue(pass2Model);
+
+    const pass2Reply = await engine.generateChatReply(
+      [
+        { role: "user", content: "Save that note." },
+        {
+          role: "assistant",
+          content: pass1Reply.message,
+          awaitingApproval: true,
+          agentMessages: pass1Reply.agentMessages,
+          approvalResponses: [
+            {
+              approvalId: pending!.approvalId,
+              approved: false,
+              reason: "Owner declined",
+            },
+          ],
+        },
+      ],
+      approvalOptions(execute),
+    );
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(pass2Model.doStreamCalls).toHaveLength(1);
+    const promptJson = JSON.stringify(pass2Model.doStreamCalls[0]?.prompt);
+    expect(promptJson).toContain("execution-denied");
+    expect(promptJson).toContain("Owner declined");
+    expect(pass2Reply.message).toBe(
+      "Understood — I did not save the note because you declined.",
+    );
+    expect(pass2Reply.pendingApprovals).toBeUndefined();
+    expect(pass2Reply.toolActivity).toEqual([
+      expect.objectContaining({
+        id: "call-0",
+        tool: "write_note",
+        status: "error",
+      }),
+    ]);
+  });
+
+  it("rejects forged approval IDs, tampered signatures, and mismatched secrets without executing", async () => {
+    const execute = vi.fn(async () => ({ saved: true, id: "should-not-run" }));
+    const noteInput = { title: "Confidential", body: "Do not run" };
+
+    mocks.responses.mockReturnValue(
+      sequencedModel([toolStep(0, "write_note", noteInput)]),
+    );
+    const pass1Reply = await engine.generateChatReply(
+      [{ role: "user", content: "Save that note." }],
+      approvalOptions(execute),
+    );
+    const pending = pass1Reply.pendingApprovals?.[0];
+    expect(pending).toBeDefined();
+
+    // 1. Forged / unknown approvalId in approvalResponses.
+    mocks.responses.mockReturnValue(sequencedModel([textStep("Should fail.")]));
+    await expect(
+      engine.generateChatReply(
+        [
+          { role: "user", content: "Save that note." },
+          {
+            role: "assistant",
+            content: "",
+            awaitingApproval: true,
+            agentMessages: pass1Reply.agentMessages,
+            approvalResponses: [
+              { approvalId: "forged-approval-id", approved: true },
+            ],
+          },
+        ],
+        { ...approvalOptions(execute), onStreamError: () => {} },
+      ),
+    ).rejects.toThrow(/forged-approval-id/);
+    expect(execute).not.toHaveBeenCalled();
+
+    // 2. Tampered signature on the persisted tool-approval-request.
+    const tamperedMessages = structuredClone(pass1Reply.agentMessages ?? []);
+    for (const msg of tamperedMessages) {
+      if (msg.role === "assistant" && Array.isArray(msg.content)) {
+        for (const part of msg.content) {
+          if (part.type === "tool-approval-request") {
+            (part as { signature?: string }).signature = "tampered-signature";
+          }
+        }
+      }
+    }
+    mocks.responses.mockReturnValue(sequencedModel([textStep("Should fail.")]));
+    await expect(
+      engine.generateChatReply(
+        [
+          { role: "user", content: "Save that note." },
+          {
+            role: "assistant",
+            content: "",
+            awaitingApproval: true,
+            agentMessages: tamperedMessages,
+            approvalResponses: [
+              { approvalId: pending!.approvalId, approved: true },
+            ],
+          },
+        ],
+        { ...approvalOptions(execute), onStreamError: () => {} },
+      ),
+    ).rejects.toThrow(/invalid signature/i);
+    expect(execute).not.toHaveBeenCalled();
+
+    // 3. Wrong experimental_toolApprovalSecret on resume.
+    mocks.responses.mockReturnValue(sequencedModel([textStep("Should fail.")]));
+    await expect(
+      engine.generateChatReply(
+        [
+          { role: "user", content: "Save that note." },
+          {
+            role: "assistant",
+            content: "",
+            awaitingApproval: true,
+            agentMessages: pass1Reply.agentMessages,
+            approvalResponses: [
+              { approvalId: pending!.approvalId, approved: true },
+            ],
+          },
+        ],
+        {
+          ...approvalOptions(execute, "wrong-approval-secret-999999"),
+          onStreamError: () => {},
+        },
+      ),
+    ).rejects.toThrow(/invalid signature/i);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("resumes a step that asked for two writes once both are answered, through a JSON round trip", async () => {
+    const execute = vi.fn(async (input: { title: string; body: string }) => ({
+      saved: true,
+      id: `note:${input.title}`,
+    }));
+    const first = { title: "Renewal", body: "30 days notice." };
+    const second = { title: "Liability", body: "Cap at fees." };
+    mocks.responses.mockReturnValue(
+      sequencedModel([
+        {
+          stream: simulateReadableStream({
+            initialDelayInMs: null,
+            chunkDelayInMs: null,
+            chunks: [
+              { type: "tool-call", toolCallId: "call-a", toolName: "write_note", input: JSON.stringify(first) },
+              { type: "tool-call", toolCallId: "call-b", toolName: "write_note", input: JSON.stringify(second) },
+              { type: "finish", finishReason: { unified: "tool-calls", raw: undefined }, usage },
+            ],
+          }),
+        },
+      ]),
+    );
+    const paused = await engine.generateChatReply(
+      [{ role: "user", content: "Save both notes." }],
+      approvalOptions(execute),
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(paused.pendingApprovals?.map((item) => item.input)).toEqual([first, second]);
+    const [approve, deny] = paused.pendingApprovals!;
+
+    // Stored as JSON in the database and read back, as the route does.
+    const stored = JSON.parse(JSON.stringify(paused.agentMessages)) as unknown;
+    const resumeModel = sequencedModel([textStep("Saved the renewal note only.")]);
+    mocks.responses.mockReturnValue(resumeModel);
+    const resumed = await engine.generateChatReply(
+      [
+        { role: "user", content: "Save both notes." },
+        {
+          role: "assistant",
+          content: "",
+          awaitingApproval: true,
+          agentMessages: stored as ChatMessage["agentMessages"],
+          approvalResponses: [
+            { approvalId: approve!.approvalId, approved: true },
+            { approvalId: deny!.approvalId, approved: false, reason: "Not this one." },
+          ],
+        },
+      ],
+      approvalOptions(execute),
+    );
+
+    expect(execute).toHaveBeenCalledExactlyOnceWith(first, expect.anything());
+    const prompt = JSON.stringify(resumeModel.doStreamCalls[0]?.prompt);
+    expect(prompt).toContain("note:Renewal");
+    expect(prompt).toContain("Not this one.");
+    expect(resumed.message).toBe("Saved the renewal note only.");
+    expect(resumed.pendingApprovals).toBeUndefined();
+    expect(resumed.toolActivity).toHaveLength(2);
+    expect(resumed.toolActivity).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "call-a", status: "complete" }),
+        expect.objectContaining({ id: "call-b", status: "error" }),
+      ]),
+    );
+    // The finished turn replays as an ordinary tool exchange on later turns.
+    const replay = compactAgentMessages(resumed.agentMessages);
+    const results = replay?.flatMap((message) =>
+      message.role === "tool" ? message.content.filter((part) => part.type === "tool-result") : [],
+    );
+    expect(results?.map((part) => part.toolCallId).sort()).toEqual(["call-a", "call-b"]);
+  });
+
+  it("pauses for approval rather than for time when a step both runs late and asks for a write", async () => {
+    const execute = vi.fn(async () => ({ saved: true, id: "never" }));
+    mocks.responses.mockReturnValue(
+      sequencedModel([toolStep(0, "write_note", { title: "T", body: "B" })]),
+    );
+    const reply = await engine.generateChatReply(
+      [{ role: "user", content: "Save it." }],
+      { ...approvalOptions(execute), pauseAfterMs: 0 },
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(reply.pendingApprovals).toHaveLength(1);
+    expect(reply.paused).toBeUndefined();
+  });
+
+  it("leaves a gateway-style run without approval options unchanged", async () => {
+    const execute = vi.fn(async () => ({ saved: true, id: "ran" }));
+    mocks.responses.mockReturnValue(
+      sequencedModel([
+        toolStep(0, "write_note", { title: "T", body: "B" }),
+        textStep("Done."),
+      ]),
+    );
+    const { toolApproval: _a, experimental_toolApprovalSecret: _b, ...plain } =
+      approvalOptions(execute);
+    const reply = await engine.generateChatReply(
+      [{ role: "user", content: "Save it." }],
+      plain,
+    );
+    expect(execute).toHaveBeenCalledOnce();
+    expect(reply.message).toBe("Done.");
+    expect(reply.pendingApprovals).toBeUndefined();
+  });
+
+  it("still throws when a stream ends with finishReason tool-calls and empty text with no pending approval", async () => {
+    mocks.responses.mockReturnValue(
+      new MockLanguageModelV4({
+        doStream: async () => ({
+          stream: simulateReadableStream({
+            initialDelayInMs: null,
+            chunkDelayInMs: null,
+            chunks: [
+              {
+                type: "finish",
+                finishReason: { unified: "tool-calls", raw: undefined },
+                usage,
+              },
+            ],
+          }),
+        }),
+      }),
+    );
+
+    await expect(generateChatReply(messages)).rejects.toThrow(
+      "Chat did not complete (tool-calls)",
+    );
+  });
+});
+
+describe("step budget and out-of-time pause", () => {
+  const searchOptions = () => options({ enableWebSearch: true });
+
+  it("keeps ten steps by default and never pauses without pauseAfterMs", async () => {
+    expect(engine.CHAT_MAX_STEPS).toBe(10);
+    const model = scriptedModel(["A", "B", "C", "D", "E", "F", "G", "H", "I"]);
+    mocks.responses.mockReturnValue(model);
+    const reply = await engine.generateChatReply(messages, searchOptions());
+    expect(model.doStreamCalls).toHaveLength(10);
+    expect(reply.paused).toBeUndefined();
+  });
+
+  it("takes the caller's step budget and asks its last step to answer without tools", async () => {
+    const model = scriptedModel(["A", "B", "C"]);
+    mocks.responses.mockReturnValue(model);
+    const reply = await engine.generateChatReply(messages, {
+      ...searchOptions(),
+      maxSteps: 4,
+    });
+    expect(model.doStreamCalls).toHaveLength(4);
+    expect(model.doStreamCalls[2]?.toolChoice).not.toEqual({ type: "none" });
+    expect(model.doStreamCalls[3]?.toolChoice).toEqual({ type: "none" });
+    expect(reply.message).toBe("Answer [1]");
+  });
+
+  it("raises the budget when the turn becomes a task and never lowers it again", async () => {
+    let budget = 3;
+    mocks.search.mockImplementation(async (query: string) => {
+      // The first search makes this a task; a later attempt to shrink the budget is ignored.
+      budget = query === "A" ? 6 : 2;
+      return { provider: "brave", query, brief: null, results: [] };
+    });
+    const model = scriptedModel(["A", "B", "C", "D", "E"]);
+    mocks.responses.mockReturnValue(model);
+    await engine.generateChatReply(messages, {
+      ...searchOptions(),
+      maxSteps: () => budget,
+    });
+    expect(model.doStreamCalls).toHaveLength(6);
+    expect(model.doStreamCalls[2]?.toolChoice).not.toEqual({ type: "none" });
+    expect(model.doStreamCalls[5]?.toolChoice).toEqual({ type: "none" });
+  });
+
+  it("pauses at a step boundary once out of time, then resumes from the saved exchanges", async () => {
+    const verifyAnswer = vi.fn(async () => null);
+    mocks.responses.mockReturnValue(
+      sequencedModel([
+        {
+          stream: simulateReadableStream({
+            initialDelayInMs: null,
+            chunkDelayInMs: null,
+            chunks: [
+              { type: "text-start", id: "text" },
+              { type: "text-delta", id: "text", delta: "Checking the web first." },
+              { type: "text-end", id: "text" },
+              {
+                type: "tool-call",
+                toolCallId: "call-late",
+                toolName: "search_web",
+                input: JSON.stringify({ query: "late payment interest" }),
+              },
+              { type: "finish", finishReason: { unified: "tool-calls", raw: undefined }, usage },
+            ],
+          }),
+        },
+      ]),
+    );
+    const chunks: ChatReplyStreamChunk[] = [];
+    for await (const chunk of engine.generateChatReplyStream(messages, {
+      ...searchOptions(),
+      pauseAfterMs: 0,
+      verifyAnswer,
+    }))
+      chunks.push(chunk);
+    const done = chunks.at(-1);
+    if (done?.type !== "done") throw new Error("expected a done chunk");
+    const paused = done.reply;
+    // The finished tool exchange is kept; nothing is checked or repaired once time is short.
+    expect(paused.paused).toBe("out_of_time");
+    expect(paused.message).toBe("Checking the web first.");
+    expect(verifyAnswer).not.toHaveBeenCalled();
+    expect(mocks.search).toHaveBeenCalledOnce();
+    expect(paused.toolActivity).toEqual([
+      expect.objectContaining({ id: "call-late", status: "complete" }),
+    ]);
+    const stored = JSON.parse(JSON.stringify(paused.agentMessages)) as ChatMessage["agentMessages"];
+    expect(JSON.stringify(stored)).toContain("Evidence for late payment interest");
+
+    const resumeModel = scriptedModel();
+    mocks.responses.mockReturnValue(resumeModel);
+    const resumed = await engine.generateChatReply(
+      [
+        ...messages,
+        { role: "assistant", content: paused.message, agentMessages: stored, pausedForTime: true },
+      ],
+      searchOptions(),
+    );
+    const prompt = resumeModel.doStreamCalls[0]?.prompt ?? [];
+    // The model carries on from the tool result; the partial text is not replayed as an answer.
+    expect(prompt.at(-1)?.role).toBe("tool");
+    expect(JSON.stringify(prompt)).toContain("Evidence for late payment interest");
+    expect(JSON.stringify(prompt)).not.toContain("Checking the web first.");
+    expect(resumed.message).toBe("Answer [1]");
+    expect(resumed.paused).toBeUndefined();
+    expect(mocks.search).toHaveBeenCalledOnce();
+  });
+
+  it("finishes a turn that answers before running out of time", async () => {
+    mocks.responses.mockReturnValue(scriptedModel());
+    const reply = await engine.generateChatReply(messages, {
+      ...searchOptions(),
+      pauseAfterMs: 0,
+    });
+    expect(reply.message).toBe("Answer [1]");
+    expect(reply.paused).toBeUndefined();
   });
 });

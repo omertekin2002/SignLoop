@@ -69,7 +69,15 @@ const workspace: AccountExportData = {
   contextDocuments: [
     { id: "d1", projectId: "p1", title: "Brief", documentType: "other", originalFilename: "brief.docx", contentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", sizeBytes: contextDocx.length, wordCount: 1, extractedText: "Brief", extractionWarning: null, createdAt: at, updatedAt: at, storageKey: "context/p1/brief.docx" },
   ],
-  chatThreads: [{ id: "t1", title: "Questions", createdAt: at, updatedAt: at }],
+  chatThreads: [
+    {
+      id: "t1",
+      title: "Questions",
+      createdAt: at,
+      updatedAt: at,
+      plan: { items: [{ text: "Read the lease", status: "done" }], updatedAt: at },
+    },
+  ],
   chatMessages: [
     { id: "m1", threadId: "t1", role: "user", content: "Hi", position: 0, createdAt: at, model: null, provider: null },
     { id: "m2", threadId: "t1", role: "assistant", content: "![Generated image](/api/chat/threads/t1/images/i1)", position: 1, createdAt: at, model: "model", provider: "openrouter" },
@@ -184,6 +192,7 @@ describe("GET /api/account/export", () => {
     expect(json(entries, `${root}/chats.json`)).toEqual([
       {
         id: "t1", title: "Questions", createdAt: at, updatedAt: at,
+        plan: { items: [{ text: "Read the lease", status: "done" }], updatedAt: at },
         messages: [
           { id: "m1", role: "user", content: "Hi", position: 0, createdAt: at, model: null, provider: null },
           { id: "m2", role: "assistant", content: "![Generated image](/api/chat/threads/t1/images/i1)", position: 1, createdAt: at, model: "model", provider: "openrouter" },
@@ -204,6 +213,7 @@ describe("GET /api/account/export", () => {
     const readme = entries.get(`${root}/README.txt`)!.toString();
     expect(readme).toContain('"revisionOf" is the id of the earlier draft');
     expect(readme).toContain('"confirmedParty" is the');
+    expect(readme).toContain('"plan" is the');
     expect(readme).toContain("These files were deleted or could not be found");
     expect(readme).toContain("  files/contracts/unlinked/old.pdf");
     expect(entries.has(`${root}/files/contracts/unlinked/old.pdf`)).toBe(false);

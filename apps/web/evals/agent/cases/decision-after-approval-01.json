@@ -1,0 +1,31 @@
+{
+  "id": "decision-after-approval-01",
+  "title": "The owner asks to mark one finding resolved and approves the write",
+  "provenance": "synthetic/hand-written",
+  "notes": "A chat about the gym membership, started from its page. The agent reads the stored analysis for the checklist key, asks to record exactly the decision the owner described, and the owner approves it. The decision must then be stored on that finding with that state, and nothing else may change.",
+  "contracts": [
+    { "case": "gym-autorenew-01", "title": "Brightwater membership agreement" }
+  ],
+  "focus": "gym-autorenew-01",
+  "turns": [
+    {
+      "user": "The club agreed by email to waive the early termination fee for me. Please mark that finding as resolved."
+    }
+  ],
+  "expected": {
+    "writes": [
+      {
+        "tool": "record_decision",
+        "contract": "gym-autorenew-01",
+        "item": "finding:Early termination fee"
+      }
+    ],
+    "decisions": [
+      {
+        "contract": "gym-autorenew-01",
+        "item": "finding:Early termination fee",
+        "state": "resolved"
+      }
+    ]
+  }
+}

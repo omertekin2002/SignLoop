@@ -3,6 +3,7 @@ import {
   CHAT_STREAM_UPDATE_MS,
   createChatImageUrls,
   createInlineImageConverter,
+  parseToolActivity,
   readChatApiResponse,
   type ChatApiStreamSnapshot,
   type ChatImageUrls,
@@ -637,5 +638,152 @@ describe("generated image object URLs", () => {
     expect(run.snapshots.at(-1)!.message).toBe(
       "Image: ![Generated image](blob:https://signloop.test/0)",
     );
+  });
+
+  it("replaces streamed deltas immediately when a revision event arrives and resets inline image conversion", async () => {
+    const { urls, created } = fakeImageUrls();
+    const input = source();
+    const run = collect(readChatApiResponse(input.response, undefined, urls));
+    input.send(delta("Draft "), delta("with bad quote"));
+    await settle();
+    // Pending 40ms timer is active for the second delta.
+    expect(vi.getTimerCount()).toBe(1);
+    const revised = `Verified answer with ${imageMarkdown()}`;
+    input.send({ type: "revision", text: revised });
+    await settle();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(run.snapshots.map((snapshot) => snapshot.message)).toEqual([
+      "Draft ",
+      "Verified answer with ![Generated image](blob:https://signloop.test/0)",
+    ]);
+    input.send(done(revised));
+    input.close();
+    expect(await run.completed).toBeNull();
+    expect(run.snapshots.at(-1)).toMatchObject({
+      done: true,
+      message:
+        "Verified answer with ![Generated image](blob:https://signloop.test/0)",
+    });
+    // The revision and done texts match, so the image in the revision is decoded once.
+    expect(created).toHaveLength(1);
+  });
+
+  it("recognizes all workspace read and quote-check tools in tool activity", () => {
+    const tools = [
+      "get_analysis",
+      "list_decisions",
+      "get_notes",
+      "compare_drafts",
+      "check_quotes",
+    ] as const;
+    const parsed = parseToolActivity(
+      tools.map((name, index) => ({
+        id: `t-${index}`,
+        tool: name,
+        query: "detail",
+        status: "complete",
+      })),
+    );
+    expect(parsed.map((item) => item.tool)).toEqual([...tools]);
+  });
+  it("carries approval requests into snapshots and accepts a paused done with no text", async () => {
+    const input = source();
+    const run = collect(readChatApiResponse(input.response));
+    const request = {
+      approvalId: "approval-1",
+      tool: "record_decision",
+      input: { contractId: "c", itemLabel: "Liability cap", state: "resolved", reason: "" },
+      contractTitle: "Studio services agreement",
+    };
+    input.send({ type: "approval", request });
+    await settle();
+    expect(run.snapshots.at(-1)).toMatchObject({
+      done: false,
+      pendingApprovals: [request],
+    });
+    input.send({ type: "done", message: "", pendingApprovals: [request] });
+    input.close();
+    expect(await run.completed).toBeNull();
+    expect(run.snapshots.at(-1)).toMatchObject({
+      done: true,
+      message: "",
+      pendingApprovals: [request],
+    });
+  });
+
+  it("carries the streamed plan into snapshots and done, and accepts a paused done", async () => {
+    const input = source();
+    const run = collect(readChatApiResponse(input.response));
+    const plan = {
+      items: [{ text: "Check the renewal notice", status: "in_progress" }],
+      updatedAt: "2026-12-14T00:00:00.000Z",
+    };
+    input.send({ type: "plan", plan });
+    await settle();
+    expect(run.snapshots.at(-1)).toMatchObject({ done: false, plan });
+    input.send({ type: "done", message: "", paused: "out_of_time" });
+    input.close();
+    expect(await run.completed).toBeNull();
+    expect(run.snapshots.at(-1)).toMatchObject({
+      done: true,
+      message: "",
+      paused: "out_of_time",
+      plan,
+    });
+  });
+
+  it("carries a cleared plan as null and leaves an untouched plan out", async () => {
+    const cleared = source();
+    const clearedRun = collect(readChatApiResponse(cleared.response));
+    cleared.send({ type: "plan", plan: null });
+    cleared.send(done("Done."));
+    cleared.close();
+    expect(await clearedRun.completed).toBeNull();
+    expect(clearedRun.snapshots.at(-1)).toMatchObject({ done: true, plan: null });
+
+    const untouched = source();
+    const untouchedRun = collect(readChatApiResponse(untouched.response));
+    untouched.send(done("Done."));
+    untouched.close();
+    expect(await untouchedRun.completed).toBeNull();
+    expect(untouchedRun.snapshots.at(-1)).not.toHaveProperty("plan");
+  });
+
+  it("rejects a malformed plan, and an empty done that is not paused", async () => {
+    const malformed = source();
+    const malformedRun = collect(readChatApiResponse(malformed.response));
+    malformed.send({ type: "plan", plan: { items: [{ text: "Read", status: "skipped" }] } });
+    malformed.close();
+    expect(await malformedRun.completed).toEqual(new Error("Invalid chat plan"));
+
+    const empty = source();
+    const emptyRun = collect(readChatApiResponse(empty.response));
+    empty.send({ type: "done", message: "" });
+    empty.close();
+    expect(await emptyRun.completed).toBeInstanceOf(Error);
+  });
+
+  it("rejects an approval request for a tool that cannot ask for one", async () => {
+    const input = source();
+    const run = collect(readChatApiResponse(input.response));
+    input.send({
+      type: "approval",
+      request: { approvalId: "approval-1", tool: "delete_contract", input: {} },
+    });
+    input.close();
+    expect(await run.completed).toEqual(new Error("Invalid tool approval request"));
+  });
+
+  it("recognizes the write tools in tool activity", () => {
+    const tools = ["record_decision", "save_notes", "set_party", "set_jurisdiction"] as const;
+    const parsed = parseToolActivity(
+      tools.map((name, index) => ({
+        id: `w-${index}`,
+        tool: name,
+        query: "detail",
+        status: "complete",
+      })),
+    );
+    expect(parsed.map((item) => item.tool)).toEqual([...tools]);
   });
 });

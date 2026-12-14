@@ -25,6 +25,15 @@ describe("contract evidence freshness", () => {
   it("keeps a current receipt", () => {
     expect(validateContractReplay(metadata, current(v1))).toBe(metadata);
   });
+  it("expires a pending step when the transcript is no longer usable", () => {
+    for (const step of [{ paused: "out_of_time" }, { pendingApprovals: [{ approvalId: "request" }] }]) {
+      const result = validateContractReplay({ ...metadata, ...step }, current(v2));
+      expect(result.checkpointExpired).toBe(true);
+      expect(result).not.toHaveProperty("paused");
+      expect(result).not.toHaveProperty("pendingApprovals");
+      expect(result).not.toHaveProperty("agentMessages");
+    }
+  });
   it("ignores operation timestamps for content receipts", () => {
     expect(
       validateContractReplay(metadata, current(v1, "2026-10-19T00:00:00.000000")),
@@ -71,6 +80,26 @@ describe("contract evidence freshness", () => {
         new Map(),
       ).contractEvidenceInvalid,
     ).toBe(true);
+    for (const tool of [
+      "get_analysis",
+      "list_decisions",
+      "get_notes",
+      "compare_drafts",
+      "check_quotes",
+    ]) {
+      expect(
+        validateContractReplay(
+          { toolActivity: [{ tool }] },
+          new Map(),
+        ).contractEvidenceInvalid,
+      ).toBe(true);
+      expect(
+        validateContractReplay(
+          { agentMessages: [{ role: "tool", content: [{ toolName: tool }] }] },
+          new Map(),
+        ).contractEvidenceInvalid,
+      ).toBe(true);
+    }
   });
   it("keeps a contract-tool turn whose explicit receipt list is empty", () => {
     // An empty listing and a missing contract: the server read no contract text.

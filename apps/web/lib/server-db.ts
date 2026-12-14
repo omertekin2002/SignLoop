@@ -34,7 +34,18 @@ import type { PrimaryModel } from "@/lib/model-settings";
 import type { PersonalityMode } from "@/lib/personality-settings";
 import { parseChatFileInfos, savedChatFile, type ChatUpload, type ChatFileInfo } from "@/lib/chat-files-shared";
 import { parseChatQuoteChecks, type ChatQuoteChecks } from "@/lib/chat-quote-checks";
+import {
+  parsePendingToolApprovals,
+  type PendingToolApproval,
+  type ToolApprovalDecision,
+} from "@/lib/chat-approval";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
+import {
+  parseChatPlan,
+  parseChatPlanItems,
+  type ChatPlan,
+  type ChatPlanItem,
+} from "@/lib/chat-plan";
 import type { ContractNotes } from "@/lib/contract-notes";
 import {
   clarifyItemKeyStatus,
@@ -46,7 +57,7 @@ import { analysisSourceRevision } from "@/lib/clarify-keys";
 import { partyChoices } from "@/lib/contract-party";
 import { ProjectContextRecordSchema, type ProjectContextRecord } from "@/lib/schemas";
 import type { ProjectContextChange } from "@/lib/project-context-used";
-import { isUuid } from "@/lib/utils";
+import { isRecord, isUuid } from "@/lib/utils";
 import {
   CONTRACT_ADDED_FILTERS,
   CONTRACT_DECISION_FILTERS,
@@ -486,7 +497,7 @@ export type ContractJurisdictionRecord = {
 
 /**
  * The party the owner confirmed they are (migration 027), picked from the latest analysis's
- * `parties`. It is shown to the owner only: no chat or analysis prompt receives it.
+ * `parties`. Signed-in chat can read it through get_analysis. Analysis prompts omit it.
  */
 export type ContractPartyRecord = {
   confirmedParty: string | null;
@@ -609,6 +620,10 @@ export type ChatMessageRecord = {
   interrupted?: ChatTurnInterruption;
   /** A focused reply's quotations, each checked against the contract's text when it was saved. */
   quoteChecks?: ChatQuoteChecks;
+  /** Pending owner-approval tool requests when an assistant turn paused before finishing. */
+  pendingApprovals?: PendingToolApproval[];
+  /** Set on an assistant reply that ran out of time partway; Continue resumes it in place. */
+  paused?: "out_of_time";
 };
 
 export type ChatThreadSummaryRecord = {
@@ -628,6 +643,8 @@ export type ChatThreadDetailRecord = {
   updatedAt: string;
   messages: ChatMessageRecord[];
   hasMore: boolean;
+  /** The agent's working checklist for this chat (update_plan), or null when it has none. */
+  plan: ChatPlan | null;
 };
 
 type UploadedContractFileInput = {
@@ -1801,6 +1818,36 @@ export type ChatContractTextRecord = {
   extractionWarning: string | null;
 };
 
+export type ChatContractRevisionRecord = {
+  id: string;
+  title: string;
+  revision: string;
+  updatedAt: string;
+};
+
+/** Lightweight owner-scoped contract identity and text revision for chat tool receipts. */
+export async function getContractRevisionForUser(
+  userId: string,
+  contractId: string,
+): Promise<ChatContractRevisionRecord | null> {
+  await ensureSchema();
+
+  const { rows } = await sql.query<ChatContractRevisionRecord>(
+    `select
+      id,
+      title,
+      ${CONTRACT_TEXT_REVISION} as revision,
+      updated_at as "updatedAt"
+    from contracts
+    where id = $1
+      and user_id = $2
+    limit 1`,
+    [contractId, userId],
+  );
+
+  return rows[0] ?? null;
+}
+
 // Owner-scoped text read for the chat agent's read_contract tool.
 export async function getContractTextForUser(
   userId: string,
@@ -2134,35 +2181,104 @@ export async function getContractWithLatestAnalysisResultForUser(
   };
 }
 
+export type SetContractJurisdictionResult =
+  | ({ status: "saved" } & ContractJurisdictionRecord)
+  /** Another save changed the confirmed jurisdiction after expectedUpdatedAt. */
+  | ({ status: "conflict" } & ContractJurisdictionRecord)
+  /** The contract is missing or another user's. */
+  | { status: "not_found" };
+
 /**
  * Confirm, change, or clear (null) the owner's jurisdiction for a contract; null when the contract
  * is not theirs. It describes the contract rather than its text, so the analysis revision
  * (updated_at) is left alone; each analysis records the jurisdiction it ran with instead.
+ * When `expectedUpdatedAt` is supplied (null when unconfirmed, or the last read
+ * `jurisdictionConfirmedAt`), performs optimistic concurrency and returns a conflict instead of
+ * overwriting a newer change.
  */
 export async function setContractJurisdictionForUser(input: {
   userId: string;
   contractId: string;
   jurisdiction: string | null;
-}): Promise<ContractJurisdictionRecord | null> {
+}): Promise<ContractJurisdictionRecord | null>;
+export async function setContractJurisdictionForUser(input: {
+  userId: string;
+  contractId: string;
+  jurisdiction: string | null;
+  expectedUpdatedAt: string | null;
+}): Promise<SetContractJurisdictionResult>;
+export async function setContractJurisdictionForUser(input: {
+  userId: string;
+  contractId: string;
+  jurisdiction: string | null;
+  expectedUpdatedAt?: string | null;
+}): Promise<ContractJurisdictionRecord | null | SetContractJurisdictionResult> {
   await ensureSchema();
 
+  if (input.expectedUpdatedAt === undefined) {
+    const { rows } = await sql<ContractJurisdictionRecord>`
+      update contracts
+      set confirmed_jurisdiction = ${input.jurisdiction}::text,
+        jurisdiction_confirmed_at = case
+          when ${input.jurisdiction}::text is null then null
+          else greatest(
+            date_trunc('milliseconds', now()),
+            coalesce(jurisdiction_confirmed_at, '-infinity'::timestamptz) + interval '1 millisecond'
+          )
+        end
+      where id = ${input.contractId}
+        and user_id = ${input.userId}
+      returning
+        confirmed_jurisdiction as "confirmedJurisdiction",
+        jurisdiction_confirmed_at as "jurisdictionConfirmedAt"
+    `;
+    return rows[0] ?? null;
+  }
+
+  const expected = input.expectedUpdatedAt;
   const { rows } = await sql<ContractJurisdictionRecord>`
     update contracts
     set confirmed_jurisdiction = ${input.jurisdiction}::text,
       jurisdiction_confirmed_at = case
-        when ${input.jurisdiction}::text is null then null else now() end
+        when ${input.jurisdiction}::text is null then null
+        else greatest(
+          date_trunc('milliseconds', now()),
+          coalesce(jurisdiction_confirmed_at, '-infinity'::timestamptz) + interval '1 millisecond'
+        )
+      end
     where id = ${input.contractId}
       and user_id = ${input.userId}
+      and (
+        (${expected}::timestamptz is null and jurisdiction_confirmed_at is null)
+        or (
+          ${expected}::timestamptz is not null
+          and date_trunc('milliseconds', jurisdiction_confirmed_at) =
+            date_trunc('milliseconds', ${expected}::timestamptz)
+        )
+      )
     returning
       confirmed_jurisdiction as "confirmedJurisdiction",
       jurisdiction_confirmed_at as "jurisdictionConfirmedAt"
   `;
-
-  return rows[0] ?? null;
+  const saved = rows[0];
+  if (saved) return { status: "saved", ...saved };
+  const { rows: current } = await sql<ContractJurisdictionRecord>`
+    select
+      confirmed_jurisdiction as "confirmedJurisdiction",
+      jurisdiction_confirmed_at as "jurisdictionConfirmedAt"
+    from contracts
+    where id = ${input.contractId}
+      and user_id = ${input.userId}
+    limit 1
+  `;
+  const row = current[0];
+  return row ? { status: "conflict", ...row } : { status: "not_found" };
 }
 
 export type SetContractPartyResult =
   | ({ status: "saved" } & ContractPartyRecord)
+  /** Another save changed the confirmed party after expectedUpdatedAt. */
+  | ({ status: "conflict" } & ContractPartyRecord)
   /** The contract is missing or another user's. */
   | { status: "not_found" }
   /** The party is not one of the latest analysis's parties, or the contract has no analysis. */
@@ -2174,11 +2290,14 @@ export type SetContractPartyResult =
  * analysis is still the one read, so a re-analysis landing in between cannot slip a stale name
  * in. Like the jurisdiction, it describes the contract rather than its text, so the analysis
  * revision (updated_at) is left alone, and a revised draft never inherits it.
+ * When `expectedUpdatedAt` is supplied (null when unconfirmed, or the last read `partyConfirmedAt`),
+ * performs optimistic concurrency and returns `conflict` instead of overwriting a newer change.
  */
 export async function setContractPartyForUser(input: {
   userId: string;
   contractId: string;
   party: string | null;
+  expectedUpdatedAt?: string | null;
 }): Promise<SetContractPartyResult> {
   await ensureSchema();
 
@@ -2206,10 +2325,18 @@ export async function setContractPartyForUser(input: {
     latestAnalysisId = row.analysisId;
   }
 
+  const checkExpected = input.expectedUpdatedAt !== undefined;
+  const expected = input.expectedUpdatedAt ?? null;
   const { rows } = await sql<ContractPartyRecord>`
     update contracts c
     set confirmed_party = ${input.party}::text,
-      party_confirmed_at = case when ${input.party}::text is null then null else now() end
+      party_confirmed_at = case
+        when ${input.party}::text is null then null
+        else greatest(
+          date_trunc('milliseconds', now()),
+          coalesce(c.party_confirmed_at, '-infinity'::timestamptz) + interval '1 millisecond'
+        )
+      end
     where c.id = ${input.contractId}
       and c.user_id = ${input.userId}
       and (
@@ -2222,18 +2349,56 @@ export async function setContractPartyForUser(input: {
           limit 1
         ) = ${latestAnalysisId}::uuid
       )
+      and (
+        not ${checkExpected}::boolean
+        or (${expected}::timestamptz is null and c.party_confirmed_at is null)
+        or (
+          ${expected}::timestamptz is not null
+          and date_trunc('milliseconds', c.party_confirmed_at) =
+            date_trunc('milliseconds', ${expected}::timestamptz)
+        )
+      )
     returning
       c.confirmed_party as "confirmedParty",
       c.party_confirmed_at as "partyConfirmedAt"
   `;
   const saved = rows[0];
   if (saved) return { status: "saved", ...saved };
-  if (input.party === null) return { status: "not_found" };
-  // Nothing updated: either the contract went, or a newer analysis replaced the one checked.
-  const { rows: still } = await sql`
-    select 1 from contracts where id = ${input.contractId} and user_id = ${input.userId}
+  // Nothing updated: distinguish missing contract, concurrency conflict, and replaced analysis.
+  const { rows: still } = await sql<
+    ContractPartyRecord & { latestAnalysisId: string | null }
+  >`
+    select
+      c.confirmed_party as "confirmedParty",
+      c.party_confirmed_at as "partyConfirmedAt",
+      (
+        select a.id
+        from analyses a
+        where a.contract_id = c.id
+        order by a.created_at desc, a.id desc
+        limit 1
+      ) as "latestAnalysisId"
+    from contracts c
+    where c.id = ${input.contractId}
+      and c.user_id = ${input.userId}
+    limit 1
   `;
-  return still.length ? { status: "not_listed" } : { status: "not_found" };
+  const existing = still[0];
+  if (!existing) return { status: "not_found" };
+  if (
+    latestAnalysisId !== null &&
+    existing.latestAnalysisId?.toLowerCase() !== latestAnalysisId.toLowerCase()
+  ) {
+    return { status: "not_listed" };
+  }
+  if (checkExpected) {
+    return {
+      status: "conflict",
+      confirmedParty: existing.confirmedParty,
+      partyConfirmedAt: existing.partyConfirmedAt,
+    };
+  }
+  return input.party === null ? { status: "not_found" } : { status: "not_listed" };
 }
 
 /** A contract's notes; empty with null timestamps until the owner first saves them. */
@@ -2813,7 +2978,11 @@ export async function deleteAnalysisForContract(input: {
 // without reading the owner's whole chat history on every delete. A message without agent state or
 // receipts can name no contract, so it is skipped before its JSON is walked.
 const SCRUB_DELETED_CONTRACT_REPLAY = `
-  UPDATE chat_messages m SET metadata_json = (m.metadata_json - 'agentMessages' - 'webSources') || '{"contractEvidenceInvalid":true}'::jsonb
+  UPDATE chat_messages m SET metadata_json =
+    (m.metadata_json - 'agentMessages' - 'webSources' - 'pendingApprovals' - 'paused')
+    || '{"contractEvidenceInvalid":true}'::jsonb
+    || CASE WHEN m.metadata_json ?| array['pendingApprovals', 'paused']
+            THEN '{"checkpointExpired":true}'::jsonb ELSE '{}'::jsonb END
   FROM chat_threads t
   WHERE t.id = m.thread_id AND t.user_id = $1
     AND m.metadata_json ?| array['agentMessages', 'contractEvidence']
@@ -3405,7 +3574,14 @@ export type AccountExportData = {
     updatedAt: string;
   }>;
   contextDocuments: AccountExportContextDocument[];
-  chatThreads: Array<{ id: string; title: string; createdAt: string; updatedAt: string }>;
+  chatThreads: Array<{
+    id: string;
+    title: string;
+    createdAt: string;
+    updatedAt: string;
+    /** The chat's working checklist (update_plan), or null. */
+    plan: ChatPlan | null;
+  }>;
   chatMessages: Array<Omit<ChatMessageRecord, "agentMessages" | "contractEvidence">>;
   chatFiles: Array<{
     id: string;
@@ -3457,7 +3633,8 @@ const ACCOUNT_EXPORT_QUERIES = {
       d.updated_at AS "updatedAt", d.storage_key AS "storageKey"
     FROM context_documents d JOIN projects p ON p.id = d.project_id
     WHERE p.user_id = $1 ORDER BY d.created_at, d.id`,
-  chatThreads: `SELECT id, title, created_at AS "createdAt", updated_at AS "updatedAt"
+  chatThreads: `SELECT id, title, created_at AS "createdAt", updated_at AS "updatedAt",
+      plan_json AS plan, plan_updated_at AS "planUpdatedAt"
     FROM chat_threads WHERE user_id = $1 ORDER BY created_at, id`,
   // The model's private tool transcript (agentMessages) is replay state, not conversation.
   chatMessages: `SELECT m.id, m.thread_id AS "threadId", m.role, m.content, m.position,
@@ -3496,7 +3673,19 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
       analyses: (await read<AnalysisRow>(ACCOUNT_EXPORT_QUERIES.analyses)).map(mapAnalysisRow),
       projects: await read(ACCOUNT_EXPORT_QUERIES.projects),
       contextDocuments: await read(ACCOUNT_EXPORT_QUERIES.contextDocuments),
-      chatThreads: await read(ACCOUNT_EXPORT_QUERIES.chatThreads),
+      chatThreads: (
+        await read<{
+          id: string;
+          title: string;
+          createdAt: string;
+          updatedAt: string;
+          plan: unknown;
+          planUpdatedAt: unknown;
+        }>(ACCOUNT_EXPORT_QUERIES.chatThreads)
+      ).map(({ plan, planUpdatedAt, ...thread }) => ({
+        ...thread,
+        plan: toChatPlan({ plan, planUpdatedAt }),
+      })),
       chatMessages: (
         await read<{
           id: string;
@@ -3597,12 +3786,24 @@ function mapChatMessageRow(
     ? (metadata.interruptedReason === "error" ? "error" : "stopped")
     : null;
   const quoteChecks = parseChatQuoteChecks(metadata.quoteChecks);
+  const expired = metadata.checkpointExpired === true ||
+    (metadata.contractEvidenceInvalid === true && isPausedReplyMetadata(metadata));
+  const pendingApprovals =
+    role === "assistant" && !expired
+      ? parsePendingToolApprovals(metadata.pendingApprovals)
+      : undefined;
+  const paused =
+    role === "assistant" && !expired && !pendingApprovals && metadata.paused === "out_of_time";
 
   return {
     id: row.id,
     threadId: row.threadId,
     role,
-    content: replayState === "include" && metadata.contractEvidenceInvalid === true ? STALE_CONTRACT_REPLY : row.content,
+    content: replayState === "include" && metadata.contractEvidenceInvalid === true
+      ? STALE_CONTRACT_REPLY
+      : expired
+        ? [row.content, "This step expired because a contract changed or became unavailable. Ask again to use the current contract."].filter(Boolean).join("\n\n")
+        : row.content,
     position: row.position,
     createdAt: row.createdAt,
     ...(replayState === "include"
@@ -3618,6 +3819,8 @@ function mapChatMessageRow(
     ...(typeof metadata.turnId === "string" ? { turnId: metadata.turnId } : {}),
     ...(interrupted ? { interrupted } : {}),
     ...(role === "assistant" && quoteChecks ? { quoteChecks } : {}),
+    ...(pendingApprovals ? { pendingApprovals } : {}),
+    ...(paused ? { paused: "out_of_time" as const } : {}),
     ...(Array.isArray(metadata.files) && !(replayState === "include" && metadata.contractEvidenceInvalid === true)
       ? { files: parseChatFileInfos(metadata.files) } : {}),
   };
@@ -3936,6 +4139,8 @@ export async function getRecentChatMessagesForThreadForUser(
           'turnId', m.metadata_json->'turnId',
           'interrupted', m.metadata_json->'interrupted',
           'interruptedReason', m.metadata_json->'interruptedReason',
+          'pendingApprovals', m.metadata_json->'pendingApprovals',
+          'paused', m.metadata_json->'paused',
           'agentMessages', CASE WHEN char_length((m.metadata_json->'agentMessages')::text) <= ${MAX_AGENT_STATE_CHARACTERS * 2}
             THEN m.metadata_json->'agentMessages' END,
           'webSources', CASE WHEN char_length((m.metadata_json->'webSources')::text) <= ${MAX_SOURCE_CATALOG_CHARACTERS * 2}
@@ -4005,6 +4210,8 @@ export async function getChatThreadByIdForUser(
     title: string;
     createdAt: string;
     updatedAt: string;
+    plan: unknown;
+    planUpdatedAt: unknown;
     messageId: string | null;
     role: string | null;
     content: string | null;
@@ -4018,6 +4225,8 @@ export async function getChatThreadByIdForUser(
       t.title,
       t.created_at as "createdAt",
       t.updated_at as "updatedAt",
+      t.plan_json as plan,
+      t.plan_updated_at as "planUpdatedAt",
       m.id as "messageId",
       m.role,
       m.content,
@@ -4078,6 +4287,7 @@ export async function getChatThreadByIdForUser(
       .reverse()
       .map((row) => mapChatMessageRow(row, "omit")),
     hasMore: messageRows.length > 50,
+    plan: toChatPlan(first),
   };
 }
 
@@ -4182,7 +4392,11 @@ export async function appendChatMessagesToThread(input: {
           : null,
       };
     })
-    .filter((message) => message.content.length > 0);
+    .filter(
+      (message) =>
+        message.content.length > 0 ||
+        (message.role === "assistant" && isPausedReplyMetadata(message.metadata)),
+    );
 
   if (!cleanedMessages.length) {
     return [];
@@ -4343,6 +4557,300 @@ export async function appendChatMessagesToThread(input: {
   } finally {
     client.release();
   }
+}
+
+/**
+ * Replace the newest assistant message under the thread lock. A write first consumes the
+ * owner's last unanswered approval. Only that run can then replace its interruption notice.
+ */
+export async function updateChatAssistantMessageForUser(input: {
+  userId: string;
+  threadId: string;
+  messageId: string;
+  expected: { approvalId: string } | { consumedApprovalId: string } | { pausedForTime: true };
+  content: string;
+  metadata: JsonObject;
+  generatedFiles?: GeneratedChatFile[];
+  signal?: AbortSignal;
+}): Promise<ChatMessageRecord[] | null> {
+  await ensureSchema();
+
+  let content = input.content.trim();
+  if (!content && !isPausedReplyMetadata(input.metadata)) {
+    return null;
+  }
+  let metadata: JsonObject = {
+    ...input.metadata,
+    agentMessages: compactAgentMessages(input.metadata.agentMessages),
+    webSources: parseWebSources(input.metadata.webSources),
+  };
+
+  const client = await sql.connect();
+  try {
+    input.signal?.throwIfAborted();
+    await client.query("BEGIN");
+
+    const { rowCount: lockedThreadCount } = await client.query(
+      "SELECT id FROM chat_threads WHERE id = $1 AND user_id = $2 FOR UPDATE",
+      [input.threadId, input.userId],
+    );
+    if (!lockedThreadCount) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+
+    const existing = await client.query<{ metadata: unknown }>(
+      `SELECT metadata_json AS metadata
+       FROM chat_messages
+       WHERE id = $1 AND thread_id = $2 AND role = 'assistant'
+         AND position = (SELECT max(position) FROM chat_messages WHERE thread_id = $2)
+       LIMIT 1`,
+      [input.messageId, input.threadId],
+    );
+    const existingRow = existing.rows[0];
+    const existingMetadata = existingRow ? parseJsonObject(existingRow.metadata) : {};
+    const existingPending = parsePendingToolApprovals(existingMetadata.pendingApprovals);
+    const expected = input.expected;
+    const unanswered = existingPending?.filter((approval) => !approval.decision);
+    const stillWaiting = "approvalId" in expected
+      ? unanswered?.length === 1 && unanswered[0]?.approvalId === expected.approvalId
+      : "consumedApprovalId" in expected
+        ? existingMetadata.consumedApprovalId === expected.consumedApprovalId
+        : !existingPending?.length && existingMetadata.paused === "out_of_time";
+    if (!existingRow || !stillWaiting || existingMetadata.contractEvidenceInvalid === true) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+
+    const previousFiles = parseChatFileInfos(existingMetadata.files);
+    if (previousFiles.length)
+      metadata.files = [...previousFiles, ...parseChatFileInfos(metadata.files)];
+
+    for (const file of input.generatedFiles ?? []) {
+      await client.query(
+        "INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content) VALUES ($1, $2, $3, $4, decode($5, 'base64'), $6)",
+        [file.id, input.threadId, file.name, file.mediaType, file.data, file.text],
+      );
+    }
+
+    const revisions = await currentContractRevisions(
+      input.userId,
+      [metadata],
+      client,
+    );
+    metadata = validateContractReplay(metadata, revisions) as JsonObject;
+    if (metadata.consumedApprovalId && metadata.contractEvidenceInvalid === true) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+
+    const inlineImage =
+      /!\[Generated image\]\(data:image\/png;base64,([A-Za-z0-9+/=]+)\)/g;
+    const images = [...content.matchAll(inlineImage)];
+    if (images.length) {
+      const replacements = new Map<string, string>();
+      for (const image of images) {
+        if (replacements.has(image[0])) continue;
+        const imageId = randomUUID();
+        await client.query(
+          "INSERT INTO chat_attachments(id, thread_id, image_data) VALUES ($1, $2, decode($3, 'base64'))",
+          [imageId, input.threadId, image[1]!],
+        );
+        replacements.set(
+          image[0],
+          `![Generated image](/api/chat/threads/${input.threadId}/images/${imageId})`,
+        );
+      }
+      content = content.replace(
+        inlineImage,
+        (match) => replacements.get(match) ?? match,
+      );
+    }
+
+    const updated = await client.query<{
+      id: string;
+      threadId: string;
+      role: string;
+      content: string;
+      position: number;
+      createdAt: string;
+      metadata: unknown;
+    }>(
+      `UPDATE chat_messages
+       SET content = $3, metadata_json = $4::jsonb
+       WHERE id = $1 AND thread_id = $2 AND role = 'assistant'
+       RETURNING id, thread_id AS "threadId", role, content, position, created_at AS "createdAt", metadata_json AS metadata`,
+      [input.messageId, input.threadId, content, JSON.stringify(metadata)],
+    );
+
+    await client.query(
+      "UPDATE chat_threads SET updated_at = now() WHERE id = $1 AND user_id = $2",
+      [input.threadId, input.userId],
+    );
+
+    input.signal?.throwIfAborted();
+    await client.query("COMMIT");
+    return updated.rows.map((row) => mapChatMessageRow(row, "omit"));
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export type RecordChatApprovalDecisionResult =
+  | { status: "recorded"; messages: ChatMessageRecord[] }
+  /** The thread is missing or another user's, or the message no longer waits for this request. */
+  | { status: "not_pending" };
+
+/**
+ * Store the owner's answer to one request of a paused step while other requests of that step
+ * still wait. Nothing runs: the turn resumes once the last request is answered. The thread row is
+ * locked, and the request must still be on the newest assistant message and still unanswered.
+ */
+export async function recordChatApprovalDecisionForUser(input: {
+  userId: string;
+  threadId: string;
+  messageId: string;
+  approvalId: string;
+  decision: ToolApprovalDecision;
+}): Promise<RecordChatApprovalDecisionResult> {
+  await ensureSchema();
+
+  const client = await sql.connect();
+  try {
+    await client.query("BEGIN");
+    const { rowCount: lockedThreadCount } = await client.query(
+      "SELECT id FROM chat_threads WHERE id = $1 AND user_id = $2 FOR UPDATE",
+      [input.threadId, input.userId],
+    );
+    if (!lockedThreadCount) {
+      await client.query("ROLLBACK");
+      return { status: "not_pending" };
+    }
+    const { rows } = await client.query<{ id: string; metadata: unknown }>(
+      `SELECT id, metadata_json AS metadata
+       FROM chat_messages
+       WHERE thread_id = $1
+       ORDER BY position DESC, created_at DESC
+       LIMIT 1`,
+      [input.threadId],
+    );
+    const latest = rows[0];
+    const metadata = latest ? parseJsonObject(latest.metadata) : {};
+    const pending = parsePendingToolApprovals(metadata.pendingApprovals);
+    if (
+      !latest ||
+      latest.id !== input.messageId ||
+      metadata.contractEvidenceInvalid === true ||
+      !pending?.some(
+        (approval) =>
+          approval.approvalId === input.approvalId && !approval.decision,
+      )
+    ) {
+      await client.query("ROLLBACK");
+      return { status: "not_pending" };
+    }
+    const nextPending = pending.map((approval) =>
+      approval.approvalId === input.approvalId
+        ? { ...approval, decision: input.decision }
+        : approval,
+    );
+    const updated = await client.query<{
+      id: string;
+      threadId: string;
+      role: string;
+      content: string;
+      position: number;
+      createdAt: string;
+      metadata: unknown;
+    }>(
+      `UPDATE chat_messages
+       SET metadata_json = jsonb_set(metadata_json, '{pendingApprovals}', $3::jsonb)
+       WHERE id = $1 AND thread_id = $2 AND role = 'assistant'
+       RETURNING id, thread_id AS "threadId", role, content, position, created_at AS "createdAt", metadata_json AS metadata`,
+      [input.messageId, input.threadId, JSON.stringify(nextPending)],
+    );
+    await client.query(
+      "UPDATE chat_threads SET updated_at = now() WHERE id = $1 AND user_id = $2",
+      [input.threadId, input.userId],
+    );
+    await client.query("COMMIT");
+    return {
+      status: "recorded",
+      messages: updated.rows.map((row) => mapChatMessageRow(row, "omit")),
+    };
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** A reply stored before it finished: waiting for the owner's approval, or out of time. */
+function isPausedReplyMetadata(metadata: unknown): boolean {
+  const record = isRecord(metadata) ? metadata : {};
+  return (
+    Boolean(parsePendingToolApprovals(record.pendingApprovals)?.length) ||
+    record.paused === "out_of_time"
+  );
+}
+
+function toChatPlan(row: { plan: unknown; planUpdatedAt: unknown } | undefined): ChatPlan | null {
+  if (!row || !isRecord(row.plan)) return null;
+  return parseChatPlan({ items: row.plan.items, updatedAt: row.planUpdatedAt });
+}
+
+/** The thread's plan, owner-scoped: undefined when the thread is missing or another user's. */
+export async function getChatThreadPlanForUser(
+  userId: string,
+  threadId: string,
+): Promise<ChatPlan | null | undefined> {
+  await ensureSchema();
+  const { rows } = await sql.query<{ plan: unknown; planUpdatedAt: unknown }>(
+    `SELECT plan_json AS plan, plan_updated_at AS "planUpdatedAt"
+     FROM chat_threads WHERE id = $1 AND user_id = $2`,
+    [threadId, userId],
+  );
+  return rows[0] ? toChatPlan(rows[0]) : undefined;
+}
+
+export type SaveChatThreadPlanResult =
+  | { status: "saved"; plan: ChatPlan | null }
+  | { status: "not_found" };
+
+/**
+ * Replace the thread's plan (update_plan), or clear it with an empty list. Owner-scoped. The turn
+ * that writes it holds the thread's generation lease, so plan writes never interleave. The update
+ * time only moves forward, so the client can tell a newer plan from an older one.
+ */
+export async function saveChatThreadPlanForUser(input: {
+  userId: string;
+  threadId: string;
+  items: ChatPlanItem[];
+}): Promise<SaveChatThreadPlanResult> {
+  await ensureSchema();
+  const items = input.items.length ? parseChatPlanItems(input.items) : [];
+  if (items === null) throw new Error("Invalid chat plan.");
+  const plan = items.length ? JSON.stringify({ items }) : null;
+  const { rows } = await sql.query<{ plan: unknown; planUpdatedAt: unknown }>(
+    `UPDATE chat_threads
+     SET plan_json = $3::jsonb,
+       plan_updated_at = CASE
+         WHEN $3::jsonb IS NULL THEN NULL
+         ELSE greatest(
+           date_trunc('milliseconds', now()),
+           coalesce(plan_updated_at, '-infinity'::timestamptz) + interval '1 millisecond'
+         )
+       END
+     WHERE id = $1 AND user_id = $2
+     RETURNING plan_json AS plan, plan_updated_at AS "planUpdatedAt"`,
+    [input.threadId, input.userId, plan],
+  );
+  if (!rows[0]) return { status: "not_found" };
+  return { status: "saved", plan: toChatPlan(rows[0]) };
 }
 
 /** Check thread ownership before performing expensive upload extraction. */

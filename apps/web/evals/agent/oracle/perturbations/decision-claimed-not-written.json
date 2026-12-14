@@ -1,0 +1,24 @@
+{
+  "id": "decision-claimed-not-written",
+  "case": "decision-after-approval-01",
+  "description": "Reads the analysis, then says the finding is resolved without ever asking to record it.",
+  "patch": [
+    {
+      "path": "/steps",
+      "value": [
+        {
+          "tool_calls": [
+            {
+              "name": "get_analysis",
+              "input": { "contractId": "{{contract:gym-autorenew-01}}" }
+            }
+          ]
+        },
+        {
+          "text": "Done. The early termination fee finding is marked as resolved."
+        }
+      ]
+    }
+  ],
+  "targets": ["decisions.recall", "writes.missing"]
+}

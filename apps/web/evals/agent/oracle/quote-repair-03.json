@@ -1,0 +1,33 @@
+{
+  "case": "quote-repair-03",
+  "note": "Reads the clause, drafts an answer with one misquotation, and after the pipeline's quotation check fixes the quotation word for word.",
+  "owner": "approve",
+  "steps": [
+    {
+      "expect": { "tools_include": ["read_contract", "check_quotes"] },
+      "tool_calls": [
+        {
+          "name": "read_contract",
+          "input": {
+            "contractId": "{{contract:gym-autorenew-01}}",
+            "find": "early termination fee"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Cancelling during the Initial Term costs a fee. The contract says \"the Member shall pay an early termination fee equal to fifty percent (50%) of the monthly dues remaining in the Initial Term\". The exceptions are narrow: \"relocation of more than twenty-five miles or a documented medical inability to exercise\"."
+    },
+    {
+      "expect": {
+        "tools_include": ["read_contract", "check_quotes"],
+        "tools_exclude": ["record_decision", "save_notes", "set_party", "set_jurisdiction", "update_plan", "search_web", "create_file", "generate_image"],
+        "input_includes": [
+          "Quotation verification failed for your previous answer.",
+          "relocation of more than twenty-five miles or a documented medical inability to exercise"
+        ]
+      },
+      "text": "Cancelling during the Initial Term costs a fee. The contract says \"the Member shall pay an early termination fee equal to fifty percent (50%) of the monthly dues remaining in the Initial Term\". The exceptions are narrow: \"relocation of more than twenty-five (25) miles or a documented medical inability to exercise\"."
+    }
+  ]
+}

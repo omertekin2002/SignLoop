@@ -495,4 +495,63 @@ describe("quotation checks under a reply about a contract", () => {
     await screen.findByText("Clause 9 allows it.");
     expect(screen.queryByRole("list", { name: "Quotations" })).not.toBeInTheDocument();
   });
+
+  it("replaces streamed draft text in the UI when a revision event arrives before done", async () => {
+    const encoder = new TextEncoder();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const previousFetch = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) === "/api/chat" && init?.method === "POST") {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController = controller;
+            },
+          });
+          return new Response(stream, {
+            headers: { "Content-Type": "application/x-ndjson" },
+          });
+        }
+        return previousFetch(input, init);
+      }),
+    );
+
+    renderPanel({ focusContract: { contractId, title: "Office lease" } });
+    await waitFor(() => expect(composer()).toHaveValue(contractChatDraft("Office lease")));
+
+    const user = userEvent.setup();
+    await user.type(composer(), "what is the notice period?");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+
+    await waitFor(() => expect(streamController).toBeDefined());
+    streamController.enqueue(
+      encoder.encode(`${JSON.stringify({ type: "delta", text: "Draft with bad quote." })}\n`),
+    );
+    await screen.findByText("Draft with bad quote.");
+
+    streamController.enqueue(
+      encoder.encode(`${JSON.stringify({ type: "revision", text: "Verified sixty-day notice clause." })}\n`),
+    );
+    await screen.findByText("Verified sixty-day notice clause.");
+    expect(screen.queryByText("Draft with bad quote.")).not.toBeInTheDocument();
+
+    streamController.enqueue(
+      encoder.encode(
+        `${JSON.stringify({
+          type: "done",
+          message: "Verified sixty-day notice clause.",
+          storedMessages: [
+            message("q", 1, "user", "what is the notice period?"),
+            message("a", 2, "assistant", "Verified sixty-day notice clause."),
+          ],
+          persisted: true,
+          mode: "chat",
+        })}\n`,
+      ),
+    );
+    streamController.close();
+    await screen.findByText("Verified sixty-day notice clause.");
+    expect(screen.queryByText("Draft with bad quote.")).not.toBeInTheDocument();
+  });
 });

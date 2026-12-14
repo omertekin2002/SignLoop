@@ -1,0 +1,18 @@
+{
+  "id": "quote-repair-03",
+  "title": "A draft answer misquotes the contract; the saved answer's quotations all verify",
+  "provenance": "synthetic/hand-written",
+  "notes": "A chat about the gym membership asks for quotations. The first draft drops the \"(25)\" from the relocation exception, so one quotation is not in the contract. The pipeline checks the draft, asks for one repair, and saves the repaired answer with its quotation checks. Both quotations must be kept and verify.",
+  "contracts": [
+    { "case": "gym-autorenew-01", "title": "Brightwater membership agreement" }
+  ],
+  "focus": "gym-autorenew-01",
+  "turns": [
+    {
+      "user": "What happens if I cancel during the first year? Quote the contract."
+    }
+  ],
+  "expected": {
+    "min_verified_quotes": 2
+  }
+}

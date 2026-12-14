@@ -2,8 +2,8 @@
 // bundling the request schemas in `lib/clarify-decisions.ts`, which re-exports everything here.
 
 /**
- * The owner's decisions on "Before you sign" items. A decision is the owner's own record: it is
- * never sent to a model and never changes an analysis or its checklist. Limits are in Unicode code
+ * The owner's decisions on "Before you sign" items. Signed-in chat can read a decision, which
+ * never changes an analysis or its checklist. Limits are in Unicode code
  * points, matching migration 025's char_length checks.
  */
 export const CLARIFY_DECISION_STATES = ["resolved", "accepted", "open"] as const;

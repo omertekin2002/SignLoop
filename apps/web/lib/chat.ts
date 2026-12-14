@@ -17,6 +17,7 @@ import {
   webSearchConfig,
 } from "@/lib/chat-engine-config";
 import {
+  CONTRACT_WRITE_TOOL_APPROVAL,
   contractToolExtension,
   type ChatFocusContract,
   type ContractToolName,
@@ -25,6 +26,12 @@ import {
   chatDocumentExtension,
   type DocumentToolName,
 } from "@/lib/chat-document-tools";
+import { chatPlanExtension, type PlanToolName } from "@/lib/chat-plan-tools";
+import type { ChatPlan } from "@/lib/chat-plan";
+import {
+  CHAT_MAX_STEPS,
+  CHAT_TASK_MAX_STEPS,
+} from "@repo/chat-engine/chat";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
 import type { ChatDocument, ChatImage } from "@/lib/chat-files-shared";
 import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
@@ -34,14 +41,18 @@ import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
 // added through the contract-tool extension.
 
 export { CHAT_MAX_OUTPUT_TOKENS } from "@repo/chat-engine/chat";
-export type { ChatRole } from "@repo/chat-engine/chat";
+export type {
+  ChatRole,
+  ChatToolApprovalRequest,
+  ChatToolApprovalResponse,
+} from "@repo/chat-engine/chat";
 export type ChatMessage = Omit<EngineChatMessage, "images"> & {
   images?: ChatImage[];
   fileIds?: string[];
   documents?: ChatDocument[];
 };
 export type ChatToolName =
-  CoreChatToolName | ContractToolName | DocumentToolName;
+  CoreChatToolName | ContractToolName | DocumentToolName | PlanToolName;
 export type ChatToolActivity = EngineChatToolActivity<ChatToolName>;
 export type ChatReply = EngineChatReply<ChatToolName> & {
   files?: GeneratedChatFile[];
@@ -53,6 +64,7 @@ export type ChatReplyStreamChunk =
 type ChatGenerationOptions = {
   primaryImageInputSupported?: boolean;
   enableDocuments?: boolean;
+  previousDownloadCount?: number;
   documents?: ChatDocument[];
   primaryModel?: string | null;
   signal?: AbortSignal;
@@ -65,6 +77,14 @@ type ChatGenerationOptions = {
   contractsUserId?: string | null;
   /** The contract a saved chat is about; adds its note. The route checks the owner first. */
   focusContract?: ChatFocusContract | null;
+  /**
+   * Enables approval-gated workspace write tools (saved, signed-in chats only). Requires
+   * `toolApprovalSecret` to be non-empty; otherwise write tools stay disabled.
+   */
+  enableContractWrites?: boolean;
+  beforeContractWrite?: () => Promise<void>;
+  /** HMAC secret for signing/verifying write-tool approval requests. */
+  toolApprovalSecret?: string | null;
   /** Enables generate_image; the route sets this from the live model availability snapshot. */
   enableImageGeneration?: boolean;
   /** Passed through to the image endpoint's `user` field for abuse attribution. */
@@ -74,6 +94,19 @@ type ChatGenerationOptions = {
   recordTelemetry?: boolean;
   /** Content-free lifecycle hooks; no per-token telemetry. */
   onTiming?: (event: GenerationMilestone) => void;
+  /** Optional post-answer verifier; returning feedback runs one repair pass and yields a revision. */
+  verifyAnswer?: (answer: string) => Promise<string | null>;
+  /**
+   * Enables update_plan for a saved chat (with contractsUserId): `plan` is what earlier turns saved.
+   * While the plan has unfinished items the turn may take CHAT_TASK_MAX_STEPS steps.
+   */
+  plan?: {
+    threadId: string;
+    plan: ChatPlan | null;
+    onPlan?: (plan: ChatPlan | null) => void;
+  };
+  /** Pause a resumable turn at a step boundary after this long (see ChatEngineOptions.pauseAfterMs). */
+  pauseAfterMs?: number;
 };
 
 /** Preflight image requests before starting the stream or optional title generation. */
@@ -99,6 +132,20 @@ export async function* generateChatReplyStream(
         }
       : message;
   });
+  const enableWrites = Boolean(
+    options?.contractsUserId &&
+      options?.enableContractWrites &&
+      options?.toolApprovalSecret,
+  );
+  const planTools =
+    options?.contractsUserId && options.plan
+      ? chatPlanExtension({
+          userId: options.contractsUserId,
+          threadId: options.plan.threadId,
+          plan: options.plan.plan,
+          onPlan: options.plan.onPlan,
+        })
+      : null;
   for await (const chunk of generateEngineReplyStream<ChatToolName>(
     withFileInventory,
     {
@@ -110,16 +157,41 @@ export async function* generateChatReplyStream(
       maxOutputTokens: options?.maxOutputTokens,
       firstChunkTimeoutMs: options?.firstChunkTimeoutMs,
       onTiming: options?.onTiming,
+      verifyAnswer: options?.verifyAnswer,
+      ...(options?.verifyAnswer ? { repairTools: ["read_contract", "check_quotes"] } : {}),
+      ...(planTools
+        ? {
+            maxSteps: () =>
+              planTools.isTask() ? CHAT_TASK_MAX_STEPS : CHAT_MAX_STEPS,
+          }
+        : {}),
+      ...(options?.pauseAfterMs !== undefined
+        ? { pauseAfterMs: options.pauseAfterMs }
+        : {}),
+      ...(enableWrites
+        ? {
+            toolApproval: CONTRACT_WRITE_TOOL_APPROVAL,
+            experimental_toolApprovalSecret: options!.toolApprovalSecret!,
+          }
+        : {}),
       telemetry: chatTelemetryOptions(options?.recordTelemetry !== false),
       tools: {
-        ...(options?.enableWebSearch ? { webSearch: webSearchConfig() } : {}),
+        // Results carry text from any site, so they reach the model fenced, as page text does.
+        ...(options?.enableWebSearch
+          ? { webSearch: { ...webSearchConfig(), fenceResults: true } }
+          : {}),
         ...(options?.enableUrlReader ? { urlReader: urlReaderConfig() } : {}),
         ...(options?.enableHttpFetch ? { httpFetch: httpFetchConfig() } : {}),
         extensions: [
-          contractToolExtension(options?.contractsUserId, options?.focusContract),
+          contractToolExtension(
+            options?.contractsUserId,
+            options?.focusContract,
+            { enableWrites, beforeWrite: options?.beforeContractWrite },
+          ),
           ...(options?.enableDocuments
-            ? [chatDocumentExtension(documents, (file) => files.push(file))]
+            ? [chatDocumentExtension(documents, (file) => files.push(file), options.previousDownloadCount)]
             : []),
+          ...(planTools ? [planTools.extension] : []),
         ],
         ...(options?.enableImageGeneration
           ? {

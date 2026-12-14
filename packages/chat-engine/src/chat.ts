@@ -1,9 +1,9 @@
 import {
   ToolLoopAgent,
-  isStepCount,
   tool,
   type ModelMessage,
   type TelemetryOptions,
+  type ToolLoopAgentSettings,
   type ToolSet,
 } from "ai";
 import { z } from "zod";
@@ -24,6 +24,7 @@ import {
   createImageBudget,
   createImageTool,
   createUrlReaderTool,
+  fenceUntrusted,
   type ContractEgressGuard,
 } from "./chat-tools";
 import { verifyFigures, type FigureVerification } from "./web-citations";
@@ -44,11 +45,20 @@ import { ResearchUnavailableError, type ResearchMode } from "./research-policy";
 
 // Search now returns leads rather than a brief, so a normal run is search -> several reads ->
 // answer. That needs more steps than a loop whose search already came back answer-shaped.
-const MAX_STEPS = 10;
+/** Steps one turn may take unless its caller sets ChatEngineOptions.maxSteps. */
+export const CHAT_MAX_STEPS = 10;
+/** The larger budget a caller may grant a turn that is working through a multi-step task. */
+export const CHAT_TASK_MAX_STEPS = 24;
 const MAX_SEARCHES = 3;
 // Budget chain in SignLoop: route maxDuration 300s > route abort 275s > this deadline > per-step
 // first-chunk guard.
 const GENERATION_TIMEOUT_MS = 260_000;
+/**
+ * For callers that can resume a turn (ChatEngineOptions.pauseAfterMs): a turn still working this
+ * long after it started stops at its next step boundary and ends paused, instead of running into
+ * GENERATION_TIMEOUT_MS. It leaves the step in flight 90 seconds to finish.
+ */
+export const CHAT_PAUSE_AFTER_MS = 170_000;
 // High reasoning counts against each step's output budget, so the cap leaves room for it
 // alongside a long answer.
 export const CHAT_MAX_OUTPUT_TOKENS = 16_384;
@@ -87,6 +97,20 @@ If a tool fails or a budget is exhausted, explain the limitation rather than inv
 /** A document revision an answer depends on, carried through follow-up turns. */
 export type ContractEvidence = { id: string; revision: string };
 
+/** A gated tool call awaiting owner approval before execution. */
+export type ChatToolApprovalRequest<TTool extends string = string> = {
+  approvalId: string;
+  tool: TTool;
+  input: unknown;
+};
+
+/** The owner's approve/deny decision sent to resume a paused turn. */
+export type ChatToolApprovalResponse = {
+  approvalId: string;
+  approved: boolean;
+  reason?: string;
+};
+
 export type ChatRole = "system" | "user" | "assistant";
 export type ChatMessage = {
   role: ChatRole;
@@ -95,6 +119,16 @@ export type ChatMessage = {
   images?: Array<{ data: string; mediaType: string }>;
   /** Compacted tool exchanges from an earlier reply, replayed before its content. */
   agentMessages?: ModelMessage[];
+  /** True when this assistant message paused awaiting tool approval (no trailing prose yet). */
+  awaitingApproval?: boolean;
+  /** Owner approval responses appended when resuming this paused assistant turn. */
+  approvalResponses?: ChatToolApprovalResponse[];
+  /**
+   * True when this assistant message ended paused because its turn ran out of time
+   * (ChatReply.paused). As the last message it resumes: its tool exchanges are replayed without its
+   * partial text, and the model carries on from them.
+   */
+  pausedForTime?: boolean;
   contractEvidence?: ContractEvidence[];
   /** The source catalog of an earlier reply; the latest one is inherited. */
   webSources?: WebSearchSource[];
@@ -162,8 +196,18 @@ export type ChatToolExtension = {
   createTools?: (context: ChatToolContext) => ToolSet;
   /** Activity detail for a call to one of `toolNames`. */
   describeInput?: (toolName: string, input: unknown) => string;
-  /** Replayed results of these tools are private text that seeds the egress guard. */
+  /** Replayed arguments and results of these tools seed the egress guard. */
   privateResults?: boolean;
+};
+
+/** search_web's provider settings, and how its results reach the model. */
+export type WebSearchToolConfig = WebSearchConfig & {
+  /**
+   * Wrap the results (titles, addresses, snippets) and any grounding brief in the
+   * untrusted-content fence that read_url and http_get put around page text, so an instruction
+   * planted in a result reads as data. Unset leaves the tool's output unchanged.
+   */
+  fenceResults?: boolean;
 };
 
 /**
@@ -171,7 +215,7 @@ export type ChatToolExtension = {
  * urlReader, httpFetch) are further governed by ChatEngineOptions.researchMode.
  */
 export type ChatToolsConfig = {
-  webSearch?: WebSearchConfig;
+  webSearch?: WebSearchToolConfig;
   urlReader?: UrlReaderConfig;
   httpFetch?: HttpFetchConfig;
   imageGeneration?: ImageGenerationConfig & {
@@ -194,10 +238,20 @@ export type ChatReply<TTool extends string = string> = {
   readSources?: number[];
   /** Whether the answer's measured figures trace back to the text that was fetched. */
   figures?: FigureVerification;
+  /** Present only when the loop paused for owner tool approval before completing. */
+  pendingApprovals?: ChatToolApprovalRequest<TTool>[];
+  /**
+   * Present only when ChatEngineOptions.pauseAfterMs stopped the loop between steps. `message` is
+   * then whatever text came before the pause, and agentMessages holds the finished tool exchanges a
+   * later request resumes from (see ChatMessage.pausedForTime).
+   */
+  paused?: "out_of_time";
 };
 export type ChatReplyStreamChunk<TTool extends string = string> =
   | { type: "delta"; text: string }
+  | { type: "revision"; text: string }
   | { type: "tool"; activity: ChatToolActivity<TTool> }
+  | { type: "approval"; request: ChatToolApprovalRequest<TTool> }
   | { type: "done"; reply: ChatReply<TTool> };
 
 export type ChatEngineOptions = {
@@ -239,6 +293,36 @@ export type ChatEngineOptions = {
    * "Chat generation aborted" error, so callers can tell a timeout from a cancellation.
    */
   rethrowAbortReason?: boolean;
+  /**
+   * Optional post-answer verifier run before finishing. Return null when the answer passes, or
+   * feedback text to trigger at most one repair pass with that feedback appended. When the repair
+   * pass finishes, a `revision` chunk replaces the streamed answer. Unset leaves behavior unchanged.
+   */
+  verifyAnswer?: (answer: string) => Promise<string | null>;
+  /** Restrict the repair pass to these tools. By default it has the original tool set. */
+  repairTools?: readonly string[];
+  /**
+   * Opt-in tool approval policy forwarded to AI SDK's ToolLoopAgent. Unset leaves behavior unchanged.
+   */
+  toolApproval?: ToolLoopAgentSettings<never, ToolSet>["toolApproval"];
+  /**
+   * Opt-in HMAC secret for signing and verifying tool approval requests (`experimental_toolApprovalSecret`).
+   * Unset leaves behavior unchanged.
+   */
+  experimental_toolApprovalSecret?: string | Uint8Array;
+  /**
+   * The most steps this turn may take; defaults to CHAT_MAX_STEPS. A function is read before every
+   * step, so a turn can earn a larger budget once it turns out to be a task; the budget never
+   * shrinks within a turn. The last step is always asked to answer without tools.
+   */
+  maxSteps?: number | (() => number);
+  /**
+   * Opt-in for callers that can resume a turn: once this many milliseconds have passed since the
+   * turn started, the loop stops at the next step boundary and the reply ends with
+   * `paused: "out_of_time"` instead of running on into the deadline. The answer check
+   * (verifyAnswer) is skipped once this time has passed. Unset leaves behavior unchanged.
+   */
+  pauseAfterMs?: number;
 };
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -258,13 +342,18 @@ function collectStrings(value: unknown, into: string[]): string[] {
   return into;
 }
 
-/** Text inside replayed results of private tools (e.g. read_contract) from earlier turns. */
+/** A write may carry private text in its arguments even if its result is just a receipt. */
 function* replayedPrivateText(
   messages: readonly ChatMessage[],
   privateToolNames: ReadonlySet<string>,
 ): Generator<string> {
   for (const message of messages)
     for (const replayed of message.agentMessages ?? []) {
+      if (replayed.role === "assistant" && Array.isArray(replayed.content)) {
+        for (const part of replayed.content)
+          if (part.type === "tool-call" && privateToolNames.has(part.toolName))
+            yield* collectStrings(part.input, []);
+      }
       if (replayed.role !== "tool") continue;
       for (const part of replayed.content) {
         if (
@@ -285,7 +374,7 @@ function* replayedPrivateText(
     }
 }
 
-/** Short identifying titles inside replayed private tool results (e.g. list_contracts, read_contract). */
+/** Short identifying phrases in structured results and clipped excerpts of private tools. */
 function* replayedPrivatePhrases(
   messages: readonly ChatMessage[],
   privateToolNames: ReadonlySet<string>,
@@ -303,7 +392,19 @@ function* replayedPrivatePhrases(
         if (output.type === "json" || output.type === "error-json") {
           const value = output.value;
           if (isRecord(value)) {
-            if (typeof value.title === "string") yield value.title;
+            for (const phrase of [
+              value.title,
+              value.confirmedParty,
+              value.currentParty,
+              value.confirmedJurisdiction,
+              value.currentJurisdiction,
+            ]) {
+              if (typeof phrase === "string") yield phrase;
+            }
+            if (isRecord(value.earlier) && typeof value.earlier.title === "string")
+              yield value.earlier.title;
+            if (isRecord(value.later) && typeof value.later.title === "string")
+              yield value.later.title;
             if (Array.isArray(value.contracts)) {
               for (const item of value.contracts) {
                 if (isRecord(item) && typeof item.title === "string") {
@@ -314,7 +415,7 @@ function* replayedPrivatePhrases(
           }
         } else if (output.type === "text" || output.type === "error-text") {
           for (const match of output.value.matchAll(
-            /"title"\s*:\s*"((?:[^"\\]|\\.)+)"/g,
+            /"(?:title|(?:confirmed|current)(?:Party|Jurisdiction))"\s*:\s*"((?:[^"\\]|\\.)+)"/g,
           )) {
             if (!match[1]) continue;
             try {
@@ -327,6 +428,25 @@ function* replayedPrivatePhrases(
         }
       }
     }
+}
+
+function mergeAgentMessages(
+  prefix: readonly ModelMessage[],
+  next: readonly ModelMessage[],
+): ModelMessage[] {
+  const merged: ModelMessage[] = [...prefix];
+  for (const message of next) {
+    const last = merged.at(-1);
+    if (message.role === "tool" && last?.role === "tool") {
+      merged[merged.length - 1] = {
+        ...last,
+        content: [...last.content, ...message.content],
+      };
+    } else {
+      merged.push(message);
+    }
+  }
+  return merged;
 }
 
 /** Stream one agentic turn: tool progress, answer deltas, then the complete reply. */
@@ -342,6 +462,10 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     ...(options.signal ? [options.signal] : []),
   ]);
   signal.throwIfAborted();
+  const startedAt = Date.now();
+  const pauseAfterMs = options.pauseAfterMs;
+  const outOfTime = () =>
+    pauseAfterMs !== undefined && Date.now() - startedAt >= pauseAfterMs;
   const hasImages = messages.some((message) => message.role === "user" && message.images?.length);
   const providers = hasImages
     ? options.providers.filter((provider) => provider.supportsImageInput === true)
@@ -413,7 +537,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     evidence.push(text);
   };
   if (research && config.webSearch) {
-    const searchConfig = config.webSearch;
+    const { fenceResults, ...searchConfig } = config.webSearch;
     toolNotes.push(TOOL_NOTES.search_web);
     tools.search_web = tool({
       description:
@@ -443,8 +567,16 @@ export async function* generateChatReplyStream<TTool extends string = string>(
             // Results are not passed through addSource: a page becomes a numbered, citable source
             // only once read_url or http_get has actually fetched it.
             return {
-              results: result.results,
-              ...(result.brief ? { brief: result.brief } : {}),
+              results: fenceResults
+                ? fenceUntrusted(JSON.stringify(result.results))
+                : result.results,
+              ...(result.brief
+                ? {
+                    brief: fenceResults
+                      ? fenceUntrusted(result.brief)
+                      : result.brief,
+                  }
+                : {}),
               next: "These pages have not been read. Open the relevant ones with read_url (or http_get for an API) before relying on or citing them.",
             };
           } catch (error) {
@@ -553,65 +685,116 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     ((CORE_TOOL_NAMES as readonly string[]).includes(name)
       ? describeToolInput(name as CoreChatToolName, input)
       : "");
-  const agent = new ToolLoopAgent({
-    model: routed.model,
-    instructions: `${messages
-      .filter((message) => message.role === "system")
-      .map((message) => message.content)
-      .join(
-        "\n\n",
-      )}\n\n${buildAuthoritativeUtcTimeContext(options.now?.())}\n\n${buildToolInstructions(toolNotes)}${strictResearch ? STRICT_RESEARCH_INSTRUCTIONS : ""}`,
-    tools,
-    stopWhen: isStepCount(MAX_STEPS),
-    maxOutputTokens:
-      options.maxOutputTokens === null
-        ? undefined
-        : (options.maxOutputTokens ?? CHAT_MAX_OUTPUT_TOKENS),
-    maxRetries: 0,
-    providerOptions: {
-      openai: {
-        store: false,
-        reasoningEffort: TEXT_REASONING_EFFORT,
-        // Compatible gateways and OpenRouter use aliases the SDK cannot classify itself.
-        forceReasoning: true,
-        reasoningSummary: null,
+  // Read before every step and never lowered, so a turn that becomes a task keeps what it earned.
+  let stepBudget = 1;
+  const currentStepBudget = () => {
+    const requested =
+      typeof options.maxSteps === "function"
+        ? options.maxSteps()
+        : (options.maxSteps ?? CHAT_MAX_STEPS);
+    if (Number.isFinite(requested))
+      stepBudget = Math.max(stepBudget, Math.floor(requested));
+    return stepBudget;
+  };
+  // Only the first pass may pause for time; a repair pass is not started once time is short.
+  let pauseArmed = false;
+  let stoppedForTime = false;
+  const createAgent = (availableTools: ToolSet) =>
+    new ToolLoopAgent({
+      model: routed.model,
+      instructions: `${messages
+        .filter((message) => message.role === "system")
+        .map((message) => message.content)
+        .join(
+          "\n\n",
+        )}\n\n${buildAuthoritativeUtcTimeContext(options.now?.())}\n\n${buildToolInstructions(toolNotes)}${strictResearch ? STRICT_RESEARCH_INSTRUCTIONS : ""}`,
+      tools: availableTools,
+      stopWhen: [
+        ({ steps }) => steps.length >= currentStepBudget(),
+        () => {
+          if (!pauseArmed || !outOfTime()) return false;
+          stoppedForTime = true;
+          return true;
+        },
+      ],
+      maxOutputTokens:
+        options.maxOutputTokens === null
+          ? undefined
+          : (options.maxOutputTokens ?? CHAT_MAX_OUTPUT_TOKENS),
+      maxRetries: 0,
+      providerOptions: {
+        openai: {
+          store: false,
+          reasoningEffort: TEXT_REASONING_EFFORT,
+          // Compatible gateways and OpenRouter use aliases the SDK cannot classify itself.
+          forceReasoning: true,
+          reasoningSummary: null,
+        },
       },
-    },
-    telemetry: options.telemetry,
-    prepareStep: ({ stepNumber }) => {
-      if (stepNumber >= MAX_STEPS - 1) return { toolChoice: "none" as const };
-      // Until fresh evidence arrives, strict research may only call the research tools.
-      if (strictResearch && !researchEvidence.length)
-        return {
-          toolChoice: "required" as const,
-          activeTools: researchTools,
-        };
-      return {};
-    },
-    onStepEnd: ({ response }) => {
-      agentMessages.push(...response.messages);
-    },
-  });
-  let answer = "";
-  // Where the last spliced image ends, so text that directly follows it is set apart.
-  let imageEnd = -1;
-  let finished = false;
+      telemetry: options.telemetry,
+      ...(options.toolApproval !== undefined
+        ? { toolApproval: options.toolApproval }
+        : {}),
+      ...(options.experimental_toolApprovalSecret !== undefined
+        ? {
+            experimental_toolApprovalSecret:
+              options.experimental_toolApprovalSecret,
+          }
+        : {}),
+      prepareStep: ({ stepNumber }) => {
+        if (stepNumber >= currentStepBudget() - 1)
+          return { toolChoice: "none" as const };
+        // Until fresh evidence arrives, strict research may only call the research tools.
+        if (strictResearch && !researchEvidence.length)
+          return {
+            toolChoice: "required" as const,
+            activeTools: researchTools,
+          };
+        return {};
+      },
+    });
   try {
     const onStreamError = options.onStreamError;
-    // AI SDK 7 forwards stream options it does not declare, such as onError, from ToolLoopAgent
-    // to streamText. Only set onError when asked, so streamText keeps its default otherwise.
-    const streamOptions = {
-      ...(onStreamError
-        ? { onError: ({ error }: { error: unknown }) => onStreamError(error) }
-        : {}),
-      messages: messages
-        .filter((message) => message.role !== "system")
-        .flatMap((message): ModelMessage[] => [
-          // Also strips clipped prose from legacy replay metadata. Tool pairs remain intact;
-          // the full answer follows once under the ordinary canonical-history budget.
-          ...(message.role === "assistant" && message.agentMessages?.length
+    const nonSystemMessages = messages.filter(
+      (message) => message.role !== "system",
+    );
+    let resumedAgentPrefix: ModelMessage[] = [];
+    const initialMessages: ModelMessage[] = nonSystemMessages.flatMap(
+      (message, index): ModelMessage[] => {
+        if (message.role === "assistant") {
+          const replayed = message.agentMessages?.length
             ? (compactAgentMessages(message.agentMessages) ?? [])
-            : []),
+            : [];
+          const approvalParts = (message.approvalResponses ?? []).map(
+            (response) => ({
+              type: "tool-approval-response" as const,
+              approvalId: response.approvalId,
+              approved: response.approved,
+              ...(response.reason ? { reason: response.reason } : {}),
+            }),
+          );
+          const withResponses = approvalParts.length
+            ? mergeAgentMessages(replayed, [
+                { role: "tool", content: approvalParts },
+              ])
+            : replayed;
+          const isResumingTurn =
+            index === nonSystemMessages.length - 1 &&
+            (message.awaitingApproval === true ||
+              message.pausedForTime === true ||
+              approvalParts.length > 0);
+          if (isResumingTurn) {
+            resumedAgentPrefix = withResponses;
+            return withResponses;
+          }
+          return [
+            ...withResponses,
+            ...(message.content
+              ? [{ role: "assistant" as const, content: message.content }]
+              : []),
+          ];
+        }
+        return [
           message.role === "user" && message.images?.length
             ? {
                 role: "user",
@@ -625,93 +808,246 @@ export async function* generateChatReplyStream<TTool extends string = string>(
                 ],
               }
             : { role: message.role, content: message.content },
-        ]),
-      abortSignal: signal,
-    };
-    const result = await agent.stream(streamOptions);
-    for await (const part of result.fullStream) {
-      if (part.type === "start-step" && answer && !answer.endsWith("\n\n")) {
-        answer += "\n\n";
-        if (!strictResearch) yield { type: "delta", text: "\n\n" };
-      }
-      if (part.type === "error") throw part.error;
-      if (part.type === "abort") {
-        if (options.rethrowAbortReason) signal.throwIfAborted();
-        throw new Error("Chat generation aborted");
-      }
-      if (part.type === "text-delta") {
-        // Text after an image in the same step (from a hosted image call) starts a new paragraph.
-        const text =
-          part.text && answer.length === imageEnd
-            ? `\n\n${part.text}`
-            : part.text;
-        answer += text;
-        if (!strictResearch) yield { type: "delta", text };
-      }
-      if (part.type === "tool-call") {
-        // A hosted image call is reported as generate_image; it carries no prompt.
-        const toolName = isHostedImage(part)
-          ? ("generate_image" as TTool)
-          : part.toolName;
-        if (activityName(toolName)) {
-          const activity: ChatToolActivity<TTool> = {
-            id: part.toolCallId,
-            tool: toolName,
-            query: describe(toolName, part.input),
-            status: "running",
-          };
-          activities.set(activity.id, activity);
-          yield { type: "tool", activity };
-        }
-      }
-      if (part.type === "tool-result" || part.type === "tool-error") {
-        // A hosted image call returns the image itself rather than handing it to onImage.
-        let rejected = false;
-        if (part.type === "tool-result" && isHostedImage(part)) {
-          const markdown = hostedImageMarkdown(part.output);
-          if (markdown && imageBudget.take())
-            generatedImages.set(part.toolCallId, markdown);
-          else rejected = true;
-        }
-        // Splice a finished image into the reply as it lands; the next step's text follows it.
-        const image = generatedImages.get(part.toolCallId);
-        if (image) {
-          generatedImages.delete(part.toolCallId);
-          const text = `${answer && !answer.endsWith("\n\n") ? "\n\n" : ""}${image}`;
-          answer += text;
-          imageEnd = answer.length;
-          if (!strictResearch) yield { type: "delta", text };
-        }
-        const previous = activities.get(part.toolCallId);
-        if (previous) {
-          const failed =
-            rejected ||
-            part.type === "tool-error" ||
-            (typeof part.output === "object" &&
-              part.output !== null &&
-              "error" in part.output);
-          const activity: ChatToolActivity<TTool> = {
-            ...previous,
-            status: failed ? "error" : "complete",
-          };
-          activities.set(activity.id, activity);
-          yield { type: "tool", activity };
-        }
-      }
-      if (part.type === "finish") {
-        if (part.finishReason !== "stop")
-          throw new Error(`Chat did not complete (${part.finishReason})`);
-        finished = true;
-      }
+        ];
+      },
+    );
+    if (resumedAgentPrefix.length) {
+      agentMessages.push(...resumedAgentPrefix);
     }
-    signal.throwIfAborted();
-    if (!finished || !answer.trim())
-      throw new Error("AI stream ended before successful completion");
-    if (strictResearch) {
-      if (!readThisTurn.size || !researchEvidence.length)
-        throw new ResearchUnavailableError();
-      // Strict mode never exposes an unverified partial answer; tool progress still streams live.
-      yield { type: "delta", text: answer };
+    const runAgentPass = async function* (
+      passMessages: ModelMessage[],
+      streamDeltas: boolean,
+      availableTools: ToolSet = tools,
+    ): AsyncGenerator<
+      ChatReplyStreamChunk<TTool>,
+      {
+        answer: string;
+        passMessages: ModelMessage[];
+        pendingApprovals: ChatToolApprovalRequest<TTool>[];
+        pausedForTime: boolean;
+      },
+      void
+    > {
+      let passAnswer = "";
+      // Where the last spliced image ends, so text that directly follows it is set apart.
+      let imageEnd = -1;
+      let finished = false;
+      let pausedForTime = false;
+      const pendingApprovals: ChatToolApprovalRequest<TTool>[] = [];
+      // AI SDK 7 forwards stream options it does not declare, such as onError, from ToolLoopAgent
+      // to streamText. Only set onError when asked, so streamText keeps its default otherwise.
+      const streamOptions = {
+        ...(onStreamError
+          ? { onError: ({ error }: { error: unknown }) => onStreamError(error) }
+          : {}),
+        messages: passMessages,
+        abortSignal: signal,
+      };
+      const result = await createAgent(availableTools).stream(streamOptions);
+      for await (const part of result.fullStream) {
+        if (
+          part.type === "start-step" &&
+          passAnswer &&
+          !passAnswer.endsWith("\n\n")
+        ) {
+          passAnswer += "\n\n";
+          if (streamDeltas) yield { type: "delta", text: "\n\n" };
+        }
+        if (part.type === "error") throw part.error;
+        if (part.type === "abort") {
+          if (options.rethrowAbortReason) signal.throwIfAborted();
+          throw new Error("Chat generation aborted");
+        }
+        if (part.type === "text-delta") {
+          // Text after an image in the same step (from a hosted image call) starts a new paragraph.
+          const text =
+            part.text && passAnswer.length === imageEnd
+              ? `\n\n${part.text}`
+              : part.text;
+          passAnswer += text;
+          if (streamDeltas) yield { type: "delta", text };
+        }
+        if (part.type === "tool-call") {
+          // A hosted image call is reported as generate_image; it carries no prompt.
+          const toolName = isHostedImage(part)
+            ? ("generate_image" as TTool)
+            : part.toolName;
+          if (activityName(toolName)) {
+            const activity: ChatToolActivity<TTool> = {
+              id: part.toolCallId,
+              tool: toolName,
+              query: describe(toolName, part.input),
+              status: "running",
+            };
+            activities.set(activity.id, activity);
+            yield { type: "tool", activity };
+          }
+        }
+        if (part.type === "tool-approval-request" && !part.isAutomatic) {
+          const toolName = part.toolCall.toolName;
+          if (activityName(toolName)) {
+            const request: ChatToolApprovalRequest<TTool> = {
+              approvalId: part.approvalId,
+              tool: toolName,
+              input: part.toolCall.input,
+            };
+            pendingApprovals.push(request);
+            yield { type: "approval", request };
+          }
+        }
+        if (part.type === "tool-output-denied") {
+          const previous = activities.get(part.toolCallId);
+          const toolName =
+            previous?.tool ??
+            (activityName(part.toolName) ? part.toolName : undefined);
+          if (toolName) {
+            const activity: ChatToolActivity<TTool> = {
+              id: part.toolCallId,
+              tool: toolName,
+              query: previous?.query ?? "",
+              status: "error",
+            };
+            activities.set(activity.id, activity);
+            yield { type: "tool", activity };
+          }
+        }
+        if (part.type === "tool-result" || part.type === "tool-error") {
+          // A hosted image call returns the image itself rather than handing it to onImage.
+          let rejected = false;
+          if (part.type === "tool-result" && isHostedImage(part)) {
+            const markdown = hostedImageMarkdown(part.output);
+            if (markdown && imageBudget.take())
+              generatedImages.set(part.toolCallId, markdown);
+            else rejected = true;
+          }
+          // Splice a finished image into the reply as it lands; the next step's text follows it.
+          const image = generatedImages.get(part.toolCallId);
+          if (image) {
+            generatedImages.delete(part.toolCallId);
+            const text = `${passAnswer && !passAnswer.endsWith("\n\n") ? "\n\n" : ""}${image}`;
+            passAnswer += text;
+            imageEnd = passAnswer.length;
+            if (streamDeltas) yield { type: "delta", text };
+          }
+          const previous = activities.get(part.toolCallId);
+          const toolName =
+            previous?.tool ??
+            (isHostedImage(part)
+              ? ("generate_image" as TTool)
+              : activityName(part.toolName)
+                ? part.toolName
+                : undefined);
+          if (toolName) {
+            const failed =
+              rejected ||
+              part.type === "tool-error" ||
+              (typeof part.output === "object" &&
+                part.output !== null &&
+                "error" in part.output);
+            const activity: ChatToolActivity<TTool> = {
+              id: part.toolCallId,
+              tool: toolName,
+              query:
+                previous?.query ??
+                ("input" in part ? describe(toolName, part.input) : ""),
+              status: failed ? "error" : "complete",
+            };
+            activities.set(activity.id, activity);
+            yield { type: "tool", activity };
+          }
+        }
+        if (part.type === "finish") {
+          const pausedForApproval =
+            pendingApprovals.length > 0 && part.finishReason === "tool-calls";
+          // Approval takes precedence: that step's writes wait for the owner either way.
+          pausedForTime =
+            !pausedForApproval &&
+            stoppedForTime &&
+            part.finishReason === "tool-calls";
+          if (
+            part.finishReason !== "stop" &&
+            !pausedForApproval &&
+            !pausedForTime
+          )
+            throw new Error(`Chat did not complete (${part.finishReason})`);
+          finished = true;
+        }
+      }
+      signal.throwIfAborted();
+      if (
+        !finished ||
+        (!passAnswer.trim() && !pendingApprovals.length && !pausedForTime)
+      )
+        throw new Error("AI stream ended before successful completion");
+      // responseMessages also includes the approved or denied calls executed on resume.
+      const fullPassMessages = await withAbort(result.responseMessages, signal);
+      const merged = mergeAgentMessages(agentMessages, fullPassMessages);
+      agentMessages.splice(0, agentMessages.length, ...merged);
+      return {
+        answer: passAnswer,
+        passMessages: fullPassMessages,
+        pendingApprovals,
+        pausedForTime,
+      };
+    };
+
+    pauseArmed = true;
+    const firstPass = yield* runAgentPass(initialMessages, !strictResearch);
+    pauseArmed = false;
+    let answer = firstPass.answer;
+    const pendingApprovals = firstPass.pendingApprovals;
+    const paused = firstPass.pausedForTime;
+    // Strict research never shows an unverified partial answer, so a paused one keeps no text.
+    if (paused && strictResearch) answer = "";
+    if (!pendingApprovals.length && !paused) {
+      if (strictResearch) {
+        if (!readThisTurn.size || !researchEvidence.length)
+          throw new ResearchUnavailableError();
+        // Strict mode never exposes an unverified partial answer; tool progress still streams live.
+        yield { type: "delta", text: answer };
+      }
+      // Past the pause time a repair pass would likely run into the deadline; keep the answer.
+      if (options.verifyAnswer && !outOfTime()) {
+        const feedback = await withAbort(
+          Promise.resolve(options.verifyAnswer(answer.trim())),
+          signal,
+        );
+        signal.throwIfAborted();
+        if (typeof feedback === "string" && feedback.trim() && !outOfTime()) {
+          const repairHistory: ModelMessage[] =
+            firstPass.passMessages.length &&
+            firstPass.passMessages.at(-1)?.role === "assistant"
+              ? firstPass.passMessages
+              : [
+                  ...firstPass.passMessages,
+                  { role: "assistant", content: answer.trim() },
+                ];
+          // Filter the actual implementations as well as the schemas the model can see.
+          const repairTools = options.repairTools;
+          const repairPass =
+            yield *
+            runAgentPass(
+              mergeAgentMessages(initialMessages, [
+                ...repairHistory,
+                { role: "user", content: feedback.trim() },
+              ]),
+              false,
+              repairTools
+                ? Object.fromEntries(
+                    Object.entries(tools).filter(([name]) =>
+                      repairTools.includes(name),
+                    ),
+                  )
+                : tools,
+            );
+          answer = repairPass.answer;
+          if (repairPass.pendingApprovals.length) {
+            pendingApprovals.push(...repairPass.pendingApprovals);
+          } else {
+            yield { type: "revision", text: answer.trim() };
+          }
+        }
+      }
     }
     const selected = routed.selected();
     yield {
@@ -733,6 +1069,10 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         toolActivity: [...activities.values()],
         readSources: [...readThisTurn],
         figures: verifyFigures(answer, evidence),
+        ...(pendingApprovals.length ? { pendingApprovals } : {}),
+        ...(paused && !pendingApprovals.length
+          ? { paused: "out_of_time" as const }
+          : {}),
       },
     };
   } finally {

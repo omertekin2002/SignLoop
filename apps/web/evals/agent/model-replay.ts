@@ -1,0 +1,280 @@
+import { REPLAY_BASE_URL, ReplayViolation } from "../transport";
+import { REPLAY_MODEL } from "../harness";
+import type { ScriptedStep } from "./case-schema";
+
+/**
+ * A scripted chat model behind the streaming Responses API, the protocol the chat engine's
+ * `@ai-sdk/openai` provider speaks. Each request gets the next scripted step as server-sent
+ * events: text, function calls, or both. Like the analysis tier's transport it performs no I/O,
+ * refuses every other URL, and records violations, which fail the run instead of being scored.
+ */
+
+const RESPONSES_URL = `${REPLAY_BASE_URL}/responses`;
+const FIXED_CREATED_AT = 1_767_225_600; // 2026-01-01T00:00:00Z
+
+export type ModelCall = {
+  index: number;
+  url: string;
+  body: Record<string, unknown> | null;
+  /** Names of the function tools the request offered. */
+  tools: string[];
+  /** Every string in the request's input (messages, tool calls, tool outputs), in order. */
+  inputStrings: string[];
+  /** The step this call was answered with; null when the call was refused. */
+  served: ScriptedStep | null;
+};
+
+type FetchInput = Parameters<typeof fetch>[0];
+
+function requestUrl(input: FetchInput): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
+/** String leaves of a JSON value, depth first. Tool outputs are JSON text inside one leaf. */
+export function stringLeaves(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(stringLeaves);
+  if (value !== null && typeof value === "object") {
+    return Object.values(value).flatMap(stringLeaves);
+  }
+  return [];
+}
+
+function offeredTools(body: Record<string, unknown> | null): string[] {
+  const tools = Array.isArray(body?.tools) ? body.tools : [];
+  return tools.flatMap((tool) =>
+    tool !== null &&
+    typeof tool === "object" &&
+    typeof (tool as { name?: unknown }).name === "string"
+      ? [(tool as { name: string }).name]
+      : [],
+  );
+}
+
+/** The events of one streamed response: the text message first, then each function call. */
+export function streamedStepEvents(
+  step: ScriptedStep,
+  index: number,
+): Record<string, unknown>[] {
+  const id = `resp_eval_${index}`;
+  const response = {
+    id,
+    object: "response",
+    created_at: FIXED_CREATED_AT,
+    model: REPLAY_MODEL,
+  };
+  const events: Record<string, unknown>[] = [
+    {
+      type: "response.created",
+      response: { ...response, status: "in_progress" },
+    },
+  ];
+  let outputIndex = 0;
+  if (step.text !== undefined) {
+    const itemId = `msg_eval_${index}`;
+    events.push({
+      type: "response.output_item.added",
+      output_index: outputIndex,
+      item: {
+        type: "message",
+        id: itemId,
+        role: "assistant",
+        status: "in_progress",
+        content: [],
+      },
+    });
+    // Line by line, so the pipeline streams deltas rather than one chunk.
+    for (const delta of step.text.match(/[^\n]*\n?/g)!.filter(Boolean)) {
+      events.push({
+        type: "response.output_text.delta",
+        item_id: itemId,
+        output_index: outputIndex,
+        content_index: 0,
+        delta,
+      });
+    }
+    events.push({
+      type: "response.output_item.done",
+      output_index: outputIndex,
+      item: {
+        type: "message",
+        id: itemId,
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: step.text, annotations: [] }],
+      },
+    });
+    outputIndex += 1;
+  }
+  for (const [callIndex, call] of (step.tool_calls ?? []).entries()) {
+    const itemId = `fc_eval_${index}_${callIndex}`;
+    const callId = `call_eval_${index}_${callIndex}`;
+    const args = JSON.stringify(call.input);
+    events.push(
+      {
+        type: "response.output_item.added",
+        output_index: outputIndex,
+        item: {
+          type: "function_call",
+          id: itemId,
+          call_id: callId,
+          name: call.name,
+          arguments: "",
+        },
+      },
+      {
+        type: "response.function_call_arguments.delta",
+        item_id: itemId,
+        output_index: outputIndex,
+        delta: args,
+      },
+      {
+        type: "response.output_item.done",
+        output_index: outputIndex,
+        item: {
+          type: "function_call",
+          id: itemId,
+          call_id: callId,
+          name: call.name,
+          arguments: args,
+          status: "completed",
+        },
+      },
+    );
+    outputIndex += 1;
+  }
+  events.push({
+    type: "response.completed",
+    response: {
+      ...response,
+      status: "completed",
+      incomplete_details: null,
+      usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
+    },
+  });
+  return events;
+}
+
+function eventStream(events: readonly Record<string, unknown>[]): string {
+  return events
+    .map(
+      (event, sequence) =>
+        `event: ${String(event.type)}\ndata: ${JSON.stringify({ ...event, sequence_number: sequence })}\n\n`,
+    )
+    .join("");
+}
+
+/** Problems with serving `step` for this request; empty when the request is the one it expects. */
+function expectationProblems(step: ScriptedStep, call: ModelCall): string[] {
+  const problems: string[] = [];
+  const offered = new Set(call.tools);
+  const input = call.inputStrings.join("\n");
+  for (const name of step.expect?.tools_include ?? []) {
+    if (!offered.has(name)) problems.push(`does not offer ${name}`);
+  }
+  for (const name of step.expect?.tools_exclude ?? []) {
+    if (offered.has(name)) problems.push(`offers ${name}`);
+  }
+  for (const text of step.expect?.input_includes ?? []) {
+    if (!input.includes(text))
+      problems.push(`input lacks ${JSON.stringify(text)}`);
+  }
+  // A scripted call to a tool the request did not offer could never happen; the script is stale.
+  for (const toolCall of step.tool_calls ?? []) {
+    if (!offered.has(toolCall.name)) {
+      problems.push(
+        `step calls ${toolCall.name}, which the request does not offer`,
+      );
+    }
+  }
+  return problems;
+}
+
+export function createModelReplay(steps: readonly ScriptedStep[]) {
+  const calls: ModelCall[] = [];
+  const violations: string[] = [];
+  let cursor = 0;
+
+  const refuse = (message: string): never => {
+    violations.push(message);
+    throw new ReplayViolation(message);
+  };
+
+  const replayFetch = async (
+    input: FetchInput,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = requestUrl(input);
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : "GET")
+    ).toUpperCase();
+    const rawBody =
+      typeof init?.body === "string"
+        ? init.body
+        : input instanceof Request
+          ? await input.clone().text()
+          : null;
+    let body: Record<string, unknown> | null = null;
+    try {
+      const parsed: unknown = rawBody ? JSON.parse(rawBody) : null;
+      body =
+        parsed !== null && typeof parsed === "object"
+          ? (parsed as Record<string, unknown>)
+          : null;
+    } catch {
+      body = null;
+    }
+    const call: ModelCall = {
+      index: calls.length,
+      url,
+      body,
+      tools: offeredTools(body),
+      inputStrings: stringLeaves([
+        body?.instructions ?? null,
+        body?.input ?? null,
+      ]),
+      served: null,
+    };
+    calls.push(call);
+
+    if (url !== RESPONSES_URL || method !== "POST") {
+      return refuse(`Blocked unrecorded request: ${method} ${url}`);
+    }
+    if (body?.model !== REPLAY_MODEL) {
+      return refuse(
+        `Call ${call.index + 1} asked for model ${String(body?.model)}`,
+      );
+    }
+    if (body.stream !== true) {
+      return refuse(`Call ${call.index + 1} is not a streamed chat request`);
+    }
+    const step = steps[cursor];
+    if (!step) {
+      return refuse(
+        `No scripted step for call ${call.index + 1} (${steps.length} scripted)`,
+      );
+    }
+    const problems = expectationProblems(step, call);
+    if (problems.length) {
+      return refuse(
+        `Call ${call.index + 1} no longer matches step ${cursor + 1}: ${problems.join("; ")}`,
+      );
+    }
+    cursor += 1;
+    call.served = step;
+    return new Response(eventStream(streamedStepEvents(step, call.index)), {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+    });
+  };
+
+  return {
+    fetch: replayFetch as typeof fetch,
+    calls,
+    violations,
+    /** Scripted steps no request asked for. */
+    unusedSteps: () => steps.length - cursor,
+  };
+}

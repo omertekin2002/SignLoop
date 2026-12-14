@@ -42,7 +42,7 @@ import { Textarea } from "@/components/ui/textarea";
 
 /**
  * The owner's own decisions on "Before you sign" items (`/api/contracts/:id/decisions`). They are
- * stored apart from every analysis and are never sent to a model: nothing here changes the
+ * available to signed-in chat and stored apart from every analysis. Nothing here changes the
  * checklist, its order, its severities or its Ask links. A decision shows on its item only when
  * `matchClarifyDecisions` attaches it (same source revision, one unambiguous item); every other one
  * is listed under "Decisions from earlier analyses", never re-attached by guessing.

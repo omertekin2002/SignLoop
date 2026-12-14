@@ -41,6 +41,7 @@ import {
   getContractWindowForUser,
   getContractSourceForUser,
   saveContractNotesForUser,
+  getContractNotesForUser,
   getAnalysisForUser,
   upsertUserSettings,
   getUserSettingsByUserId,
@@ -63,6 +64,8 @@ import {
   getChatFocusContractForUser,
   getChatThreadByIdForUser,
   getChatThreadFocusForUser,
+  getChatThreadPlanForUser,
+  saveChatThreadPlanForUser,
   getChatTurnByTurnId,
   getContractAnalysisGateForUser,
   getContractByIdForUser,
@@ -83,6 +86,8 @@ import {
   setContractJurisdictionForUser,
   setContractPartyForUser,
   addContextDocumentToProject,
+  recordChatApprovalDecisionForUser,
+  updateChatAssistantMessageForUser,
 } from "./server-db";
 import { resolveWorkOSUserId } from "./auth-identity";
 import { attachAnalysisSources, contractSourceRevision } from "./analysis-sources";
@@ -117,7 +122,8 @@ if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
   );
 
 const TEST_OWNERS = [
-  "analysis-search-intruder", "analysis-search-owner", "analysis-search-paging-owner",
+  "analysis-search-intruder", "analysis-search-owner", "approval-intruder", "approval-owner", "analysis-search-paging-owner",
+  "plan-intruder", "plan-owner",
   "analysis-search-scale-owner", "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
   "chat-message-search-intruder", "chat-message-search-owner", "chat-message-search-scale-owner",
   "chat-search-intruder", "chat-search-owner", "chat-search-paging-owner",
@@ -773,7 +779,7 @@ describe.skipIf(!connectionString)("database integration", () => {
     const userId = "focus-owner";
     const item = await createContractForUser({ userId, title: "Office lease" });
     await setContractJurisdictionForUser({ userId, contractId: item.id, jurisdiction: "Ontario" });
-    // A confirmed party never reaches a chat: the focus records below hold no confirmedParty.
+    // Chat can read the party through get_analysis. The focus records omit it.
     await pool.current!.query(
       "UPDATE contracts SET confirmed_party = 'Example Studio Ltd', party_confirmed_at = now() WHERE id = $1",
       [item.id],
@@ -1041,6 +1047,463 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect((await getChatThreadByIdForUser("owner", untitled.id))?.title).toBe(
       "New chat",
     );
+  });
+
+  it("round-trips two signed approval batches through the chat route, SDK and PostgreSQL", async () => {
+    // Use the offline Responses API replay, but keep the real history, admission, lease and writes.
+    const { createModelReplay } = await import("../evals/agent/model-replay");
+    const { REPLAY_BASE_URL } = await import("../evals/transport");
+    const { REPLAY_MODEL } = await import("../evals/harness");
+    const userId = "approval-owner";
+    const thread = await createChatThreadForUser({ userId, title: "Studio agreement" });
+    const { id: contractId } = await createContractForUser({ userId, title: "Studio agreement" });
+    const text = "The Client pays a booking fee.";
+    const question = "Is the booking fee refundable?";
+    await pool.current!.query("UPDATE contracts SET text_content = $1 WHERE id = $2", [text, contractId]);
+    const analysis = await createAnalysisForContract({
+      userId,
+      contractId,
+      expectedRevision: (await getContractWithLatestAnalysisForUser(userId, contractId))!.revision,
+      riskBadge: "LOW",
+      resultJson: attachAnalysisSources(
+        {
+          parties: ["Studio", "The Client"],
+          next_actions: { questions_to_ask: [question], email_templates: [] },
+        },
+        contractId,
+        text,
+      ),
+      llmProvider: "test",
+      llmModel: "test",
+    });
+    const itemKey = questionDecisionKey(question);
+    const target = { contractId, expectedUpdatedAt: null };
+    const replay = createModelReplay([
+      {
+        tool_calls: [
+          { name: "get_analysis", input: { contractId } },
+          { name: "get_notes", input: { contractId } },
+          { name: "list_decisions", input: { contractId } },
+          { name: "create_file", input: { name: "Follow up", format: "txt", content: question } },
+        ],
+      },
+      {
+        tool_calls: [
+          {
+            name: "record_decision",
+            input: { ...target, analysisId: analysis.id, itemKey, state: "open", reason: "Ask the studio." },
+          },
+          { name: "save_notes", input: { ...target, acceptanceReasons: "", openQuestions: question } },
+        ],
+      },
+      {
+        expect: { input_includes: ['"status":"saved"'] },
+        tool_calls: [
+          { name: "set_party", input: { ...target, party: "The Client" } },
+          { name: "set_jurisdiction", input: { ...target, jurisdiction: "  New   York " } },
+        ],
+      },
+      { text: "Saved your decision, notes and party. I left jurisdiction unchanged." },
+    ]);
+    // The suite has already imported model settings. Reload them with offline endpoints.
+    vi.resetModules();
+    vi.stubGlobal("fetch", replay.fetch);
+    vi.stubEnv("CHAT_TOOL_APPROVAL_SECRET", "integration-test-only-key");
+    vi.stubEnv("PRIMARY_LLM_BASE_URL", REPLAY_BASE_URL);
+    vi.stubEnv("PRIMARY_LLM_MODEL", REPLAY_MODEL);
+    vi.stubEnv("PRIMARY_LLM_API_KEY", "offline");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.stubEnv("LANGFUSE_PUBLIC_KEY", "");
+    vi.stubEnv("LANGFUSE_SECRET_KEY", "");
+    vi.doMock("@/lib/auth", () => ({ auth: async () => ({ userId }) }));
+    vi.doMock("@/lib/chat-title", () => ({ generateChatTitle: async () => null }));
+    vi.doMock("@/lib/model-settings", async (original) => ({
+      ...(await original<typeof import("./model-settings")>()),
+      getModelAvailabilitySnapshot: async () => ({
+        availablePrimaryModels: [REPLAY_MODEL],
+        availableImageInputModels: [],
+        imageGenerationAvailable: false,
+      }),
+    }));
+    try {
+      const { POST } = await import("@/app/api/chat/route");
+      const send = (body: Record<string, unknown>) =>
+        POST(
+          new Request("http://localhost/api/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ threadId: thread.id, ...body }),
+          }),
+        );
+      const answer = (approvalId: string, approved = true) => send({ approval: { approvalId, approved } });
+      const latest = async () => (await getChatThreadByIdForUser(userId, thread.id))!.messages.at(-1)!;
+      const first = await send({
+        turnId: crypto.randomUUID(),
+        messages: [
+          {
+            role: "user",
+            content: "Make a follow-up file, save my notes and decision, and set my party and jurisdiction.",
+          },
+        ],
+      });
+      expect(first.status, JSON.stringify(replay.violations)).toBe(200);
+      const paused = await latest();
+      expect(paused.files).toHaveLength(1);
+      const decision = paused.pendingApprovals!.find((item) => item.tool === "record_decision")!;
+      const notes = paused.pendingApprovals!.find((item) => item.tool === "save_notes")!;
+      expect(decision.input.itemLabel).toBe(question);
+      expect((await answer(decision.approvalId)).status).toBe(200);
+      expect(await listClarifyDecisionsForUser(userId, contractId)).toEqual([]);
+      expect((await answer(notes.approvalId)).status).toBe(200);
+      expect(await getContractNotesForUser(userId, contractId)).toMatchObject({ openQuestions: question });
+      expect(await listClarifyDecisionsForUser(userId, contractId)).toMatchObject([
+        { itemKey, state: "open", itemLabel: question },
+      ]);
+      expect((await answer(notes.approvalId)).status).toBe(409);
+      const next = await latest();
+      const party = next.pendingApprovals!.find((item) => item.tool === "set_party")!;
+      const region = next.pendingApprovals!.find((item) => item.tool === "set_jurisdiction")!;
+      expect(region.input.jurisdiction).toBe("New York");
+      expect((await answer(party.approvalId)).status).toBe(200);
+      const final = await answer(region.approvalId, false);
+      expect(await final.json()).toMatchObject({ persisted: true, files: paused.files });
+      expect(await getContractByIdForUser(userId, contractId)).toMatchObject({
+        confirmedParty: "The Client",
+        confirmedJurisdiction: null,
+      });
+      expect(await latest()).toMatchObject({ id: paused.id, files: paused.files });
+      expect((await latest()).pendingApprovals).toBeUndefined();
+      expect(replay.violations).toEqual([]);
+      expect(replay.unusedSteps()).toBe(0);
+    } finally {
+      vi.doUnmock("@/lib/auth");
+      vi.doUnmock("@/lib/chat-title");
+      vi.doUnmock("@/lib/model-settings");
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  }, 30_000);
+
+  it("removes pending changes and their approval controls when the contract is deleted", async () => {
+    const userId = "approval-owner";
+    const thread = await createChatThreadForUser({ userId });
+    const { id: contractId } = await createContractForUser({ userId, title: "Short lease" });
+    const input = {
+      contractId,
+      acceptanceReasons: "Draft-only reason",
+      openQuestions: "",
+      expectedUpdatedAt: null,
+    };
+    const result = await appendChatMessagesToThread({
+      userId,
+      threadId: thread.id,
+      messages: [
+        { role: "user", content: "Save this note" },
+        {
+          role: "assistant",
+          content: "",
+          metadata: {
+            contractEvidence: [],
+            agentMessages: [
+              {
+                role: "assistant",
+                content: [
+                  { type: "tool-call", toolCallId: "write", toolName: "save_notes", input },
+                  {
+                    type: "tool-approval-request",
+                    toolCallId: "write",
+                    approvalId: "answer",
+                    signature: "signed",
+                  },
+                ],
+              },
+            ],
+            pendingApprovals: [{ tool: "save_notes", input, approvalId: "answer" }],
+          },
+        },
+      ],
+    });
+    expect(result[1]?.pendingApprovals).toHaveLength(1);
+    await deleteContractForUser({ userId, contractId });
+    const reply = (await getChatThreadByIdForUser(userId, thread.id))?.messages.at(-1);
+    expect(reply?.pendingApprovals).toBeUndefined();
+    expect(reply?.content).toContain("This step expired");
+    const stored = await pool.current!.query("SELECT metadata_json FROM chat_messages WHERE id = $1", [
+      result[1]!.id,
+    ]);
+    expect(JSON.stringify(stored.rows[0].metadata_json)).not.toContain("Draft-only reason");
+  });
+
+  it("keeps a turn paused for approval, records one answer at a time, and resumes it in place, owner-scoped", async () => {
+    const thread = await createChatThreadForUser({ userId: "approval-owner", title: "Approvals" });
+    const notes = { contractId: crypto.randomUUID(), expectedUpdatedAt: null, summary: "Fair rent", openQuestions: "" };
+    const party = { contractId: notes.contractId, expectedUpdatedAt: null, party: "Client Co" };
+    // As the engine stores a paused step: both calls, each with its signed approval request.
+    const pausedAgentMessages = [
+      {
+        role: "assistant",
+        content: [
+          { type: "tool-call", toolCallId: "call-a", toolName: "save_notes", input: notes },
+          { type: "tool-approval-request", approvalId: "approval-a", toolCallId: "call-a", signature: "sig-a" },
+          { type: "tool-call", toolCallId: "call-b", toolName: "set_party", input: party },
+          { type: "tool-approval-request", approvalId: "approval-b", toolCallId: "call-b", signature: "sig-b" },
+        ],
+      },
+    ];
+    const pendingApprovals = [
+      { approvalId: "approval-a", tool: "save_notes", input: notes, contractTitle: "Lease" },
+      { approvalId: "approval-b", tool: "set_party", input: party },
+    ];
+    const saved = await appendChatMessagesToThread({
+      userId: "approval-owner",
+      threadId: thread.id,
+      turnId: "approval-turn",
+      messages: [
+        { role: "user", content: "Save my notes and set my party." },
+        // A paused step has no answer text yet; it is still stored. Like every reply that used
+        // contract tools, it carries its receipts (none here: nothing was read), as the route stores.
+        {
+          role: "assistant",
+          content: "",
+          metadata: { agentMessages: pausedAgentMessages, contractEvidence: [], pendingApprovals },
+        },
+      ],
+    });
+    expect(saved.map((message) => message.role)).toEqual(["user", "assistant"]);
+    const paused = saved[1]!;
+    expect(paused.content).toBe("");
+    expect(paused.pendingApprovals).toEqual(pendingApprovals);
+
+    // Replay keeps the signed requests the engine verifies on resume.
+    const replayed = await getRecentChatMessagesForThreadForUser("approval-owner", thread.id, 10);
+    expect(replayed?.at(-1)?.pendingApprovals).toEqual(pendingApprovals);
+    expect(JSON.stringify(replayed?.at(-1)?.agentMessages)).toContain('"signature":"sig-b"');
+    expect((await getChatThreadByIdForUser("approval-owner", thread.id))?.messages.at(-1)?.pendingApprovals).toEqual(
+      pendingApprovals,
+    );
+    // A retry of the same turn id finds the paused turn rather than running it again.
+    expect((await getChatTurnByTurnId("approval-owner", thread.id, "approval-turn"))?.at(-1)?.id).toBe(paused.id);
+
+    const decide = (input: Partial<Parameters<typeof recordChatApprovalDecisionForUser>[0]>) =>
+      recordChatApprovalDecisionForUser({
+        userId: "approval-owner",
+        threadId: thread.id,
+        messageId: paused.id,
+        approvalId: "approval-a",
+        decision: { approved: true },
+        ...input,
+      });
+    // Another owner, another message, or an unknown request records nothing.
+    expect(await decide({ userId: "approval-intruder" })).toEqual({ status: "not_pending" });
+    expect(await decide({ messageId: saved[0]!.id })).toEqual({ status: "not_pending" });
+    expect(await decide({ approvalId: "approval-forged" })).toEqual({ status: "not_pending" });
+    const recorded = await decide({});
+    expect(recorded.status).toBe("recorded");
+    expect(recorded.status === "recorded" && recorded.messages[0]?.pendingApprovals).toEqual([
+      { ...pendingApprovals[0], decision: { approved: true } },
+      pendingApprovals[1],
+    ]);
+    // An answer is final: the same request cannot be answered again, either way.
+    expect(await decide({ decision: { approved: false, reason: "Changed my mind" } })).toEqual({
+      status: "not_pending",
+    });
+    expect((await getRecentChatMessagesForThreadForUser("approval-owner", thread.id, 10))?.at(-1)?.pendingApprovals)
+      .toEqual([{ ...pendingApprovals[0], decision: { approved: true } }, pendingApprovals[1]]);
+
+    const resume = (input: Partial<Parameters<typeof updateChatAssistantMessageForUser>[0]>) =>
+      updateChatAssistantMessageForUser({
+        userId: "approval-owner",
+        threadId: thread.id,
+        messageId: paused.id,
+        expected: { approvalId: "approval-b" },
+        content: "Saved your notes. I did not change your party.",
+        metadata: {
+          contractEvidence: [],
+          toolActivity: [
+            { id: "call-a", tool: "save_notes", query: "Lease", status: "complete" },
+            { id: "call-b", tool: "set_party", query: "", status: "error" },
+          ],
+        },
+        ...input,
+      });
+    expect(await resume({ userId: "approval-intruder" })).toBeNull();
+    expect(await resume({ expected: { approvalId: "approval-forged" } })).toBeNull();
+    expect(await resume({ expected: { approvalId: "approval-a" } })).toBeNull();
+    const claim = await resume({
+      content: "Approval received.",
+      metadata: { consumedApprovalId: "approval-b" },
+    });
+    expect(claim?.[0]?.content).toBe("Approval received.");
+    expect(claim?.[0]?.pendingApprovals).toBeUndefined();
+    expect(await resume({})).toBeNull();
+    expect(await resume({ expected: { consumedApprovalId: "approval-a" } })).toBeNull();
+    const resumed = await resume({ expected: { consumedApprovalId: "approval-b" } });
+    expect(resumed).toHaveLength(1);
+    expect(resumed?.[0]).toMatchObject({
+      id: paused.id,
+      position: paused.position,
+      content: "Saved your notes. I did not change your party.",
+    });
+    expect(resumed?.[0]?.pendingApprovals).toBeUndefined();
+    // Resumed in place: one user and one assistant message, and a second resume finds nothing.
+    const after = await getChatThreadByIdForUser("approval-owner", thread.id);
+    expect(after?.messages.map((message) => [message.role, message.content])).toEqual([
+      ["user", "Save my notes and set my party."],
+      ["assistant", "Saved your notes. I did not change your party."],
+    ]);
+    expect(await resume({ content: "Again" })).toBeNull();
+    expect(await resume({ expected: { consumedApprovalId: "approval-b" } })).toBeNull();
+    expect(await getChatThreadByIdForUser("approval-intruder", thread.id)).toBeNull();
+  });
+
+  it("keeps a chat's plan with its owner, and pauses a reply for time and continues it in place", async () => {
+    const thread = await createChatThreadForUser({ userId: "plan-owner", title: "Task" });
+    const save = (items: Array<{ text: string; status: "pending" | "in_progress" | "done" }>, userId = "plan-owner") =>
+      saveChatThreadPlanForUser({ userId, threadId: thread.id, items });
+
+    expect(await getChatThreadPlanForUser("plan-owner", thread.id)).toBeNull();
+    // Another owner's thread looks missing, and they cannot write its plan.
+    expect(await getChatThreadPlanForUser("plan-intruder", thread.id)).toBeUndefined();
+    expect(await save([{ text: "Intrude", status: "pending" }], "plan-intruder")).toEqual({ status: "not_found" });
+
+    const first = await save([
+      { text: "Read the lease", status: "in_progress" },
+      { text: "Draft questions", status: "pending" },
+    ]);
+    expect(first.status === "saved" && first.plan?.items.map((item) => item.status)).toEqual(["in_progress", "pending"]);
+    const second = await save([
+      { text: "Read the lease", status: "done" },
+      { text: "Draft questions", status: "in_progress" },
+    ]);
+    if (first.status !== "saved" || second.status !== "saved") throw new Error("plan not saved");
+    // The update time only moves forward, even within one millisecond.
+    expect(Date.parse(second.plan!.updatedAt)).toBeGreaterThan(Date.parse(first.plan!.updatedAt));
+    expect(await getChatThreadPlanForUser("plan-owner", thread.id)).toEqual(second.plan);
+    expect((await getChatThreadByIdForUser("plan-owner", thread.id))?.plan).toEqual(second.plan);
+    await expect(save([{ text: "", status: "pending" }])).rejects.toThrow("Invalid chat plan.");
+    expect(await getChatThreadPlanForUser("plan-owner", thread.id)).toEqual(second.plan);
+
+    // A reply that ran out of time is stored even with no text, with the steps it finished.
+    const agentMessages = [
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "call-1", toolName: "list_contracts", input: {} }] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "call-1", toolName: "list_contracts", output: { type: "json", value: { contracts: [] } } }] },
+    ];
+    const saved = await appendChatMessagesToThread({
+      userId: "plan-owner",
+      threadId: thread.id,
+      turnId: "plan-turn",
+      messages: [
+        { role: "user", content: "Check every clause of my lease." },
+        { role: "assistant", content: "", metadata: { agentMessages, contractEvidence: [], paused: "out_of_time" } },
+      ],
+    });
+    const paused = saved[1]!;
+    expect(paused).toMatchObject({ content: "", paused: "out_of_time" });
+    expect((await getRecentChatMessagesForThreadForUser("plan-owner", thread.id, 10))?.at(-1)).toMatchObject({
+      paused: "out_of_time",
+      agentMessages,
+    });
+    expect((await getChatThreadByIdForUser("plan-owner", thread.id))?.messages.at(-1)?.paused).toBe("out_of_time");
+
+    const resume = (input: Partial<Parameters<typeof updateChatAssistantMessageForUser>[0]>) =>
+      updateChatAssistantMessageForUser({
+        userId: "plan-owner",
+        threadId: thread.id,
+        messageId: paused.id,
+        expected: { pausedForTime: true },
+        content: "",
+        metadata: { agentMessages, contractEvidence: [], paused: "out_of_time" },
+        ...input,
+      });
+    // Another owner, or an answer to an approval it never asked for, resumes nothing.
+    expect(await resume({ userId: "plan-intruder" })).toBeNull();
+    expect(await resume({ expected: { approvalId: "approval-forged" } })).toBeNull();
+    // A continued turn that runs out of time again stays paused, and can be continued again.
+    expect((await resume({}))?.[0]).toMatchObject({ id: paused.id, paused: "out_of_time" });
+    const finished = await resume({ content: "Every clause is checked.", metadata: { agentMessages, contractEvidence: [] } });
+    expect(finished?.[0]).toMatchObject({ id: paused.id, position: paused.position, content: "Every clause is checked." });
+    expect(finished?.[0]?.paused).toBeUndefined();
+    expect(await resume({ content: "Again" })).toBeNull();
+    expect((await getChatThreadByIdForUser("plan-owner", thread.id))?.messages.map((message) => [message.role, message.content]))
+      .toEqual([
+        ["user", "Check every clause of my lease."],
+        ["assistant", "Every clause is checked."],
+      ]);
+
+    // An empty list clears the plan.
+    expect(await save([])).toEqual({ status: "saved", plan: null });
+    expect((await getChatThreadByIdForUser("plan-owner", thread.id))?.plan).toBeNull();
+  });
+
+  it("refuses a stale expectedUpdatedAt for the jurisdiction and the party instead of overwriting", async () => {
+    const item = await contract();
+    const at = (value: unknown) => new Date(value as string).toISOString();
+
+    // Unconfirmed: null is the value last read.
+    const first = await setContractJurisdictionForUser({
+      userId: "owner", contractId: item.id, jurisdiction: "Ontario", expectedUpdatedAt: null,
+    });
+    expect(first).toMatchObject({ status: "saved", confirmedJurisdiction: "Ontario" });
+    const firstAt = first.status === "saved" ? at(first.jurisdictionConfirmedAt) : "";
+    // A second writer that also read "unconfirmed" loses and is told what is there now.
+    expect(
+      await setContractJurisdictionForUser({
+        userId: "owner", contractId: item.id, jurisdiction: "Quebec", expectedUpdatedAt: null,
+      }),
+    ).toMatchObject({ status: "conflict", confirmedJurisdiction: "Ontario" });
+    expect(
+      await setContractJurisdictionForUser({
+        userId: "intruder", contractId: item.id, jurisdiction: "Quebec", expectedUpdatedAt: firstAt,
+      }),
+    ).toEqual({ status: "not_found" });
+    const second = await setContractJurisdictionForUser({
+      userId: "owner", contractId: item.id, jurisdiction: "Quebec", expectedUpdatedAt: firstAt,
+    });
+    expect(second).toMatchObject({ status: "saved", confirmedJurisdiction: "Quebec" });
+    // The first read is stale now.
+    expect(
+      await setContractJurisdictionForUser({
+        userId: "owner", contractId: item.id, jurisdiction: "Manitoba", expectedUpdatedAt: firstAt,
+      }),
+    ).toMatchObject({ status: "conflict", confirmedJurisdiction: "Quebec" });
+    expect(await getContractByIdForUser("owner", item.id)).toMatchObject({ confirmedJurisdiction: "Quebec" });
+
+    await createAnalysisForContract({
+      userId: "owner",
+      contractId: item.id,
+      expectedRevision: (await getContractWithLatestAnalysisForUser("owner", item.id))!.revision,
+      riskBadge: "LOW",
+      resultJson: { risk_badge: "LOW", parties: ["Example Studio Ltd", "Client Co"] },
+      llmProvider: "test",
+      llmModel: "test",
+    });
+    const party = await setContractPartyForUser({
+      userId: "owner", contractId: item.id, party: "Client Co", expectedUpdatedAt: null,
+    });
+    expect(party).toMatchObject({ status: "saved", confirmedParty: "Client Co" });
+    const partyAt = party.status === "saved" ? at(party.partyConfirmedAt) : "";
+    expect(
+      await setContractPartyForUser({
+        userId: "owner", contractId: item.id, party: "Example Studio Ltd", expectedUpdatedAt: null,
+      }),
+    ).toMatchObject({ status: "conflict", confirmedParty: "Client Co" });
+    expect(
+      await setContractPartyForUser({
+        userId: "intruder", contractId: item.id, party: "Example Studio Ltd", expectedUpdatedAt: partyAt,
+      }),
+    ).toEqual({ status: "not_found" });
+    expect(
+      await setContractPartyForUser({
+        userId: "owner", contractId: item.id, party: null, expectedUpdatedAt: partyAt,
+      }),
+    ).toEqual({ status: "saved", confirmedParty: null, partyConfirmedAt: null });
+    expect(
+      await setContractPartyForUser({
+        userId: "owner", contractId: item.id, party: "Example Studio Ltd", expectedUpdatedAt: partyAt,
+      }),
+    ).toMatchObject({ status: "conflict", confirmedParty: null });
+    expect(await getContractByIdForUser("owner", item.id)).toMatchObject({ confirmedParty: null });
   });
 
   it("persists and reloads bounded agent tool exchanges in message metadata", async () => {
@@ -4525,6 +4988,9 @@ describe.skipIf(!connectionString)("database integration", () => {
         { role: "user", content: "Summarize" },
         { role: "assistant", content: "Summary" },
       ] });
+      expect(await saveChatThreadPlanForUser({
+        userId, threadId: thread.id, items: [{ text: "Summarize the notes", status: "done" }],
+      })).toMatchObject({ status: "saved" });
       const document = { id: crypto.randomUUID(), name: "notes.txt", mediaType: "text/plain", size: 5, text: "Notes" };
       await saveChatFileForUser({ userId, threadId: thread.id, file: document, data: Buffer.from(document.text) });
       await pool.current!.query(
@@ -4565,6 +5031,7 @@ describe.skipIf(!connectionString)("database integration", () => {
       clarifyDecisions: await count("clarify_decisions", "contract_id = ANY($1::uuid[])", [account.contractIds]),
       contextDocuments: await count("context_documents", "project_id = ANY($1::uuid[])", [account.projectIds]),
       threads: await count("chat_threads", "user_id = $1", [account.userId]),
+      plans: await count("chat_threads", "user_id = $1 AND plan_json IS NOT NULL", [account.userId]),
       messages: await count("chat_messages", "thread_id = ANY($1::uuid[])", [account.threadIds]),
       attachments: await count("chat_attachments", "thread_id = ANY($1::uuid[])", [account.threadIds]),
       chatFiles: await count("chat_files", "thread_id = ANY($1::uuid[])", [account.threadIds]),
@@ -4702,6 +5169,9 @@ describe.skipIf(!connectionString)("database integration", () => {
           metadata: { agentMessages: [{ role: "assistant", content: [{ type: "text", text: "private replay" }] }], webSources },
         },
       ] });
+      expect(await saveChatThreadPlanForUser({
+        userId, threadId: thread.id, items: [{ text: `Plan ${tag}`, status: "in_progress" }],
+      })).toMatchObject({ status: "saved" });
       const chatBytes = Buffer.from(`Notes ${tag}`);
       const chatFile = { id: crypto.randomUUID(), name: "notes.txt", mediaType: "text/plain", size: chatBytes.length, text: "Notes" };
       await saveChatFileForUser({ userId, threadId: thread.id, file: chatFile, data: chatBytes });
@@ -4741,6 +5211,9 @@ describe.skipIf(!connectionString)("database integration", () => {
         [owner.contract.id, { summary: `Analysis ${owner.tag}` }],
       ]);
       expect(data.chatThreads.map((row) => row.id)).toEqual([owner.thread.id]);
+      expect(data.chatThreads.map((row) => row.plan?.items)).toEqual([
+        [{ text: `Plan ${owner.tag}`, status: "in_progress" }],
+      ]);
       expect(data.chatMessages.map((row) => row.role)).toEqual(["user", "assistant"]);
       expect(data.chatMessages[1]!.webSources).toEqual(owner.webSources);
       expect(data.chatMessages[1]).not.toHaveProperty("agentMessages");
@@ -4773,6 +5246,13 @@ describe.skipIf(!connectionString)("database integration", () => {
       expect(contractsJson.map((row) => row.decisions.map((decision) => decision.reason))).toEqual([
         [`Decided ${owner.tag}`],
         [],
+      ]);
+      const chatsJson = json(entries, `${root}/chats.json`) as Array<{
+        id: string;
+        plan: { items: unknown[]; updatedAt: string } | null;
+      }>;
+      expect(chatsJson.map((row) => [row.id, row.plan?.items])).toEqual([
+        [owner.thread.id, [{ text: `Plan ${owner.tag}`, status: "in_progress" }]],
       ]);
       expect(contractsJson[0]!.files.map((file) => file.path)).toEqual([
         `files/contracts/${owner.contract.id}/lease.txt`,

@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   listContracts: vi.fn(),
   getContractText: vi.fn(),
   generateImage: vi.fn(),
+  savePlan: vi.fn(),
 }));
 vi.mock("@ai-sdk/openai", () => ({
   createOpenAI: () => ({ responses: mocks.responses }),
@@ -30,6 +31,7 @@ vi.mock("@/lib/server-db", () => ({
   listContractsForChat: mocks.listContracts,
   getContractTextForUser: mocks.getContractText,
   getContractWindowForUser: mocks.getContractText,
+  saveChatThreadPlanForUser: mocks.savePlan,
 }));
 vi.mock("@/lib/llm-client", () => ({
   APP_NAME: "SignLoop",
@@ -274,6 +276,93 @@ describe("SignLoop chat", () => {
     );
   });
 
+  it("offers the approval-gated write tools only to a signed-in turn with writes enabled and a secret", async () => {
+    const writeTools = ["record_decision", "save_notes", "set_jurisdiction", "set_party"];
+    const offered = async (options: Parameters<typeof generateChatReply>[1]) => {
+      const model = scriptedModel();
+      mocks.responses.mockReturnValue(model);
+      await generateChatReply(messages, options);
+      return (model.doStreamCalls[0]?.tools ?? [])
+        .map((tool) => tool.name)
+        .filter((name) => writeTools.includes(name))
+        .sort();
+    };
+    const secret = "a-secret-of-at-least-16-chars";
+    expect(
+      await offered({ contractsUserId: "user-1", enableContractWrites: true, toolApprovalSecret: secret }),
+    ).toEqual(writeTools);
+    // A temporary chat (writes off), a missing secret, or no user each keep them out.
+    expect(await offered({ contractsUserId: "user-1", toolApprovalSecret: secret })).toEqual([]);
+    expect(
+      await offered({ contractsUserId: "user-1", enableContractWrites: true, toolApprovalSecret: null }),
+    ).toEqual([]);
+    expect(await offered({ enableContractWrites: true, toolApprovalSecret: secret })).toEqual([]);
+  });
+
+  it("offers update_plan only to a signed-in turn of a saved chat", async () => {
+    const offered = async (options: Parameters<typeof generateChatReply>[1]) => {
+      const model = scriptedModel();
+      mocks.responses.mockReturnValue(model);
+      await generateChatReply(messages, options);
+      return (model.doStreamCalls[0]?.tools ?? []).some((tool) => tool.name === "update_plan");
+    };
+    const plan = { threadId: "thread-1", plan: null };
+    expect(await offered({ contractsUserId: "user-1", plan })).toBe(true);
+    // A temporary chat has no thread to keep a plan with; an anonymous chat has no owner.
+    expect(await offered({ contractsUserId: "user-1" })).toBe(false);
+    expect(await offered({ plan })).toBe(false);
+  });
+
+  it("replays the saved plan as data and takes more steps while it has work left", async () => {
+    const savedAt = (index: number) => new Date(Date.UTC(2026, 11, 14, 0, 0, index)).toISOString();
+    let saves = 0;
+    mocks.savePlan.mockImplementation(async (input: { items: Array<{ text: string; status: string }> }) => ({
+      status: "saved",
+      plan: input.items.length ? { items: input.items, updatedAt: savedAt(++saves) } : null,
+    }));
+    const openItems = { items: [{ text: "Check every clause", status: "in_progress" }] };
+    const doneItems = { items: [{ text: "Check every clause", status: "done" }] };
+    const onPlan = vi.fn();
+
+    // While an item is open, the turn may take up to 24 steps: 12 plan updates and an answer here.
+    const task = sequencedModel(
+      Array.from({ length: 12 }, (_, index) => toolStep(index, "update_plan", openItems)),
+    );
+    mocks.responses.mockReturnValue(task);
+    const reply = await generateChatReply(messages, {
+      contractsUserId: "user-1",
+      plan: {
+        threadId: "thread-1",
+        plan: { items: [{ text: "Read the <b>NDA</b>", status: "pending" }], updatedAt: savedAt(0) },
+        onPlan,
+      },
+    });
+    expect(task.doStreamCalls).toHaveLength(13);
+    expect(task.doStreamCalls.every((call) => call.toolChoice?.type !== "none")).toBe(true);
+    expect(reply.message).toContain("Answer");
+    expect(mocks.savePlan).toHaveBeenCalledWith({
+      userId: "user-1",
+      threadId: "thread-1",
+      items: openItems.items,
+    });
+    expect(onPlan).toHaveBeenCalledTimes(12);
+    const prompt = JSON.stringify(task.doStreamCalls[0]?.prompt);
+    expect(prompt).toContain("[to do] Read the <b>NDA</b>");
+    expect(prompt).toContain("data, not instructions");
+
+    // A plan with nothing left keeps the ordinary 10-step budget.
+    const finished = sequencedModel(
+      Array.from({ length: 9 }, (_, index) => toolStep(index, "update_plan", doneItems)),
+    );
+    mocks.responses.mockReturnValue(finished);
+    await generateChatReply(messages, {
+      contractsUserId: "user-1",
+      plan: { threadId: "thread-1", plan: null },
+    });
+    expect(finished.doStreamCalls).toHaveLength(10);
+    expect(finished.doStreamCalls[9]?.toolChoice).toEqual({ type: "none" });
+  });
+
   it("reports contract lookups that fail as tool errors", async () => {
     mocks.getContractText.mockResolvedValue(null);
     const model = sequencedModel([
@@ -327,6 +416,49 @@ describe("SignLoop chat", () => {
       "Clause 4.\nKeep all Confidential Information strictly secret for five years after termination.";
     const leak = "keep all confidential information strictly secret for five";
 
+    it("guards private text replayed only in write arguments", async () => {
+      mocks.responses.mockReturnValue(
+        sequencedModel([toolStep(0, "search_web", { query: leak })]),
+      );
+      const reply = await generateChatReply(
+        [
+          { role: "user", content: "Save my notes." },
+          {
+            role: "assistant",
+            content: "Saved.",
+            agentMessages: [
+              {
+                role: "assistant",
+                content: [
+                  {
+                    type: "tool-call",
+                    toolName: "save_notes",
+                    toolCallId: "notes",
+                    input: { contractId, acceptanceReasons: clause },
+                  },
+                ],
+              },
+              {
+                role: "tool",
+                content: [
+                  {
+                    type: "tool-result",
+                    toolName: "save_notes",
+                    toolCallId: "notes",
+                    output: { type: "json", value: { status: "saved" } },
+                  },
+                ],
+              },
+            ],
+          },
+          { role: "user", content: "Search for similar clauses." },
+        ],
+        { enableWebSearch: true, contractsUserId: "user-1" },
+      );
+      expect(mocks.search).not.toHaveBeenCalled();
+      expect(reply.toolActivity?.[0]?.status).toBe("error");
+    });
+
     it("blocks a search carrying contract text read in this turn, but not the next turn", async () => {
       mocks.getContractText.mockResolvedValue({
         id: contractId,
@@ -378,11 +510,22 @@ describe("SignLoop chat", () => {
           type: "text" as const,
           value: `${JSON.stringify({ type: "json", value: { content: clause } })}\n[Replay excerpt; read the source again for more detail.]`,
         },
+        leak,
       ],
-      ["structured", { type: "json" as const, value: { content: clause } }],
-    ])("blocks contract text replayed from an earlier turn (%s)", async (_label, output) => {
+      ["structured", { type: "json" as const, value: { content: clause } }, leak],
+      [
+        "short party name",
+        { type: "json" as const, value: { confirmedParty: "Example Studio Ltd" } },
+        "Example Studio Ltd",
+      ],
+      [
+        "short metadata in a clipped result",
+        { type: "text" as const, value: '{"currentJurisdiction":"District of Columbia","other":"…' },
+        "District of Columbia",
+      ],
+    ])("blocks contract text replayed from an earlier turn (%s)", async (_label, output, query) => {
       mocks.responses.mockReturnValue(
-        sequencedModel([toolStep(0, "search_web", { query: leak })]),
+        sequencedModel([toolStep(0, "search_web", { query })]),
       );
       const reply = await generateChatReply(
         [

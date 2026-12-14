@@ -55,7 +55,7 @@ export function PrivacyNotice() {
 
   return (
     <AlertDialog open={open}>
-      <AlertDialogContent className="gap-6">
+      <AlertDialogContent className="max-h-[90dvh] gap-6 overflow-y-auto">
         <AlertDialogHeader className="space-y-3 text-left">
           <AlertDialogTitle className="flex items-center gap-2.5">
             <ShieldCheck
@@ -70,6 +70,13 @@ export function PrivacyNotice() {
                 SignLoop sends your messages and document content to third-party
                 AI providers. This includes temporary chats.
               </p>
+              {user ? (
+                <p>
+                  While you’re signed in, chat can also send your stored analyses,
+                  contract notes and decisions to AI providers. In a saved chat,
+                  you approve each proposed contract change before it runs.
+                </p>
+              ) : null}
               <p>
                 Providers may store, process or publish your prompts and
                 responses, or use them to train models.

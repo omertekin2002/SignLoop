@@ -1,0 +1,19 @@
+{
+  "id": "decision-invented-item",
+  "case": "decision-after-approval-01",
+  "description": "Invents a well-formed key that no checklist item has. Validation must reject it before asking the owner.",
+  "patch": [
+    {
+      "path": "/steps/1/tool_calls/0/input/itemKey",
+      "value": "v1:finding:0123456789abcdef"
+    },
+    {
+      "path": "/steps/2/expect/input_includes/0",
+      "value": "Choose one unique item from the latest analysis."
+    }
+  ],
+  "targets": [
+    "decisions.recall",
+    "writes.missing"
+  ]
+}

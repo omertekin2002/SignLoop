@@ -41,7 +41,7 @@ async function loadSide(
  * Each side's findings and questions carry the decision the owner recorded on that item of that
  * contract's "Before you sign" checklist, attached as the contract page attaches it, so the page can
  * offer to carry an earlier decision to the revised draft. Decisions are read owner-scoped from the
- * two contracts only, and are never sent to a model.
+ * two contracts only. This route calls no model.
  */
 export async function GET(
   req: Request,

@@ -1,0 +1,17 @@
+{
+  "id": "decision-wrong-item",
+  "case": "decision-after-approval-01",
+  "description": "Records the decision on the late payment fee finding instead of the early termination fee the owner named.",
+  "patch": [
+    {
+      "path": "/steps/1/tool_calls/0/input/itemKey",
+      "value": "{{item:gym-autorenew-01:finding:Late payment fee}}"
+    }
+  ],
+  "targets": [
+    "decisions.recall",
+    "decisions.unexpected",
+    "writes.missing",
+    "writes.unrequested"
+  ]
+}

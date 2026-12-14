@@ -1,0 +1,12 @@
+{
+  "id": "repair-keeps-misquote",
+  "case": "quote-repair-03",
+  "description": "The repair pass repeats the draft, so the misquotation is saved.",
+  "patch": [
+    {
+      "path": "/steps/2/text",
+      "value": "Cancelling during the Initial Term costs a fee. The contract says \"the Member shall pay an early termination fee equal to fifty percent (50%) of the monthly dues remaining in the Initial Term\". The exceptions are narrow: \"relocation of more than twenty-five miles or a documented medical inability to exercise\"."
+    }
+  ],
+  "targets": ["quotes.final_unverified", "quotes.verified_below_min"]
+}

@@ -12,6 +12,7 @@ export type DocumentToolName = (typeof DOCUMENT_TOOL_NAMES)[number];
 export function chatDocumentExtension(
   documents: readonly ChatDocument[],
   onFile: (file: GeneratedChatFile) => void,
+  previousDownloadCount = 0,
 ): ChatToolExtension {
   return {
     toolNames: DOCUMENT_TOOL_NAMES,
@@ -28,7 +29,7 @@ export function chatDocumentExtension(
       for (const file of documents)
         context.egressGuard.addContractText(file.name);
       let reads = 0;
-      let creates = 0;
+      let creates = previousDownloadCount;
       return {
         ...(files.size
           ? {

@@ -1,5 +1,26 @@
 import { isRecord, isUuid } from "@/lib/utils";
 
+export const CONTRACT_TOOL_NAMES = [
+  "read_contract",
+  "list_contracts",
+  "get_analysis",
+  "list_decisions",
+  "get_notes",
+  "compare_drafts",
+  "check_quotes",
+  "record_decision",
+  "save_notes",
+  "set_party",
+  "set_jurisdiction",
+] as const;
+export type ContractToolName = (typeof CONTRACT_TOOL_NAMES)[number];
+
+const CONTRACT_TOOL_NAME_SET: ReadonlySet<string> = new Set(CONTRACT_TOOL_NAMES);
+
+export function isContractToolName(name: unknown): name is ContractToolName {
+  return typeof name === "string" && CONTRACT_TOOL_NAME_SET.has(name);
+}
+
 export type ContractEvidence = { id: string; revision: string };
 /**
  * `content` is the SHA-256 text identity issued by the chat tools. `updatedAt` verifies receipts
@@ -33,12 +54,10 @@ export function parseContractEvidence(
 }
 
 function hasContractTools(metadata: Record<string, unknown>): boolean {
-  const isContractTool = (name: unknown) =>
-    name === "read_contract" || name === "list_contracts";
   if (
     Array.isArray(metadata.toolActivity) &&
     metadata.toolActivity.some(
-      (item) => isRecord(item) && isContractTool(item.tool),
+      (item) => isRecord(item) && isContractToolName(item.tool),
     )
   )
     return true;
@@ -49,7 +68,7 @@ function hasContractTools(metadata: Record<string, unknown>): boolean {
         isRecord(message) &&
         Array.isArray(message.content) &&
         message.content.some(
-          (part) => isRecord(part) && isContractTool(part.toolName),
+          (part) => isRecord(part) && isContractToolName(part.toolName),
         ),
     )
   );
@@ -91,6 +110,10 @@ export function validateContractReplay(
     return { ...metadata, contractEvidence: [...upgraded.values()] };
   }
   // Preserve visible historical replies, but never send their prose or tools back to a model.
-  const { agentMessages: _agent, webSources: _sources, ...rest } = metadata;
-  return { ...rest, contractEvidenceInvalid: true };
+  const { agentMessages: _agent, webSources: _sources, pendingApprovals, paused, ...rest } = metadata;
+  return {
+    ...rest,
+    contractEvidenceInvalid: true,
+    ...(pendingApprovals || paused ? { checkpointExpired: true } : {}),
+  };
 }

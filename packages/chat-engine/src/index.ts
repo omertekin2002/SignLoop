@@ -8,6 +8,9 @@
 
 export {
   CHAT_MAX_OUTPUT_TOKENS,
+  CHAT_MAX_STEPS,
+  CHAT_PAUSE_AFTER_MS,
+  CHAT_TASK_MAX_STEPS,
   describeToolInput,
   generateChatReply,
   generateChatReplyStream,
@@ -17,11 +20,14 @@ export {
   type ChatReplyStreamChunk,
   type ChatRole,
   type ChatToolActivity,
+  type ChatToolApprovalRequest,
+  type ChatToolApprovalResponse,
   type ChatToolContext,
   type ChatToolExtension,
   type ChatToolsConfig,
   type ContractEvidence,
   type CoreChatToolName,
+  type WebSearchToolConfig,
 } from "./chat";
 export {
   createRoutedModel,

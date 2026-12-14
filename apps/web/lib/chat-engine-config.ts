@@ -94,3 +94,14 @@ export function imageGenerationConfig(): ImageGenerationConfig {
     appName: APP_NAME,
   };
 }
+
+const MIN_APPROVAL_SECRET_LENGTH = 16;
+
+/**
+ * HMAC secret for signing and verifying owner-approved chat write requests. Returns null when
+ * unset or too short so unsigned approval requests are never issued.
+ */
+export function chatToolApprovalSecret(): string | null {
+  const secret = process.env.CHAT_TOOL_APPROVAL_SECRET?.trim();
+  return secret && secret.length >= MIN_APPROVAL_SECRET_LENGTH ? secret : null;
+}

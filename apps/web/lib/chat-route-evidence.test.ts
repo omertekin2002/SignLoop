@@ -30,6 +30,7 @@ vi.mock("@/lib/server-db", () => ({
   getContractTextForUser: vi.fn(),
   getContractWindowForUser: mocks.getContractWindowForUser,
   getChatThreadFocusForUser: vi.fn(),
+  getChatThreadPlanForUser: vi.fn().mockResolvedValue(null),
   getChatFocusContractForUser: vi.fn(),
 }));
 vi.mock("@ai-sdk/openai", () => ({

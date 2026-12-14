@@ -18,6 +18,13 @@ import {
   MessageFileDownloads,
 } from "@/components/chat-files";
 import { MessageQuoteChecks } from "@/components/chat-quote-checks";
+import { ChatApprovalCard } from "@/components/chat-approval-card";
+import { ChatPlanCard } from "@/components/chat-plan-card";
+import type { ChatPlan } from "@/lib/chat-plan";
+import {
+  parsePendingToolApprovals,
+  type PendingToolApproval,
+} from "@/lib/chat-approval";
 
 import { toast } from "sonner";
 import { chatRequestFailure } from "@/lib/chat-request-error";
@@ -43,6 +50,7 @@ import {
   memo,
   type ComponentPropsWithoutRef,
   type ReactNode,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -207,7 +215,9 @@ function toRuntimeMessage(message: ChatThreadMessage): ThreadMessageLike {
       message.provider ||
       message.files?.length ||
       message.interrupted ||
-      message.quoteChecks)
+      message.quoteChecks ||
+      message.pendingApprovals?.length ||
+      message.paused)
       ? {
           metadata: {
             custom: {
@@ -221,6 +231,10 @@ function toRuntimeMessage(message: ChatThreadMessage): ThreadMessageLike {
               ...(message.quoteChecks
                 ? { quoteChecks: message.quoteChecks }
                 : {}),
+              ...(message.pendingApprovals?.length
+                ? { pendingApprovals: message.pendingApprovals }
+                : {}),
+              ...(message.paused ? { paused: message.paused } : {}),
             },
           },
         }
@@ -279,6 +293,172 @@ function mergeStoredTurn(
     if (!replaced) kept.push(message);
   }
   return [...kept, ...stored];
+}
+
+/**
+ * Signature identifying a saved thread's rendered messages, including in-place updates when a
+ * pending owner-approval message resolves to its final answer, or a reply paused for time is
+ * continued. The thread's plan is left out: it shows above the composer, not in the messages.
+ */
+function threadHydrationSignature(
+  threadId: string,
+  messages: readonly ChatThreadMessage[],
+): string {
+  const last = messages[messages.length - 1];
+  const pending =
+    last?.pendingApprovals
+      ?.map(
+        (item) =>
+          `${item.approvalId}=${item.decision ? (item.decision.approved ? "y" : "n") : "?"}`,
+      )
+      .join(",") ?? "";
+  return `${threadId}:${messages.length}:${last?.id ?? "none"}:${pending}:${last?.paused ?? ""}:${last?.content ?? ""}`;
+}
+
+type ChatApprovalContextValue = {
+  /** Whether the newest paused reply can be answered or continued from this panel. */
+  canResolve: boolean;
+  busyApproval: { approvalId: string; decision: "approve" | "deny" } | null;
+  errorApproval: { approvalId: string; message: string } | null;
+  decide: (request: PendingToolApproval, approved: boolean) => void;
+  busyContinue: boolean;
+  continueError: string | null;
+  continueTurn: () => void;
+};
+
+const ChatApprovalContext = createContext<ChatApprovalContextValue | null>(null);
+
+/** What resumes a paused reply: an answer to one of its write requests, or Continue. */
+type PausedTurnAction =
+  | { kind: "approval"; request: PendingToolApproval; approved: boolean }
+  | { kind: "continue" };
+
+/** The last answer releases all approved changes in the batch, even if that answer is Deny. */
+function contractsToRefresh(
+  pending: unknown,
+  action: PausedTurnAction,
+): string[] {
+  if (action.kind !== "approval") return [];
+  const ids = new Set<string>();
+  for (const item of parsePendingToolApprovals(pending) ?? []) {
+    const approved =
+      item.approvalId === action.request.approvalId
+        ? action.approved
+        : item.decision?.approved;
+    if (approved === undefined) return [];
+    if (approved && typeof item.input.contractId === "string")
+      ids.add(item.input.contractId.toLowerCase());
+  }
+  return [...ids];
+}
+
+/**
+ * Owner-approval cards for a reply that paused before a write. Only the newest reply can still be
+ * answered; an older one says its request lapsed when the conversation moved on.
+ */
+function MessagePendingApprovals() {
+  const approval = useContext(ChatApprovalContext);
+  const incomplete = useMessage((state) => state.status?.type === "incomplete");
+  const isLast = useMessage((state) => state.isLast);
+  const isRunning = useThread((state) => state.isRunning);
+  const rawPending = useMessage(
+    (state) =>
+      (state.metadata.custom as { pendingApprovals?: unknown } | undefined)
+        ?.pendingApprovals,
+  );
+  const pending = parsePendingToolApprovals(rawPending);
+  if (!pending?.length || incomplete) return null;
+  if (!isLast)
+    return (
+      <p className="mt-2 text-[13px] text-muted-foreground">
+        {pending.length === 1
+          ? "This request expired without a change."
+          : "Some requests were left unanswered. No changes from this group were applied."}
+      </p>
+    );
+  if (!approval?.canResolve) return null;
+  return (
+    <div className="mt-2 space-y-2">
+      {pending.length > 1 ? (
+        <p className="text-sm text-muted-foreground">
+          Answer all {pending.length} requests to apply the changes you approve. Sending a new message cancels this group.
+        </p>
+      ) : null}
+      {pending.map((request) => (
+        <ChatApprovalCard
+          key={request.approvalId}
+          request={request}
+          busyDecision={
+            approval.busyApproval?.approvalId === request.approvalId
+              ? approval.busyApproval.decision
+              : null
+          }
+          disabled={isRunning || approval.busyApproval !== null}
+          error={
+            approval.errorApproval?.approvalId === request.approvalId
+              ? approval.errorApproval.message
+              : null
+          }
+          onApprove={(item) => approval.decide(item, true)}
+          onDeny={(item) => approval.decide(item, false)}
+        />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * A reply that ran out of time partway through a task. The newest one offers Continue, which picks
+ * the task up from the steps it finished; an older one says it was left as it stopped.
+ */
+function PausedReplyNotice() {
+  const resume = useContext(ChatApprovalContext);
+  const isLast = useMessage((state) => state.isLast);
+  const isRunning = useThread((state) => state.isRunning);
+  const paused = useMessage(
+    (state) =>
+      (state.metadata.custom as { paused?: unknown } | undefined)?.paused,
+  );
+  if (paused !== "out_of_time") return null;
+  if (!isLast)
+    return (
+      <p className="mt-2 text-[13px] text-muted-foreground">
+        This reply ran out of time and was not continued.
+      </p>
+    );
+  const canContinue = Boolean(resume?.canResolve);
+  const busy = Boolean(resume?.busyContinue);
+  return (
+    <div
+      role="status"
+      className="mt-2 space-y-2 rounded-card border border-highlight/40 bg-highlight/[0.06] px-4 py-3 text-sm text-foreground"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span>
+          Paused: out of time.
+          {canContinue
+            ? " Continue to let it finish from where it stopped."
+            : null}
+        </span>
+        {canContinue ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isRunning || busy || resume?.busyApproval !== null}
+            onClick={() => resume?.continueTurn()}
+          >
+            {busy ? "Continuing…" : "Continue"}
+          </Button>
+        ) : null}
+      </div>
+      {resume?.continueError ? (
+        <p role="alert" className="text-destructive">
+          {resume.continueError}
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 /** Mark a saved reply that was cut off, and offer Retry on the newest turn. */
@@ -434,10 +614,14 @@ const AssistantModelLabel = () => {
 
 /** Announce validated tool progress, including document reads and file creation. */
 const SearchActivity = () => {
+  const running = useMessage((message) => message.status?.type === "running");
   const rawActivity = useMessage(
     (message) => message.metadata?.custom?.toolActivity,
   );
-  const activities = parseToolActivity(rawActivity);
+  // Paused or abandoned proposals have no result yet. The cards describe them.
+  const activities = parseToolActivity(rawActivity).filter(
+    (activity) => running || activity.status !== "running",
+  );
   if (!activities.length) return null;
   return (
     <div className="space-y-1 text-xs text-muted-foreground" aria-live="polite">
@@ -538,6 +722,8 @@ const ChatMessage = () => {
             />
             <MessageFileDownloads />
             <MessageQuoteChecks />
+            <MessagePendingApprovals />
+            <PausedReplyNotice />
             <InterruptedReplyNotice />
             <MessagePrimitive.Error>
               <ChatMessageError />
@@ -591,6 +777,8 @@ function ChatViewport({ children }: { children: ReactNode }) {
 
 const REPLY_END_ANNOUNCEMENTS: Partial<Record<string, string>> = {
   complete: "Reply ready",
+  approval: "Your approval is needed",
+  paused: "Reply paused. Choose Continue to resume.",
   error: "Reply failed",
   cancelled: "Reply stopped",
 };
@@ -604,6 +792,10 @@ function ReplyStatusAnnouncer() {
   const replyStatus = useThread((state) => {
     const last = state.messages.at(-1);
     if (last?.role !== "assistant") return null;
+    if (last.status.type === "complete") {
+      if (last.metadata.custom.paused) return "paused";
+      if (parsePendingToolApprovals(last.metadata.custom.pendingApprovals)) return "approval";
+    }
     return last.status.type === "incomplete"
       ? last.status.reason
       : last.status.type;
@@ -746,6 +938,7 @@ const NO_AGENT_MESSAGES: readonly unknown[] = Object.freeze([]);
 const NO_WEB_SOURCES: readonly unknown[] = Object.freeze([]);
 const NO_FILES: readonly unknown[] = Object.freeze([]);
 const NO_DOCUMENTS: readonly unknown[] = Object.freeze([]);
+const NO_PENDING_APPROVALS: readonly PendingToolApproval[] = Object.freeze([]);
 // Uploads sent at once; more would compete with each other for a slow connection.
 const ATTACHMENT_UPLOAD_CONCURRENCY = 3;
 
@@ -803,6 +996,22 @@ export const ChatPanel = memo(function ChatPanel({
   const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
+  const [busyApproval, setBusyApproval] = useState<{
+    approvalId: string;
+    decision: "approve" | "deny";
+  } | null>(null);
+  const [errorApproval, setErrorApproval] = useState<{
+    approvalId: string;
+    message: string;
+  } | null>(null);
+  const [busyContinue, setBusyContinue] = useState(false);
+  const [continueError, setContinueError] = useState<string | null>(null);
+  // Set while an approval or Continue resumes a paused reply, so only one runs at a time.
+  const busyResumeRef = useRef<symbol | null>(null);
+  // The plan a run streams, per thread, shown until the run ends and the thread cache holds it.
+  const [livePlans, setLivePlans] = useState<Record<string, ChatPlan | null>>(
+    {},
+  );
   const [restoreGuard] = useState(createOperationGuard);
   const [savedChatSession] = useState(() =>
     createSavedChatSession(async (id) => {
@@ -830,6 +1039,8 @@ export const ChatPanel = memo(function ChatPanel({
   const startedFocusRef = useRef<Record<string, ChatThreadFocus>>({});
   const newlyCreatedThreadIdsRef = useRef<Set<string>>(new Set());
   const previousActiveThreadIdRef = useRef<string | null>(null);
+  // The thread on screen, read after an awaited approval to drop a result for a thread left since.
+  const activeThreadIdRef = useRef<string | null>(null);
   const [attachmentAdapter] = useState(chatAttachmentAdapter);
   // Object URLs for streamed generated images, revoked once no message in this panel shows them.
   const [imageUrls] = useState(createChatImageUrls);
@@ -924,6 +1135,33 @@ export const ChatPanel = memo(function ChatPanel({
       setActiveThreadId(selectedThreadId);
     }
   }, [activeThreadId, selectedThreadId, temporary]);
+
+  const showLivePlan = useCallback(
+    (threadId: string, plan: ChatPlan | null) =>
+      setLivePlans((previous) =>
+        threadId in previous && previous[threadId] === plan
+          ? previous
+          : { ...previous, [threadId]: plan },
+      ),
+    [],
+  );
+  // A run's plan was saved as it streamed; move it into the thread cache and drop the live copy.
+  const settleLivePlan = useCallback(
+    (threadId: string, plan: ChatPlan | null | undefined) => {
+      if (plan !== undefined)
+        queryClient.setQueryData<ChatThreadDetail>(
+          ["chat-thread", threadId],
+          (previous) => (previous ? { ...previous, plan } : previous),
+        );
+      setLivePlans((previous) => {
+        if (!(threadId in previous)) return previous;
+        const next = { ...previous };
+        delete next[threadId];
+        return next;
+      });
+    },
+    [queryClient],
+  );
 
   const chatModel = useMemo<ChatModelAdapter>(
     () => ({
@@ -1074,6 +1312,9 @@ export const ChatPanel = memo(function ChatPanel({
         let completedSnapshot: ChatApiStreamSnapshot | null = null;
         let streamStarted = false;
         let httpRejected = false;
+        // Only saved chats keep a plan; the newest one this run streamed.
+        const planThreadId = !temporary ? threadId : null;
+        let streamedPlan: ChatPlan | null | undefined;
 
         try {
           const response = await fetch("/api/chat", {
@@ -1124,6 +1365,14 @@ export const ChatPanel = memo(function ChatPanel({
           )) {
             assertCurrent();
             completedSnapshot = snapshot.done ? snapshot : completedSnapshot;
+            if (
+              planThreadId &&
+              snapshot.plan !== undefined &&
+              snapshot.plan !== streamedPlan
+            ) {
+              streamedPlan = snapshot.plan;
+              showLivePlan(planThreadId, snapshot.plan);
+            }
             yield {
               content: [{ type: "text", text: snapshot.message }] as const,
               status: snapshot.done
@@ -1140,6 +1389,9 @@ export const ChatPanel = memo(function ChatPanel({
                   files: snapshot.files ?? NO_FILES,
                   documents: snapshot.documents ?? NO_DOCUMENTS,
                   quoteChecks: snapshot.quoteChecks ?? null,
+                  pendingApprovals:
+                    snapshot.pendingApprovals ?? NO_PENDING_APPROVALS,
+                  ...(snapshot.paused ? { paused: snapshot.paused } : {}),
                 },
               },
             };
@@ -1148,6 +1400,9 @@ export const ChatPanel = memo(function ChatPanel({
           if (streamStarted) {
             void syncUsage(queryClient, completedSnapshot?.quota);
           }
+          // A run that never finished still saved each plan it streamed.
+          if (planThreadId && !completedSnapshot && streamedPlan !== undefined)
+            settleLivePlan(planThreadId, streamedPlan);
           if (
             !httpRejected &&
             !completedSnapshot &&
@@ -1207,7 +1462,10 @@ export const ChatPanel = memo(function ChatPanel({
                   previous?.messages ?? [],
                   stored,
                 );
-                hydratedSignatureRef.current = `${threadId}:${messages.length}:${messages.at(-1)?.id ?? "none"}`;
+                hydratedSignatureRef.current = threadHydrationSignature(
+                  threadId!,
+                  messages,
+                );
                 return {
                   id: threadId!,
                   title: previous?.title ?? "Chat",
@@ -1216,6 +1474,10 @@ export const ChatPanel = memo(function ChatPanel({
                   // Keep what the thread is about, seeding the newly persisted first-turn (or
                   // retried first-turn) focus so reopening within the freshness window keeps About.
                   focus: previous?.focus ?? focusForTurn ?? null,
+                  plan:
+                    streamedPlan !== undefined
+                      ? streamedPlan
+                      : (previous?.plan ?? null),
                 };
               },
             );
@@ -1224,6 +1486,8 @@ export const ChatPanel = memo(function ChatPanel({
               void invalidateAfterWrite(queryClient, ["chat-thread", threadId]);
             }
           }
+          if (planThreadId && streamedPlan !== undefined)
+            settleLivePlan(planThreadId, streamedPlan);
         }
       },
     }),
@@ -1236,6 +1500,8 @@ export const ChatPanel = memo(function ChatPanel({
       privacyAcknowledged,
       queryClient,
       savedChatSession,
+      settleLivePlan,
+      showLivePlan,
       imageUrls,
       temporary,
       temporarySessionKey,
@@ -1282,8 +1548,18 @@ export const ChatPanel = memo(function ChatPanel({
     activeThreadQuery.isLoadingError &&
     !newlyCreatedThreadIdsRef.current.has(activeThreadId);
 
+  useLayoutEffect(() => {
+    activeThreadIdRef.current = temporary ? null : activeThreadId;
+  }, [activeThreadId, temporary]);
+
   useEffect(() => {
     setPersistenceWarning(false);
+    // A thread switch cancels the runtime's run, a resumed approval or Continue included.
+    busyResumeRef.current = null;
+    setBusyApproval(null);
+    setErrorApproval(null);
+    setBusyContinue(false);
+    setContinueError(null);
   }, [activeThreadId, temporary]);
 
   useEffect(() => {
@@ -1381,8 +1657,7 @@ export const ChatPanel = memo(function ChatPanel({
     const thread = activeThreadQuery.data;
     if (!thread) return;
 
-    const lastMessage = thread.messages[thread.messages.length - 1];
-    const signature = `${thread.id}:${thread.messages.length}:${lastMessage?.id ?? "none"}`;
+    const signature = threadHydrationSignature(thread.id, thread.messages);
     const isNewlyCreatedThread = newlyCreatedThreadIdsRef.current.has(
       thread.id,
     );
@@ -1493,6 +1768,234 @@ export const ChatPanel = memo(function ChatPanel({
     }
   };
 
+  // Resume a paused reply: approve or deny its write request, or Continue one that ran out of
+  // time. The server runs the rest of the turn; the continuation streams in as a new run in place
+  // of the paused reply, and the thread is then reloaded from what the server stored.
+  const resumePausedTurn = async (action: PausedTurnAction) => {
+    const threadId = activeThreadId;
+    if (temporary || !threadId || busyResumeRef.current) return;
+    const state = runtime.thread.getState();
+    if (state.isRunning) return;
+    const paused = state.messages.at(-1);
+    if (paused?.role !== "assistant") return;
+    const resumeId = Symbol();
+    busyResumeRef.current = resumeId;
+    const isCurrent = () =>
+      busyResumeRef.current === resumeId &&
+      activeThreadIdRef.current === threadId;
+    const contractIds = contractsToRefresh(
+      paused.metadata.custom.pendingApprovals,
+      action,
+    );
+    if (action.kind === "approval") {
+      setBusyApproval({
+        approvalId: action.request.approvalId,
+        decision: action.approved ? "approve" : "deny",
+      });
+      setErrorApproval(null);
+    } else {
+      setBusyContinue(true);
+      setContinueError(null);
+    }
+    let completed: ChatApiStreamSnapshot | null = null;
+    let failure: string | null = null;
+    let streamedPlan: ChatPlan | null | undefined;
+    let admitted = false;
+    try {
+      // The local runtime returns a promise for the entire run, including failures that
+      // happen before its stream starts. The shared runtime interface types this as void.
+      await runtime.thread.resumeRun({
+        parentId: state.messages.at(-2)?.id ?? null,
+        stream: async function* ({ abortSignal }) {
+          const savedRun = savedChatSession.beginRun(abortSignal);
+          try {
+            const response = await fetch("/api/chat", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                threadId,
+                ...(action.kind === "approval"
+                  ? {
+                      approval: {
+                        approvalId: action.request.approvalId,
+                        approved: action.approved,
+                      },
+                    }
+                  : { continue: true }),
+                stream: true,
+              }),
+              signal: abortSignal,
+            });
+            savedRun.assertCurrent();
+            if (!response.ok) {
+              const rejection = chatRequestFailure(
+                await response.json().catch(() => null),
+                response.status,
+                response.headers.get("Retry-After"),
+              );
+              void syncUsage(queryClient, rejection.quota);
+              failure = rejection.message;
+              throw new Error(rejection.message);
+            }
+            admitted = true;
+            for await (const snapshot of readChatApiResponse(
+              response,
+              abortSignal,
+              imageUrls,
+            )) {
+              savedRun.assertCurrent();
+              if (snapshot.done) completed = snapshot;
+              if (
+                snapshot.plan !== undefined &&
+                snapshot.plan !== streamedPlan
+              ) {
+                streamedPlan = snapshot.plan;
+                showLivePlan(threadId, snapshot.plan);
+              }
+              yield {
+                content: [{ type: "text", text: snapshot.message }] as const,
+                status: snapshot.done
+                  ? ({ type: "complete", reason: "stop" } as const)
+                  : undefined,
+                metadata: {
+                  custom: {
+                    provider: snapshot.provider ?? null,
+                    model: snapshot.model ?? null,
+                    toolActivity: snapshot.toolActivity ?? NO_TOOL_ACTIVITY,
+                    files: snapshot.files ?? NO_FILES,
+                    quoteChecks: snapshot.quoteChecks ?? null,
+                    pendingApprovals:
+                      snapshot.pendingApprovals ?? NO_PENDING_APPROVALS,
+                    ...(snapshot.paused ? { paused: snapshot.paused } : {}),
+                  },
+                },
+              };
+            }
+          } catch (error) {
+            if (!abortSignal.aborted && failure === null)
+              failure =
+                error instanceof Error && error.message
+                  ? error.message
+                  : action.kind === "approval"
+                    ? "Could not send your answer. Please try again."
+                    : "Could not continue the reply. Please try again.";
+            throw error;
+          } finally {
+            if (admitted) void syncUsage(queryClient, completed?.quota);
+            // Each plan the run streamed was saved as it went, finished or not.
+            if (streamedPlan !== undefined)
+              settleLivePlan(threadId, streamedPlan);
+          }
+        },
+      });
+    } catch {
+      failure ??=
+        "Could not finish the reply. Check the saved chat before trying again.";
+    }
+    // A write can succeed before the model finishes, even if the stream is interrupted.
+    if (admitted && contractIds.length) {
+      void invalidateAfterWrite(
+        queryClient,
+        ["contracts"],
+        ...contractIds.flatMap((id) => [
+          ["contract", id],
+          ["clarify-decisions", id],
+          ["contract-notes", id],
+        ]),
+      );
+    }
+    if (!isCurrent()) return;
+    try {
+      const done = completed as ChatApiStreamSnapshot | null;
+      if (done?.persisted === false) {
+        setPersistenceWarning(true);
+        return;
+      }
+      const stored = done?.storedMessages;
+      let messages: ChatThreadMessage[] | undefined;
+      if (stored?.length) {
+        // The stored reply keeps the paused message's id, so it replaces it in place.
+        await queryClient.cancelQueries({
+          queryKey: ["chat-thread", threadId],
+        });
+        if (!isCurrent()) return;
+        queryClient.setQueryData<ChatThreadDetail>(
+          ["chat-thread", threadId],
+          (previous) => {
+            if (!previous) return previous;
+            messages = mergeStoredTurn(previous.messages, stored);
+            return { ...previous, messages };
+          },
+        );
+      }
+      if (!messages) {
+        // Nothing usable came back: show the thread as the server has it, with its controls again.
+        if (failure) {
+          if (action.kind === "approval")
+            setErrorApproval({
+              approvalId: action.request.approvalId,
+              message: failure,
+            });
+          else setContinueError(failure);
+        }
+        const result = await activeThreadQuery.refetch();
+        if (!isCurrent()) return;
+        if (result.isError) {
+          setPersistenceWarning(true);
+          return;
+        }
+        messages =
+          result.data?.id === threadId ? result.data.messages : undefined;
+      }
+      if (messages) {
+        restoreSavedThread({
+          runtime,
+          turnIds: turnIdFor,
+          preparedFiles: preparedFilesRef.current,
+          scope: `${user?.id}:${threadId}`,
+          messages,
+        });
+        hydratedSignatureRef.current = threadHydrationSignature(
+          threadId,
+          messages,
+        );
+      }
+      void refreshWorkspaceList(
+        queryClient,
+        "chat-threads",
+        "/chat/threads",
+      ).catch(() => {});
+    } finally {
+      if (isCurrent()) {
+        busyResumeRef.current = null;
+        setBusyApproval(null);
+        setBusyContinue(false);
+      }
+    }
+  };
+  const approvalContext: ChatApprovalContextValue = {
+    canResolve:
+      !temporary &&
+      Boolean(activeThreadId) &&
+      Boolean(user) &&
+      !persistenceWarning &&
+      privacyAcknowledged,
+    busyApproval,
+    errorApproval,
+    decide: (request, approved) =>
+      void resumePausedTurn({ kind: "approval", request, approved }),
+    busyContinue,
+    continueError,
+    continueTurn: () => void resumePausedTurn({ kind: "continue" }),
+  };
+  // The open thread's plan: the one a run is streaming, else the one saved with the thread.
+  const threadPlan =
+    !temporary && activeThreadId
+      ? activeThreadId in livePlans
+        ? livePlans[activeThreadId]
+        : (activeThreadQuery.data?.plan ?? null)
+      : null;
+
   const restorePersistedConversation = async () => {
     if (
       !activeThreadId ||
@@ -1515,7 +2018,6 @@ export const ChatPanel = memo(function ChatPanel({
       }
       if (!result.data || result.data.id !== threadId) return;
 
-      const lastMessage = result.data.messages[result.data.messages.length - 1];
       restoreSavedThread({
         runtime,
         turnIds: turnIdFor,
@@ -1523,7 +2025,10 @@ export const ChatPanel = memo(function ChatPanel({
         scope: `${user?.id}:${result.data.id}`,
         messages: result.data.messages,
       });
-      hydratedSignatureRef.current = `${result.data.id}:${result.data.messages.length}:${lastMessage?.id ?? "none"}`;
+      hydratedSignatureRef.current = threadHydrationSignature(
+        result.data.id,
+        result.data.messages,
+      );
       newlyCreatedThreadIdsRef.current.delete(result.data.id);
       setPersistenceWarning(false);
     } finally {
@@ -1541,6 +2046,8 @@ export const ChatPanel = memo(function ChatPanel({
   };
   const composerDisabled =
     !privacyAcknowledged ||
+    busyApproval !== null ||
+    busyContinue ||
     isLoadingOlder ||
     isHydratingThread ||
     isThreadUnavailable ||
@@ -1554,6 +2061,7 @@ export const ChatPanel = memo(function ChatPanel({
     >
       <CardContent className="flex h-full min-h-0 flex-1 flex-col p-0 sm:p-0">
         <AssistantRuntimeProvider runtime={runtime}>
+          <ChatApprovalContext.Provider value={approvalContext}>
           {!temporary && activeThreadQuery.data?.hasMore && (
             <Button
               variant="ghost"
@@ -1640,6 +2148,9 @@ export const ChatPanel = memo(function ChatPanel({
             >
               {scopeFocus && !isHydratingThread && !isThreadUnavailable ? (
                 <ChatScopeLine focus={scopeFocus} started={Boolean(threadFocus)} />
+              ) : null}
+              {!isHydratingThread && !isThreadUnavailable ? (
+                <ChatPlanCard plan={threadPlan} />
               ) : null}
               {persistenceWarning && !temporary ? (
                 <div
@@ -1789,6 +2300,7 @@ export const ChatPanel = memo(function ChatPanel({
               </ThreadPrimitive.Empty>
             )}
           </ThreadPrimitive.Root>
+          </ChatApprovalContext.Provider>
         </AssistantRuntimeProvider>
       </CardContent>
     </Card>

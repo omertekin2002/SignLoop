@@ -144,7 +144,42 @@ describe("the end-to-end stub model", () => {
     const [request] = stub.requests().slice(-1);
     expect(request?.system).toContain(`id ${focus.id}`);
     expect(request?.system).toContain(focus.title);
-    expect(request?.tools).toEqual(expect.arrayContaining(["read_contract", "list_contracts"]));
+    expect(request?.tools).toEqual(
+      expect.arrayContaining([
+        "read_contract",
+        "list_contracts",
+        "get_analysis",
+        "list_decisions",
+        "get_notes",
+        "compare_drafts",
+        "check_quotes",
+      ]),
+    );
+  });
+
+  it("keeps answering the user's original question when a quotation-repair pass appends feedback", async () => {
+    const { generateChatReplyStream } = await import("@/lib/chat");
+    const focus = {
+      id: "33333333-3333-4333-8333-333333333333",
+      title: "E2E focused agreement",
+      confirmedJurisdiction: null,
+    };
+    const question = "Can the client cancel without fee?";
+    const chunks: Array<{ type: string; text?: string }> = [];
+    for await (const chunk of generateChatReplyStream(
+      [{ role: "user", content: question }],
+      {
+        primaryModel: STUB_MODEL,
+        contractsUserId: "owner",
+        focusContract: focus,
+        verifyAnswer: async () =>
+          'Quotation verification failed for your previous answer.\n\n- "invented quote"',
+      },
+    )) {
+      chunks.push(chunk as { type: string; text?: string });
+    }
+    const revision = chunks.find((chunk) => chunk.type === "revision");
+    expect(revision?.text).toContain(`Stub reply to: ${question}`);
   });
 
   it("answers the app's title request with its fixed title", async () => {
