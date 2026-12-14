@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { randomBytes } from "node:crypto";
+import { unstable_doesMiddlewareMatch } from "next/experimental/testing/server";
 import { NextRequest } from "next/server";
 
 vi.mock("server-only", () => ({}));
 
 let proxy: typeof import("../proxy").default;
+let proxyConfig: typeof import("../proxy").config;
 
 beforeAll(async () => {
   // Exercise the real SDK's local session/PKCE logic. This public client identifier
@@ -14,7 +16,7 @@ beforeAll(async () => {
   vi.stubEnv("WORKOS_COOKIE_PASSWORD", randomBytes(32).toString("hex"));
   vi.stubEnv("NEXT_PUBLIC_WORKOS_REDIRECT_URI", "http://localhost:3000/callback");
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Unexpected network request"); }));
-  ({ default: proxy } = await import("../proxy"));
+  ({ default: proxy, config: proxyConfig } = await import("../proxy"));
 });
 
 afterAll(() => {
@@ -22,16 +24,111 @@ afterAll(() => {
   vi.unstubAllGlobals();
 });
 
+// Next.js 16.4.6 still exports the proxy matcher helper as unstable_doesMiddlewareMatch.
+function matchesProxy(path: string, origin = "http://localhost:3000") {
+  return unstable_doesMiddlewareMatch({
+    config: proxyConfig,
+    url: `${origin}${path}`,
+  });
+}
+
 async function runProxy(path: string, headers?: HeadersInit, origin = "http://localhost:3000") {
   const requestHeaders = new Headers(headers);
   requestHeaders.set("Accept", "text/html");
   return (await proxy(new NextRequest(`${origin}${path}`, { headers: requestHeaders }), {} as never)) as Response;
 }
 
+const WORKFLOW_EXCLUDED_PATHS = [
+  "/.well-known/workflow/",
+  "/.well-known/workflow/v1/flow",
+  "/.well-known/workflow/v1/flow?__health",
+  "/.well-known/workflow/v1/step",
+  "/.well-known/workflow/v1/webhook/tok_123",
+  "/.well-known/workflow/v1/webhook/tok_123?source=test",
+  "/.well-known/workflow/v1/manifest.json",
+  "/.well-known/workflow/v1/flow.mjs",
+];
+
+const WORKFLOW_LOOKALIKE_PROTECTED_PATHS = [
+  "/.well-known/workflow",
+  "/.well-known/workflow?foo=bar",
+  "/.well-known/workflow-other",
+  "/.well-known/workflow-other/v1/flow",
+  "/.well-known/workflows",
+  "/.well-known/workflows/v1/flow",
+  "/.well-known/workflow2/v1/flow",
+  "/.well-known/openid-configuration",
+  "/.well-known/",
+  "/.well-known",
+  "/well-known/workflow/v1/flow",
+  "/xwell-known/workflow/v1/flow",
+  "/_well-known/workflow/v1/flow",
+  "/dashboard/.well-known/workflow/v1/flow",
+  "/contracts/123/.well-known/workflow/",
+];
+
+const PROTECTED_APP_PATHS = [
+  "/dashboard",
+  "/settings",
+  "/projects/123",
+  "/contracts/123",
+  "/dashboard?next=/.well-known/workflow/v1/flow",
+  "/contracts/123?redirect=/.well-known/workflow/v1/step&file=draft.js",
+];
+
+const PUBLIC_AND_API_PATHS = [
+  "/",
+  "/privacy",
+  "/sample",
+  "/api/chat",
+  "/api/projects",
+  "/api/cron/storage-cleanup",
+  "/api/workflows/test",
+  "/api/.well-known/workflow/v1/flow",
+  "/api/projects?next=/.well-known/workflow/v1/flow",
+  "/api/contracts/123/export.csv",
+  "/callback",
+  "/sign-in",
+  "/sign-up",
+];
+
+describe("Proxy route matcher", () => {
+  it.each(WORKFLOW_EXCLUDED_PATHS)(
+    "excludes Workflow internal route %s from proxy execution",
+    (path) => {
+      expect(matchesProxy(path)).toBe(false);
+    },
+  );
+
+  it.each([
+    "/_next/static/chunks/app.js",
+    "/_next/image?url=%2Flogo.png&w=64&q=75",
+    "/favicon.ico",
+    "/images/hero.png",
+  ])("keeps Next.js internal and static asset %s excluded", (path) => {
+    expect(matchesProxy(path)).toBe(false);
+  });
+
+  it.each(WORKFLOW_LOOKALIKE_PROTECTED_PATHS)(
+    "keeps nearby prefix lookalike %s matched by proxy",
+    (path) => {
+      expect(matchesProxy(path)).toBe(true);
+    },
+  );
+
+  it.each([...PROTECTED_APP_PATHS, ...PUBLIC_AND_API_PATHS])(
+    "keeps application and API route %s matched by proxy",
+    (path) => {
+      expect(matchesProxy(path)).toBe(true);
+    },
+  );
+});
+
 describe("WorkOS route protection", () => {
-  it.each(["/dashboard", "/settings", "/projects/123", "/contracts/123"])(
+  it.each([...PROTECTED_APP_PATHS, ...WORKFLOW_LOOKALIKE_PROTECTED_PATHS])(
     "redirects a logged-out visit to %s with a PKCE cookie",
     async (path) => {
+      expect(matchesProxy(path)).toBe(true);
       const response = await runProxy(path);
       expect(response.status).toBe(307);
       const location = new URL(response.headers.get("Location")!);
@@ -45,9 +142,10 @@ describe("WorkOS route protection", () => {
     },
   );
 
-  it.each(["/", "/privacy", "/api/chat", "/api/projects", "/api/cron/storage-cleanup", "/callback", "/sign-in", "/sign-up"])(
+  it.each(PUBLIC_AND_API_PATHS)(
     "passes %s to its handler without a login redirect",
     async (path) => {
+      expect(matchesProxy(path)).toBe(true);
       const response = await runProxy(path);
       expect(response.headers.get("x-middleware-next")).toBe("1");
       expect(response.headers.has("Location")).toBe(false);
@@ -56,8 +154,15 @@ describe("WorkOS route protection", () => {
     },
   );
 
-  it("removes a forged internal session header before forwarding to API handlers", async () => {
-    const response = await runProxy("/api/projects", {
+  it.each([
+    "/api/projects",
+    "/api/workflows/test",
+    "/api/.well-known/workflow/v1/flow",
+    "/api/projects?next=/.well-known/workflow/v1/flow",
+    "/api/contracts/123/export.csv",
+  ])("removes a forged internal session header before forwarding to %s", async (path) => {
+    expect(matchesProxy(path)).toBe(true);
+    const response = await runProxy(path, {
       "x-workos-session": "forged-session",
       "x-workos-middleware": "true",
       "x-redirect-uri": "https://attacker.example/callback",

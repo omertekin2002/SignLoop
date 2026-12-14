@@ -38,6 +38,10 @@
     "CHAT_DAILY_REQUEST_LIMIT",
     "CHAT_CONCURRENCY_LIMIT",
     "CHAT_TOOL_SELECTION",
+    "CHAT_WORKFLOW_PROBE_DIGEST",
+    "WORKFLOW_LOCAL_DATA_DIR",
+    "WORKFLOW_LOCAL_BASE_URL",
+    "WORKFLOW_TARGET_WORLD",
     "CHAT_TOOL_APPROVAL_SECRET",
     "CRON_SECRET"
   ],
@@ -51,7 +55,7 @@
     "build": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": [".next/**", "!.next/cache/**"]
+      "outputs": [".next/**", "!.next/cache/**", "app/.well-known/workflow/**"]
     },
     "lint": {
       "dependsOn": ["^lint"]

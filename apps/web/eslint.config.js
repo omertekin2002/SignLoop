@@ -20,7 +20,7 @@ const evalForbiddenModules = [
 export default [
   ...nextJsConfig,
   // Playwright writes its HTML report and traces here.
-  globalIgnores(["playwright-report/**", "test-results/**"]),
+  globalIgnores(["playwright-report/**", "test-results/**", ".workflow-vitest/**", ".workflow-data/**", "app/.well-known/workflow/**"]),
   {
     files: ["db/**/*.js", "scripts/**/*.mjs"],
     languageOptions: { globals: { process: "readonly" } },

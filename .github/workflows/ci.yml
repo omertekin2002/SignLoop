@@ -78,6 +78,10 @@ jobs:
       - name: Test
         run: bun run test
 
+      - name: Workflow integration tests
+        working-directory: apps/web
+        run: bun run test:workflow
+
       # The database suites run here, against their own empty database in this job's PostgreSQL
       # service; the signed-in suite below keeps signloop_e2e to itself. A separate job spent half a
       # minute starting a runner, a container and an install for about seven seconds of tests. The
@@ -120,6 +124,11 @@ jobs:
       - name: Check OCR build traces
         working-directory: apps/web
         run: bun run check:ocr-trace
+
+      - name: Recover a checked workflow after process loss
+        working-directory: apps/web
+        timeout-minutes: 3
+        run: bun run test:workflow:restart
 
       # The parse-only function's parser on synthetic fixtures (lib/parse-bench/fixtures.ts), each in
       # its own Node process: wall time and peak RSS against budgets of 80% of the parse deadline and

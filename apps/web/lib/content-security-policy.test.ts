@@ -4,7 +4,7 @@ import {
   contentSecurityPolicy,
   contentSecurityPolicyDirectives,
 } from "@/lib/content-security-policy.js";
-import nextConfig from "@/next.config.js";
+import { nextConfig } from "@/next.config.js";
 
 const directives = (policy: string) =>
   Object.fromEntries(
