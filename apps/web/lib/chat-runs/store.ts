@@ -5,10 +5,16 @@ import {
   prepareChatTurnInTransaction,
   type ChatMessageRecord,
 } from "@/lib/server-db";
-import { savedChatFile, MAX_CHAT_FILES_PER_MESSAGE, type ChatFileInfo } from "@/lib/chat-files-constants";
+import {
+  savedChatFile,
+  MAX_CHAT_FILES_PER_MESSAGE,
+  type ChatFileInfo,
+} from "@/lib/chat-files-constants";
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
 import type { AccountQuota, AdmissionRejection } from "@/lib/inference-policy";
 import { chargeTaskRequest } from "./admission";
+import { canStartTask } from "./policy";
+import { storableText } from "./text";
 import { EMPTY_USAGE } from "./budget";
 import {
   initialWork,
@@ -156,7 +162,7 @@ export async function insertRun(
   // Derive every descriptor from the locked thread, including after a long upload.
   if (
     !input.text.trim() ||
-    input.text.includes("\0") ||
+    !storableText(input.text) ||
     input.text.length > MAX_CHAT_MESSAGE_LENGTH ||
     input.files.length > MAX_CHAT_FILES_PER_MESSAGE ||
     ![30, 60].includes(input.budgetMinutes)
@@ -253,6 +259,18 @@ export async function acceptRun(
         throw new RunError("conflict");
       return { replay };
     }
+    // A live short-reply lease (claimGenerationOperation, lib/server-db.ts) owns the thread's next
+    // turn, and a task accepted beside it would interleave with that reply and charge twice. The
+    // claim commits its lease before it waits for this lock and looks again for a run, so this
+    // read, a fresh statement under the lock, sees every lease that could still miss the run below.
+    // An expired lease fences nothing. A refusal rolls back prepareChatTurnInTransaction's cleanup.
+    const lease = await db.query(
+      `SELECT 1 FROM generation_operations
+       WHERE entity_key = 'chat:' || $1::text || ':' || $2::uuid::text AND expires_at > clock_timestamp()`,
+      [owner.userId, owner.threadId],
+    );
+    if (lease.rowCount) throw new RunError("conflict");
+    if (!canStartTask(owner.userId)) throw new RunError("gone");
     const id = await insertRun(db, owner.threadId, turnId, input);
     // The global quota lock is held only until COMMIT. A refusal rolls back the outbox too.
     return { id, duplicate: false, quota: await charge(db, owner.userId) };
@@ -323,13 +341,15 @@ export async function getRunSnapshot(
       criterion,
       checked: run.work.checks.some(
         (check) =>
+          run.work.candidate?.goalVersion === run.goalVersion &&
+          check.candidateDigest === run.work.reviewedDigest &&
           check.goalVersion === run.goalVersion &&
           check.requirementId === id &&
           (check.status === "passed" || check.status === "exception"),
       ),
     })),
     assumptions: run.work.assumptions,
-    files: run.files,
+    files: run.files.filter((f) => !run.work.discardedDrafts?.includes(f.id)),
     sources: run.sources,
     queued: run.queued,
     remainingMs: run.remainingMs,
@@ -364,26 +384,33 @@ export async function getRunEvents(userId: string, id: string, after: number) {
 
 // The outbox lives on the run. Ambiguous starts keep their key. A scheduler that
 // disappeared after confirmation loses its generation before a replacement starts.
+export type DispatchClaim = Dispatch & { terminal?: true };
 export async function claimDispatches(
   id?: string,
   limit = 8,
-): Promise<Dispatch[]> {
+): Promise<DispatchClaim[]> {
   await ensureSchema();
-  const { rows } = await sql.query<Dispatch>(
+  const { rows } = await sql.query<Dispatch & { terminal: boolean }>(
     `WITH due AS (SELECT id FROM chat_runs WHERE completed_at IS NULL AND status<>'queued'
        AND runtime_version=1 AND ($1::uuid IS NULL OR id=$1)
+       AND (frozen_at IS NULL OR frozen_at <= clock_timestamp() - interval '24 hours')
        AND recover_at<=clock_timestamp() AND (delivery_until IS NULL OR delivery_until<=clock_timestamp())
        AND (lease_until IS NULL OR lease_until<=clock_timestamp())
        ORDER BY recover_at,id LIMIT $2 FOR UPDATE SKIP LOCKED)
      UPDATE chat_runs r SET
-       dispatch_key=CASE WHEN workflow_id IS NOT NULL THEN gen_random_uuid() ELSE dispatch_key END,
+       dispatch_key=CASE WHEN workflow_id IS NOT NULL OR status='stopping' THEN gen_random_uuid() ELSE dispatch_key END,
        workflow_id=NULL, delivery_attempts=delivery_attempts+1,
        delivery_until=clock_timestamp()+interval '30 seconds',
-       recover_at=clock_timestamp()+interval '30 seconds'
-     FROM due WHERE r.id=due.id RETURNING r.id, r.dispatch_key AS "dispatchKey"`,
+       recover_at=clock_timestamp()+least(300,30*(1+delivery_attempts))*interval '1 second'
+     FROM due WHERE r.id=due.id RETURNING r.id, r.dispatch_key AS "dispatchKey",
+       (r.status='stopping' OR r.frozen_at IS NOT NULL OR r.deadline_at<=clock_timestamp()) AS terminal`,
     [id ?? null, Math.max(1, Math.min(16, limit))],
   );
-  return rows;
+  return rows.map(({ id, dispatchKey, terminal }) => ({
+    id,
+    dispatchKey,
+    ...(terminal ? { terminal: true as const } : {}),
+  }));
 }
 
 export async function confirmDispatch(ref: WorkerIdentity): Promise<boolean> {

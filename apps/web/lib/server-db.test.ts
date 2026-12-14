@@ -53,15 +53,26 @@ afterEach(() => {
 
 describe("generation UUID identity", () => {
   const leases = new Map<string, string>();
+  // What a chat claim's second look, after the thread lock, finds.
+  let task: "none" | "committed" | "error" = "none";
 
   beforeEach(() => {
     leases.clear();
+    task = "none";
     query.mockImplementation(
       async (statement: string, [key, token]: string[]) => {
         if (statement.startsWith("INSERT INTO generation_operations")) {
           if (leases.has(key!)) return { rowCount: 0 };
           leases.set(key!, token!);
           return { rowCount: 1 };
+        }
+        if (statement.startsWith("SELECT 1 FROM chat_threads")) {
+          expect(statement).toMatch(/FOR KEY SHARE$/);
+          return { rowCount: 1 };
+        }
+        if (statement.startsWith("SELECT 1 FROM chat_runs")) {
+          if (task === "error") throw new Error("connection reset");
+          return { rowCount: task === "committed" ? 1 : 0 };
         }
         expect(statement).toBe(
           "DELETE FROM generation_operations WHERE entity_key = $1 AND token = $2",
@@ -144,6 +155,34 @@ describe("generation UUID identity", () => {
     );
     expect(retry).not.toBeNull();
     await retry!();
+  });
+
+  it("gives a chat lease back to a task that committed during the claim", async () => {
+    task = "committed";
+    expect(await claimGenerationOperation("Owner", "chat", entityId, 60)).toBeNull();
+    expect(leases.size).toBe(0);
+    // A task replay keeps its lease beside the task and skips the second look.
+    const replay = await claimGenerationOperation("Owner", "chat", entityId, 60, true);
+    expect(replay).not.toBeNull();
+    await replay!();
+    // Contracts have no tasks, and a non-UUID id names no thread.
+    const contract = await claimGenerationOperation("Owner", "contract", entityId, 60);
+    const draft = await claimGenerationOperation("Owner", "chat", "draft", 60);
+    expect(contract).not.toBeNull();
+    expect(draft).not.toBeNull();
+    await Promise.all([contract!(), draft!()]);
+    expect(
+      query.mock.calls.filter(([statement]) => String(statement).startsWith("SELECT")),
+    ).toHaveLength(2);
+    expect(leases.size).toBe(0);
+  });
+
+  it("releases a chat lease whose task check fails", async () => {
+    task = "error";
+    await expect(
+      claimGenerationOperation("Owner", "chat", entityId, 60),
+    ).rejects.toThrow("connection reset");
+    expect(leases.size).toBe(0);
   });
 });
 

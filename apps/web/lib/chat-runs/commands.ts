@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { canStartTask } from "./policy";
+import { storableText } from "./text";
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
 import {
   canonicalDigest,
@@ -21,7 +23,7 @@ const change = z
   .string()
   .min(1)
   .max(MAX_CHAT_MESSAGE_LENGTH)
-  .refine((s) => s.trim().length > 0 && !s.includes("\0"));
+  .refine((s) => s.trim().length > 0 && storableText(s));
 export const commandSchema = z.strictObject({
   commandId: z.uuid(),
   expectedVersion: z.number().int().positive(),
@@ -72,6 +74,17 @@ export async function submitCommand(
       if (old.digest !== fingerprint) throw new RunError("conflict");
       return { seq: old.seq, appliedVersion: old.version, duplicate: true };
     }
+    // A phone may receive another tab's final event after pressing Stop. The
+    // outcome is immutable and the owner can still read the current snapshot.
+    if (
+      action.type === "stop" &&
+      (run.status === "stopping" || isFinished(run.status))
+    )
+      return {
+        seq: run.commandSeq,
+        appliedVersion: run.version,
+        duplicate: true,
+      };
     if (
       isFinished(run.status) ||
       run.status === "queued" ||
@@ -81,6 +94,7 @@ export async function submitCommand(
     if (
       action.type !== "stop" &&
       (expectedVersion !== run.version ||
+        run.remainingMs <= 0 ||
         run.commandSeq >= 100 ||
         (run.expiresAt && run.expiresAt <= run.asOf))
     )
@@ -114,12 +128,14 @@ export async function submitCommand(
         work = {
           ...initialWork(),
           history: run.work.history,
+          discardedDrafts: run.work.discardedDrafts,
           amendments: [...run.work.amendments, action.text],
         };
         status = run.status === "paused" ? "paused" : "working";
         message = "Updated the goal. The affected results need a fresh check.";
         break;
       case "queue_next":
+        if (!canStartTask(userId)) throw new RunError("conflict");
         if (
           (
             await db.query(
@@ -158,17 +174,19 @@ export async function submitCommand(
       VALUES ($1,$2,$3,$4,$5,$6)`,
       [id, commandId, seq, fingerprint, JSON.stringify(action), version],
     );
-    await db.query(
+    const { rowCount } = await db.query(
       `UPDATE chat_runs SET command_seq=$2,state_version=$3,status=$4,goal_version=$5,
       work_json=$6,previous_work=CASE WHEN goal_version<>$5 THEN NULL ELSE previous_work END,
       last_message=$7,
       deadline_at=CASE WHEN frozen_at IS NOT NULL AND $4 NOT IN ('paused','needs_input')
         THEN deadline_at+(clock_timestamp()-frozen_at) ELSE deadline_at END,
       frozen_at=CASE WHEN $4 IN ('paused','needs_input') THEN coalesce(frozen_at,clock_timestamp()) ELSE NULL END,
+      delivery_until=CASE WHEN $4='stopping' THEN NULL ELSE delivery_until END,
       next_wake_at=CASE WHEN $8 THEN next_wake_at ELSE clock_timestamp() END,
-      recover_at=CASE WHEN $8 THEN recover_at WHEN workflow_id IS NULL THEN clock_timestamp()
+      recover_at=CASE WHEN $8 THEN recover_at WHEN workflow_id IS NULL OR $4='stopping' THEN clock_timestamp()
         ELSE least(recover_at,clock_timestamp()+interval '90 seconds') END
-      WHERE id=$1`,
+      WHERE id=$1 AND ($4='stopping' OR (deadline_at>coalesce(frozen_at,clock_timestamp())
+        AND (frozen_at IS NULL OR frozen_at>clock_timestamp()-interval '24 hours')))`,
       [
         id,
         seq,
@@ -180,6 +198,7 @@ export async function submitCommand(
         isQueue,
       ],
     );
+    if (!rowCount) throw new RunError("stale");
     await milestone(db, id);
     if (isQueue) await charge(db, userId);
     return { seq, appliedVersion: version, duplicate: false };

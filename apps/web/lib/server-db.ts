@@ -109,12 +109,37 @@ export async function claimGenerationOperation(
     [entityKey, token, seconds, kind !== "chat" || allowTaskReplay, isUuid(id) ? id : null, userId],
   );
   if (!rowCount) return null;
-  return async () => {
+  const release = async () => {
     await sql.query(
       "DELETE FROM generation_operations WHERE entity_key = $1 AND token = $2",
       [entityKey, token],
     );
   };
+  if (kind !== "chat" || allowTaskReplay || !isUuid(id)) return release;
+  // A chat lease and a saved task exclude each other. The insert above cannot see a task whose
+  // acceptance has not committed yet. acceptRun (lib/chat-runs/store.ts) holds the thread row
+  // FOR UPDATE while it looks for a live lease and records its run, so wait for any such holder
+  // to finish, then look for the run again in a fresh statement. Either that acceptance read this
+  // lease, committed before the wait, and refused, or its run is visible now and the lease gives
+  // way. The lease commits before the wait (empty-thread cleanup relies on it), and the lock is
+  // held only for that one statement, so nothing waits while holding it.
+  try {
+    await sql.query(
+      "SELECT 1 FROM chat_threads WHERE id = $1 AND user_id = $2 FOR KEY SHARE",
+      [id, userId],
+    );
+    const task = await sql.query(
+      `SELECT 1 FROM chat_runs r JOIN chat_threads t ON t.id = r.thread_id
+       WHERE t.id = $1 AND t.user_id = $2 AND r.completed_at IS NULL LIMIT 1`,
+      [id, userId],
+    );
+    if (!task.rowCount) return release;
+  } catch (error) {
+    await release().catch(() => {});
+    throw error;
+  }
+  await release();
+  return null;
 }
 
 // Admission windows: a clock hour per principal and a UTC day service-wide. Quota reports read the
@@ -5219,12 +5244,40 @@ export async function deleteChatThreadForUser(input: {
       await release();
     }
   }
-  return Boolean(
-    (
-      await sql.query(
-        "DELETE FROM chat_threads WHERE id = $1 AND user_id = $2",
-        [input.threadId, input.userId],
-      )
-    ).rowCount,
-  );
+  // The thread's runs cascade with it, but a task slot (chat_admissions) is keyed only by its token
+  // and would hold the owner's and the service's capacity until it expired. Free those slots in the
+  // same transaction, after the thread row lock: slot tokens change only under that lock (lockRun
+  // in lib/chat-runs/store.ts), so the fresh read after it sees every live attempt's token. Only
+  // the owner's task slots named by this thread's runs are freed, never an interactive slot. This
+  // takes no admission lock: an admission waiting on one of these rows waits for nothing else here.
+  const { principal } = admissionLimits(input.userId);
+  const client = await sql.connect();
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query(
+      "SELECT id FROM chat_threads WHERE id = $1 AND user_id = $2 FOR UPDATE",
+      [input.threadId, input.userId],
+    );
+    if (!locked.rowCount) {
+      await client.query("ROLLBACK");
+      return false;
+    }
+    await client.query(
+      `DELETE FROM chat_admissions
+       WHERE slot_kind = 'task' AND principal = $2
+         AND token IN (SELECT slot_token FROM chat_runs WHERE thread_id = $1 AND slot_token IS NOT NULL)`,
+      [input.threadId, principal],
+    );
+    const deleted = await client.query(
+      "DELETE FROM chat_threads WHERE id = $1 AND user_id = $2",
+      [input.threadId, input.userId],
+    );
+    await client.query("COMMIT");
+    return Boolean(deleted.rowCount);
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }

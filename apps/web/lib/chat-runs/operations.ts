@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import { ensureSchema } from "@/lib/server-db";
+import { clip } from "./text";
 import { parseChatPlanItems } from "@/lib/chat-plan";
 import {
   claimTaskSlot,
@@ -56,6 +57,7 @@ export type StepResult = {
   proposals?: Proposal[];
   action?: {
     result: unknown;
+    retry?: boolean;
     receipt?: unknown;
     sources?: NewCapture[];
     drafts?: NewDraft[];
@@ -92,7 +94,11 @@ export async function lockedAttempt(db: VercelPoolClient, lease: Lease) {
   return row;
 }
 
-async function retireAttempt(db: VercelPoolClient, run: RunRow) {
+async function retireAttempt(
+  db: VercelPoolClient,
+  run: RunRow,
+  replaceSlot = false,
+) {
   if (!run.slot) return;
   // Keep the entire reservation for an attempt whose outcome was lost.
   await db.query(
@@ -105,7 +111,9 @@ async function retireAttempt(db: VercelPoolClient, run: RunRow) {
     WHERE run_id=$1 AND state='executing'`,
     [run.id],
   );
-  await releaseTaskSlot(db, run.slot);
+  // A replacement must take the global admission lock before touching the old
+  // slot. Otherwise pruning in a concurrent short reply can deadlock with us.
+  if (!replaceSlot) await releaseTaskSlot(db, run.slot);
 }
 
 /** Fence late results. Never acquire a new scheduler generation or reset usage here. */
@@ -133,7 +141,14 @@ export async function claimOperation(
         throw new RunError("budget");
       if (row.wakeInMs > 0) throw new RunError("stale");
     }
-    await retireAttempt(db, row);
+    if (
+      !finalizing &&
+      (Object.keys(TASK_LIMITS) as (keyof TaskUsage)[]).some(
+        (key) => row.usage[key] > TASK_LIMITS[key],
+      )
+    )
+      throw new RunError("budget");
+    await retireAttempt(db, row, !finalizing);
     const reservation = finalizing ? {} : { ...op.amount, attempts: 1 };
     const usage = reserveUsage(row.usage, reservation);
     if (!usage) throw new RunError("budget");
@@ -146,7 +161,9 @@ export async function claimOperation(
       );
       if (!rowCount) throw new RunError("stale");
     }
-    const token = randomUUID();
+    // Reuse the expired holder's token. The attempt generation fences old writes.
+    // claim_chat_slot prunes or renews the row under the admission lock.
+    const token = (!finalizing && row.slot) || randomUUID();
     const generation = row.generation + 1;
     await db.query(
       `UPDATE chat_runs SET usage_json=$2,lease_generation=$3,slot_token=$4,
@@ -171,8 +188,16 @@ export async function claimOperation(
       !(await claimTaskSlot(db, row.userId, token, LEASE_SECONDS))
     )
       throw new RunError("capacity");
-    if (!finalizing && !(await reserveDailyOperation(db, row.userId)))
-      throw new RunError("budget");
+    if (!finalizing && !(await reserveDailyOperation(db, row.userId))) {
+      const now = new Date(row.asOf);
+      const midnight = new Date(now);
+      midnight.setUTCHours(24, 0, 0, 0);
+      throw new RunError(
+        midnight.getTime() - now.getTime() < row.remainingMs
+          ? "capacity"
+          : "budget",
+      );
+    }
     return {
       id: row.id,
       userId: row.userId,
@@ -229,6 +254,36 @@ export async function surrenderAttempt(lease: Lease) {
   });
 }
 
+/** A busy account has no operation lease. Record one visible wait and extend
+ * recovery only for the registered scheduler, without reserving or charging. */
+export async function deferCapacity(snapshot: RunRow, delayMs: number) {
+  return runTransaction(async (db) => {
+    const row = await lockRun(db, snapshot);
+    assertSameRun(row, snapshot);
+    if (
+      row.leaseLive ||
+      row.generation !== snapshot.generation ||
+      row.expiresAt ||
+      row.status === "stopping"
+    )
+      throw new RunError("stale");
+    const message = "Waiting for a background slot";
+    const changed = row.status !== "waiting" || row.message !== message;
+    await db.query(
+      `UPDATE chat_runs SET status='waiting',last_message=$2,state_version=state_version+$3::integer,
+        next_wake_at=clock_timestamp()+$4::integer*interval '1 millisecond',
+        recover_at=clock_timestamp()+$4::integer*interval '1 millisecond'+interval '3 minutes' WHERE id=$1`,
+      [
+        row.id,
+        message,
+        changed ? 1 : 0,
+        Math.max(500, Math.min(90_000, delayMs)),
+      ],
+    );
+    if (changed) await milestone(db, row.id);
+  });
+}
+
 export async function completeAttempt(
   db: VercelPoolClient,
   run: RunRow,
@@ -269,7 +324,12 @@ export async function saveStep(lease: Lease, result: StepResult) {
     if (JSON.stringify(work.amendments) !== JSON.stringify(run.work.amendments))
       throw new RunError("invalid");
     if (result.proposals) {
-      if (work.batch !== lease.generation || work.next !== "act")
+      if (
+        run.status === "stopping" ||
+        lease.operation !== "decision" ||
+        work.batch !== lease.generation ||
+        work.next !== "act"
+      )
         throw new RunError("invalid");
       await saveProposals(db, run, result.proposals);
     }
@@ -282,6 +342,15 @@ export async function saveStep(lease: Lease, result: StepResult) {
         drafts = [],
       } = result.action;
       if (
+        (result.action.retry &&
+          (lease.operation !== "read" ||
+            !result.failure ||
+            !result.delayMs ||
+            result.status !== "waiting" ||
+            work.next !== "act" ||
+            !work.readRetries ||
+            work.readRetries > 2 ||
+            work.readRetries !== (run.work.readRetries ?? 0) + 1)) ||
         (drafts.length && lease.operation !== "draft") ||
         (sources.length && lease.operation !== "read")
       )
@@ -302,7 +371,11 @@ export async function saveStep(lease: Lease, result: StepResult) {
           lease.actionId,
           JSON.stringify(output),
           JSON.stringify(receipt ?? null),
-          result.failure ? "failed" : "succeeded",
+          result.action.retry
+            ? "pending"
+            : result.failure
+              ? "failed"
+              : "succeeded",
           run.goalVersion,
         ],
       );
@@ -321,7 +394,8 @@ export async function saveStep(lease: Lease, result: StepResult) {
       );
     }
     const delay = Math.max(0, Math.min(result.delayMs ?? 0, 90_000));
-    const status = result.status ?? "working";
+    const status =
+      run.status === "stopping" ? "stopping" : (result.status ?? "working");
     const actual = {
       ...result.usage,
       ...(result.action
@@ -343,13 +417,19 @@ export async function saveStep(lease: Lease, result: StepResult) {
       frozen_at=CASE WHEN $2='needs_input' THEN clock_timestamp() ELSE NULL END,
       next_wake_at=clock_timestamp()+$6::integer*interval '1 millisecond',
       recover_at=clock_timestamp()+$6::integer*interval '1 millisecond'+interval '3 minutes'
-      WHERE id=$1 AND lease_generation=$7 AND state_version=$8 AND lease_until>clock_timestamp() AND goal_version=$9`,
+      WHERE id=$1 AND lease_generation=$7 AND state_version=$8 AND lease_until>clock_timestamp() AND goal_version=$9
+        AND ($2<>'needs_input' OR deadline_at>clock_timestamp())`,
       [
         run.id,
         status,
         JSON.stringify(work),
         JSON.stringify(usage),
-        result.message.slice(0, 500),
+        clip(
+          status === "stopping"
+            ? "Stopping your task"
+            : result.message.trim() || "Working on your task",
+          500,
+        ),
         delay,
         lease.generation,
         lease.version,

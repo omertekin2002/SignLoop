@@ -1,0 +1,288 @@
+import type { ModelMessage } from "ai";
+import {
+  replayedPrivateText,
+  replayedPrivatePhrases,
+  type ChatMessage,
+} from "@repo/chat-engine/chat";
+import {
+  createContractEgressGuard,
+  fenceUntrusted,
+} from "@repo/chat-engine/chat-tools";
+import {
+  compactAgentMessages,
+  parseAgentMessages,
+} from "@repo/chat-engine/chat-agent-history";
+import {
+  pairChatDecisionResults,
+  validateChatDecisionHistory,
+  type ChatDecisionToolResolution,
+} from "@repo/chat-engine/chat-decision";
+import {
+  getChatDocumentsForUser,
+  getRecentChatMessagesForThreadForUser,
+} from "@/lib/server-db";
+import { isChatImage, type ChatDocument } from "@/lib/chat-files-constants";
+import { getActions, latestDrafts, readSources } from "./artifacts";
+import { clip } from "./text";
+import { RunError } from "./store";
+import type { RunRow, RunAction, RunWork } from "./types";
+
+const PUBLIC = new Set(["search_web", "read_url", "http_get", "read_source"]);
+
+/** Re-read live history and re-seed privacy from every private tool, including ones
+ * absent from the current step. Compaction need not preserve raw results for this. */
+export async function taskContext(run: RunRow) {
+  const [messages, uploads, files, sources, actions] = await Promise.all([
+    getRecentChatMessagesForThreadForUser(run.userId, run.threadId, 12),
+    getChatDocumentsForUser(
+      run.userId,
+      run.threadId,
+      run.input.files.map((f) => f.id),
+    ),
+    latestDrafts(run),
+    readSources(run),
+    getActions(run),
+  ]);
+  if (!messages) throw new RunError("gone");
+  const documents = uploads.filter(
+    (file): file is ChatDocument =>
+      "text" in file && !isChatImage(file.mediaType),
+  );
+  if (documents.length !== run.input.files.length)
+    throw new RunError("unverified");
+  const replay: ChatMessage[] = [
+    ...messages,
+    { role: "assistant", content: "", agentMessages: run.work.history },
+  ];
+  const names = new Set<string>();
+  for (const message of replay)
+    for (const exchange of message.agentMessages ?? []) {
+      if (!Array.isArray(exchange.content)) continue;
+      for (const part of exchange.content)
+        if (
+          (part.type === "tool-call" || part.type === "tool-result") &&
+          !PUBLIC.has(part.toolName)
+        )
+          names.add(part.toolName);
+    }
+  const guard = createContractEgressGuard(
+    () => replayedPrivateText(replay, names),
+    () => replayedPrivatePhrases(replay, names),
+  );
+  // createTaskResearch protects all selected documents before offering a reader.
+  for (const action of actions) {
+    if (!PUBLIC.has(action.tool)) {
+      guard.addContractText(
+        JSON.stringify([action.input, action.result]).replace(
+          /\\(?:u[0-9a-fA-F]{4}|.)/g,
+          " ",
+        ),
+      );
+    }
+  }
+  for (const file of files) guard.addPrivatePhrase(file.name);
+  // Assistant text based on account data can only be used in a turn that carries
+  // its revisions. General tasks get plain conversation context and selected files.
+  const previous = messages
+    .filter(
+      (m) =>
+        !m.contractEvidence?.length &&
+        !m.pendingApprovals &&
+        !m.interrupted &&
+        !m.paused,
+    )
+    .map(({ role, content }) => ({ role, content }))
+    .slice(-6);
+  for (const m of previous) guard.addContractText(m.content);
+  return {
+    guard,
+    documents,
+    files: files.filter((f) => !run.work.discardedDrafts?.includes(f.id)),
+    sources,
+    actions,
+    previous,
+  };
+}
+export type TaskContext = Awaited<ReturnType<typeof taskContext>>;
+
+/** Replay is intentionally small. Supply complete windows from the durable
+ * ledger for the last batch, including tails that a replay excerpt omits.
+ * A reviewer can see the document ranges actually consulted across batches. */
+export function evidenceContext(ctx: TaskContext, review = false) {
+  const batch = ctx.actions.at(-1)?.batch;
+  const latest = ctx.actions.filter(
+    (a) => a.batch === batch && a.state === "succeeded",
+  );
+  const fresh = new Set(latest.map((a) => a.id));
+  const max = review ? 128_000 : 32_000;
+  const perPage = Math.min(
+    12_000,
+    Math.floor(max / Math.max(ctx.sources.length, 1)),
+  );
+  const pages = ctx.sources.map(
+    ({ id, url, title, status, passage, actionId }, index) => {
+      const size = fresh.has(actionId) ? 12_000 : perPage;
+      return {
+        id,
+        number: index + 1,
+        url,
+        title,
+        status,
+        passage: clip(passage, size),
+        truncated: passage.length > size,
+      };
+    },
+  );
+  const windows = (review ? ctx.actions : latest).filter(
+    (a) =>
+      a.state === "succeeded" &&
+      (a.tool === "read_file" ||
+        a.tool === "read_source" ||
+        (!review && a.tool === "search_web")),
+  );
+  // Each successful window contains at most 12k characters. A bounded tail
+  // covers the largest allowed batch and avoids duplicating repeated windows.
+  const distinct = new Map<string, RunAction>();
+  for (const a of windows) {
+    distinct.delete(a.digest);
+    distinct.set(a.digest, a);
+  }
+  const consulted = [...distinct.values()]
+    .slice(-16)
+    .map(({ tool, input, result }) => ({ tool, input, result }));
+  return fenceUntrusted(
+    JSON.stringify({
+      pages,
+      consulted,
+      earlierWindowsOmitted: distinct.size > consulted.length,
+    }),
+  );
+}
+
+export function completeExchange(
+  work: RunWork,
+  actions: RunAction[],
+): ModelMessage[] {
+  if (!work.pending || !work.pendingCalls) throw new RunError("invalid");
+  const resolutions: ChatDecisionToolResolution[] = actions.map((a) => {
+    if (a.state === "denied")
+      return { toolCallId: a.callId, approval: { approved: false } };
+    if (a.state !== "succeeded" && a.state !== "failed")
+      throw new RunError("invalid");
+    const text = JSON.stringify(a.result ?? null);
+    return {
+      toolCallId: a.callId,
+      ...(a.effect === "local" || a.effect === "external"
+        ? { approval: { approved: true } }
+        : {}),
+      output: {
+        type: "text",
+        value:
+          text.length > 6000
+            ? clip(text, 6000) + "\n[Excerpt. Reopen by source or file ID.]"
+            : text,
+      },
+    };
+  });
+  const exchange = pairChatDecisionResults(
+    {
+      decision: { type: "tool-calls", text: "", proposals: work.pendingCalls },
+      responseMessages: work.pending,
+    },
+    resolutions,
+  );
+  const protectedCalls = new Set(
+    work.pendingCalls
+      .filter(
+        (p) =>
+          p.type === "approval-request" ||
+          p.type === "denied" ||
+          (p.type === "tool-call" && p.approval),
+      )
+      .map((p) => p.toolCallId),
+  );
+  const required = work.pendingCalls.map((p) => p.toolCallId);
+  // A single group has to fit the engine's entire replay budget. Keep the latest
+  // calls paired even after many compactions. A smaller retry can omit reasoning
+  // and optional metadata, but must never alter signed inputs or denial parts.
+  for (const small of [false, true]) {
+    const bounded = exchange.map((m) => {
+      if (m.role === "assistant" && Array.isArray(m.content)) {
+        const parts = m.content.filter(
+          (p) =>
+            !small ||
+            p.type === "tool-call" ||
+            p.type === "tool-approval-request",
+        );
+        return {
+          role: m.role,
+          content: parts.map((p) => {
+            if (p.type !== "tool-call" || protectedCalls.has(p.toolCallId))
+              return p;
+            const input = JSON.stringify(p.input ?? null);
+            const shorten = small
+              ? input.length > 100
+              : input.length > 3500 &&
+                actions.some(
+                  (a) => a.callId === p.toolCallId && a.effect === "draft",
+                );
+            if (!shorten && !small) return p;
+            return {
+              type: p.type,
+              toolCallId: p.toolCallId,
+              toolName: p.toolName,
+              input: shorten
+                ? { excerpt: clip(input, small ? 60 : 500), stored: true }
+                : p.input,
+            };
+          }),
+        };
+      }
+      if (m.role === "tool")
+        return {
+          role: m.role,
+          content: m.content.map((p) => {
+            if (
+              p.type !== "tool-result" ||
+              p.output.type === "execution-denied"
+            )
+              return p;
+            const text =
+              p.output.type === "text"
+                ? p.output.value
+                : JSON.stringify(p.output);
+            const limit = small
+              ? Math.min(400, Math.floor(2400 / required.length))
+              : 1500;
+            if (JSON.stringify(p.output).length <= limit) return p;
+            return {
+              type: p.type,
+              toolCallId: p.toolCallId,
+              toolName: p.toolName,
+              output: { type: "text", value: clip(text, limit) + " [Excerpt]" },
+            };
+          }),
+        };
+      return m;
+    });
+    const replay = parseAgentMessages(
+      compactAgentMessages([...work.history, ...bounded]),
+    );
+    if (!replay?.length || validateChatDecisionHistory(replay)) continue;
+    const last = [...replay].reverse().find((m) => m.role === "assistant");
+    const ids =
+      last && Array.isArray(last.content)
+        ? last.content
+            .filter((p) => p.type === "tool-call")
+            .map((p) => p.toolCallId)
+        : [];
+    if (
+      required.length === ids.length &&
+      required.every((id) => ids.includes(id))
+    )
+      return replay;
+  }
+  // Preserve the previous complete checkpoint and the actual ledger when the new
+  // exchange cannot be reduced. In particular, never replay an unpaired approval.
+  throw new RunError("invalid");
+}

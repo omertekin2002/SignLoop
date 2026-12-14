@@ -94,6 +94,22 @@ const NO_TOOLS_INSTRUCTIONS =
 export const TOOL_NOT_OFFERED_ERROR =
   "This tool is not available at this step. Use only the tools you were offered.";
 
+/**
+ * Provider options every chat model step sends, as a fresh object. A candidate's own
+ * providerOptions merge over them by provider key (see ChatProviderCandidate.providerOptions).
+ */
+export function chatStepProviderOptions() {
+  return {
+    openai: {
+      store: false,
+      reasoningEffort: TEXT_REASONING_EFFORT,
+      // Compatible gateways and OpenRouter use aliases the SDK cannot classify itself.
+      forceReasoning: true,
+      reasoningSummary: null,
+    },
+  };
+}
+
 /** One tool group's usage note: the names it registered and the text that describes them. */
 type ToolNoteEntry = {
   names: readonly string[];
@@ -385,7 +401,7 @@ function collectStrings(value: unknown, into: string[]): string[] {
 }
 
 /** A write may carry private text in its arguments even if its result is just a receipt. */
-function* replayedPrivateText(
+export function* replayedPrivateText(
   messages: readonly ChatMessage[],
   privateToolNames: ReadonlySet<string>,
 ): Generator<string> {
@@ -417,7 +433,7 @@ function* replayedPrivateText(
 }
 
 /** Short identifying phrases in structured results and clipped excerpts of private tools. */
-function* replayedPrivatePhrases(
+export function* replayedPrivatePhrases(
   messages: readonly ChatMessage[],
   privateToolNames: ReadonlySet<string>,
 ): Generator<string> {
@@ -857,15 +873,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
           ? undefined
           : (options.maxOutputTokens ?? CHAT_MAX_OUTPUT_TOKENS),
       maxRetries: 0,
-      providerOptions: {
-        openai: {
-          store: false,
-          reasoningEffort: TEXT_REASONING_EFFORT,
-          // Compatible gateways and OpenRouter use aliases the SDK cannot classify itself.
-          forceReasoning: true,
-          reasoningSummary: null,
-        },
-      },
+      providerOptions: chatStepProviderOptions(),
       telemetry: options.telemetry,
       ...(options.toolApproval !== undefined
         ? { toolApproval: options.toolApproval }

@@ -10,3 +10,69 @@ This record follows the [implementation plan](agent-loop-implementation-plan.md)
 These are deterministic SDK and HTTP replays. They establish which capabilities were offered and how the application evaluated the outputs. They do not measure live model quality or provider latency.
 
 **Validation on 14 December 2026** passed with Bun 1.4.4 and Node 24.22.0. The root test run passed 3,711 web tests (including 64 agent evaluations), 281 engine tests and 183 gateway tests. The separate disposable PostgreSQL baseline passed all 139 database tests. There was no schema change in Phase A. The engine and gateway also passed directly, including all 16 unchanged gateway contract checks. Lint, type checks, the production build, OCR asset traces and all 38 public Chromium checks passed. The live provider smoke was disabled and the hosted signed-in suite lacked staging credentials.
+
+## Phase B through step 5
+
+### 3. Scheduler compatibility
+
+The [synthetic Workflow](../apps/web/workflows/runtime-probe.ts) runs a deliberately failing primary and a working fallback at each checkpoint. Its [private route](../apps/web/app/api/internal/chat-run-probe/route.ts) accepts fixed scenarios only. The route is disabled outside a preview. In the protected preview, an unauthenticated request redirected to Vercel sign-in. With deployment access but no probe credential, the route returned 404. AuthKit still protected routes near the Workflow prefix. The proxy tests exercise the actual Next.js matcher.
+
+The first preview exposed a transport failure when reading Workflow events on Node 24. The four affected probes were cancelled. With the Node HTTP transport enabled at `1239232`, duplicate delivery returned the same run. The short delay finished in 3.468 seconds and the explicit wake in 3.538 seconds. The 30-minute probe completed three fallback checks in 1,803.736 seconds. The 60-minute probe completed five in 3,604.904 seconds. Both temporary previews were removed after the tests and their deployment lookups returned 404.
+
+[Local runtime tests](../apps/web/tests/workflows/runtime-probe.test.ts) inspect decoded Workflow steps and events for the synthetic private prompt and upstream exception. A separate restart test kills the local server between two steps. These checks exercise scheduling and synthetic fallback. The deployed preview did not run the PostgreSQL-backed task worker.
+
+### 4. Persistence and capacity
+
+[Migration 030](../apps/web/db/migrations/030_chat_runs.sql) holds one active task and at most one queued follow-up per thread. The original question stays on the run until settlement appends the adjacent question and answer in one transaction. An accepted task costs one request. Work attempts claim short-lived slots under the shared limits, with no slot held during a wait. Under the default limits, tasks can hold one of an owner's two slots and four of the service's eight. If either limit is one, a task can use that single slot.
+
+The disposable PostgreSQL 16 suite passed 168 tests at step 4. The checks include duplicate admission, quota and lease races, command replay, atomic publication, foreign owners, account export and deletion. Export includes the owner's captures, progress, instructions and versioned files. Worker credentials, leases, private model exchanges and operational attempts stay out of the archive.
+
+### 5. Execution and verification
+
+The [web workflow](../apps/web/workflows/chat-task.ts) coordinates a run ID, generation key, scheduler identity, counters and bounded waits. The [worker](../apps/web/lib/chat-runs/worker.ts) reloads owner-scoped data at each wake. It runs one bounded operation under a 120-second lease with a 90-second deadline. The [engine decision](../packages/chat-engine/src/chat-decision.ts) accepts schemas only. The application saves the batch, dispatches each allowed action separately, accounts for each attempt, then pairs the results before another decision.
+
+The pilot supports public research, selected text documents and up to two private TXT, PDF or DOCX outputs. Each `create_file` call accepts up to 16,000 characters. Drafts can be revised by name or excluded from publication without erasing their archived versions. Budgets include 24 page reads, 16 structured HTTP fetches, eight searches, 60 model attempts and 20 draft revisions per run. A failed provider attempt with unknown token use retains its reservation. A transient page read can retry twice under new charged leases. The final tenth of the time budget is reserved for checks and delivery.
+
+The first decision or review can try two providers within its operation deadline. A retry gives a single provider up to 80 seconds. Each new decision sees complete recent read windows alongside compact history. A new document range still counts as progress if another read in the same batch fails. Reopening covered text or recreating and discarding the same draft cannot keep resetting stall detection.
+
+The [PostgreSQL worker scenarios](../apps/web/lib/chat-runs/worker.integration.test.ts) use the frozen eight-vendor case and synthetic model responses.
+
+- The observer disconnects after three reads. A replacement worker starts after four. The owner then adds the confirmed-trial condition. The first candidate omits the PDF and uses Calendrome's annual rate. The checker identifies both defects. The repair produces an eight-row TXT table and a one-page PDF recommending Tandem Slots at 62 USD per month for 12 people. Cadence Hub's 403 remains an explicit unknown.
+- The original four source IDs and captures survive. The run makes eight reads, six working decisions and one independent review. It charges one request, publishes one adjacent message pair and serves two downloads to the owner. A second owner gets 404 for each. The separate [outcome grader](../apps/web/evals/agent/deliverables.ts) reopens both downloads and finds zero defects.
+- A correct first attempt uses three working decisions and one review. Requiring every price to be confirmed gives **Partial** and withholds the rejected files. Missing review results, invented citations or quotations, omitted requirements and requests for unsupported real-world actions cannot count as success in the fault cases.
+- The tests also stop an in-flight read, steer during review, revoke access before publication, remove or change evidence, retry after uncertain execution, and race ordinary saved replies against task acceptance. The final transaction checks the goal, evidence digests, file versions and both verification results under lock.
+
+The [compiled worker test](../apps/web/tests/workflows/built-task.test.ts) runs the production Next.js build on loopback with a synthetic Responses API and a disposable database. It starts through the authenticated recovery route, kills the server during an owner wait, records an amendment, advances the recovery timestamp in SQL, then restarts and sweeps. The original task delivers the requested file once. The test inspects the local scheduler database, write-ahead log and server diagnostics for private markers.
+
+### Timed trials
+
+The [local trial](../apps/web/lib/chat-runs/timed-trial.integration.test.ts) drives the same worker one step at a time with real PostgreSQL and a scripted model. It simulates two devices reading persisted events and a replacement scheduler taking over an expired lease. The test deliberately paces the work to exercise the delivery reserve. It also keeps the scheduler away from a third task until five seconds after its deadline.
+
+All three wall-clock cases passed on 14 December 2026. Elapsed time includes the owner's pause. The active budget stays frozen during that pause.
+
+| Scenario | Elapsed | Pause | Worker steps | Model calls | Outcome |
+|---|---:|---:|---:|---:|---|
+| 30-minute recovery | 30 min 4 s | 3 min | 34 | 16 | Completed with one verified file |
+| 60-minute recovery | 59 min 3 s | 5 min | 34 | 16 | Completed with one verified file |
+| 30-minute expiry | 30 min 5 s | None | 32 | 15 | Blocked, with the unreviewed answer and file withheld |
+
+In both recovery cases, the old worker's call aborted and its late result was never saved. The phone replayed 12 missed events, and both devices saw the final state. In the 60-minute case, the client refreshed its snapshot and successfully retried one stale command. Each independent review ran at 90% of the active budget and checked the amended request before publication. Ordinary chat could start one reply during a task call and two while the task waited.
+
+Submitting each task twice produced one task charge and one saved turn, with the user's message immediately followed by the assistant's reply. No case left an open action, unfinished attempt, lease or occupied slot.
+
+### Validation on 14 December 2026
+
+- The workspace run passed 3,891 web tests, 315 engine tests and 183 gateway tests. The engine and gateway also passed directly, including the 16 unchanged gateway contract cases. Lint, type checking and the production build passed.
+- A local rehearsal of the CI sequence passed four Workflow tests followed by 204 database tests against disposable PostgreSQL 16. The separate process-loss test completed two checks in one Workflow. The three opt-in schedules also passed in quick mode.
+- All 38 public Chromium checks passed. The sample page stayed within its performance budgets under 4× CPU throttling. All 53 required OCR files were traced and all six parsing benchmarks stayed within budget. The built gateway returned HTTP 200 on its health check and 404 on an unknown route.
+- The live gateway smoke was disabled. The signed-in Playwright suite requires staging WorkOS credentials that were unavailable. All model responses in the worker trials were synthetic.
+
+### Reproduction and limits
+
+Run the workspace tests, lint, type checks and build sequentially from the repository root with Bun. From `apps/web`, run `bun run test:workflow` after building, then `bun run test:integration` and `bun run test:workflow:restart`. The compiled worker test requires `SIGNLOOP_TEST_DATABASE_URL` pointing to an isolated `localhost/signloop_test` TCP database with a password in the URL. Without the variable, Vitest skips that case. [CI](../.github/workflows/ci.yml) supplies the URL and runs the compiled worker before the other suites populate the dispatch queue.
+
+For the opt-in schedules, run `bash scripts/run-task-trial.sh quick` or `bash scripts/run-task-trial.sh full` from `apps/web`. The [runner](../apps/web/scripts/run-task-trial.sh) uses the disposable test URL if supplied, otherwise a temporary local PostgreSQL cluster or a loopback-only Docker container. Quick mode advances the database timestamps between attempts. Full mode uses wall time and needs about an hour. Both force lease loss during a model call. Ordinary test runs skip these three cases.
+
+Starting a task requires `CHAT_TASK_STARTS=1`, `CHAT_TASK_WORKERS=1` and the application owner ID in `CHAT_TASK_OWNER_IDS`. Both switches default off. Disabling starts preserves in-flight work. A worker also checks enrollment before dispatch and publication. The recovery route accepts only a POST with a bearer matching `CHAT_TASK_DISPATCH_SECRET` of at least 32 characters. It can settle a stopped or expired run without model access. No recovery schedule has been installed.
+
+The ordinary chat route and composer have no task submission or observation controls at this checkpoint. Focused agreement turns remain on the existing path. The mechanical checks cover bounded English request forms, Markdown comparison tables and supported pricing patterns. Other semantic judgments still depend on reviewer quality. The synthetic providers do not measure live-model reliability, token costs or latency. A deployed worker trial with controlled data and the saved-chat interface remain release gates.

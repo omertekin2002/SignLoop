@@ -1,4 +1,5 @@
 import type { ModelMessage } from "ai";
+import type { ChatDecisionProposal } from "@repo/chat-engine/chat-decision";
 import type { ChatFileInfo } from "@/lib/chat-files-constants";
 import type { ChatPlanItem } from "@/lib/chat-plan";
 import type { ProgressEntry, TaskBudgetMinutes, TaskUsage } from "./budget";
@@ -139,13 +140,22 @@ export type RunWork = {
   next: "plan" | "decide" | "act" | "verify" | "review" | "publish" | "finish";
   batch?: number;
   pending?: ModelMessage[];
+  pendingCalls?: ChatDecisionProposal[];
+  exceptions?: string[];
+  provider?: string;
+  model?: string;
   candidate?: RunCandidate;
+  verifiedDigest?: string;
+  evidenceDigest?: string;
+  reviewBytes?: number;
+  discardedDrafts?: string[];
   reviewedDigest?: string;
   feedback?: string;
   plan?: ChatPlanItem[];
   question?: string;
   ending?: { status: Exclude<EndStatus, "completed">; reason: string };
   retries?: number;
+  readRetries?: number;
 };
 export const initialWork = (): RunWork => ({
   amendments: [],

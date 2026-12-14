@@ -44,6 +44,9 @@ export function setupTaskDatabase() {
     vi.stubEnv("SKIP_SCHEMA_BOOTSTRAP", "1");
     vi.stubEnv("CHAT_DAILY_REQUEST_LIMIT", "1000");
     vi.stubEnv("CHAT_CONCURRENCY_LIMIT", "8");
+    vi.stubEnv("CHAT_TASK_STARTS", "1");
+    vi.stubEnv("CHAT_TASK_WORKERS", "1");
+    vi.stubEnv("CHAT_TASK_OWNER_IDS", "");
   });
   afterAll(async () => {
     await pool.current?.end();
@@ -54,6 +57,11 @@ export const db = () => pool.current!;
 export async function taskOwner() {
   const userId = "tasks-" + randomUUID();
   await db().query("INSERT INTO application_users(id) VALUES ($1)", [userId]);
+  // Explicitly enroll only owners created in this isolated test database.
+  vi.stubEnv(
+    "CHAT_TASK_OWNER_IDS",
+    [process.env.CHAT_TASK_OWNER_IDS, userId].filter(Boolean).join(","),
+  );
   const thread = await createChatThreadForUser({ userId });
   return { userId, threadId: thread.id };
 }

@@ -21,9 +21,29 @@ export type UrlReaderConfig = {
   /** Preferred hosted reader; Jina Reader is the fallback and also works without a key. */
   firecrawlApiKey?: string | null;
   jinaApiKey?: string | null;
+  /** Keep a fallback's upstream error text out of a durable worker's logs. */
+  quietFallback?: boolean;
 };
 
+/** The provider status is distinct from the origin site's response. */
+class ReaderResponseError extends Error {
+  readonly status: number;
+  readonly retryAfter: string | null;
+  constructor(provider: string, response: Response) {
+    super(`${provider} responded with ${response.status}`);
+    this.status = response.status;
+    this.retryAfter = response.headers.get("retry-after");
+    void response.body?.cancel().catch(() => {});
+  }
+}
+
 export class UrlReadError extends Error {
+  get status() {
+    return this.cause instanceof ReaderResponseError ? this.cause.status : undefined;
+  }
+  get retryAfter() {
+    return this.cause instanceof ReaderResponseError ? this.cause.retryAfter : undefined;
+  }
   constructor(
     message: string,
     readonly publicMessage: string,
@@ -95,7 +115,7 @@ async function readWithFirecrawl(
     signal,
   });
   if (!response.ok)
-    throw new Error(`Firecrawl responded with ${response.status}`);
+    throw new ReaderResponseError("Firecrawl", response);
   const payload = (await readBoundedJson(response, signal)) as {
     success?: boolean;
     data?: {
@@ -129,7 +149,7 @@ async function readWithJina(
     signal,
   });
   if (!response.ok)
-    throw new Error(`Jina Reader responded with ${response.status}`);
+    throw new ReaderResponseError("Jina Reader", response);
   const payload = (await readBoundedJson(response, signal)) as {
     data?: { title?: string; content?: string };
   };
@@ -163,7 +183,7 @@ export async function readUrl(
         result = await readWithFirecrawl(url, firecrawlKey, signal);
       } catch (error) {
         if (signal.aborted) throw error;
-        console.warn(
+        if (!options?.config?.quietFallback) console.warn(
           "Firecrawl read failed, falling back to Jina:",
           getErrorMessage(error),
         );

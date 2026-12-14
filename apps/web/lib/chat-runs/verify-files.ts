@@ -1,0 +1,528 @@
+import { createHash } from "node:crypto";
+import { strFromU8, unzipSync } from "fflate";
+import { PDFDocument } from "pdf-lib";
+import {
+  CHAT_FILE_TYPES,
+  MAX_CHAT_GENERATED_FILE_BYTES,
+  type ChatFileFormat,
+} from "@/lib/chat-files-constants";
+import type { Draft } from "./artifacts";
+import {
+  checkComparison,
+  parseComparisonRequest,
+  sentences,
+  type ComparisonDocument,
+} from "./pricing-checks";
+import { clip } from "./text";
+import type { SourceCapture } from "./types";
+
+/**
+ * The production mechanical grader for a task's files. It reopens the exact bytes of each draft
+ * as a reader would (strict UTF-8, a parsed PDF, the text of a DOCX), never the model's own copy
+ * of the text, and checks them against the request: requested formats and counts, page limits
+ * and, for a price comparison, every row against the public pages the run captured
+ * (`pricing-checks.ts`). A failure is targeted feedback for the next attempt; an exception is a
+ * gap the owner's own words permit. A request that asks for no file passes with no failures.
+ */
+
+export type VerifiedFiles = {
+  failures: string[];
+  exceptions: string[];
+  /** Text recovered from each readable file's bytes, for a reviewer. Binary data never appears. */
+  opened: { id: string; text: string; pages?: number }[];
+};
+
+/** Preferred shapes for files the grader can check. Short enough to add to a worker's instructions. */
+export const FILE_FORMAT_GUIDANCE = [
+  "Deliver each requested file in the requested format (TXT, PDF or DOCX), one file per requested deliverable.",
+  "For a comparison, put a Markdown pipe table in the requested file with one row per requested product and the columns Product, Plan, Pricing basis, Monthly cost for N users, Currency, Free trial and Source.",
+  "Write each cost as a number such as 96.00, the currency as a code such as USD, and in Source the exact address of the page you read for that row.",
+  "Compute each cost from the page's month-to-month price, applying seat minimums, included users and flat-price limits; never use an annual-billing rate as a monthly price.",
+  "Write Unknown in the cost cell only when the request allows it and the page could not be read, and say why in the reply.",
+  "State the recommendation in one sentence such as: Recommendation: <product>, at <cost> <currency> per month. It must match that product's row.",
+].join(" ");
+
+const MAX_OPENED_TEXT = 60_000;
+const MAX_PDF_TEXT_PAGES = 30;
+const MAX_DOCX_XML_BYTES = 4 * 1024 * 1024;
+const MAX_FAILURES = 24;
+const MEDIA_FORMATS = Object.fromEntries(
+  Object.entries(CHAT_FILE_TYPES).map(([format, media]) => [media, format]),
+) as Record<string, ChatFileFormat>;
+const FORMAT_LABEL: Record<ChatFileFormat, string> = {
+  pdf: "PDF",
+  txt: "TXT",
+  docx: "DOCX",
+};
+
+type Opened = {
+  file: Draft;
+  format: ChatFileFormat | null;
+  text: string | null;
+  pages?: number;
+  error: string | null;
+};
+
+const startsWith = (data: Buffer, bytes: readonly number[]) =>
+  data.byteLength >= bytes.length && bytes.every((byte, i) => data[i] === byte);
+const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d];
+const ZIP_MAGIC = [0x50, 0x4b, 0x03, 0x04];
+
+async function pdfText(data: Buffer, pages: number): Promise<string> {
+  const { getDocumentProxy } = await import("unpdf");
+  const pdf = await getDocumentProxy(new Uint8Array(data));
+  try {
+    const parts: string[] = [];
+    for (
+      let number = 1;
+      number <= Math.min(pages, MAX_PDF_TEXT_PAGES);
+      number += 1
+    ) {
+      const page = await pdf.getPage(number);
+      const content = await page.getTextContent();
+      parts.push(
+        content.items
+          .map((item) =>
+            "str" in item ? `${item.str}${item.hasEOL ? "\n" : ""}` : "",
+          )
+          .join(""),
+      );
+      if (parts.join("\n").length > MAX_OPENED_TEXT) break;
+    }
+    return parts.join("\n");
+  } finally {
+    await pdf.destroy();
+  }
+}
+
+const XML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+function xmlText(value: string): string {
+  return value.replace(
+    /&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]{2,4});/gi,
+    (whole, entity: string) => {
+      if (entity[0] !== "#") return XML_ENTITIES[entity.toLowerCase()] ?? whole;
+      const code =
+        entity[1]?.toLowerCase() === "x"
+          ? parseInt(entity.slice(2), 16)
+          : Number(entity.slice(1));
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    },
+  );
+}
+
+/** The body text of a DOCX: one line per paragraph, from `word/document.xml` only. */
+function docxText(data: Buffer): string {
+  let oversized = false;
+  const entries = unzipSync(new Uint8Array(data), {
+    filter: (entry) => {
+      if (entry.name !== "word/document.xml") return false;
+      if (entry.originalSize > MAX_DOCX_XML_BYTES) oversized = true;
+      return !oversized;
+    },
+  });
+  if (oversized) throw new Error("its document part is too large to check");
+  const xml = entries["word/document.xml"];
+  if (!xml) throw new Error("it has no Word document part");
+  const lines: string[] = [];
+  for (const paragraph of strFromU8(xml).split("</w:p>")) {
+    let line = "";
+    for (const match of paragraph.matchAll(
+      /<w:t(?:\s[^>]{0,200})?>([^<]{0,20000})<\/w:t>|<w:tab\/>|<w:br\/>/g,
+    )) {
+      line +=
+        match[1] !== undefined
+          ? xmlText(match[1])
+          : match[0] === "<w:tab/>"
+            ? "\t"
+            : "\n";
+    }
+    lines.push(line);
+  }
+  return lines.join("\n");
+}
+
+/** Reopen one draft from its stored bytes, as its declared format. */
+async function openFile(file: Draft): Promise<Opened> {
+  const opened: Opened = {
+    file,
+    format: MEDIA_FORMATS[file.mediaType] ?? null,
+    text: null,
+    error: null,
+  };
+  const raw: unknown = file.data;
+  const data = Buffer.isBuffer(raw)
+    ? raw
+    : raw instanceof Uint8Array
+      ? Buffer.from(raw)
+      : null;
+  const extension = file.name.toLowerCase().match(/\.([a-z0-9]{1,8})$/)?.[1];
+  try {
+    if (!data || data.byteLength !== file.size)
+      throw new Error("its stored bytes do not match its recorded size");
+    if (createHash("sha256").update(data).digest("hex") !== file.digest)
+      throw new Error("its stored bytes do not match its recorded digest");
+    if (data.byteLength > MAX_CHAT_GENERATED_FILE_BYTES)
+      throw new Error("it is larger than 1 MB");
+    if (!opened.format)
+      throw new Error(
+        `its type ${clip(file.mediaType, 80)} cannot be delivered`,
+      );
+    if (extension !== opened.format)
+      throw new Error(
+        `it is saved as ${FORMAT_LABEL[opened.format]} but named .${extension ?? "(none)"}`,
+      );
+    if (opened.format === "txt") {
+      if (startsWith(data, PDF_MAGIC) || startsWith(data, ZIP_MAGIC))
+        throw new Error("it holds binary data, not text");
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
+      if (text.includes("\u0000"))
+        throw new Error("it holds binary data, not text");
+      opened.text = text;
+    } else if (opened.format === "pdf") {
+      if (!startsWith(data, PDF_MAGIC))
+        throw new Error("it is not a PDF (no PDF header)");
+      const pages = (
+        await PDFDocument.load(new Uint8Array(data), { updateMetadata: false })
+      ).getPageCount();
+      opened.pages = pages;
+      opened.text = await pdfText(data, pages);
+    } else {
+      if (!startsWith(data, ZIP_MAGIC))
+        throw new Error("it is not a DOCX (no ZIP header)");
+      opened.text = docxText(data);
+    }
+    if (!opened.text.trim()) throw new Error("it holds no readable text");
+    opened.text = clip(opened.text, MAX_OPENED_TEXT);
+  } catch (error) {
+    opened.text = null;
+    opened.error =
+      error instanceof Error && error.message
+        ? clip(error.message, 200)
+        : "it could not be opened";
+  }
+  return opened;
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the request asks to receive
+
+export type RequestedFiles = {
+  counts: Partial<Record<ChatFileFormat, number>>;
+  /** Page limit for the requested PDF, when one is stated and applies unambiguously. */
+  pdfMaxPages: number | null;
+};
+
+const FILE_MENTION =
+  /(?<![\w.-])(?:[\w-]{1,80}\.)?(pdf|txt|docx)s?\b|\b(?:plain[- ]text|text) (?:files?|documents?)\b|\bword (?:documents?|docs?|files?)\b/gi;
+const PRODUCE =
+  /\b(?:give|create|make|produce|export|generate|save|saved|put|write|prepare|deliver|send|return|provide|output|turn|convert|draft|attach|build|compile|want|need|like|include|render|format|share|email|summari[sz]e|use|add|keep|redo|regenerate)\b/i;
+const DETERMINERS = new Set([
+  "a",
+  "an",
+  "one",
+  "single",
+  "two",
+  "2",
+  "1",
+  "both",
+  "as",
+  "into",
+  "in",
+  "to",
+  "new",
+  "separate",
+  "another",
+  "additional",
+]);
+const REFERENCES = new Set([
+  "the",
+  "this",
+  "that",
+  "these",
+  "those",
+  "my",
+  "your",
+  "our",
+  "their",
+  "his",
+  "her",
+  "its",
+  "attached",
+  "uploaded",
+  "enclosed",
+  "following",
+  "above",
+  "existing",
+  "same",
+  "current",
+  "previous",
+  "earlier",
+  "sent",
+  "shared",
+]);
+const PAGE_LIMIT =
+  /\b(one|single|1|two|2|three|3|four|4|five|5)[- ]pages?\b|\b(?:no more than|at most|max(?:imum)?(?: of)?|under|within|fits? on|on|to|in) (one|a single|1|two|2|three|3|four|4|five|5) pages?\b|\bone[- ]pager\b/i;
+const CONSTRAIN =
+  /\b(?:keep|make|limit|shorten|cut|fit|trim|reduce|restrict|condense)\b/i;
+const PAGE_WORDS: Record<string, number> = {
+  one: 1,
+  single: 1,
+  "a single": 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+};
+
+function formatOf(match: RegExpMatchArray): ChatFileFormat {
+  const word = (match[1] ?? match[0]).toLowerCase();
+  return word === "pdf"
+    ? "pdf"
+    : word === "docx" || word.startsWith("word")
+      ? "docx"
+      : "txt";
+}
+
+/** null for a reference to an existing file, else how many new files the mention asks for. */
+function productionCount(before: string): number | null {
+  const tokens = before
+    .trim()
+    .split(/\s+/)
+    .slice(-5)
+    .map((t) => t.toLowerCase().replace(/[^\p{L}\p{N}-]/gu, ""));
+  for (let i = tokens.length - 1; i >= Math.max(0, tokens.length - 4); i -= 1) {
+    const token = tokens[i]!;
+    if (REFERENCES.has(token)) return null;
+    if (DETERMINERS.has(token)) {
+      if (REFERENCES.has(tokens[i - 1] ?? "")) return null;
+      return token === "two" || token === "2" || token === "both" ? 2 : 1;
+    }
+  }
+  // Direct requests often omit a determiner ("Create PDF", "Export PDF and TXT").
+  return /\b(?:create|make|produce|export|generate|save|prepare|deliver|provide|output|draft|attach|build|include|render)\b(?:\s+(?:me|one-page|pdf|docx|txt|and)){0,4}\s*$/i.test(
+    before,
+  )
+    ? 1
+    : null;
+}
+
+function pageLimit(text: string): number | null {
+  const match = text.match(PAGE_LIMIT);
+  if (!match) return null;
+  if (!match[1] && !match[2]) return 1;
+  const word = (match[1] ?? match[2]!).toLowerCase();
+  return PAGE_WORDS[word] ?? Number(word);
+}
+
+/** The files a request (original text plus later steering) asks to receive, and the PDF's page limit. */
+function deliverables(request: string) {
+  const excluded = new Set<ChatFileFormat>();
+  const counts: RequestedFiles["counts"] = {};
+  const produced: (number | null)[] = [];
+  let referenced: number | null = null;
+  for (const sentence of sentences(clip(request, 60_000))) {
+    const producing = PRODUCE.test(sentence);
+    const replacing = /\binstead\b/i.test(sentence);
+    const previous = Object.keys(counts) as ChatFileFormat[];
+    for (const match of sentence.matchAll(FILE_MENTION)) {
+      const format = formatOf(match);
+      const before = sentence.slice(0, match.index);
+      const withdrawn =
+        /\b(?:instead of|rather than|without|omit|skip|drop|remove|cancel|no(?: longer (?:need|want))?|do not (?:send|include|create|make|produce))\s+(?:(?:the|a|that|any|one-page)\s+){0,2}$/i.test(
+          before,
+        );
+      if (withdrawn) {
+        delete counts[format];
+        excluded.add(format);
+        continue;
+      }
+      const direct =
+        !before.trim() &&
+        /^\s*please[.!]?$/i.test(sentence.slice(match.index + match[0].length));
+      const count = direct
+        ? 1
+        : producing &&
+            !/\b(?:do not|don['’]t|never|skip|without|no)\b[^.,;]{0,60}$/i.test(
+              before,
+            )
+          ? productionCount(before)
+          : null;
+      if (count !== null) {
+        // A change to the table's format leaves a separate PDF brief intact.
+        const replacement =
+          previous.length === 1
+            ? previous[0]
+            : /\btable\b/i.test(sentence)
+              ? previous.find((f) => f === "txt" || f === "docx")
+              : undefined;
+        if (
+          replacing &&
+          replacement &&
+          replacement !== format &&
+          !/\binstead of\b/i.test(sentence)
+        ) {
+          delete counts[replacement];
+          excluded.add(replacement);
+        }
+        excluded.delete(format);
+        counts[format] = Math.max(counts[format] ?? 0, count);
+      }
+      if (format !== "pdf") continue;
+      if (count !== null) {
+        const near = `${sentence.slice(Math.max(0, match.index - 40), match.index)} ${sentence.slice(match.index, match.index + match[0].length + 40)}`;
+        produced.push(pageLimit(near));
+      } else if (CONSTRAIN.test(sentence)) {
+        referenced = pageLimit(sentence) ?? referenced;
+      }
+    }
+  }
+  let pdfMaxPages: number | null = null;
+  if (counts.pdf === 1) {
+    pdfMaxPages =
+      referenced ??
+      [...produced].reverse().find((limit) => limit !== null) ??
+      null;
+  } else if (
+    counts.pdf &&
+    produced.length &&
+    produced.every((limit) => limit !== null && limit === produced[0])
+  ) {
+    pdfMaxPages = referenced ?? produced[0]!;
+  } else if (!counts.pdf) {
+    // "Keep the PDF to one page" about a PDF this request did not itself ask for.
+    pdfMaxPages = referenced;
+  }
+  return { counts, pdfMaxPages, excluded };
+}
+
+export function requestedFiles(request: string): RequestedFiles {
+  const { counts, pdfMaxPages } = deliverables(request);
+  return { counts, pdfMaxPages };
+}
+
+// ---------------------------------------------------------------------------------------------
+
+const ARTICLE: Record<ChatFileFormat, string> = {
+  pdf: "a PDF",
+  txt: "a TXT file",
+  docx: "a DOCX file",
+};
+
+export async function verifyTaskFiles(input: {
+  request: string;
+  answer: string;
+  files: readonly Draft[];
+  sources: readonly SourceCapture[];
+}): Promise<VerifiedFiles> {
+  const failures: string[] = [];
+  const exceptions: string[] = [];
+  const opened: Opened[] = [];
+  for (const file of input.files) opened.push(await openFile(file));
+  for (const file of opened)
+    if (file.error)
+      failures.push(
+        `${file.file.name} cannot be delivered: ${file.error}. Export it again.`,
+      );
+  const readable = opened.filter((file) => file.text !== null);
+  const ofFormat = (format: ChatFileFormat) =>
+    readable.filter((file) => file.format === format);
+
+  const requested = deliverables(input.request);
+  for (const format of requested.excluded) {
+    if (ofFormat(format).length)
+      failures.push(
+        `The latest request excludes the ${FORMAT_LABEL[format]} file. Use discard_draft to remove it from delivery.`,
+      );
+  }
+  for (const [format, count] of Object.entries(requested.counts) as [
+    ChatFileFormat,
+    number,
+  ][]) {
+    const files = ofFormat(format);
+    const label = FORMAT_LABEL[format];
+    if (!files.length)
+      failures.push(
+        `The request asks for ${count > 1 ? `${count} ${label} files` : ARTICLE[format]}, and no readable ${label} file was created. Create it.`,
+      );
+    else if (files.length < count)
+      failures.push(
+        `The request asks for ${count} ${label} files, and only ${files.length} exists (${files.map((f) => f.file.name).join(", ")}).`,
+      );
+    else if (files.length > count)
+      failures.push(
+        `The request asks for ${count === 1 ? `one ${label} file` : `${count} ${label} files`}, but ${files.length} ${label} drafts are current (${files.map((f) => f.file.name).join(", ")}). Deliver ${count === 1 ? "a single file" : "only the requested files"}.`,
+      );
+  }
+  if (requested.pdfMaxPages !== null) {
+    for (const file of ofFormat("pdf"))
+      if (file.pages !== undefined && file.pages > requested.pdfMaxPages)
+        failures.push(
+          `${file.file.name} has ${file.pages} pages; the request asks for at most ${requested.pdfMaxPages === 1 ? "one page" : `${requested.pdfMaxPages} pages`}. Shorten it and export it again.`,
+        );
+  }
+
+  const spec = parseComparisonRequest(input.request);
+  if (spec && (spec.pricing || spec.wantsTable)) {
+    const asDocument = (file: Opened): ComparisonDocument => ({
+      label: file.file.name,
+      text: file.text!,
+      kind: "file",
+    });
+    const answer: ComparisonDocument = {
+      label: "the reply",
+      text: input.answer,
+      kind: "answer",
+    };
+    const wanted = (format: ChatFileFormat) =>
+      Boolean(requested.counts[format]);
+    // The table belongs in the requested text file; the recommendation in the requested PDF.
+    const tableFormat: ChatFileFormat | null = wanted("txt")
+      ? "txt"
+      : wanted("docx")
+        ? "docx"
+        : null;
+    const tableDocuments = tableFormat
+      ? ofFormat(tableFormat).map(asDocument)
+      : [...ofFormat("txt"), ...ofFormat("docx"), ...ofFormat("pdf")]
+          .map(asDocument)
+          .concat(answer);
+    const briefFormat: ChatFileFormat | null = wanted("pdf")
+      ? "pdf"
+      : wanted("docx") && tableFormat !== "docx"
+        ? "docx"
+        : null;
+    const briefDocuments = briefFormat
+      ? ofFormat(briefFormat).map(asDocument)
+      : [answer];
+    const tableMissing = tableFormat !== null && !tableDocuments.length;
+    if (!tableMissing) {
+      const result = checkComparison({
+        spec,
+        tableDocuments,
+        briefDocuments,
+        answer: input.answer,
+        sources: input.sources,
+      });
+      failures.push(...result.failures);
+      exceptions.push(...result.exceptions);
+    }
+  }
+
+  return {
+    failures: [...new Set(failures)]
+      .slice(0, MAX_FAILURES)
+      .map((failure) => clip(failure, 900)),
+    exceptions: [...new Set(exceptions)],
+    opened: readable.map((file) => ({
+      id: file.file.id,
+      text: file.text!,
+      ...(file.pages !== undefined ? { pages: file.pages } : {}),
+    })),
+  };
+}

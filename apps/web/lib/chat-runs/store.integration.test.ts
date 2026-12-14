@@ -31,7 +31,14 @@ import {
 } from "./operations";
 import { submitCommand } from "./commands";
 import { DAILY_OPERATIONS } from "./admission";
-import { allChecked, candidateDigest, settleRun } from "./settlement";
+import { compileGoal, instructionsFor } from "./goal";
+import {
+  allChecked,
+  candidateDigest,
+  CHECK_VERSION,
+  evidenceDigest,
+  settleRun,
+} from "./settlement";
 import { getActions, latestDrafts, openDraft, readSources } from "./artifacts";
 import {
   type FileRef,
@@ -64,33 +71,25 @@ function checked(run: RunRow, files: FileRef[] = []): RunWork {
   const work: RunWork = {
     ...run.work,
     next: "publish",
+    evidenceDigest: evidenceDigest([], []),
     candidate: { text: "Checked", goalVersion: run.goalVersion, files },
-    requirements: [
-      {
-        id: "answer",
-        criterion: "Answer the question",
-        evidence: "review",
-        instruction: 0,
-        dependsOn: [],
-      },
-    ],
+    requirements: compileGoal(instructionsFor(run)),
     checks: [],
   };
   const hash = candidateDigest(work);
   return {
     ...work,
+    verifiedDigest: hash,
     reviewedDigest: hash,
-    checks: [
-      {
-        requirementId: "answer",
-        feedback: "ok",
-        sourceIds: [],
-        goalVersion: run.goalVersion,
-        verifier: "review-v1",
-        candidateDigest: hash,
-        status: "passed",
-      },
-    ],
+    checks: work.requirements.map(({ id }) => ({
+      requirementId: id,
+      feedback: "ok",
+      sourceIds: [],
+      goalVersion: run.goalVersion,
+      verifier: CHECK_VERSION,
+      candidateDigest: hash,
+      status: "passed",
+    })),
   };
 }
 async function expire(id: string) {
@@ -125,9 +124,12 @@ database("persistent task transactions", () => {
       "INSERT INTO chat_request_budgets(bucket,window_start,requests) VALUES($1,date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC',$2)",
       [key, DAILY_OPERATIONS.owner],
     );
+    // When midnight UTC falls inside the task's budget, a retry can still fit.
     await expect(
       claimOperation(a.run, { kind: "decision", amount: { modelCalls: 1 } }),
-    ).rejects.toMatchObject({ code: "budget" });
+    ).rejects.toMatchObject({
+      code: expect.stringMatching(/^(budget|capacity)$/),
+    });
     expect(await slots(a)).toBe(0);
     expect((await a.read()).usage.modelCalls).toBe(0);
     await submitCommand(a.userId, a.id, {
@@ -148,6 +150,27 @@ database("persistent task transactions", () => {
         ])
       ).rowCount,
     ).toBe(0);
+  });
+  it("cannot freeze an expired task when a delayed question reaches the database", async () => {
+    const a = await begin();
+    const lease = await claimOperation(a.run, { kind: "read" });
+    await db().query(
+      "UPDATE chat_runs SET deadline_at=now()-interval '1 second' WHERE id=$1",
+      [a.id],
+    );
+    try {
+      await expect(
+        saveStep(lease, {
+          work: { ...a.run.work, question: "Where should I look?" },
+          status: "needs_input",
+          message: "Where should I look?",
+        }),
+      ).rejects.toMatchObject({ code: "stale" });
+      expect((await a.read()).expiresAt).toBeNull();
+    } finally {
+      await surrenderAttempt(lease);
+    }
+    expect(await slots(a)).toBe(0);
   });
   it("admits one of eight duplicate requests, fences competing turns and claims the outbox once", async () => {
     const owner = await taskOwner(),

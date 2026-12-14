@@ -1,0 +1,274 @@
+import { randomUUID } from "node:crypto";
+import { tool, type ToolSet } from "ai";
+import { z } from "zod";
+import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
+import { chatDocumentExtension } from "@/lib/chat-document-tools";
+import { MAX_CHAT_GENERATED_FILE_BYTES } from "@/lib/chat-files-constants";
+import {
+  CHAT_PLAN_STATUSES,
+  MAX_PLAN_ITEMS,
+  MAX_PLAN_ITEM_CHARACTERS,
+} from "@/lib/chat-plan";
+import type { GeneratedChatFile } from "@/lib/chat-file-generation";
+import { createTaskResearch, researchReservation } from "./research";
+import type { TaskContext } from "./context";
+import type { RunRow, RunAction, RunWork, Proposal } from "./types";
+import type { StepResult, Operation } from "./operations";
+import { requestFor, webAllowed } from "./goal";
+import { canonicalDigest } from "./store";
+import { clip } from "./text";
+import { TASK_LIMITS, type TaskUsage } from "./budget";
+
+const planSchema = z.strictObject({
+  items: z
+    .array(
+      z.strictObject({
+        text: z.string().trim().min(1).max(MAX_PLAN_ITEM_CHARACTERS),
+        status: z.enum(CHAT_PLAN_STATUSES),
+      }),
+    )
+    .min(1)
+    .max(MAX_PLAN_ITEMS),
+});
+const sourceSchema = z.strictObject({
+  id: z.uuid(),
+  offset: z.number().int().nonnegative().max(200000).optional(),
+});
+const clarifySchema = z.strictObject({
+  question: z.string().trim().min(2).max(300),
+});
+const discardSchema = z.strictObject({ id: z.uuid() });
+// Small, standalone pilot exports must fit one bounded model response.
+const createSchema = z.strictObject({
+  name: z.string().trim().min(1).max(180),
+  format: z.enum(["pdf", "txt", "docx"]),
+  content: z.string().min(1).max(16_000),
+});
+
+type ToolOutcome = {
+  output: unknown;
+  retryAfterMs?: number;
+  failed?: boolean;
+  message: string;
+  change?: Partial<RunWork>;
+  usage?: Partial<TaskUsage>;
+} & Pick<NonNullable<StepResult["action"]>, "sources" | "drafts" | "receipt">;
+type Capability = {
+  schema: ToolSet[string];
+  effect: Proposal["effect"];
+  amount?: Partial<TaskUsage>;
+  run: (input: unknown) => Promise<ToolOutcome>;
+};
+const denied = (message: string): ToolOutcome => ({
+  output: { error: message },
+  failed: true,
+  message,
+});
+
+export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
+  const capabilities = new Map<string, Capability>();
+  const request = requestFor(run);
+  const research = createTaskResearch({
+    guard: ctx.guard,
+    documents: ctx.documents,
+    signal,
+    usage: run.usage,
+  });
+  const web = webAllowed(request);
+  for (const [name, schema] of Object.entries(research.tools)) {
+    if (!schema || (!web && name !== "read_file")) continue;
+    capabilities.set(name, {
+      schema,
+      effect: "read",
+      amount: researchReservation(name),
+      async run(input) {
+        const result = await research.execute(name, input);
+        return {
+          ...result,
+          message: result.failed
+            ? "A source was unavailable"
+            : name === "search_web"
+              ? "Found pages to check"
+              : name === "read_file"
+                ? "Read the selected document"
+                : "Read a public source",
+        };
+      },
+    });
+  }
+  if (ctx.sources.length)
+    capabilities.set("read_source", {
+      effect: "read",
+      schema: tool({
+        description:
+          "Reopen a passage from this task's captured source by ID. No network request.",
+        inputSchema: sourceSchema,
+      }),
+      async run(input) {
+        const { id, offset = 0 } = sourceSchema.parse(input);
+        const source = ctx.sources.find((s) => s.id === id);
+        if (!source) return denied("No source with this ID was captured.");
+        const { url, title, status, passage } = source;
+        return {
+          output: {
+            id,
+            url,
+            title,
+            status,
+            nextOffset: null,
+            content: fenceUntrusted(
+              clip(passage.slice(offset).replace(/^\p{Cs}/u, ""), 12000),
+            ),
+          },
+          message: "Rechecked a captured source",
+        };
+      },
+    });
+  capabilities.set("update_plan", {
+    effect: "draft",
+    schema: tool({
+      description:
+        "Replace your short working checklist. This never changes the user's requirements or verifies an outcome.",
+      inputSchema: planSchema,
+    }),
+    async run(input) {
+      const { items } = planSchema.parse(input);
+      return {
+        change: { plan: items },
+        output: { saved: true },
+        message: "Updated the checklist",
+      };
+    },
+  });
+  capabilities.set("ask_owner", {
+    effect: "read",
+    schema: tool({
+      description:
+        "Ask a single concrete question if you cannot finish without the answer. Finish all independent work first.",
+      inputSchema: clarifySchema,
+    }),
+    async run(input) {
+      const { question } = clarifySchema.parse(input);
+      return {
+        change: { question },
+        output: { waiting: true },
+        message: "Waiting for your answer",
+      };
+    },
+  });
+  if (ctx.files.length)
+    capabilities.set("discard_draft", {
+      effect: "draft",
+      schema: tool({
+        description:
+          "Exclude an unwanted private draft from delivery by its current version id. Existing downloads and the version archive are unchanged.",
+        inputSchema: discardSchema,
+      }),
+      async run(input) {
+        const { id } = discardSchema.parse(input);
+        const old = ctx.files.find((f) => f.id === id);
+        if (!old)
+          return denied("Choose a current private draft id from this task.");
+        return {
+          output: { id, excluded: true },
+          change: {
+            discardedDrafts: [...(run.work.discardedDrafts ?? []), id],
+          },
+          message: "Excluded an unwanted draft from delivery",
+        };
+      },
+    });
+  if (
+    run.usage.draftRevisions < TASK_LIMITS.draftRevisions &&
+    /\b(?:files?|documents?|pdfs?|docx|txt|text|markdown|reports?|download\w*|briefs?|table|export|workbooks?|spreadsheets?|csv|xlsx)\b/i.test(
+      request,
+    )
+  ) {
+    capabilities.set("create_file", {
+      effect: "draft",
+      amount: { draftRevisions: 1, storedBytes: MAX_CHAT_GENERATED_FILE_BYTES },
+      schema: tool({
+        description:
+          "Save a private draft from complete text of up to 16,000 characters. One document per name. To correct it use the same filename and format. The server attaches up to two verified files.",
+        inputSchema: createSchema,
+      }),
+      async run(input) {
+        const draft = createSchema.parse(input);
+        const files: GeneratedChatFile[] = [];
+        const extension = chatDocumentExtension([], (file) => files.push(file));
+        const creator = extension.createTools!({
+          signal,
+          egressGuard: ctx.guard,
+          onEvidence: () => {},
+          onContractEvidence: () => {},
+        }).create_file!;
+        await creator.execute!(draft as never, {
+          toolCallId: "private-draft",
+          messages: [],
+          abortSignal: signal,
+          context: {},
+        });
+        const file = files[0];
+        if (!file)
+          return denied(
+            "The document could not be rendered. Check text length and format.",
+          );
+        const prior = ctx.files.find((f) => f.name === file.name);
+        if (!prior && ctx.files.length >= 2)
+          return denied(
+            "Revise an existing draft by name or exclude an unwanted draft with discard_draft first.",
+          );
+        const fileId = prior?.fileId ?? randomUUID();
+        return {
+          output: {
+            id: file.id,
+            fileId,
+            name: file.name,
+            revision: (prior?.revision ?? 0) + 1,
+            size: file.size,
+            status: "draft",
+          },
+          drafts: [{ file, fileId, expectedRevision: prior?.revision }],
+          message: "Saved a provisional file",
+        };
+      },
+    });
+  }
+  return {
+    tools: Object.fromEntries(
+      [...capabilities].map(([name, c]) => [name, c.schema]),
+    ) as ToolSet,
+    note: web ? research.note : "Only local sources are available.",
+    effect(name: string) {
+      return capabilities.get(name)?.effect;
+    },
+    operation(action: RunAction): Operation {
+      const c = capabilities.get(action.tool);
+      return {
+        kind: action.effect === "draft" ? "draft" : "read",
+        amount: c?.amount,
+        actionId: action.id,
+      };
+    },
+    async execute(action: RunAction): Promise<ToolOutcome> {
+      signal.throwIfAborted();
+      const capability = capabilities.get(action.tool);
+      if (
+        !capability ||
+        capability.effect !== action.effect ||
+        canonicalDigest([action.tool, action.input]) !== action.digest
+      )
+        return denied("This action is unavailable for the current task.");
+      try {
+        const outcome = await capability.run(action.input);
+        signal.throwIfAborted();
+        return outcome;
+      } catch {
+        signal.throwIfAborted();
+        return denied(
+          "This action failed. Check its inputs or try a different approach.",
+        );
+      }
+    },
+  };
+}

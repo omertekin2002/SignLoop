@@ -4,7 +4,13 @@ import {
   getChatTurnByTurnId,
 } from "@/lib/server-db";
 import { savedChatFile } from "@/lib/chat-files-constants";
+import { appendWebSourcesToMessage } from "@repo/chat-engine/web-citations";
+import { parseWebSources } from "@repo/chat-engine/chat-history-shared";
+import { clip } from "./text";
+import { reserveUsage } from "./budget";
+import { canWork } from "./policy";
 import { promoteFiles } from "./artifacts";
+import { coversRequest } from "./goal";
 import { assertSameRun, completeAttempt } from "./operations";
 import {
   canonicalDigest,
@@ -19,13 +25,39 @@ import {
   type Lease,
   type RunRow,
   type RunWork,
+  type SourceCapture,
 } from "./types";
+
+export const CHECK_VERSION = "files-v1+review-v1";
+type CheckedPage = Pick<
+  SourceCapture,
+  "id" | "url" | "title" | "status" | "digest"
+>;
+type CheckedDocument = { id: string; name: string; digest: string };
+/** A different page, capture order or selected document invalidates both checks. */
+export function evidenceDigest(
+  pages: readonly CheckedPage[],
+  documents: readonly CheckedDocument[],
+) {
+  return canonicalDigest({
+    pages: pages.map(({ id, url, title, status, digest }) => ({
+      id,
+      url,
+      title,
+      status,
+      digest,
+    })),
+    documents: [...documents].sort((a, b) => a.id.localeCompare(b.id)),
+  });
+}
 
 export function candidateDigest(work: RunWork) {
   return canonicalDigest({
     candidate: work.candidate,
     requirements: work.requirements,
     amendments: work.amendments,
+    evidenceDigest: work.evidenceDigest,
+    exceptions: work.exceptions ?? [],
   });
 }
 
@@ -39,11 +71,19 @@ export function allChecked(work: RunWork, goalVersion: number) {
     work.next !== "publish" ||
     !work.requirements.length ||
     work.pending?.length ||
+    !work.evidenceDigest ||
+    Boolean(work.exceptions?.length) !==
+      work.checks.some((c) => c.status === "exception") ||
     work.checks.length !== work.requirements.length
   )
     return false;
   const hash = candidateDigest(work);
-  if (work.reviewedDigest !== hash) return false;
+  if (
+    work.verifiedDigest !== hash ||
+    work.reviewedDigest !== hash ||
+    work.pendingCalls?.length
+  )
+    return false;
   const seen = new Set<string>();
   for (const item of work.requirements) {
     if (
@@ -58,7 +98,8 @@ export function allChecked(work: RunWork, goalVersion: number) {
     const check = work.checks.find((c) => c.requirementId === item.id);
     if (
       !check ||
-      !check.verifier ||
+      check.verifier !== CHECK_VERSION ||
+      !check.feedback.trim() ||
       check.goalVersion !== goalVersion ||
       check.candidateDigest !== hash ||
       !(
@@ -72,19 +113,41 @@ export function allChecked(work: RunWork, goalVersion: number) {
   return true;
 }
 
-async function authorizePublication(db: VercelPoolClient, row: RunRow) {
+async function authorizePublication(
+  db: VercelPoolClient,
+  row: RunRow,
+  pages: CheckedPage[],
+) {
   if (
+    !canWork(row.userId) ||
     row.remainingMs <= 0 ||
     row.status === "stopping" ||
     row.expiresAt ||
+    !coversRequest(row) ||
     !allChecked(row.work, row.goalVersion)
   )
     throw new RunError("unverified");
+  const documents = row.input.files.length
+    ? (
+        await db.query<CheckedDocument>(
+          `SELECT id,filename AS name,encode(sha256(convert_to(text_content,'UTF8')),'hex') AS digest
+     FROM chat_files WHERE thread_id=$1 AND id=ANY($2::uuid[]) AND media_type NOT LIKE 'image/%' FOR SHARE`,
+          [row.threadId, row.input.files.map((f) => f.id)],
+        )
+      ).rows
+    : [];
+  if (
+    documents.length !== row.input.files.length ||
+    evidenceDigest(pages, documents) !== row.work.evidenceDigest
+  )
+    throw new RunError("unverified");
+
   const { rows } = await db.query<{ missing: boolean }>(
     `SELECT
       EXISTS (SELECT 1 FROM chat_run_actions WHERE run_id=$1 AND (
         state IN ('pending','proposed','executing','unknown') OR
-        (effect IN ('local','external') AND state='succeeded' AND receipt_json IS NULL))) OR
+        (effect IN ('local','external') AND state='succeeded' AND
+          (receipt_json IS NULL OR jsonb_typeof(receipt_json)<>'object' OR receipt_json='{}'::jsonb)))) OR
       EXISTS (SELECT 1 FROM unnest($2::uuid[]) needed(id) WHERE NOT EXISTS
         (SELECT 1 FROM chat_run_sources WHERE run_id=$1 AND id=needed.id)) AS missing`,
     [row.id, [...new Set(row.work.checks.flatMap((check) => check.sourceIds))]],
@@ -117,18 +180,40 @@ export async function settleRun(lease: Lease, finish: Finish) {
       throw new RunError("stale");
     const status = finish.status;
     const work = row.work;
-    if (status === "completed") await authorizePublication(db, row);
     const reason =
-      finish.status === "completed"
-        ? null
-        : finish.reason.trim().slice(0, 4000);
+      finish.status === "completed" ? null : clip(finish.reason.trim(), 4000);
     if (status !== "completed" && !reason) throw new RunError("invalid");
     // A rejected candidate is not even included as a partial answer.
+    const pages =
+      status === "completed"
+        ? (
+            await db.query<CheckedPage>(
+              `SELECT id,source_url AS url,title,status,digest
+       FROM chat_run_sources WHERE run_id=$1 ORDER BY captured_at,id FOR SHARE`,
+              [row.id],
+            )
+          ).rows
+        : [];
+    if (status === "completed") await authorizePublication(db, row, pages);
+    const sources = pages
+      .map((p, i) => ({ ...p, number: i + 1 }))
+      .filter((p) => p.status >= 200 && p.status < 300)
+      .map(({ title, url, number }) => ({ title, url, number }));
     const answer =
       finish.status === "completed"
-        ? work.candidate!.text
+        ? appendWebSourcesToMessage(work.candidate!.text, sources, {
+            readThisTurn: sources.map((s) => s.number),
+          })
         : `**${labels[status]}.** ${reason}`;
     const files = status === "completed" ? work.candidate!.files : [];
+    const publishedBytes = files.reduce((sum, file) => sum + file.size, 0);
+    // The archive keeps the draft too. Account for the additional download
+    // bytes in the same transaction that copies them into the chat.
+    if (
+      publishedBytes &&
+      !reserveUsage(row.usage, { storedBytes: publishedBytes })
+    )
+      throw new RunError("capacity");
     await promoteFiles(db, row, files);
     const question = [
       row.input.text,
@@ -140,7 +225,7 @@ export async function settleRun(lease: Lease, finish: Finish) {
       userId: row.userId,
       threadId: row.threadId,
       turnId: row.turnId,
-      generatedTitle: row.input.text.split(/\r?\n/)[0]?.slice(0, 80),
+      generatedTitle: clip(row.input.text.split(/\r?\n/)[0] ?? "", 80),
       messages: [
         {
           role: "user",
@@ -153,6 +238,10 @@ export async function settleRun(lease: Lease, finish: Finish) {
           metadata: {
             runId: row.id,
             taskStatus: status,
+            model: work.model,
+            provider: work.provider,
+            webSources:
+              status === "completed" ? parseWebSources(sources) : undefined,
             contractEvidence: [],
             agentMessages: status === "completed" ? work.history : [],
             files: files.map((f) => savedChatFile(f, row.threadId)),
@@ -164,6 +253,18 @@ export async function settleRun(lease: Lease, finish: Finish) {
       assistant = stored.find((m) => m.role === "assistant");
     if (!user || !assistant || user.position + 1 !== assistant.position)
       throw new RunError("conflict");
+    if (work.plan?.length) {
+      const items = work.plan.map((item) => ({ ...item, status: "done" }));
+      await db.query(
+        `UPDATE chat_threads SET plan_json=$3,plan_updated_at=CASE WHEN $3::jsonb IS NULL THEN NULL ELSE greatest(date_trunc('milliseconds',clock_timestamp()),
+        coalesce(plan_updated_at,'-infinity'::timestamptz)+interval '1 millisecond') END WHERE id=$1 AND user_id=$2`,
+        [
+          row.threadId,
+          row.userId,
+          status === "completed" ? JSON.stringify({ items }) : null,
+        ],
+      );
+    }
     if (status !== "completed") {
       await db.query(
         `UPDATE chat_run_actions SET state='obsolete' WHERE run_id=$1
@@ -171,9 +272,13 @@ export async function settleRun(lease: Lease, finish: Finish) {
         [row.id],
       );
     }
-    await completeAttempt(db, row, {});
+    const usage = await completeAttempt(
+      db,
+      row,
+      publishedBytes ? { storedBytes: publishedBytes } : {},
+    );
     const { rowCount } = await db.query(
-      `UPDATE chat_runs SET status=$2,completed_at=clock_timestamp(),
+      `UPDATE chat_runs SET status=$2,completed_at=clock_timestamp(),usage_json=$9,
        state_version=state_version+1,last_message=$3,user_message_id=$4,assistant_message_id=$5,
        slot_token=NULL,lease_until=NULL,delivery_until=NULL,frozen_at=NULL
        WHERE id=$1 AND lease_generation=$6 AND state_version=$7 AND goal_version=$8
@@ -187,6 +292,7 @@ export async function settleRun(lease: Lease, finish: Finish) {
         lease.generation,
         lease.version,
         lease.goalVersion,
+        JSON.stringify(usage),
       ],
     );
     if (!rowCount) throw new RunError("stale");

@@ -6,6 +6,7 @@ let config: UrlReaderConfig = {};
 afterEach(() => {
   config = {};
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function json(body: unknown, status = 200) {
@@ -110,6 +111,18 @@ it("cites the validated requested URL rather than reader-supplied metadata", asy
 
   const result = await readUrl("https://law.test/source", { config });
   expect(result.url).toBe("https://law.test/source");
+});
+
+it("exposes a typed status and retry hint without logging private fallback details",async()=>{
+  const logged=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try{
+    vi.stubGlobal("fetch",vi.fn()
+      .mockRejectedValueOnce(new Error("private provider body"))
+      .mockResolvedValueOnce(new Response("private failure",{status:429,headers:{"retry-after":"7"}})));
+    await expect(readUrl("https://site.test/reader",{config:{firecrawlApiKey:"test",quietFallback:true}}))
+      .rejects.toMatchObject({status:429,retryAfter:"7"});
+    expect(logged).not.toHaveBeenCalled();
+  }finally{logged.mockRestore();}
 });
 
 it("wraps reader failures in a public-safe error", async () => {
