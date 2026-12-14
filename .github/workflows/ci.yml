@@ -159,6 +159,12 @@ jobs:
         working-directory: apps/web
         run: bunx playwright install --only-shell chromium
 
+      - name: Saved task recovery on mobile and desktop
+        working-directory: apps/web
+        env:
+          SIGNLOOP_TEST_DATABASE_URL: postgresql://signloop_e2e@localhost:5432/signloop_test
+        run: bun run test:task-browser
+
       - name: End-to-end smoke
         working-directory: apps/web
         run: bun run test:e2e

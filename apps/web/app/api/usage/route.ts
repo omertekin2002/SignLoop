@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUserId } from "@/lib/api-auth";
+import { taskAccess } from "@/lib/chat-runs/policy";
 import { getInferenceQuota } from "@/lib/server-db";
 import {
   INFERENCE_POLICY,
@@ -21,6 +22,7 @@ export async function GET() {
     const body: UsageResponse = {
       account,
       shared: INFERENCE_POLICY.shared,
+      tasks: taskAccess(authed.userId),
       service,
     };
     return NextResponse.json(body, {

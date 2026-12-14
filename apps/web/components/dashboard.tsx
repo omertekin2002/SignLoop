@@ -97,6 +97,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { UploadDialog } from "@/components/upload-dialog";
 import { NewProjectDialog } from "@/components/new-project-dialog";
+import type { SavedDraft } from "@/components/chat-task-choice";
 import { ChatPanel } from "@/components/chat-panel";
 import {
   ChatMatchExcerpt,
@@ -147,6 +148,7 @@ interface ChatThreadSummary {
   title: string;
   updatedAt: string;
   messageCount: number;
+  taskActive?: true;
   /** Where a searched chat matched; absent outside a search. */
   match?: ChatSearchMatch;
 }
@@ -415,6 +417,7 @@ const Dashboard = ({
   const [isTemporaryChatSelected, setIsTemporaryChatSelected] =
     useState(startTemporary);
   const [temporaryChatKey, setTemporaryChatKey] = useState(0);
+  const [copiedDraft, setCopiedDraft] = useState<SavedDraft>();
   const [hasTemporaryContent, setHasTemporaryContent] = useState(false);
   const [confirmNewTemporary, setConfirmNewTemporary] = useState(false);
   const [isRefreshingModels, setIsRefreshingModels] = useState(false);
@@ -817,6 +820,7 @@ const Dashboard = ({
   ]);
 
   const startNewChat = () => {
+    setCopiedDraft(undefined);
     closeMobileSidebar();
     if (!canUseSavedWorkspace) {
       startNewTemporaryChat();
@@ -1075,8 +1079,7 @@ const Dashboard = ({
       >
         <p className="truncate font-medium">{thread.title}</p>
         <p className="mt-0.5 text-caption">
-          {thread.messageCount} msg
-          {thread.messageCount !== 1 ? "s" : ""}
+          {thread.taskActive ? "Task in progress" : <>{thread.messageCount} msg{thread.messageCount !== 1 ? "s" : ""}</>}
         </p>
         {search ? (
           <ChatMatchExcerpt match={thread.match} search={search} />
@@ -1651,6 +1654,10 @@ const Dashboard = ({
                 active={isTemporaryChatSelected}
                 temporarySessionKey={temporaryChatKey}
                 onContentChange={setHasTemporaryContent}
+                onCopyDraft={canUseSavedWorkspace ? (draft) => {
+                  startNewChat();
+                  setCopiedDraft(draft);
+                } : undefined}
                 initialPrompt={temporaryChatKey === 0 ? initialTemporaryPrompt : undefined}
               />
             </div>
@@ -1658,6 +1665,7 @@ const Dashboard = ({
               <div className={cn("h-full min-h-0", isTemporaryChatSelected && "hidden")}>
                 <ChatPanel
                   key={savedChatKey}
+                  copiedDraft={isNewSavedChatSelected ? copiedDraft : undefined}
                   active={!isTemporaryChatSelected}
                   selectedThreadId={selectedChatThreadId}
                   focusContract={focusContract}

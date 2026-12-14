@@ -5,7 +5,8 @@ import type { ChatThreadMessage } from "@/lib/workspace-query-options";
 import { parseWebSources } from "@repo/chat-engine/chat-history-shared";
 import { chatRequestFailure } from "@/lib/chat-request-error";
 import { parseAccountQuota } from "@/lib/usage-client";
-import { isRecord } from "@/lib/utils";
+import { isRecord, isUuid } from "@/lib/utils";
+import { isRunStatus, type RunReceipt } from "@/lib/chat-runs/types";
 import {
   parseChatQuoteChecks,
   type ChatQuoteChecks,
@@ -24,6 +25,7 @@ import {
 } from "@/lib/chat-files-constants";
 
 type ChatApiSuccess = {
+  run?: RunReceipt;
   files?: ChatDownloadFile[];
   documents?: ChatDocument[];
   toolActivity?: ChatToolActivity[];
@@ -50,6 +52,7 @@ type ChatApiSuccess = {
 };
 
 type ChatApiStreamEvent =
+  | { type: "task"; run: RunReceipt; quota?: AccountQuota }
   | { type: "tool"; activity: ChatToolActivity }
   | { type: "approval"; request: PendingToolApproval }
   | { type: "plan"; plan: ChatPlan | null }
@@ -258,6 +261,18 @@ export function parseToolActivity(value: unknown): ChatToolActivity[] {
 function parseStreamEvent(payload: unknown): ChatApiStreamEvent {
   if (!isRecord(payload) || typeof payload.type !== "string") {
     throw new Error("Chat stream included an invalid event.");
+  }
+
+  if (payload.type === "task") {
+    const run = payload.run;
+    if (!isRecord(run) || !isUuid(run.id) || !isUuid(run.threadId) ||
+        !isUuid(run.turnId) || !isRunStatus(run.status))
+      throw new Error("Invalid saved task acknowledgement.");
+    return {
+      type: "task",
+      run: { id: run.id, turnId: run.turnId, threadId: run.threadId, status: run.status },
+      quota: parseAccountQuota(payload.quota) ?? undefined,
+    };
   }
 
   if (payload.type === "tool") {
@@ -596,6 +611,13 @@ async function* consumeChatApiResponse(
           if (parsed === null) continue;
           const event = parseStreamEvent(parsed);
           if (event.type === "error") throw new Error(event.error);
+          if (event.type === "task") {
+            if (!firstText || accumulatedMessage || toolActivity.size || pendingApprovals.size || planSnapshot !== undefined)
+              throw new Error("A streaming reply cannot become a task.");
+            cleanup();
+            yield { run: event.run, quota: event.quota, done: true, persisted: true, message: "" };
+            return;
+          }
           if (event.type === "done") {
             cleanup();
             yield {

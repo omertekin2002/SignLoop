@@ -666,6 +666,7 @@ export type ChatThreadSummaryRecord = {
 };
 
 export type ChatThreadDetailRecord = {
+  activeRun?: { id: string; turnId: string };
   id: string;
   userId: string;
   title: string;
@@ -4146,6 +4147,7 @@ export async function updateChatThreadTitleForUser(
 
 /** A saved-chat list row; `match` says where a searched chat matched, and is absent otherwise. */
 export type ChatThreadListItemRecord = ChatThreadSummaryRecord & {
+  taskActive?: true;
   match?: ChatSearchMatch;
 };
 
@@ -4188,6 +4190,7 @@ function searchExcerptSql(source: string, searchParam: string): string {
 }
 
 type ChatThreadListRow = ChatThreadSummaryRecord & {
+  taskActive: boolean;
   matchIn: ChatSearchMatch["in"] | null;
   matchRole: ChatSearchMessageRole | null;
   snippet: string | null;
@@ -4253,6 +4256,8 @@ export async function listChatThreadsByUserId(
         from chat_messages m
         where m.thread_id = page.id
       ) as "messageCount",
+      exists (select 1 from chat_runs r where r.thread_id=page.id
+              and r.completed_at is null and r.status<>'queued') as "taskActive",
       page."matchIn",
       page."totalCount",
       hit.role as "matchRole",
@@ -4304,7 +4309,8 @@ export async function listChatThreadsByUserId(
       : 0;
 
   const data = rows.map(
-    ({ matchIn, matchRole, snippet, totalCount: _totalCount, ...thread }): ChatThreadListItemRecord => {
+    ({ matchIn, matchRole, snippet, totalCount: _totalCount, taskActive, ...fields }): ChatThreadListItemRecord => {
+      const thread: ChatThreadListItemRecord = taskActive ? { ...fields, taskActive } : fields;
       if (matchIn === "title") return { ...thread, match: { in: "title" } };
       if (matchIn === "message") {
         return {
@@ -4462,6 +4468,7 @@ export async function getChatThreadByIdForUser(
     updatedAt: string;
     plan: unknown;
     planUpdatedAt: unknown;
+    activeRun: ChatThreadDetailRecord["activeRun"] | null;
     messageId: string | null;
     role: string | null;
     content: string | null;
@@ -4477,6 +4484,9 @@ export async function getChatThreadByIdForUser(
       t.updated_at as "updatedAt",
       t.plan_json as plan,
       t.plan_updated_at as "planUpdatedAt",
+      (select jsonb_build_object('id', r.id, 'turnId', r.turn_id)
+       from chat_runs r where r.thread_id=t.id and r.completed_at is null
+       and r.status<>'queued') as "activeRun",
       m.id as "messageId",
       m.role,
       m.content,
@@ -4538,6 +4548,7 @@ export async function getChatThreadByIdForUser(
       .map((row) => mapChatMessageRow(row, "omit")),
     hasMore: messageRows.length > 50,
     plan: toChatPlan(first),
+    ...(first.activeRun ? { activeRun: first.activeRun } : {}),
   };
 }
 

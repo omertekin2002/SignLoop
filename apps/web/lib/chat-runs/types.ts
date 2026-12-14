@@ -26,6 +26,28 @@ export type RunStatus =
 export function isFinished(status: RunStatus): status is EndStatus {
   return (FINISHED as readonly string[]).includes(status);
 }
+export function isRunStatus(value: unknown): value is RunStatus {
+  return (
+    typeof value === "string" &&
+    [
+      ...FINISHED,
+      "queued",
+      "starting",
+      "working",
+      "verifying",
+      "waiting",
+      "paused",
+      "needs_input",
+      "stopping",
+    ].includes(value)
+  );
+}
+export type RunReceipt = {
+  id: string;
+  threadId: string;
+  turnId: string;
+  status: RunStatus;
+};
 export type RunInput = {
   text: string;
   files: ChatFileInfo[];

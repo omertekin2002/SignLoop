@@ -93,6 +93,8 @@ import {
   type AdmissionReason,
 } from "@/lib/inference-policy";
 import { generateChatTitle } from "@/lib/chat-title";
+import { suggestedBudget, validChoice } from "@/lib/chat-runs/choice";
+import { taskAccess } from "@/lib/chat-runs/policy";
 import { GenerationTimings } from "@/lib/generation-timings";
 
 const CHAT_SYSTEM_PROMPT = `
@@ -1076,6 +1078,53 @@ export async function POST(req: Request) {
           { status: 401 },
         );
     }
+    // The task option is also the client's declaration that it understands
+    // the web-only acknowledgement event. Legacy requests stay request-scoped.
+    const choice = isRecord(body) ? body.task : undefined;
+    if (choice !== undefined && req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+      return NextResponse.json({ error: "Send a JSON task request." }, { status: 415 });
+    if (choice !== undefined &&
+        (!validChoice(choice) || !userId || isTemporaryChat || isResume ||
+          !turnId || !isRecord(body) || body.stream !== true)) {
+      return NextResponse.json({ error: "Tasks require a saved, named, streaming turn." }, { status: 400 });
+    }
+    if (userId && turnId && latestUserMessage && choice !== undefined) {
+      const budget = choice === 30 || choice === 60 ? choice
+        : choice === "auto" && !requestedFocusId && taskAccess(userId)?.automatic
+          ? suggestedBudget(latestUserMessage.content)
+          : null;
+      if (budget) {
+        if (requestedFocusId) return NextResponse.json({ error: "Use a quick reply in a contract chat." }, { status: 400 });
+        const { acceptRun, getRunSnapshot } = await import("@/lib/chat-runs/store");
+        const { taskFailure, taskReceipt, missingRun, eventHeaders } = await import("@/lib/chat-runs/http");
+        try {
+          const accepted = await acceptRun(
+            { userId, threadId }, turnId, {
+              text: latestUserMessage.content,
+              files: (latestUserMessage.fileIds ?? []).map((id) => ({ id })),
+              budgetMinutes: budget,
+            }, operationSignal,
+          );
+          if ("replay" in accepted) {
+            timings.outcome = "reused";
+            return new Response(JSON.stringify({ type: "done", ...toReplayedTurnResult(accepted.replay) }) + "\n",
+              { headers: eventHeaders });
+          }
+          // Dispatch after commit even if the observer has already gone away.
+          // The outbox remains due after an unavailable or ambiguous start.
+          const { dispatchTask } = await import("@/lib/chat-runs/dispatch");
+          await dispatchTask(accepted.id);
+          const snapshot = await getRunSnapshot(userId, accepted.id);
+          if (!snapshot) return missingRun();
+          timings.outcome = accepted.duplicate ? "reused" : "success";
+          return taskReceipt({
+            id: snapshot.id, threadId: snapshot.threadId, turnId, status: snapshot.status,
+          }, accepted.quota);
+        } catch (error) {
+          return taskFailure(error);
+        }
+      }
+    }
     let inputFiles: ChatFileInfo[] = [];
     let currentDocuments: ChatUpload[] = [];
     // Files from earlier saved turns that this turn's context reads.
@@ -1119,6 +1168,24 @@ export async function POST(req: Request) {
       release = await timings.measure("lease", () =>
         claimGenerationOperation(userId, "chat", threadId, CHAT_LEASE_SECONDS),
       );
+      if (!release && choice !== undefined && turnId && latestUserMessage && !requestedFocusId) {
+        // A lost acknowledgement can be retried after the automatic routing
+        // switch changes. Never take another lease or charge on this path.
+        const { getActiveRunId, getRunSnapshot, inputDigest } = await import("@/lib/chat-runs/store");
+        const run = await getActiveRunId({ userId, threadId });
+        if (run?.turnId === turnId) {
+          const existing = await getRunSnapshot(userId, run.id);
+          if (existing && inputDigest(existing.input) === inputDigest({
+            text: latestUserMessage.content,
+            files: (latestUserMessage.fileIds ?? []).map((id) => ({ id })),
+            budgetMinutes: existing.input.budgetMinutes,
+          })) {
+            timings.outcome = "reused";
+            const { taskReceipt } = await import("@/lib/chat-runs/http");
+            return taskReceipt({ ...run, threadId: existing.threadId, status: existing.status });
+          }
+        }
+      }
       if (!release)
         return NextResponse.json(
           { error: "A reply is already running in this chat." },

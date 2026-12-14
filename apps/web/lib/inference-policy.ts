@@ -41,6 +41,7 @@ export type ServiceStatus = "ok" | "busy" | "exhausted";
 export type InferenceQuota = { account: AccountQuota; service: ServiceStatus };
 
 export type UsageResponse = InferenceQuota & {
+  tasks?: import("./chat-runs/choice").TaskAccess;
   shared: readonly (typeof INFERENCE_POLICY.shared)[number][];
 };
 

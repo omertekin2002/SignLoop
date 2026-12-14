@@ -10,6 +10,12 @@ export function canWork(userId: string) {
       .includes(userId)
   );
 }
+export function taskAccess(userId: string) {
+  return canStartTask(userId)
+    ? { automatic: process.env.CHAT_TASK_AUTO === "1" }
+    : undefined;
+}
+
 export function canStartTask(userId: string) {
   return process.env.CHAT_TASK_STARTS === "1" && canWork(userId);
 }

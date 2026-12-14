@@ -1,0 +1,473 @@
+import {
+  database,
+  setupTaskDatabase,
+  taskOwner,
+} from "@/lib/chat-runs/test-database";
+import { task } from "@/lib/chat-runs/test-worker";
+import {
+  getActiveRunId,
+  getRunSnapshot,
+  type Owner,
+} from "@/lib/chat-runs/store";
+import { execFileSync } from "node:child_process";
+import { readdir, readFile } from "node:fs/promises";
+import {
+  afterEach,
+  beforeEach,
+  beforeAll,
+  afterAll,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { randomUUID } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import { once } from "node:events";
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from "@playwright/test";
+import { expectNoA11yViolations } from "@/e2e/axe";
+import { getInferenceQuota } from "@/lib/server-db";
+import { GET as usage } from "@/app/api/usage/route";
+import { POST as send } from "@/app/api/chat/route";
+import { GET as list } from "@/app/api/chat/threads/route";
+import { GET as thread } from "@/app/api/chat/threads/[id]/route";
+import { GET as file } from "@/app/api/chat/threads/[id]/files/[fileId]/route";
+import { GET as snapshot } from "@/app/api/chat/runs/[id]/route";
+import { GET as events } from "@/app/api/chat/runs/[id]/events/route";
+import { POST as command } from "@/app/api/chat/runs/[id]/commands/route";
+import {
+  frozenReaderResponse,
+  loadFrozenSourceSet,
+} from "@/evals/agent/sources";
+import comparison from "@/evals/agent/cases/vendor-comparison-04.json";
+import oracle from "@/evals/agent/oracle/vendor-comparison-04.json";
+
+const auth = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/auth", () => ({ auth }));
+vi.mock("@/lib/telemetry", () => ({
+  isTelemetryEnabled: false,
+  flushTelemetry: vi.fn(),
+}));
+vi.mock("@/lib/chat-runs/dispatch", () => ({
+  dispatchTask: async () => false,
+  wakeTask: async () => "pending",
+}));
+vi.mock("@/lib/model-settings", async (original) => ({
+  ...(await original<typeof import("@/lib/model-settings")>()),
+  getModelAvailabilitySnapshot: async () => ({
+    availablePrimaryModels: [],
+    availableImageInputModels: [],
+    imageGenerationAvailable: false,
+  }),
+}));
+
+let browser: Browser;
+let js: Buffer, css: string;
+let owner: Owner;
+const contexts: BrowserContext[] = [];
+const issues: string[] = [];
+const requests: string[] = [];
+const sourceSet = loadFrozenSourceSet("scheduling-vendors");
+const servers: Server[] = [];
+const params = (id: string) => ({ params: Promise.resolve({ id }) });
+type Faults = {
+  loseAcceptance?: boolean;
+  loseFinal?: boolean;
+  loseControl?: boolean;
+};
+
+// Bridge loopback requests to the actual HTTP handlers. The first chunk of
+// each subscription is followed by a cut to exercise reconnect on every wake.
+async function bridge(request: Request, theme: string, faults: Faults) {
+  const path = new URL(request.url).pathname;
+  if (path === "/")
+    return new Response(
+      '<!doctype html><html lang="en" class="' +
+        theme +
+        '"><head><title>Saved chat</title><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"></head><body><main id="workspace" style="height:100dvh"></main><script type="module" src="/app.js"></script></body></html>',
+      { headers: { "content-type": "text/html" } },
+    );
+  if (path === "/app.css")
+    return new Response(css, { headers: { "content-type": "text/css" } });
+  if (path === "/app.js")
+    return new Response(new Uint8Array(js), {
+      headers: { "content-type": "text/javascript" },
+    });
+  if (path.startsWith("/_next/") || path === "/favicon.ico")
+    return new Response(null, { status: 404 });
+  const [, , , , id, sub, fileId] = path.split("/");
+  let response: Response;
+  if (path === "/api/usage") response = await usage();
+  else if (path === "/api/chat") {
+    requests.push("send");
+    response = await send(request);
+    if (faults.loseAcceptance && response.status === 202) {
+      faults.loseAcceptance = false;
+      return null;
+    }
+  } else if (path === "/api/chat/threads") response = await list(request);
+  else if (path.startsWith("/api/chat/threads/") && id) {
+    if (sub === "files" && fileId)
+      response = await file(request, {
+        params: Promise.resolve({ id, fileId }),
+      });
+    else {
+      response = await thread(request, params(id));
+      if (
+        faults.loseFinal &&
+        (await response.clone().json()).data?.messages.length
+      ) {
+        faults.loseFinal = false;
+        return null;
+      }
+    }
+  } else if (path.startsWith("/api/chat/runs/") && id) {
+    if (sub === "commands") {
+      requests.push((await request.clone().json()).commandId);
+      response = await command(request, params(id));
+      if (faults.loseControl && response.ok) {
+        faults.loseControl = false;
+        return null;
+      }
+    } else if (sub === "events") {
+      response = await events(request, params(id));
+      if (response.ok) {
+        const reader = response.body!.getReader();
+        const { value } = await reader.read();
+        await reader.cancel();
+        return new Response(new Uint8Array(value ?? []), {
+          headers: response.headers,
+        });
+      }
+    } else response = await snapshot(request, params(id));
+  } else {
+    issues.push("Unexpected path " + path);
+    return null;
+  }
+  return response;
+}
+
+async function device(
+  width: number,
+  theme: "light" | "dark",
+  faults: Faults = {},
+) {
+  const access = randomUUID();
+  const server = createServer(async (req, res) => {
+    if (req.headers.cookie !== "synthetic=" + access) {
+      res.writeHead(404).end();
+      return;
+    }
+    try {
+      const body = [];
+      for await (const chunk of req) body.push(chunk);
+      const request = new Request(base + req.url, {
+        method: req.method,
+        headers: { "content-type": req.headers["content-type"] ?? "" },
+        body: body.length ? Buffer.concat(body) : null,
+      });
+      const reply = await bridge(request, theme, faults);
+      if (!reply) {
+        res.writeHead(200, { "content-type": "application/json" }).end("{");
+        return;
+      }
+      res.writeHead(reply.status, Object.fromEntries(reply.headers));
+      res.end(Buffer.from(await reply.arrayBuffer()));
+    } catch (error) {
+      issues.push(String(error));
+      res.destroy();
+    }
+  });
+  servers.push(server);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw Error("No loopback test port");
+  const base = "http://127.0.0.1:" + address.port;
+  const context = await browser.newContext({
+    acceptDownloads: true,
+    viewport: { width, height: width < 400 ? 667 : 850 },
+    hasTouch: width < 400,
+    isMobile: width < 400,
+    colorScheme: theme,
+    serviceWorkers: "block",
+  });
+  contexts.push(context);
+  await context.addCookies([
+    {
+      name: "synthetic",
+      value: access,
+      url: base,
+      httpOnly: true,
+      sameSite: "Strict",
+    },
+  ]);
+  await context.route(
+    (url) => url.origin !== base,
+    (route) => {
+      issues.push("Unexpected off-site request");
+      return route.abort();
+    },
+  );
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  page.on("pageerror", (error) => issues.push(error.message.slice(0, 300)));
+  await page.goto(base + "/?" + owner.threadId);
+  return page;
+}
+const button = (page: Page, name: string | RegExp) =>
+  page.getByRole("button", { name, exact: typeof name === "string" });
+const mode = (page: Page) => page.getByRole("combobox", { name: "Reply mode" });
+const input = (page: Page) =>
+  page.getByRole("textbox", { name: "Chat message" });
+const card = (page: Page) =>
+  page.getByRole("region", { name: "Background task" });
+async function visibleControls(page: Page) {
+  expect(
+    await card(page).evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  for (const control of await card(page).getByRole("button").all()) {
+    const box = await control.boundingBox();
+    expect(box).toBeTruthy();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(
+      page.viewportSize()!.height,
+    );
+  }
+}
+async function accepted() {
+  const run = await getActiveRunId(owner);
+  expect(run).toBeTruthy();
+  return { ...owner, ...run! };
+}
+
+database("saved tasks on independent devices", () => {
+  setupTaskDatabase();
+  beforeAll(async () => {
+    const dir = ".next/static/chunks/";
+    const sheets = (await readdir(dir)).filter((name) => name.endsWith(".css"));
+    css = (
+      await Promise.all(sheets.map((name) => readFile(dir + name, "utf8")))
+    ).join("\n");
+    if (!css.includes("--color-electric-iris"))
+      throw Error("Build the web application before the browser test.");
+    js = execFileSync("bun", ["tests/task-browser/bundle.mjs"], {
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    browser = await chromium.launch();
+  });
+  beforeEach(async () => {
+    owner = await taskOwner();
+    auth.mockResolvedValue(owner);
+    vi.stubEnv("CHAT_TASK_AUTO", "1");
+    for (const key of [
+      "BRAVE_SEARCH_API_KEY",
+      "FIRECRAWL_API_KEY",
+      "GEMINI_API_KEY",
+      "JINA_API_KEY",
+    ])
+      vi.stubEnv(key, "");
+    vi.stubGlobal("fetch", async (resource: RequestInfo | URL) => {
+      const read = frozenReaderResponse(
+        sourceSet,
+        resource instanceof Request ? resource.url : String(resource),
+      );
+      if (!read) throw Error("Only frozen sources are available.");
+      return read.response;
+    });
+  });
+  afterEach(async () => {
+    for (const context of contexts.splice(0)) await context.close();
+    for (const server of servers.splice(0)) {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    requests.length = 0;
+    vi.unstubAllGlobals();
+    expect(issues.splice(0)).toEqual([]);
+  });
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  it("closes the phone after three reads, replaces the worker, steers on desktop and reopens both repaired downloads", async () => {
+    const text = comparison.turns[0]!.user;
+    const phone = await device(375, "light");
+    await mode(phone).selectOption("30");
+    await input(phone).fill(text);
+    await button(phone, "Send message").click();
+    await button(phone, "Pause").waitFor();
+    const reads = oracle.steps[0]!.tool_calls!,
+      correct = oracle.steps[3]!.tool_calls!,
+      final = oracle.steps[4]!.text!;
+    const table = correct[0]!.input as { content: string };
+    const early = {
+      name: "create_file",
+      input: {
+        ...table,
+        content: table.content.replace(
+          "$9 per user per month, month to month | 108.00",
+          "$7 per user per month | 84.00",
+        ),
+      },
+    };
+    const script = [
+      reads.slice(0, 4),
+      reads.slice(4),
+      [early],
+      final,
+      correct,
+      final,
+    ];
+    const t = await task(text, (i) => script[i]!, {
+      accepted: await accepted(),
+    });
+    await t.advanceMany(5);
+    await button(phone, /Task details/).click();
+    await card(phone).getByText("Recent sources").waitFor();
+    expect(await card(phone).getByRole("link").count()).toBe(3);
+    await visibleControls(phone);
+    await expectNoA11yViolations(phone, { theme: "light" });
+    await phone.context().close();
+
+    await t.advanceMany(1);
+    await t.restart();
+    expect((await t.load()).usage.pageReads).toBe(4);
+    const desktop = await device(1280, "dark");
+    const direction = button(desktop, "Change direction");
+    await direction.press("Enter");
+    const editor = desktop.getByRole("textbox", {
+      name: "Update the current task",
+    });
+    await editor.waitFor();
+    expect(
+      await editor.evaluate((node) => node === document.activeElement),
+    ).toBe(true);
+    await editor.press("Escape");
+    expect(
+      await direction.evaluate((node) => node === document.activeElement),
+    ).toBe(true);
+    await direction.press("Space");
+    const steer = "Only recommend products with a confirmed free trial.";
+    await editor.fill(steer);
+    await expectNoA11yViolations(desktop, { theme: "dark" });
+    await button(desktop, "Apply change").press("Enter");
+    await editor.waitFor({ state: "hidden" });
+    await card(desktop).getByText(steer, { exact: true }).waitFor();
+    expect((await t.snapshot())!.goalVersion).toBe(2);
+    await desktop.context().close();
+    await t.drain();
+    expect(t.prompts[4]).toMatch(/Calendrome/);
+    expect(t.prompts[4]).toContain("no readable PDF");
+    expect(t.reviews).toHaveLength(1);
+    expect((await t.snapshot())?.status).toBe("completed");
+    expect((await getInferenceQuota(owner.userId)).account.used).toBe(1);
+    const reconnected = await device(320, "dark");
+    const links = reconnected.locator("a[download]");
+    await links.first().waitFor();
+    expect(await links.count()).toBe(2);
+    for (const link of await links.all()) {
+      const download = reconnected.waitForEvent("download");
+      await link.click();
+      const result = await download;
+      expect(await result.failure(), result.url()).toBeNull();
+      const bytes = await readFile(await result.path());
+      if (result.suggestedFilename().endsWith(".pdf"))
+        expect(bytes.toString("ascii", 0, 4)).toBe("%PDF");
+      else expect(bytes.toString()).toContain("108.00");
+    }
+    expect(requests.filter((r) => r === "send")).toHaveLength(1);
+  });
+
+  it("recovers lost acceptance, command and final responses, keeping the same turn and command identities", async () => {
+    const faults = { loseAcceptance: true, loseControl: true, loseFinal: true };
+    const page = await device(320, "light", faults);
+    const text = "Write a haiku in the background.";
+    await mode(page).selectOption("auto");
+    await input(page).fill(text);
+    expect(await mode(page).inputValue()).toBe("auto");
+    await button(page, "Send message").click();
+    await button(page, "Pause").waitFor();
+    const run = await accepted();
+    const t = await task(
+      text,
+      () =>
+        "Old pond in the shade\nA small frog disturbs the light\nRipples climb the bank",
+      { accepted: run },
+    );
+    await button(page, "Change direction").click();
+    const editor = page.getByRole("textbox", {
+      name: "Update the current task",
+    });
+    await editor.fill("Use a pond.");
+    await button(page, "Apply change").click();
+    await card(page).getByRole("alert").waitFor();
+    await visibleControls(page);
+    await button(page, "Apply change").click();
+    await editor.waitFor({ state: "hidden" });
+    expect(requests[1]).toBeTruthy();
+    expect(requests[1]).toBe(requests[2]);
+    expect((await t.snapshot())!.amendments).toEqual(["Use a pond."]);
+    await button(page, "Pause").click();
+    await button(page, "Resume").waitFor();
+    await page.reload();
+    await button(page, "Resume").click();
+    await button(page, "Pause").waitFor();
+    await t.drain();
+    await page
+      .getByText(/Old pond in the shade/)
+      .first()
+      .waitFor();
+    expect(faults).toEqual({
+      loseAcceptance: false,
+      loseControl: false,
+      loseFinal: false,
+    });
+    expect(await card(page).count()).toBe(0);
+    expect(requests.filter((r) => r === "send")).toHaveLength(1);
+    expect((await t.turn())!).toHaveLength(2);
+  });
+
+  it("keeps a queued turn separate and switches to it after Stop", async () => {
+    const page = await device(375, "dark");
+    await mode(page).selectOption("60");
+    await input(page).fill("Draft an outline.");
+    await button(page, "Send message").click();
+    await button(page, "Queue next").click();
+    const current = await accepted();
+    expect(
+      (await getRunSnapshot(owner.userId, current.id))!.input.budgetMinutes,
+    ).toBe(60);
+    await page
+      .getByRole("textbox", { name: /Next task/ })
+      .fill("Write a poem.");
+    await button(page, "Add to queue").click();
+    await card(page)
+      .getByText(/Queued next/)
+      .waitFor();
+    await button(page, "Stop").click();
+    await card(page)
+      .getByText("Stopping your task", { exact: false })
+      .last()
+      .waitFor();
+    const t = await task("Draft an outline.", () => "never", {
+      accepted: current,
+    });
+    await t.drain();
+    await card(page).getByText("Write a poem.", { exact: true }).waitFor();
+    expect((await accepted()).id).not.toBe(current.id);
+    expect((await getInferenceQuota(owner.userId)).account.used).toBe(2);
+  });
+});

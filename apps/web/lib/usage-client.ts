@@ -60,7 +60,9 @@ export function parseUsageResponse(value: unknown): UsageResponse | null {
           item === "chat" || item === "analysis",
       )
     : [];
-  return account && service ? { account, shared, service } : null;
+  const tasks = isRecord(value.tasks) && typeof value.tasks.automatic === "boolean"
+    ? { automatic: value.tasks.automatic } : undefined;
+  return account && service ? { account, shared, service, ...(tasks ? { tasks } : {}) } : null;
 }
 
 export type AdmissionRejectionDetails = {

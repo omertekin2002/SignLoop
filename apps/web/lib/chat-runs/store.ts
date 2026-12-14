@@ -8,6 +8,7 @@ import {
 import {
   savedChatFile,
   MAX_CHAT_FILES_PER_MESSAGE,
+  MAX_CHAT_DOCUMENT_CONTEXT,
   type ChatFileInfo,
 } from "@/lib/chat-files-constants";
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
@@ -143,7 +144,12 @@ export async function milestone(db: VercelPoolClient, id: string) {
   );
 }
 
-export function inputDigest(input: RunInput) {
+/** At the HTTP boundary the client may select IDs only. Derive descriptors
+ * from the locked thread, including the retry path. */
+export type RunSubmission = Omit<RunInput, "files"> & {
+  files: Pick<ChatFileInfo, "id">[];
+};
+export function inputDigest(input: RunSubmission) {
   return canonicalDigest({
     text: input.text,
     files: input.files.map((f) => f.id.toLowerCase()).sort(),
@@ -156,7 +162,7 @@ export async function insertRun(
   db: VercelPoolClient,
   threadId: string,
   turnId: string,
-  input: RunInput,
+  input: RunSubmission,
   queued = false,
 ) {
   // Derive every descriptor from the locked thread, including after a long upload.
@@ -169,16 +175,23 @@ export async function insertRun(
   )
     throw new RunError("invalid");
   const ids = input.files.map((f) => f.id.toLowerCase());
-  const docs = await db.query<ChatFileInfo>(
-    `SELECT id, filename AS name, media_type AS "mediaType", octet_length(file_data) AS size, warning
+  const docs = await db.query<ChatFileInfo & { characters: number }>(
+    `SELECT id, filename AS name, media_type AS "mediaType", octet_length(file_data) AS size, warning, length(text_content) AS characters
      FROM chat_files WHERE thread_id=$1 AND id=ANY($2::uuid[]) AND media_type NOT LIKE 'image/%'
      ORDER BY array_position($2::uuid[],id)`,
     [threadId, ids],
   );
-  if (docs.rows.length !== ids.length) throw new RunError("invalid");
+  if (
+    docs.rows.length !== ids.length ||
+    docs.rows.reduce((count, file) => count + file.characters, 0) >
+      MAX_CHAT_DOCUMENT_CONTEXT
+  )
+    throw new RunError("invalid");
   const canonical = {
     ...input,
-    files: docs.rows.map((f) => savedChatFile(f, threadId)),
+    files: docs.rows.map(({ characters: _characters, ...f }) =>
+      savedChatFile(f, threadId),
+    ),
   };
   const occupied = await db.query<{ n: number }>(
     `SELECT
@@ -208,9 +221,15 @@ export async function insertRun(
       queued ? "Queued for the next turn" : "Starting your task",
     ],
   );
-  await db.query("UPDATE chat_threads SET updated_at=now() WHERE id=$1", [
-    threadId,
-  ]);
+  // The owner must be able to find a first task from another device before
+  // it has an assistant message or a generated title.
+  await db.query(
+    `UPDATE chat_threads SET updated_at=now(),
+      title=CASE WHEN title='New chat' AND NOT EXISTS (
+        SELECT 1 FROM chat_messages WHERE thread_id=$1
+      ) AND NOT $3 THEN left($2,80) ELSE title END WHERE id=$1`,
+    [threadId, input.text.trim().split(/\r?\n/)[0], queued],
+  );
   await milestone(db, id);
   return id;
 }
@@ -227,7 +246,7 @@ export type AcceptedTask =
 export async function acceptRun(
   owner: Owner,
   turnId: string,
-  input: RunInput,
+  input: RunSubmission,
   signal?: AbortSignal,
 ): Promise<AcceptedTask> {
   return runTransaction(async (db) => {
@@ -255,7 +274,12 @@ export async function acceptRun(
       turnId.toLowerCase(),
     );
     if (replay) {
-      if (replay[0]?.content !== input.text.trim())
+      if (
+        replay[0]?.content !== input.text.trim() ||
+        canonicalDigest(
+          (replay[0]?.files ?? []).map((f) => f.id.toLowerCase()).sort(),
+        ) !== canonicalDigest(input.files.map((f) => f.id.toLowerCase()).sort())
+      )
         throw new RunError("conflict");
       return { replay };
     }
@@ -376,7 +400,8 @@ export async function getRunEvents(userId: string, id: string, after: number) {
   if (!data) return null;
   if (
     after > data.lastSeq ||
-    (after < data.lastSeq && data.events[0]?.seq !== after + 1)
+    data.events.length !== data.lastSeq - after ||
+    data.events.some((event, index) => event.seq !== after + index + 1)
   )
     throw new RunError("stale");
   return data;

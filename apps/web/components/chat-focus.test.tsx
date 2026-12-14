@@ -17,7 +17,7 @@ vi.mock("@/lib/privacy-consent", () => ({
 }));
 vi.mock("@/lib/usage-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/usage-client")>()),
-  useUsage: () => ({ data: undefined }),
+  useUsage: () => ({ data: enrolled ? { tasks: { automatic: true }, account: { remaining: 30 } } : undefined }),
   syncUsage: vi.fn(),
 }));
 vi.mock("@/lib/use-workspace-list", () => ({
@@ -43,6 +43,7 @@ const message = (
   content: string,
 ): ChatThreadMessage => ({ id, position, role, content, createdAt: at });
 
+let enrolled = false;
 let threadMessages: ChatThreadMessage[];
 let threadFocus: ChatThreadFocus | null;
 let requests: Array<{ url: string; method: string; body: Record<string, unknown> | null }>;
@@ -57,6 +58,7 @@ function respond(body: unknown, status = 200) {
 }
 
 beforeEach(() => {
+  enrolled = false;
   requests = [];
   threadMessages = [];
   threadFocus = null;
@@ -151,6 +153,40 @@ function renderPanel(props: PanelProps) {
 // text and is replaced once the lazily loaded Markdown renderer arrives, detaching that element.
 const composer = () => screen.getByRole("textbox", { name: "Chat message" });
 const chatPosts = () => requests.filter((request) => request.url === "/api/chat");
+
+describe("choosing background work", () => {
+  it("keeps temporary chat request-scoped until the owner copies just the draft", async () => {
+    const copy = vi.fn();
+    const text = "Create a PDF and a TXT.";
+    enrolled = true;
+    const user = userEvent.setup();
+    const temporary = renderPanel({ temporary: true, onCopyDraft: copy });
+    await user.type(composer(), text);
+    expect(screen.queryByRole("combobox", { name: "Reply mode" })).toBeNull();
+    expect(copy).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Copy to saved chat" }));
+    expect(copy).toHaveBeenCalledExactlyOnceWith({ text, budget: 30 });
+    temporary.unmount();
+    renderPanel({ copiedDraft: copy.mock.calls[0]![0] });
+    await waitFor(() => expect(composer()).toHaveValue(text));
+    expect(screen.getByRole("combobox", { name: "Reply mode" })).toHaveValue("30");
+    expect(requests).toEqual([]);
+    await user.selectOptions(screen.getByRole("combobox", { name: "Reply mode" }), "short");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    expect(chatPosts()[0]!.body).toMatchObject({
+      threadId, task: "short", messages: [{ role: "user", content: text }],
+    });
+  });
+
+  it("keeps the selector out of focused contract chat, including for enrolled owners", async () => {
+    enrolled = true;
+    renderPanel({ focusContract: { contractId, title: "Office lease" } });
+    await waitFor(() => expect(composer()).toHaveValue(contractChatDraft("Office lease")));
+    expect(screen.queryByRole("combobox", { name: "Reply mode" })).toBeNull();
+    expect(requests).toEqual([]);
+  });
+});
 
 describe("a new saved chat about a contract", () => {
   it("shows the contract and an editable draft, and sends nothing until the user presses Send", async () => {

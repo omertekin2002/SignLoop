@@ -40,7 +40,7 @@ export async function GET(
           ? { contractId: focus.contractId, title: focus.contract?.title ?? null }
           : null,
       },
-    });
+    }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     console.error("Failed to fetch chat thread:", error);
     return NextResponse.json({ error: "Failed to fetch chat thread" }, { status: 500 });

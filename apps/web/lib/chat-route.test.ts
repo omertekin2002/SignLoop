@@ -385,6 +385,40 @@ describe.each([false, true])("automatic chat titles (stream=%s)", (stream) => {
     appendChatMessagesToThread.mockResolvedValue([]);
   });
 
+  if (stream) it("uses the same single streaming call for quick and automatic short turns", async () => {
+    vi.stubEnv("CHAT_TASK_WORKERS", "1");
+    vi.stubEnv("CHAT_TASK_STARTS", "1");
+    vi.stubEnv("CHAT_TASK_AUTO", "1");
+    vi.stubEnv("CHAT_TASK_OWNER_IDS", "owner");
+    try {
+      getChatTurnByTurnId.mockResolvedValue(null);
+      const times: number[][] = [[], []];
+      for (let i = 0; i < 22; i++) {
+        for (const mode of (i % 2 ? [0, 1] : [1, 0])) {
+          const req = request({
+            turnId: crypto.randomUUID(), task: mode ? "auto" : undefined,
+            messages: [{role:"user", content:"Write a haiku."}],
+          });
+          const started = performance.now();
+          const response = await POST(req);
+          const reader = response.body!.getReader();
+          const { value } = await reader.read();
+          const elapsed = performance.now() - started;
+          if (i >= 2) times[mode]!.push(elapsed);
+          expect(new TextDecoder().decode(value)).toContain('"type":"delta"');
+          while (!(await reader.read()).done) { /* drain through persistence */ }
+        }
+      }
+      expect(generateChatReplyStream).toHaveBeenCalledTimes(44);
+      expect(appendChatMessagesToThread).toHaveBeenCalledTimes(44);
+      // Observational only. CI load must not make a correctness check flaky.
+      const [legacy, auto] = times.map((list) => list.sort((a,b)=>a-b)[10]!.toFixed(3));
+      console.info("Short chat median milliseconds to first delta (20 paired synthetic turns)", { legacy, auto });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("accepts an authenticated temporary document body above the anonymous limit", async () => {
     const document = {
       id: "abcdef01-2345-4678-9abc-def012345678",

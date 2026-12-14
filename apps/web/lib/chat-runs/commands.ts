@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { canStartTask } from "./policy";
+import { canStartTask, canWork } from "./policy";
 import { storableText } from "./text";
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
 import {
@@ -99,6 +99,13 @@ export async function submitCommand(
         (run.expiresAt && run.expiresAt <= run.asOf))
     )
       throw new RunError("stale");
+    // Reading, pausing and stopping remain available after enrollment ends.
+    // A previously acknowledged command can always be replayed above.
+    if (
+      (action.type === "steer" || action.type === "resume") &&
+      !canWork(userId)
+    )
+      throw new RunError("conflict");
     let status: RunStatus = run.status;
     let message = run.message;
     let work = run.work;

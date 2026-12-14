@@ -1,0 +1,434 @@
+"use client";
+
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  ArrowRight,
+  ChevronDown,
+  Circle,
+  CircleCheck,
+  Clock,
+  Pause,
+  Play,
+  Square,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { formatFileSize, cn } from "@/lib/utils";
+import {
+  isFinished,
+  type RunSnapshot,
+  type RunStatus,
+} from "@/lib/chat-runs/types";
+import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
+import { useChatTask } from "./use-chat-task";
+
+const labels: Record<RunStatus, string> = {
+  queued: "Queued",
+  starting: "Starting",
+  working: "Working",
+  verifying: "Verifying",
+  waiting: "Waiting",
+  paused: "Paused",
+  needs_input: "Needs your input",
+  stopping: "Stopping",
+  completed: "Completed",
+  partial: "Partial",
+  blocked: "Blocked",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
+function duration(ms: number) {
+  const seconds = Math.floor(Math.max(0, ms) / 1000);
+  return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+}
+
+function BudgetClock({
+  task,
+  received,
+}: {
+  task: RunSnapshot;
+  received: number;
+}) {
+  const [now, setNow] = useState(Date.now);
+  const frozen = task.expiresAt !== null || isFinished(task.status);
+  useEffect(() => {
+    if (frozen) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [frozen]);
+  const budget = task.input.budgetMinutes * 60_000;
+  const remaining = Math.max(
+    0,
+    task.remainingMs - (frozen ? 0 : Math.max(0, now - received)),
+  );
+  return (
+    <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-foreground">
+      <Clock aria-hidden className="size-3.5" />
+      {duration(budget - remaining)} of {task.input.budgetMinutes} min
+      {task.status === "starting" && budget - remaining > 30_000
+        ? " · Start delayed"
+        : null}
+    </span>
+  );
+}
+
+function sourceLink(url: string) {
+  try {
+    const parsed = new URL(url);
+    if (
+      ["https:", "http:"].includes(parsed.protocol) &&
+      !parsed.username &&
+      !parsed.password
+    )
+      return parsed.href;
+  } catch {
+    /* An invalid caption is still readable as text. */
+  }
+  return undefined;
+}
+
+function TaskDetails({ task }: { task: RunSnapshot }) {
+  return (
+    <div className="space-y-3 border-t px-4 py-3 text-sm [overflow-wrap:anywhere]">
+      <div>
+        <h2 className="font-medium">Your request</h2>
+        <p className="whitespace-pre-wrap text-subtle-foreground">
+          {task.input.text}
+        </p>
+        {task.input.files.map((file) => (
+          <p key={file.id} className="text-muted-foreground">
+            {file.name}
+          </p>
+        ))}
+        {task.amendments.map((text, i) => (
+          <p key={i} className="mt-1 whitespace-pre-wrap">
+            <span className="text-primary-text">Update {i + 1}</span> · {text}
+          </p>
+        ))}
+      </div>
+      {task.requirements.length > 0 && (
+        <div>
+          <h2 className="font-medium">Requirements</h2>
+          <ul className="mt-1 space-y-1.5">
+            {task.requirements.map((item) => (
+              <li key={item.id} className="flex items-start gap-2">
+                {item.checked ? (
+                  <CircleCheck
+                    className="mt-1 size-4 shrink-0 text-success"
+                    aria-hidden
+                  />
+                ) : (
+                  <Circle
+                    className="mt-1 size-4 shrink-0 text-muted-foreground"
+                    aria-hidden
+                  />
+                )}
+                <span>
+                  <span className="text-muted-foreground">
+                    {item.checked ? "Checked" : "Pending"} ·{" "}
+                  </span>
+                  {item.criterion}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {task.assumptions.length > 0 && (
+        <div>
+          <h2 className="font-medium">Assumptions</h2>
+          {task.assumptions.map((text, index) => (
+            <p key={index}>{text}</p>
+          ))}
+        </div>
+      )}
+      {task.sources.length > 0 && (
+        <div>
+          <h2 className="font-medium">Recent sources</h2>
+          <ul>
+            {task.sources.map(({ id, url, title, status }) => {
+              const href = sourceLink(url);
+              return (
+                <li key={id} className="mt-1">
+                  <span className="text-muted-foreground">
+                    {status >= 200 && status < 300 ? "Read" : "Unavailable"}{" "}
+                    ·{" "}
+                  </span>
+                  {href ? (
+                    <a
+                      href={href}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="text-primary-text underline underline-offset-2"
+                    >
+                      {title || url}
+                    </a>
+                  ) : (
+                    title || url
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {task.files.length > 0 && (
+        <div>
+          <h2 className="font-medium">Draft files · awaiting verification</h2>
+          {task.files.map((f) => (
+            <p key={f.id}>
+              {f.name}{" "}
+              <span className="text-muted-foreground">
+                · v{f.revision} · {formatFileSize(f.size)}
+              </span>
+            </p>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Editor = "steer" | "queue_next";
+
+export function ChatTaskCard({
+  threadId,
+  id,
+  onEnd,
+  onQuotaChange,
+  canQueue,
+}: {
+  threadId: string;
+  id: string;
+  onEnd: () => Promise<boolean>;
+  onQuotaChange: () => void;
+  canQueue: boolean;
+}) {
+  const { state, connection, feedback, pending, retry, submit } = useChatTask(
+    threadId,
+    id,
+    onEnd,
+    onQuotaChange,
+  );
+  const task = state?.task;
+  const [open, setOpen] = useState(false);
+  const [editor, setEditor] = useState<Editor>();
+  const [draft, setDraft] = useState({ steer: "", queue_next: "" });
+  const details = useId();
+  const input = useRef<HTMLTextAreaElement>(null);
+  const direction = useRef<HTMLButtonElement>(null);
+  const queue = useRef<HTMLButtonElement>(null);
+  const question = task?.status === "needs_input";
+  const paused = task?.status === "paused";
+  const controls = task
+    ? !isFinished(task.status) && task.status !== "stopping"
+    : !!connection;
+  const dismissed = useRef<Editor | null>(null);
+  useEffect(() => {
+    if (editor) input.current?.focus();
+    else if (dismissed.current) {
+      const trigger = dismissed.current === "steer" ? direction : queue;
+      (trigger.current ?? direction.current)?.focus();
+      dismissed.current = null;
+    }
+  }, [editor]);
+  function dismiss(mode: Editor) {
+    dismissed.current = mode;
+    setEditor(undefined);
+  }
+  const checked = task?.requirements.filter((item) => item.checked).length ?? 0;
+  const actionClass = "min-h-9 px-2.5 [@media(pointer:coarse)]:min-h-11";
+  return (
+    <section
+      aria-label="Background task"
+      className="mx-auto flex max-h-[min(74dvh,100%)] w-full max-w-3xl flex-col overflow-auto rounded-card border bg-card text-card-foreground"
+    >
+      <div className="min-h-16 flex-auto overflow-y-auto overscroll-contain">
+        <button
+          type="button"
+          disabled={!task}
+          aria-expanded={open}
+          aria-controls={details}
+          onClick={() => setOpen((value) => !value)}
+          className="flex w-full items-center justify-between gap-3 rounded-card px-4 py-3 text-left hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="text-sm font-semibold text-primary-text">
+                {task ? labels[task.status] : "Loading task"}
+              </span>
+              {state && <BudgetClock {...state} />}
+              {task && task.requirements.length > 0 && (
+                <span className="text-xs text-muted-foreground">
+                  {checked} of {task.requirements.length} checked
+                </span>
+              )}
+            </span>
+            {task && !open && (
+              <span className="mt-1 line-clamp-3 text-sm [overflow-wrap:anywhere]">
+                {task.amendments.at(-1) ?? task.input.text}
+              </span>
+            )}
+            <span className="sr-only">Task details</span>
+          </span>
+          <ChevronDown
+            aria-hidden
+            className={cn("size-4 shrink-0", open && "rotate-180")}
+          />
+        </button>
+        <div className="space-y-1 px-4 pb-3 text-sm [overflow-wrap:anywhere]">
+          <p role="status" aria-live="polite" aria-atomic="true">
+            {task && <span className="sr-only">{labels[task.status]}. </span>}
+            {task?.message ?? "Reading progress…"}
+          </p>
+          {task?.expiresAt && (
+            <p className="text-xs text-muted-foreground">
+              Time is paused until you respond, or until{" "}
+              {new Date(task.expiresAt).toLocaleString()}.
+            </p>
+          )}
+          {task?.queued && (
+            <p className="text-subtle-foreground">
+              Queued next · {task.queued}
+            </p>
+          )}
+          {connection && (
+            <p role="status">
+              {connection}{" "}
+              <Button size="sm" variant="link" onClick={retry}>
+                Refresh
+              </Button>
+            </p>
+          )}
+          {feedback && (
+            <p role="alert" className="text-highlight">
+              {feedback}
+            </p>
+          )}
+        </div>
+        <div id={details} hidden={!open}>
+          {open && task && <TaskDetails task={task} />}
+        </div>
+      </div>
+      {controls && (
+        <div className="shrink-0 border-t p-2">
+          {editor && (
+            <form
+              className="space-y-2 px-1 py-1"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                if (!draft[editor].trim() || pending) return;
+                if (await submit({ type: editor, text: draft[editor] })) {
+                  setDraft((value) => ({ ...value, [editor]: "" }));
+                  dismiss(editor);
+                }
+              }}
+            >
+              <label className="block text-[13px] font-medium">
+                {editor === "queue_next"
+                  ? "Next task · uses one request and the same time limit"
+                  : question
+                    ? "Your answer"
+                    : "Update the current task"}
+                <textarea
+                  ref={input}
+                  value={draft[editor]}
+                  maxLength={MAX_CHAT_MESSAGE_LENGTH}
+                  required
+                  className="mt-1 block h-20 max-h-[20dvh] w-full resize-none rounded-button border border-input bg-background p-2 text-base font-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm"
+                  disabled={!!pending}
+                  onChange={(event) =>
+                    setDraft({ ...draft, [editor]: event.target.value })
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape" && !pending) dismiss(editor);
+                  }}
+                />
+              </label>
+              <div className="flex flex-wrap justify-end gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className={actionClass}
+                  disabled={!!pending}
+                  onClick={() => dismiss(editor)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  className={actionClass}
+                  disabled={!!pending || !draft[editor].trim()}
+                >
+                  {editor === "queue_next"
+                    ? "Add to queue"
+                    : question
+                      ? "Send answer"
+                      : "Apply change"}{" "}
+                  <ArrowRight aria-hidden />
+                </Button>
+              </div>
+            </form>
+          )}
+          <div className="flex flex-wrap items-center gap-1">
+            {task && !editor && (
+              <>
+                {!question && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={actionClass}
+                    variant="outline"
+                    disabled={!!pending}
+                    onClick={() =>
+                      void submit({ type: paused ? "resume" : "pause" })
+                    }
+                  >
+                    {paused ? <Play aria-hidden /> : <Pause aria-hidden />}{" "}
+                    {paused ? "Resume" : "Pause"}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  ref={direction}
+                  size="sm"
+                  className={actionClass}
+                  variant={question ? "default" : "ghost"}
+                  disabled={!!pending}
+                  onClick={() => setEditor("steer")}
+                >
+                  {question ? "Answer question" : "Change direction"}
+                </Button>
+                {!task.queued && canQueue && (
+                  <Button
+                    type="button"
+                    ref={queue}
+                    size="sm"
+                    className={actionClass}
+                    variant="ghost"
+                    disabled={!!pending}
+                    onClick={() => setEditor("queue_next")}
+                  >
+                    Queue next
+                  </Button>
+                )}
+              </>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className={cn(actionClass, "ml-auto text-destructive")}
+              disabled={pending === "stop"}
+              onClick={() => void submit({ type: "stop" })}
+            >
+              <Square aria-hidden /> Stop
+            </Button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

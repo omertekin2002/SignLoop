@@ -110,6 +110,7 @@ export type ChatThreadFocus = {
 };
 
 export type ChatThreadDetail = {
+  activeRun?: { id: string; turnId: string };
   id: string;
   title: string;
   messages: ChatThreadMessage[];

@@ -19,6 +19,9 @@ import {
 } from "@/components/chat-files";
 import { MessageQuoteChecks } from "@/components/chat-quote-checks";
 import { ChatApprovalCard } from "@/components/chat-approval-card";
+import { TaskChoiceSelect, TemporaryTaskOffer, type SavedDraft } from "@/components/chat-task-choice";
+import type { TaskChoice } from "@/lib/chat-runs/choice";
+import { ChatTaskCard } from "@/components/chat-task-card";
 import { ChatPlanCard } from "@/components/chat-plan-card";
 import type { ChatPlan } from "@/lib/chat-plan";
 import {
@@ -872,6 +875,8 @@ type ChatPanelProps = {
   temporary?: boolean;
   temporarySessionKey?: number;
   initialPrompt?: string;
+  copiedDraft?: SavedDraft;
+  onCopyDraft?: (draft: SavedDraft) => void;
   active?: boolean;
   onContentChange?: (hasContent: boolean) => void;
   /**
@@ -979,6 +984,8 @@ export const ChatPanel = memo(function ChatPanel({
   temporary = false,
   temporarySessionKey = 0,
   initialPrompt,
+  copiedDraft,
+  onCopyDraft,
   active = true,
   onContentChange,
   focusContract = null,
@@ -991,6 +998,7 @@ export const ChatPanel = memo(function ChatPanel({
   const usageQuery = useUsage(isLoaded && Boolean(user));
   const usageNote = composerUsageNote(usageQuery.data?.account);
   const quotaExhausted = usageQuery.data?.account.remaining === 0;
+  const [mode, setMode] = useState<TaskChoice | undefined>(copiedDraft?.budget);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [persistenceWarning, setPersistenceWarning] = useState(false);
   const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
@@ -1041,6 +1049,7 @@ export const ChatPanel = memo(function ChatPanel({
   const previousActiveThreadIdRef = useRef<string | null>(null);
   // The thread on screen, read after an awaited approval to drop a result for a thread left since.
   const activeThreadIdRef = useRef<string | null>(null);
+  const pendingTask = useRef<{threadId: string; turnId: string; until: number} | null>(null);
   const [attachmentAdapter] = useState(chatAttachmentAdapter);
   // Object URLs for streamed generated images, revoked once no message in this panel shows them.
   const [imageUrls] = useState(createChatImageUrls);
@@ -1092,8 +1101,16 @@ export const ChatPanel = memo(function ChatPanel({
     ...chatThreadOptions(activeThreadId),
     enabled: !temporary && Boolean(activeThreadId),
     ...(isPendingInterruptedFirstTurn(activeThreadId) ? { staleTime: 0 } : {}),
+    ...(usageQuery.data?.tasks && !newlyCreatedThreadIdsRef.current.has(activeThreadId ?? "")
+      ? { refetchOnMount: "always" as const, refetchOnWindowFocus: "always" as const } : {}),
     refetchInterval: (query) => {
       if (!activeThreadId) return false;
+      const waiting = pendingTask.current;
+      if (waiting?.threadId === activeThreadId) {
+        if (waiting.until > Date.now() && !query.state.data?.activeRun &&
+            !query.state.data?.messages.some((message) => message.turnId === waiting.turnId)) return 1000;
+        pendingTask.current = null;
+      }
       if (query.state.data?.messages.length || query.state.data?.focus) {
         pendingInterruptedFirstTurns.delete(activeThreadId);
         return false;
@@ -1108,6 +1125,19 @@ export const ChatPanel = memo(function ChatPanel({
       ? (activeThreadQuery.data?.focus ?? startedFocus[activeThreadId] ?? null)
       : null;
   const scopeFocus = threadFocus ?? pendingFocus;
+  const activeRun = !temporary && activeThreadId && activeThreadQuery.data?.id === activeThreadId
+    ? activeThreadQuery.data.activeRun : undefined;
+  const taskAccess = !scopeFocus && !temporary ? usageQuery.data?.tasks : undefined;
+  const taskChoice: TaskChoice = mode ?? (taskAccess?.automatic ? "auto" : "short");
+  const refetchThread = activeThreadQuery.refetch;
+  const taskSettled = useCallback(async () => {
+    if (!activeThreadId || activeThreadIdRef.current !== activeThreadId) return false;
+    const result = await refetchThread();
+    if (result.isError || !result.data || result.data.activeRun?.id === activeRun?.id) return false;
+    void syncUsage(queryClient);
+    void refreshWorkspaceList(queryClient, "chat-threads", "/chat/threads").catch(() => {});
+    return true;
+  }, [activeThreadId, activeRun?.id, queryClient, refetchThread]);
   // Sent with each turn while the contract is available; the server keeps the thread's stored
   // focus whatever the client sends, and checks the contract's owner every turn.
   const focusContractIdToSend =
@@ -1309,7 +1339,13 @@ export const ChatPanel = memo(function ChatPanel({
           temporary,
         );
 
+        const turnId = !temporary && latestMessage?.role === "user"
+          ? turnIdFor(latestMessage.id) : undefined;
+        const task = taskAccess && turnId
+          ? attachments.some((file) => file.type === "image") ? "short" : taskChoice
+          : undefined;
         let completedSnapshot: ChatApiStreamSnapshot | null = null;
+        let recovered = false;
         let streamStarted = false;
         let httpRejected = false;
         // Only saved chats keep a plan; the newest one this run streamed.
@@ -1326,10 +1362,8 @@ export const ChatPanel = memo(function ChatPanel({
               threadId: temporary ? undefined : threadId,
               // Retry resends the same user message, so it sends the same turn id, and the server
               // returns that turn if it was already saved instead of answering and saving it twice.
-              turnId:
-                !temporary && latestMessage?.role === "user"
-                  ? turnIdFor(latestMessage.id)
-                  : undefined,
+              turnId,
+              task,
               ...(!temporary && focusContractIdToSend
                 ? { focusContractId: focusContractIdToSend }
                 : {}),
@@ -1364,6 +1398,12 @@ export const ChatPanel = memo(function ChatPanel({
             imageUrls,
           )) {
             assertCurrent();
+            if (snapshot.run) {
+              if (!task || snapshot.run.threadId !== threadId || snapshot.run.turnId !== turnId)
+                throw new Error("The task acknowledgement did not match this question.");
+              completedSnapshot = snapshot;
+              break;
+            }
             completedSnapshot = snapshot.done ? snapshot : completedSnapshot;
             if (
               planThreadId &&
@@ -1396,9 +1436,37 @@ export const ChatPanel = memo(function ChatPanel({
               },
             };
           }
+        } catch (error) {
+          // A dropped response may already have a committed task. Read through
+          // the same owner-scoped cache before surfacing a retry invitation.
+          if (!httpRejected && !abortSignal.aborted && task && task !== "short" && threadId && turnId) {
+            const key = { queryKey: ["chat-thread", threadId] };
+            await queryClient.cancelQueries(key);
+            const thread = await queryClient.fetchQuery({
+              ...chatThreadOptions(threadId), staleTime: 0, retry: false,
+            }).catch(() => null);
+            assertCurrent();
+            if (thread?.activeRun?.turnId === turnId || thread?.messages.some((m) => m.turnId === turnId)) {
+              recovered = true;
+              newlyCreatedThreadIdsRef.current.delete(threadId);
+              void syncUsage(queryClient);
+              void refreshWorkspaceList(queryClient, "chat-threads", "/chat/threads").catch(() => {});
+              return;
+            }
+          }
+          throw error;
         } finally {
           if (streamStarted) {
             void syncUsage(queryClient, completedSnapshot?.quota);
+          }
+          if (!recovered && task && task !== "short" && threadId && turnId && !completedSnapshot) {
+            // The request may have committed even if its acknowledgement was
+            // lost. Re-read the active task or saved pair, never submit again.
+            if (!httpRejected) pendingTask.current = {
+              threadId, turnId, until: Date.now() + PENDING_INTERRUPTED_FIRST_TURN_MS,
+            };
+            const key = { queryKey: ["chat-thread", threadId] };
+            void queryClient.cancelQueries(key).then(() => queryClient.invalidateQueries(key));
           }
           // A run that never finished still saved each plan it streamed.
           if (planThreadId && !completedSnapshot && streamedPlan !== undefined)
@@ -1433,6 +1501,19 @@ export const ChatPanel = memo(function ChatPanel({
           throw new Error("Chat stream ended before completion.");
         }
 
+        if (completedSnapshot.run && threadId) {
+          const run = completedSnapshot.run;
+          await queryClient.cancelQueries({ queryKey: ["chat-thread", threadId] });
+          assertCurrent();
+          newlyCreatedThreadIdsRef.current.delete(threadId);
+          hydratedSignatureRef.current = null;
+          queryClient.setQueryData<ChatThreadDetail>(["chat-thread", threadId], (previous) => ({
+            id: run.threadId, title: "Chat", hasMore: false, messages: [], ...previous,
+            activeRun: { id: run.id, turnId: run.turnId },
+          }));
+          void refreshWorkspaceList(queryClient, "chat-threads", "/chat/threads").catch(() => {});
+          return;
+        }
         if (!temporary) {
           if (threadId) pendingInterruptedFirstTurns.delete(threadId);
           setPersistenceWarning(completedSnapshot.persisted === false);
@@ -1493,6 +1574,8 @@ export const ChatPanel = memo(function ChatPanel({
     }),
     [
       activeThreadId,
+      taskChoice,
+      taskAccess,
       focusContractIdToSend,
       onThreadSelected,
       pendingFocusId,
@@ -1590,8 +1673,8 @@ export const ChatPanel = memo(function ChatPanel({
   }, [runtime, temporary, temporarySessionKey]);
 
   useEffect(() => {
-    const prompt = initialPrompt?.trim();
-    if (!temporary || !prompt || !privacyAcknowledged) return;
+    const prompt = temporary ? initialPrompt?.trim() : copiedDraft?.text;
+    if (!prompt || !privacyAcknowledged) return;
     const signature = `temporary-prompt:${prompt}`;
     let canceled = false;
     // A URL supplies a draft; only the user can submit it. Defer past Strict Mode replay.
@@ -1603,7 +1686,7 @@ export const ChatPanel = memo(function ChatPanel({
     return () => {
       canceled = true;
     };
-  }, [initialPrompt, privacyAcknowledged, runtime, temporary]);
+  }, [initialPrompt, copiedDraft, privacyAcknowledged, runtime, temporary]);
 
   // A chat about a contract starts with an editable draft naming it. Only the user sends it.
   const draftTitle =
@@ -1657,12 +1740,12 @@ export const ChatPanel = memo(function ChatPanel({
     const thread = activeThreadQuery.data;
     if (!thread) return;
 
-    const signature = threadHydrationSignature(thread.id, thread.messages);
+    const signature = threadHydrationSignature(thread.id, thread.messages) + (thread.activeRun?.id ?? "");
     const isNewlyCreatedThread = newlyCreatedThreadIdsRef.current.has(
       thread.id,
     );
     if (
-      isNewlyCreatedThread &&
+      isNewlyCreatedThread && !thread.activeRun &&
       (thread.messages.length === 0 || runtime.thread.getState().isRunning)
     ) {
       // The local first turn (including its retry/error state) owns the runtime until it finishes.
@@ -1975,7 +2058,7 @@ export const ChatPanel = memo(function ChatPanel({
   };
   const approvalContext: ChatApprovalContextValue = {
     canResolve:
-      !temporary &&
+      !temporary && !activeRun &&
       Boolean(activeThreadId) &&
       Boolean(user) &&
       !persistenceWarning &&
@@ -2045,6 +2128,7 @@ export const ChatPanel = memo(function ChatPanel({
     inputRef.current?.focus();
   };
   const composerDisabled =
+    Boolean(activeRun) ||
     !privacyAcknowledged ||
     busyApproval !== null ||
     busyContinue ||
@@ -2111,7 +2195,7 @@ export const ChatPanel = memo(function ChatPanel({
                 </div>
               ) : (
                 <>
-                  <ThreadPrimitive.Empty>
+                  {!activeRun && <ThreadPrimitive.Empty>
                     <div data-chat-intro="" className="mx-auto max-w-3xl space-y-3 text-center">
                       <h1 className="text-balance text-[clamp(32px,6vw,48px)] font-medium leading-[1.12] tracking-[-0.05em]">
                         {scopeFocus ? (
@@ -2128,7 +2212,7 @@ export const ChatPanel = memo(function ChatPanel({
                             : "Paste a clause or ask a question. Remove sensitive details first."}
                       </p>
                     </div>
-                  </ThreadPrimitive.Empty>
+                  </ThreadPrimitive.Empty>}
 
                   <div className="mx-auto w-full max-w-3xl">
                     <ThreadPrimitive.Messages
@@ -2139,6 +2223,13 @@ export const ChatPanel = memo(function ChatPanel({
               )}
             </ChatViewport>
 
+            {activeRun && activeThreadId ? (
+              <div className={cn("flex min-h-0 shrink-0 flex-col px-4 pb-4 sm:px-6", !activeThreadQuery.data?.messages.length && "mb-[min(20dvh,10rem)]")}>
+                <ChatTaskCard key={activeRun.id} id={activeRun.id} threadId={activeThreadId}
+                  onEnd={taskSettled} onQuotaChange={() => void syncUsage(queryClient)}
+                  canQueue={!!taskAccess && !quotaExhausted} />
+              </div>
+            ) : (
             <ComposerPrimitive.Root
               className="shrink-0 bg-transparent px-4 pb-2 pt-1 sm:px-6 sm:pb-3 sm:pt-2"
               // Enter submits the form directly, so the zero-quota guard sits here as well as on Send.
@@ -2146,6 +2237,7 @@ export const ChatPanel = memo(function ChatPanel({
                 if (quotaExhausted) event.preventDefault();
               }}
             >
+              {temporary && usageQuery.data?.tasks && onCopyDraft && <TemporaryTaskOffer onCopy={onCopyDraft} />}
               {scopeFocus && !isHydratingThread && !isThreadUnavailable ? (
                 <ChatScopeLine focus={scopeFocus} started={Boolean(threadFocus)} />
               ) : null}
@@ -2232,6 +2324,7 @@ export const ChatPanel = memo(function ChatPanel({
                       Sign in to attach files
                     </a>
                   )}
+                  {taskAccess && <TaskChoiceSelect access={taskAccess} value={taskChoice} change={setMode} />}
                   {temporary && (
                     <span className="hidden items-center gap-1.5 border-l pl-4 text-xs text-muted-foreground sm:inline-flex">
                       <Clock className="size-3.5" aria-hidden="true" /> Temporary chat
@@ -2271,13 +2364,15 @@ export const ChatPanel = memo(function ChatPanel({
                   ? "Conversation history is loading. Sending is disabled until it finishes."
                   : temporary
                     ? "Temporary chat is not saved. AI may produce inaccurate information."
-                    : "AI may produce inaccurate information about laws or guidelines. Keep original records."}
+                    : taskAccess && typeof taskChoice === "number"
+                      ? "Works for up to " + taskChoice + " minutes, even with this tab closed. Check the result before using it."
+                      : "AI may produce inaccurate information about laws or guidelines. Keep original records."}
                 {usageNote ? " · " : null}
                 {/* Rendered while empty so the count is announced when it first appears. */}
                 <span aria-live="polite">{usageNote}</span>
               </div>
-            </ComposerPrimitive.Root>
-            {!scopeFocus && !isHydratingThread && !isThreadUnavailable && (
+            </ComposerPrimitive.Root>)}
+            {!activeRun && !scopeFocus && !isHydratingThread && !isThreadUnavailable && (
               <ThreadPrimitive.Empty>
                 <div className="shrink-0 px-4 pt-4 sm:px-6 sm:pt-5">
                   <div className="mx-auto grid max-w-3xl gap-2 sm:grid-cols-3 sm:gap-3">

@@ -308,7 +308,16 @@ for (const path of ["/dashboard", "/sign-in"]) {
   });
 }
 
-for (const path of ["/api/usage", "/api/contracts", "/api/account/export", "/api/uploads"]) {
+const privateTask = "/api/chat/runs/11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+test("unauthenticated viewers cannot stop a saved task", async ({ request }) => {
+  const response = await request.post(privateTask + "/commands", {
+    data: { action: { type: "stop" } }, maxRedirects: 0,
+  });
+  expect(response.status()).toBe(401);
+  expect(await response.json()).toEqual({ error: "Unauthorized" });
+});
+
+for (const path of ["/api/usage", "/api/contracts", "/api/account/export", "/api/uploads", privateTask, privateTask + "/events?after=0"]) {
   test(`unauthenticated GET ${path} returns a JSON 401`, async ({ request }) => {
     const response = await request.get(path, { maxRedirects: 0 });
     expect(response.status()).toBe(401);
