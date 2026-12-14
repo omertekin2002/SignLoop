@@ -8,6 +8,7 @@ import {
   CHAT_FILE_TYPES,
   chatFileName,
   MAX_CHAT_GENERATED_FILE_BYTES,
+  MAX_CHAT_FILE_TEXT,
   type ChatFileFormat,
   type ChatFileInfo,
 } from "@/lib/chat-files-shared";
@@ -102,19 +103,22 @@ export async function generateChatFile(input: {
   name: string;
   format: ChatFileFormat;
   content: string;
+  workspaceText?: boolean;
 }): Promise<GeneratedChatFile> {
   const stem =
     chatFileName(input.name)
-      .replace(/\.(pdf|txt|docx)$/i, "")
+      .replace(/\.(pdf|txt|md|markdown|docx)$/i, "")
       .slice(0, 170) || "document";
   const name = `${stem}.${input.format}`;
   const content = input.content.replace(/\p{Cc}/gu, (character) =>
     "\r\n\t".includes(character) ? character : "",
   );
-  if (!content.trim() || content.length > 60_000)
-    throw new Error("Files must contain between 1 and 60,000 characters.");
+  const plain = input.format === "txt" || input.format === "md";
+  const limit = plain && input.workspaceText ? MAX_CHAT_FILE_TEXT : 60_000;
+  if (!content.trim() || content.length > limit)
+    throw new Error(`Files must contain between 1 and ${limit.toLocaleString("en-US")} characters.`);
   let data: Uint8Array;
-  if (input.format === "txt") data = Buffer.from(content, "utf8");
+  if (plain) data = Buffer.from(content, "utf8");
   else if (input.format === "pdf") data = await createPdf(content, stem);
   else {
     const headings = [

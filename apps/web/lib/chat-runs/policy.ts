@@ -10,9 +10,16 @@ export function canWork(userId: string) {
       .includes(userId)
   );
 }
+export function taskFilesEnabled(userId: string) {
+  return process.env.CHAT_TASK_FILES === "1" && canWork(userId);
+}
+
 export function taskAccess(userId: string) {
   return canStartTask(userId)
-    ? { automatic: process.env.CHAT_TASK_AUTO === "1" }
+    ? {
+        automatic: process.env.CHAT_TASK_AUTO === "1",
+        ...(taskFilesEnabled(userId) ? { files: true } : {}),
+      }
     : undefined;
 }
 

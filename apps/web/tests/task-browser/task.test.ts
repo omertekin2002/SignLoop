@@ -30,6 +30,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { expectNoA11yViolations } from "@/e2e/axe";
+import { savedVersions } from "@/lib/chat-runs/artifacts";
 import { getInferenceQuota } from "@/lib/server-db";
 import { GET as usage } from "@/app/api/usage/route";
 import { POST as send } from "@/app/api/chat/route";
@@ -272,6 +273,7 @@ database("saved tasks on independent devices", () => {
     owner = await taskOwner();
     auth.mockResolvedValue(owner);
     vi.stubEnv("CHAT_TASK_AUTO", "1");
+    vi.stubEnv("CHAT_TASK_FILES", "1");
     for (const key of [
       "BRAVE_SEARCH_API_KEY",
       "FIRECRAWL_API_KEY",
@@ -390,6 +392,94 @@ database("saved tasks on independent devices", () => {
     }
     expect(requests.filter((r) => r === "send")).toHaveLength(1);
   });
+
+  it("selects a previous file, edits section three and keeps both downloads on a second device", async () => {
+    const original =
+      "Section one\nOpen.\nSection two\nDraft.\nSection three\nThirty days.";
+    const first = await task(
+      "Write a TXT file of notes.",
+      (i) =>
+        i === 0
+          ? [
+              {
+                name: "create_file",
+                input: { name: "notes", format: "txt", content: original },
+              },
+            ]
+          : "The notes are attached.",
+      { owner },
+    );
+    await first.drain();
+    const [saved] = await savedVersions(owner.userId, owner.threadId);
+    const page = await device(320, "light");
+    const picker = page.getByRole("combobox", { name: "Use saved file" });
+    await picker.selectOption({ label: "notes.txt · v1" });
+    expect(await mode(page).inputValue()).toBe("30");
+    const remove = button(page, "Remove notes.txt · v1");
+    await remove.press("Enter");
+    await picker.selectOption(saved!.id);
+    await remove.waitFor();
+    await expectNoA11yViolations(page, { theme: "light" });
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    const request = "Change section three to sixty days. Offline only.";
+    await input(page).fill(request);
+    await button(page, "Send message").press("Enter");
+    await button(page, "Pause").waitFor();
+    const run = await accepted();
+    const ref = { fileId: saved!.fileId, expectedVersion: saved!.id };
+    const edit = await task(
+      request,
+      (i) =>
+        i === 0
+          ? [
+              {
+                name: "read_file_range",
+                input: { ...ref, offset: original.indexOf("Section three") },
+              },
+            ]
+          : i === 1
+            ? [
+                {
+                  name: "edit_file",
+                  input: {
+                    ...ref,
+                    find: "Thirty days.",
+                    replace: "Sixty days.",
+                  },
+                },
+              ]
+            : "Section three now says sixty days.",
+      { accepted: run },
+    );
+    expect((await edit.load()).input.files.map((f) => f.id)).toEqual([
+      saved!.id,
+    ]);
+    await page.context().close();
+    await edit.drain();
+    const second = await device(1280, "dark");
+    await second
+      .getByRole("combobox", { name: "Use saved file" })
+      .locator("option", { hasText: "notes.txt · v2" })
+      .waitFor({ state: "attached" });
+    await expectNoA11yViolations(second, { theme: "dark" });
+    const links = second.locator("a[download]");
+    await links.nth(1).waitFor();
+    const contents = new Set<string>();
+    for (const link of await links.all()) {
+      const pending = second.waitForEvent("download");
+      await link.click();
+      const download = await pending;
+      expect(await download.failure()).toBeNull();
+      contents.add(await readFile(await download.path(), "utf8"));
+    }
+    expect(contents).toEqual(
+      new Set([original, original.replace("Thirty", "Sixty")]),
+    );
+  }, 30000);
 
   it("recovers lost acceptance, command and final responses, keeping the same turn and command identities", async () => {
     const faults = { loseAcceptance: true, loseControl: true, loseFinal: true };

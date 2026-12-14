@@ -125,7 +125,7 @@ if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
 
 const TEST_OWNERS = [
   "analysis-search-intruder", "analysis-search-owner", "approval-intruder", "approval-owner", "analysis-search-paging-owner",
-  "plan-intruder", "plan-owner",
+  "plan-intruder", "plan-owner", "object-owner-a", "object-owner-b",
   "analysis-search-scale-owner", "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
   "chat-message-search-intruder", "chat-message-search-owner", "chat-message-search-scale-owner",
   "chat-search-intruder", "chat-search-owner", "chat-search-paging-owner",
@@ -293,6 +293,55 @@ async function chatRunRows(runIds: string[]) {
 }
 
 describe.skipIf(!connectionString)("database integration", () => {
+  it("exports private document versions for one owner and queues only that owner's objects on deletion", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "signloop-objects-"));
+    vi.stubEnv("LOCAL_STORAGE_PATH", root);
+    vi.stubEnv("BLOB_READ_WRITE_TOKEN", "");
+    vi.stubEnv("BLOB_STORE_ID", "");
+    vi.stubEnv("BLOB_ACCESS", "private");
+    vi.stubEnv("CHAT_TASK_FILES", "1");
+    vi.stubEnv("CHAT_TASK_WORKERS", "1");
+    vi.stubEnv("CHAT_TASK_OWNER_IDS", "object-owner-a,object-owner-b");
+    const db = pool.current!;
+    async function store(userId: string) {
+      const { id: threadId } = await createChatThreadForUser({ userId });
+      const text = ("Private document " + userId + "\n").repeat(4700);
+      const data = Buffer.from(text);
+      const id = crypto.randomUUID();
+      const file = { id, name: "notes.md", mediaType: "text/markdown", size: data.length, text };
+      await saveChatFileForUser({ userId, threadId, data, file });
+      const row = (await db.query("SELECT storage_key FROM chat_file_objects WHERE thread_id=$1 AND version_id=$2", [threadId,id])).rows[0]!;
+      return { id, threadId, userId, data, key: row.storage_key as string };
+    }
+    try {
+      const a = await store("object-owner-a"), b = await store("object-owner-b");
+      expect(await getChatFileForUser(b.userId,a.threadId,a.id)).toBeNull();
+      expect(await getChatFileForUser(a.userId,b.threadId,a.id)).toBeNull();
+      expect((await db.query("SELECT file_data FROM chat_files WHERE id=$1", [a.id])).rows[0].file_data).toBeNull();
+      const data = await getAccountExportForUser(a.userId);
+      expect(data.chatFiles).toMatchObject([{
+        id: a.id, fileId: a.id, revision: 1, sizeBytes: a.data.length,
+        digest: createHash("sha256").update(a.data).digest("hex"),
+      }]);
+      const entries = await unzip(createAccountExport({ userId: a.userId, data, exportedAt: new Date() }));
+      expect(entries.get("signloop-export/files/chats/" + a.threadId + "/notes.md")).toEqual(a.data);
+      expect(entries.get("signloop-export/chats.json")!.toString()).not.toContain(a.key);
+      expect(JSON.stringify(data)).not.toContain(b.id);
+      await deleteAccountForUser(a.userId);
+      expect(await getChatFileForUser(a.userId,a.threadId,a.id)).toBeNull();
+      expect((await getChatFileForUser(b.userId,b.threadId,b.id))?.data).toEqual(b.data);
+      expect((await db.query("SELECT version_id FROM chat_file_objects WHERE version_id=ANY($1::uuid[])", [[a.id,b.id]])).rows).toEqual([{version_id:b.id}]);
+      expect((await db.query("SELECT storage_key FROM storage_deletions WHERE storage_key=ANY($1::text[])", [[a.key,b.key]])).rows).toEqual([{storage_key:a.key}]);
+      await deleteChatThreadForUser(b);
+      expect((await db.query("SELECT id FROM storage_deletions WHERE storage_key=$1", [b.key])).rowCount).toBe(1);
+      // Keep unrelated cleanup tests isolated from these two file paths.
+      await db.query("DELETE FROM storage_deletions WHERE storage_key=ANY($1::text[])", [[a.key,b.key]]);
+    } finally {
+      vi.unstubAllEnvs();
+      await fs.rm(root, { recursive:true, force:true });
+    }
+  });
+
   it("persists visual inputs privately, restores them for follow-ups, and deletes their bytes with the chat", async () => {
     const thread = await createChatThreadForUser({ userId: "file-owner" });
     const image = { ...chatImage, id: crypto.randomUUID() };

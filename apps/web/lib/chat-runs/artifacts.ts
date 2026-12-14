@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { sql, type VercelPoolClient } from "@vercel/postgres";
+import {
+  bindChatObject,
+  loadChatBytes,
+  type FileBytes,
+  type StagedChatObject,
+} from "@/lib/chat-file-storage";
 import { ensureSchema } from "@/lib/server-db";
 import { chatFileName } from "@/lib/chat-files-shared";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
-import { canonicalDigest, digest, RunError } from "./store";
+import { canonicalDigest, digest, RunError, ELIGIBLE_TASK_FILE } from "./store";
 import type {
   FileRef,
   Proposal,
@@ -40,7 +46,34 @@ export async function readSources(run: Scope) {
 }
 
 const FILE_COLUMNS = `a.id,a.file_id AS "fileId",a.revision,a.digest,a.filename AS name,
-  a.media_type AS "mediaType",octet_length(a.file_data) AS size`;
+  a.media_type AS "mediaType",a.size_bytes AS size`;
+export type SavedVersion = FileRef & {
+  latest: boolean;
+  external: boolean;
+  generated: boolean;
+};
+/** An owner can reopen any selected immutable download. Only the current head
+ * can receive a follow-up edit. The picker defaults to the heads. */
+export async function savedVersions(
+  userId: string,
+  threadId: string,
+  ids?: readonly string[],
+) {
+  if (ids && !ids.length) return [];
+  await ensureSchema();
+  const result = await sql.query<SavedVersion>(
+    `SELECT ${FILE_COLUMNS}, a.object_digest IS NOT NULL AS external,
+     EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id=t.id AND m.role='assistant'
+       AND m.metadata_json->'files' @> jsonb_build_array(jsonb_build_object('id',a.id))) AS generated, NOT EXISTS (
+       SELECT 1 FROM chat_files b WHERE b.thread_id=t.id AND b.file_id=a.file_id AND b.revision>a.revision
+     ) AS latest FROM chat_files a JOIN chat_threads t ON t.id=a.thread_id
+     WHERE t.user_id=$1 AND t.id=$2 AND ${ELIGIBLE_TASK_FILE}
+       AND ($3::uuid[] IS NULL OR a.id=ANY($3))
+     ORDER BY a.created_at DESC,a.id LIMIT 100`,
+    [userId, threadId, ids ? [...ids] : null],
+  );
+  return result.rows;
+}
 export async function latestDrafts(run: Scope) {
   await ensureSchema();
   const result = await sql.query<FileRef>(
@@ -53,21 +86,27 @@ export async function latestDrafts(run: Scope) {
 export type Draft = FileRef & { data: Buffer; text: string };
 export async function openDraft(run: Scope, id: string): Promise<Draft | null> {
   await ensureSchema();
-  const { rows } = await sql.query<Draft>(
-    `SELECT ${FILE_COLUMNS},a.file_data AS data,a.text_content AS text FROM chat_run_files a ${selector}
+  const { rows } = await sql.query<FileRef & FileBytes & { text: string }>(
+    `SELECT ${FILE_COLUMNS},a.file_data AS data,a.text_content AS text,
+     (SELECT o.storage_key FROM chat_file_objects o WHERE o.version_id=a.id AND o.thread_id=t.id) AS "storageKey"
+     FROM chat_run_files a ${selector}
       AND a.id=$4`,
     [...args(run), id],
   );
   const file = rows[0];
   if (!file) return null;
-  if (digest(file.data) !== file.digest) throw new RunError("unverified");
-  return file;
+  const { storageKey: _key, ...draft } = file;
+  const data = await loadChatBytes(file);
+  if (!data) throw new RunError("unverified");
+  return { ...draft, data };
 }
 
 export type NewDraft = {
   file: GeneratedChatFile;
   fileId?: string;
   expectedRevision?: number;
+  expectedVersion?: string;
+  object?: StagedChatObject;
 };
 export type NewCapture = Omit<SourceCapture, "actionId" | "digest">;
 
@@ -135,15 +174,39 @@ export async function saveDraft(
   const fileId = draft.fileId ?? randomUUID();
   if (file.name !== chatFileName(file.name) || file.size !== data.byteLength)
     throw new RunError("invalid");
-  const { rows } = await db.query<{ revision: number }>(
-    "SELECT revision FROM chat_run_files WHERE run_id=$1 AND file_id=$2 ORDER BY revision DESC LIMIT 1",
+  const { rows } = await db.query<{
+    id: string;
+    revision: number;
+    base: string | null;
+  }>(
+    `SELECT id,revision,base_version AS base FROM chat_run_files WHERE run_id=$1 AND file_id=$2 ORDER BY revision DESC LIMIT 1`,
     [run.id, fileId],
   );
-  if (rows[0]?.revision !== expectedRevision) throw new RunError("stale");
+  let prior = rows[0];
+  if (!prior) {
+    const saved = await db.query<{
+      id: string;
+      revision: number;
+      base: string;
+    }>(
+      "SELECT id,revision,id AS base FROM chat_files WHERE thread_id=$1 AND file_id=$2 ORDER BY revision DESC LIMIT 1",
+      [run.threadId, fileId],
+    );
+    prior = saved.rows[0];
+    if (prior && !run.input.files.some((f) => f.id === prior!.id))
+      throw new RunError("invalid");
+  }
+  if (
+    prior?.revision !== expectedRevision ||
+    prior?.id !== draft.expectedVersion
+  )
+    throw new RunError("stale");
   const revision = (expectedRevision ?? 0) + 1;
+  if (draft.object)
+    await bindChatObject(db, run.threadId, file.id, data, draft.object);
   await db.query(
-    `INSERT INTO chat_run_files(id,run_id,file_id,revision,filename,media_type,file_data,text_content)
-      VALUES($1,$2,$3,$4,$5,$6,decode($7,'base64'),$8)`,
+    `INSERT INTO chat_run_files(id,run_id,file_id,revision,filename,media_type,file_data,text_content,base_version,object_size,object_digest)
+      VALUES($1,$2,$3,$4,$5,$6,decode($7,'base64'),$8,$9,$10,$11)`,
     [
       file.id,
       run.id,
@@ -151,8 +214,11 @@ export async function saveDraft(
       revision,
       file.name,
       file.mediaType,
-      file.data,
+      draft.object ? null : file.data,
       file.text,
+      prior?.base,
+      draft.object?.size,
+      draft.object?.digest,
     ],
   );
   return {
@@ -186,10 +252,12 @@ export async function promoteFiles(
   if (count.rows[0]!.n + refs.length > 100) throw new RunError("capacity");
   for (const f of refs) {
     const { rowCount } = await db.query(
-      `INSERT INTO chat_files(id,thread_id,filename,media_type,file_data,text_content)
-     SELECT a.id,$2,a.filename,a.media_type,a.file_data,a.text_content FROM chat_run_files a ${selector}
+      `INSERT INTO chat_files(id,thread_id,filename,media_type,file_data,text_content,file_id,revision,object_size,object_digest)
+     SELECT a.id,$2,a.filename,a.media_type,a.file_data,a.text_content,a.file_id,a.revision,a.object_size,a.object_digest FROM chat_run_files a ${selector}
       AND a.id=$4 AND a.digest=$5 AND a.file_id=$6 AND a.revision=$7 AND a.filename=$8 AND a.media_type=$9
-      AND octet_length(a.file_data)=$10 AND NOT EXISTS (SELECT 1 FROM chat_run_files b
+      AND a.size_bytes=$10
+      AND a.base_version IS NOT DISTINCT FROM (SELECT cf.id FROM chat_files cf WHERE cf.thread_id=t.id AND cf.file_id=a.file_id ORDER BY cf.revision DESC LIMIT 1)
+      AND NOT EXISTS (SELECT 1 FROM chat_run_files b
         WHERE b.run_id=r.id AND b.file_id=a.file_id AND b.revision>a.revision)`,
       [
         ...args(run),

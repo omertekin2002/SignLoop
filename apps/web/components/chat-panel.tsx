@@ -19,6 +19,7 @@ import {
 } from "@/components/chat-files";
 import { MessageQuoteChecks } from "@/components/chat-quote-checks";
 import { ChatApprovalCard } from "@/components/chat-approval-card";
+import { SavedFiles } from "@/components/chat-saved-files";
 import { TaskChoiceSelect, TemporaryTaskOffer, type SavedDraft } from "@/components/chat-task-choice";
 import type { TaskChoice } from "@/lib/chat-runs/choice";
 import { ChatTaskCard } from "@/components/chat-task-card";
@@ -1051,6 +1052,12 @@ export const ChatPanel = memo(function ChatPanel({
   const activeThreadIdRef = useRef<string | null>(null);
   const pendingTask = useRef<{threadId: string; turnId: string; until: number} | null>(null);
   const [attachmentAdapter] = useState(chatAttachmentAdapter);
+  const [selection, setSelection] = useState<{ thread: string; ids: string[] } | null>(null);
+  const selectedByTurn = useRef(new Map<string,string[]>());
+  useEffect(() => {
+    setSelection(null);
+    selectedByTurn.current.clear();
+  }, [activeThreadId, temporary, user?.id]);
   // Object URLs for streamed generated images, revoked once no message in this panel shows them.
   const [imageUrls] = useState(createChatImageUrls);
   // A function as state needs the initializer form, which also creates the map only once.
@@ -1294,7 +1301,14 @@ export const ChatPanel = memo(function ChatPanel({
           latestMessage?.role === "user"
             ? (latestMessage.attachments ?? [])
             : [];
-        if (attachments.length > MAX_CHAT_FILES_PER_MESSAGE)
+        const turnId = !temporary && latestMessage?.role === "user"
+          ? turnIdFor(latestMessage.id) : undefined;
+        const chosen = taskAccess?.files && threadId && turnId
+          ? selectedByTurn.current.get(turnId) ?? (selection?.thread === threadId ? selection.ids : [])
+          : [];
+        if (chosen.length && attachments.some((file) => file.type === "image"))
+          throw new Error("Send images separately from saved files.");
+        if (attachments.length + chosen.length > MAX_CHAT_FILES_PER_MESSAGE)
           throw new Error("Attach at most four files per message.");
         if (attachments.length && !user)
           throw new Error("Sign in to attach files.");
@@ -1339,8 +1353,12 @@ export const ChatPanel = memo(function ChatPanel({
           temporary,
         );
 
-        const turnId = !temporary && latestMessage?.role === "user"
-          ? turnIdFor(latestMessage.id) : undefined;
+        if (turnId && chosen.length) {
+          const message = payloadMessages.at(-1);
+          if (!message || message.role !== "user") throw new Error("Choose a file for a new message.");
+          message.fileIds = [...(message.fileIds ?? []), ...chosen];
+          selectedByTurn.current.set(turnId, chosen);
+        }
         const task = taskAccess && turnId
           ? attachments.some((file) => file.type === "image") ? "short" : taskChoice
           : undefined;
@@ -1448,6 +1466,7 @@ export const ChatPanel = memo(function ChatPanel({
             assertCurrent();
             if (thread?.activeRun?.turnId === turnId || thread?.messages.some((m) => m.turnId === turnId)) {
               recovered = true;
+              if (chosen.length) setSelection(null);
               newlyCreatedThreadIdsRef.current.delete(threadId);
               void syncUsage(queryClient);
               void refreshWorkspaceList(queryClient, "chat-threads", "/chat/threads").catch(() => {});
@@ -1501,6 +1520,7 @@ export const ChatPanel = memo(function ChatPanel({
           throw new Error("Chat stream ended before completion.");
         }
 
+        if (chosen.length) setSelection(null);
         if (completedSnapshot.run && threadId) {
           const run = completedSnapshot.run;
           await queryClient.cancelQueries({ queryKey: ["chat-thread", threadId] });
@@ -1551,6 +1571,7 @@ export const ChatPanel = memo(function ChatPanel({
                   id: threadId!,
                   title: previous?.title ?? "Chat",
                   hasMore: previous?.hasMore ?? false,
+                  savedFiles: previous?.savedFiles,
                   messages,
                   // Keep what the thread is about, seeding the newly persisted first-turn (or
                   // retried first-turn) focus so reopening within the freshness window keeps About.
@@ -1562,6 +1583,9 @@ export const ChatPanel = memo(function ChatPanel({
                 };
               },
             );
+            if (taskAccess?.files && stored.some((message) => message.files?.length)) {
+              void invalidateAfterWrite(queryClient, ["chat-thread", threadId]);
+            }
             if (focusForTurn && focusForTurn.title === undefined) {
               // The turn started before contract metadata arrived; refresh so the real title loads.
               void invalidateAfterWrite(queryClient, ["chat-thread", threadId]);
@@ -1576,6 +1600,7 @@ export const ChatPanel = memo(function ChatPanel({
       activeThreadId,
       taskChoice,
       taskAccess,
+      selection,
       focusContractIdToSend,
       onThreadSelected,
       pendingFocusId,
@@ -2268,6 +2293,17 @@ export const ChatPanel = memo(function ChatPanel({
               ) : null}
               <div className="mx-auto w-full max-w-3xl rounded-card border border-input bg-card p-2.5 transition-colors focus-within:border-ring sm:p-3">
                 <div className="min-w-0 flex-1">
+                  {taskAccess?.files && activeThreadId && activeThreadQuery.data?.id === activeThreadId && (
+                    <SavedFiles
+                      files={activeThreadQuery.data.savedFiles ?? []}
+                      selected={selection?.thread === activeThreadId ? selection.ids : []}
+                      disabled={composerDisabled}
+                      change={(ids) => {
+                        setSelection({ thread: activeThreadId, ids });
+                        if (ids.length && typeof taskChoice !== "number") setMode(30);
+                      }}
+                    />
+                  )}
                   <div className="flex flex-wrap gap-2 px-2">
                     <ComposerPrimitive.Attachments
                       components={{ Attachment: ComposerFile }}

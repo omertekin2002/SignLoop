@@ -39,6 +39,7 @@ import {
   type PendingToolApproval,
   type ToolApprovalDecision,
 } from "@/lib/chat-approval";
+import { bindChatObject, loadChatBytes, stageChatObject, type FileBytes } from "@/lib/chat-file-storage";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
 import {
   parseChatPlan,
@@ -3416,7 +3417,7 @@ export async function addContextDocumentToProject(
   }
 }
 
-async function consumeUploadIntent(client: VercelPoolClient, id?: string) {
+export async function consumeUploadIntent(client: VercelPoolClient, id?: string) {
   if (!id) return;
   const result = await client.query(
     "DELETE FROM storage_deletions WHERE id = $1 AND lease_token IS NULL AND attempts = 0 RETURNING id",
@@ -3479,7 +3480,7 @@ export async function deleteProjectForUser(input: {
 // context documents queues their stored objects in the storage_deletions outbox (012's triggers).
 const DELETE_ACCOUNT_STATEMENTS = [
   "DELETE FROM chat_messages m USING chat_threads t WHERE t.id = m.thread_id AND t.user_id = $1",
-  // Cascades to chat_attachments, chat_files and background tasks (chat_runs), whose commands,
+  // Cascades to chat_attachments, chat_files, chat_file_objects (private cleanup outbox) and tasks (chat_runs), whose commands,
   // events, actions, attempts, source captures and draft files cascade from the run in turn. The
   // thread row locks before its runs, and a worker still writing a run is waited for and swept.
   // Its delayed writes then fail their foreign keys or match no row, so nothing is recreated.
@@ -3619,6 +3620,9 @@ export type AccountExportData = {
   chatMessages: Array<Omit<ChatMessageRecord, "agentMessages" | "contractEvidence">>;
   chatFiles: Array<{
     id: string;
+    fileId: string;
+    revision: number;
+    digest: string;
     threadId: string;
     filename: string;
     mediaType: string;
@@ -3809,8 +3813,8 @@ const ACCOUNT_EXPORT_QUERIES = {
       m.created_at AS "createdAt", m.metadata_json - 'agentMessages' AS metadata
     FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
     WHERE t.user_id = $1 ORDER BY m.thread_id, m.position, m.created_at`,
-  chatFiles: `SELECT f.id, f.thread_id AS "threadId", f.filename, f.media_type AS "mediaType",
-      octet_length(f.file_data) AS "sizeBytes", f.warning, f.created_at AS "createdAt"
+  chatFiles: `SELECT f.id, f.file_id AS "fileId", f.revision, f.digest, f.thread_id AS "threadId", f.filename, f.media_type AS "mediaType",
+      f.size_bytes AS "sizeBytes", f.warning, f.created_at AS "createdAt"
     FROM chat_files f JOIN chat_threads t ON t.id = f.thread_id
     WHERE t.user_id = $1 ORDER BY f.created_at, f.id`,
   chatImages: `SELECT a.id, a.thread_id AS "threadId", octet_length(a.image_data) AS "sizeBytes",
@@ -3854,7 +3858,7 @@ const ACCOUNT_EXPORT_QUERIES = {
     WHERE t.user_id = $1 ORDER BY r.created_at, r.id, s.captured_at, s.id`,
   // Publishing keeps a version's id as its chat download's id (migration 030).
   chatRunFiles: `SELECT f.run_id AS "runId", f.id, f.file_id AS "fileId", f.revision, f.filename,
-      f.media_type AS "mediaType", octet_length(f.file_data) AS "sizeBytes", f.digest,
+      f.media_type AS "mediaType", f.size_bytes AS "sizeBytes", f.digest,
       EXISTS (SELECT 1 FROM chat_files cf WHERE cf.id = f.id AND cf.thread_id = r.thread_id) AS published,
       f.created_at AS "createdAt"
     FROM chat_run_files f JOIN chat_runs r ON r.id = f.run_id JOIN chat_threads t ON t.id = r.thread_id
@@ -3958,15 +3962,16 @@ export async function getChatRunFileForUser(
   versionId: string,
 ): Promise<Buffer | null> {
   await ensureSchema();
-  const { rows } = await sql.query<{ data: Buffer }>(
-    `SELECT f.file_data AS data
+  const { rows } = await sql.query<FileBytes>(
+    `SELECT f.file_data AS data, f.digest, f.size_bytes AS size, o.storage_key AS "storageKey"
      FROM chat_run_files f
      JOIN chat_runs r ON r.id = f.run_id
      JOIN chat_threads t ON t.id = r.thread_id
+     LEFT JOIN chat_file_objects o ON o.version_id=f.id AND o.thread_id=t.id
      WHERE t.user_id = $1 AND t.id = $2 AND r.id = $3 AND f.id = $4`,
     [userId, threadId, runId, versionId],
   );
-  return rows[0]?.data ?? null;
+  return rows[0] ? loadChatBytes(rows[0]) : null;
 }
 
 export async function getUserSettingsByUserId(
@@ -5145,9 +5150,12 @@ export async function isChatThreadOwnedByUser(userId: string, threadId: string):
 
 /** Store an upload under an owner-scoped lock, enforcing the thread's 100-file cap atomically. */
 export async function saveChatFileForUser(input: {
-  userId: string; threadId: string; file: ChatUpload; data: Buffer;
+  userId: string; threadId: string; file: ChatUpload; data: Buffer; signal?: AbortSignal;
 }): Promise<ChatFileInfo | null> {
   await ensureSchema();
+  if (input.data.length !== input.file.size) throw new Error("Incorrect file size");
+  const object = await stageChatObject(input.userId, input.file.mediaType, input.data, input.signal);
+  input.signal?.throwIfAborted();
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
@@ -5161,8 +5169,9 @@ export async function saveChatFileForUser(input: {
     );
     if (count.rows[0]!.count >= 100) throw new Error("This chat has reached its 100-file limit. Start a new chat.");
     const file = input.file;
-    await client.query("INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content, warning) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-      [file.id, input.threadId, file.name, file.mediaType, input.data, "text" in file ? file.text : "", file.warning ?? null]);
+    if (object) await bindChatObject(client, input.threadId, file.id, input.data, object);
+    await client.query("INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content, warning, object_size, object_digest) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+      [file.id, input.threadId, file.name, file.mediaType, object ? null : input.data, "text" in file ? file.text : "", file.warning ?? null, object?.size, object?.digest]);
     await client.query("COMMIT");
     return savedChatFile(file, input.threadId);
   } catch (error) {
@@ -5176,7 +5185,7 @@ export async function getChatDocumentsForUser(userId: string, threadId: string, 
   if (!ids.length) return [];
   await ensureSchema();
   const { rows } = await sql.query<ChatUpload & { text: string; data: string | null }>(
-    `SELECT f.id, f.filename AS name, f.media_type AS "mediaType", octet_length(f.file_data) AS size, f.text_content AS text, f.warning,
+    `SELECT f.id, f.filename AS name, f.media_type AS "mediaType", f.size_bytes AS size, f.text_content AS text, f.warning,
        CASE WHEN f.media_type LIKE 'image/%' THEN encode(f.file_data, 'base64') END AS data
      FROM chat_files f JOIN chat_threads t ON t.id = f.thread_id
      WHERE t.user_id = $1 AND t.id = $2 AND f.id = ANY($3::uuid[])`, [userId, threadId, [...new Set(ids)]]);
@@ -5188,11 +5197,16 @@ export async function getChatDocumentsForUser(userId: string, threadId: string, 
 /** Fetch original download bytes with ownership and thread membership checked in SQL. */
 export async function getChatFileForUser(userId: string, threadId: string, fileId: string): Promise<{ name: string; mediaType: string; data: Buffer } | null> {
   await ensureSchema();
-  const { rows } = await sql.query<{ name: string; mediaType: string; data: Buffer }>(
-    `SELECT f.filename AS name, f.media_type AS "mediaType", f.file_data AS data
+  const { rows } = await sql.query<FileBytes & { name: string; mediaType: string }>(
+    `SELECT f.filename AS name, f.media_type AS "mediaType", f.file_data AS data, f.size_bytes AS size,
+            f.digest, o.storage_key AS "storageKey"
      FROM chat_files f JOIN chat_threads t ON t.id = f.thread_id
+     LEFT JOIN chat_file_objects o ON o.version_id=f.id AND o.thread_id=t.id
      WHERE t.user_id = $1 AND t.id = $2 AND f.id = $3`, [userId, threadId, fileId]);
-  return rows[0] ?? null;
+  const file = rows[0];
+  if (!file) return null;
+  const data = await loadChatBytes(file);
+  return data ? { name: file.name, mediaType: file.mediaType, data } : null;
 }
 
 export async function getChatImageForUser(

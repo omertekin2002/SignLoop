@@ -54,6 +54,10 @@ function taskPrompt(run: RunRow, ctx: TaskContext): ModelMessage[] {
   const state = fenceUntrusted(
     JSON.stringify({
       documents: docs,
+      selectedVersions: ctx.selected.map(
+        ({ external: _external, ...file }) => file,
+      ),
+      delivery: run.work.deliveryIds,
       drafts: ctx.files,
       actions,
       workingPlan: run.work.plan,
@@ -130,7 +134,10 @@ export function prepareDecision(
             candidate: {
               text: normalizeCitationMarkers(decision.text),
               goalVersion: run.goalVersion,
-              files: ctx.files,
+              files: ctx.files.filter(
+                (file) =>
+                  !work.deliveryIds || work.deliveryIds.includes(file.id),
+              ),
             },
           },
           message: "Checking the answer and requested files",

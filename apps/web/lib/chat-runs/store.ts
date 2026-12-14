@@ -144,6 +144,16 @@ export async function milestone(db: VercelPoolClient, id: string) {
   );
 }
 
+// Files produced with contract access retain an owner download, but general
+// background tasks cannot replay their contents without contract revalidation.
+// Use the same predicate for the picker, admission and every worker wake.
+export const ELIGIBLE_TASK_FILE = `a.media_type NOT LIKE 'image/%' AND NOT EXISTS (
+    SELECT 1 FROM chat_messages m WHERE m.thread_id=a.thread_id AND m.role='assistant'
+      AND (m.metadata_json->>'contractEvidenceInvalid'='true'
+        OR coalesce(m.metadata_json->'contractEvidence','[]'::jsonb) NOT IN ('[]'::jsonb,'null'::jsonb))
+      AND m.metadata_json->'files' @> jsonb_build_array(jsonb_build_object('id',a.id))
+  )`;
+
 /** At the HTTP boundary the client may select IDs only. Derive descriptors
  * from the locked thread, including the retry path. */
 export type RunSubmission = Omit<RunInput, "files"> & {
@@ -176,8 +186,8 @@ export async function insertRun(
     throw new RunError("invalid");
   const ids = input.files.map((f) => f.id.toLowerCase());
   const docs = await db.query<ChatFileInfo & { characters: number }>(
-    `SELECT id, filename AS name, media_type AS "mediaType", octet_length(file_data) AS size, warning, length(text_content) AS characters
-     FROM chat_files WHERE thread_id=$1 AND id=ANY($2::uuid[]) AND media_type NOT LIKE 'image/%'
+    `SELECT id, filename AS name, media_type AS "mediaType", size_bytes AS size, warning, length(text_content) AS characters
+     FROM chat_files a WHERE thread_id=$1 AND id=ANY($2::uuid[]) AND ${ELIGIBLE_TASK_FILE}
      ORDER BY array_position($2::uuid[],id)`,
     [threadId, ids],
   );
@@ -341,7 +351,7 @@ export async function getRunSnapshot(
        SELECT id,title,source_url AS url,status FROM chat_run_sources WHERE run_id=r.id
        ORDER BY captured_at DESC,id LIMIT 8) s),'[]') AS sources,
      coalesce((SELECT jsonb_agg(f) FROM (
-       SELECT DISTINCT ON(file_id) id, filename AS name, revision, octet_length(file_data) AS size
+       SELECT DISTINCT ON(file_id) id, filename AS name, revision, size_bytes AS size
        FROM chat_run_files WHERE run_id=r.id ORDER BY file_id,revision DESC) f),'[]') AS files,
      (SELECT input_json->>'text' FROM chat_runs q WHERE q.thread_id=t.id AND q.status='queued') AS queued
      FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id WHERE t.user_id=$1 AND r.id=$2`,

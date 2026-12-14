@@ -6,6 +6,7 @@ import {
   getChatThreadByIdForUser,
   getChatThreadFocusForUser,
 } from "@/lib/server-db";
+import { taskAccess } from "@/lib/chat-runs/policy";
 import { isUuid } from "@/lib/utils";
 
 export async function GET(
@@ -31,9 +32,17 @@ export async function GET(
       return NextResponse.json({ error: "Thread not found" }, { status: 404 });
     }
 
+    let savedFiles;
+    if (!focus && taskAccess(userId)?.files) {
+      const { savedVersions } = await import("@/lib/chat-runs/artifacts");
+      savedFiles = (await savedVersions(userId, id))
+        .filter((f) => f.latest)
+        .map(({ id, name, revision, mediaType }) => ({ id, name, revision, mediaType }));
+    }
     return NextResponse.json({
       data: {
         ...thread,
+        ...(savedFiles ? { savedFiles } : {}),
         messages: thread.messages.map(toPublicChatMessage),
         // The contract the chat is about, by id; its title is null once the contract is deleted.
         focus: focus

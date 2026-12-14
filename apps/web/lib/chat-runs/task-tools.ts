@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
@@ -10,6 +9,9 @@ import {
   MAX_PLAN_ITEM_CHARACTERS,
 } from "@/lib/chat-plan";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
+import { taskFilesEnabled } from "./policy";
+import { composeFileTools, draftOutcome, FILE_TOOL_NOTE } from "./workspace";
+import { stageChatObject } from "@/lib/chat-file-storage";
 import { createTaskResearch, researchReservation } from "./research";
 import type { TaskContext } from "./context";
 import type { RunRow, RunAction, RunWork, Proposal } from "./types";
@@ -45,7 +47,7 @@ const createSchema = z.strictObject({
   content: z.string().min(1).max(16_000),
 });
 
-type ToolOutcome = {
+export type ToolOutcome = {
   output: unknown;
   retryAfterMs?: number;
   failed?: boolean;
@@ -53,7 +55,7 @@ type ToolOutcome = {
   change?: Partial<RunWork>;
   usage?: Partial<TaskUsage>;
 } & Pick<NonNullable<StepResult["action"]>, "sources" | "drafts" | "receipt">;
-type Capability = {
+export type Capability = {
   schema: ToolSet[string];
   effect: Proposal["effect"];
   amount?: Partial<TaskUsage>;
@@ -67,6 +69,7 @@ const denied = (message: string): ToolOutcome => ({
 
 export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
   const capabilities = new Map<string, Capability>();
+  const workspace = taskFilesEnabled(run.userId);
   const request = requestFor(run);
   const research = createTaskResearch({
     guard: ctx.guard,
@@ -180,20 +183,23 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
     });
   if (
     run.usage.draftRevisions < TASK_LIMITS.draftRevisions &&
-    /\b(?:files?|documents?|pdfs?|docx|txt|text|markdown|reports?|download\w*|briefs?|table|export|workbooks?|spreadsheets?|csv|xlsx)\b/i.test(
+    /\b(?:files?|documents?|pdfs?|docx|txt|text|md|markdown|reports?|download\w*|briefs?|table|export|workbooks?|spreadsheets?|csv|xlsx)\b/i.test(
       request,
     )
   ) {
+    const schema = workspace
+      ? createSchema.extend({ format: z.enum(["pdf", "txt", "docx", "md"]) })
+      : createSchema;
     capabilities.set("create_file", {
       effect: "draft",
       amount: { draftRevisions: 1, storedBytes: MAX_CHAT_GENERATED_FILE_BYTES },
       schema: tool({
         description:
           "Save a private draft from complete text of up to 16,000 characters. One document per name. To correct it use the same filename and format. The server attaches up to two verified files.",
-        inputSchema: createSchema,
+        inputSchema: schema,
       }),
       async run(input) {
-        const draft = createSchema.parse(input);
+        const draft = schema.parse(input);
         const files: GeneratedChatFile[] = [];
         const extension = chatDocumentExtension([], (file) => files.push(file));
         const creator = extension.createTools!({
@@ -214,31 +220,29 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
             "The document could not be rendered. Check text length and format.",
           );
         const prior = ctx.files.find((f) => f.name === file.name);
+        if (workspace && ctx.selected.some((f) => f.name === file.name))
+          return denied(
+            "Use edit_file on the current version of the selected file. Choose a different name for a new document.",
+          );
         if (!prior && ctx.files.length >= 2)
           return denied(
             "Revise an existing draft by name or exclude an unwanted draft with discard_draft first.",
           );
-        const fileId = prior?.fileId ?? randomUUID();
-        return {
-          output: {
-            id: file.id,
-            fileId,
-            name: file.name,
-            revision: (prior?.revision ?? 0) + 1,
-            size: file.size,
-            status: "draft",
-          },
-          drafts: [{ file, fileId, expectedRevision: prior?.revision }],
-          message: "Saved a provisional file",
-        };
+        return draftOutcome(file, prior);
       },
     });
   }
+  if (workspace) composeFileTools(run, ctx, signal, capabilities);
   return {
     tools: Object.fromEntries(
       [...capabilities].map(([name, c]) => [name, c.schema]),
     ) as ToolSet,
-    note: web ? research.note : "Only local sources are available.",
+    note: [
+      web ? research.note : "Only local sources are available.",
+      workspace ? FILE_TOOL_NOTE : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
     effect(name: string) {
       return capabilities.get(name)?.effect;
     },
@@ -261,6 +265,18 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
         return denied("This action is unavailable for the current task.");
       try {
         const outcome = await capability.run(action.input);
+        if (workspace && !taskFilesEnabled(run.userId))
+          return denied("File work is no longer available.");
+        signal.throwIfAborted();
+        for (const draft of outcome.drafts ?? []) {
+          const file = draft.file;
+          draft.object = await stageChatObject(
+            run.userId,
+            file.mediaType,
+            Buffer.from(file.data, "base64"),
+            signal,
+          );
+        }
         signal.throwIfAborted();
         return outcome;
       } catch {

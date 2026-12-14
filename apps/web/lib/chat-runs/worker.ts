@@ -1,5 +1,6 @@
 import { randomInt } from "node:crypto";
-import { readSources } from "./artifacts";
+import { getChatFileForUser } from "@/lib/server-db";
+import { openDraft, readSources, savedVersions } from "./artifacts";
 import { taskTimePhase } from "./budget";
 import { taskContext } from "./context";
 import { prepareAction, prepareDecision } from "./decide";
@@ -141,6 +142,31 @@ async function finishRun(run: RunRow, finish: Finish): Promise<AdvanceResult> {
   const lease = await claimOperation(run, { kind: "finish" });
   let committed = false;
   try {
+    if (finish.status === "completed") {
+      // Re-open immutable dependencies just before publication, outside the SQL
+      // locks. A removed object cannot turn a passing review into a broken download.
+      const inputs = await savedVersions(
+        run.userId,
+        run.threadId,
+        run.input.files.map((f) => f.id),
+      );
+      if (inputs.length !== run.input.files.length)
+        throw new RunError("unverified");
+      await Promise.all(
+        inputs
+          .filter((f) => f.external)
+          .map(async (f) => {
+            if (!(await getChatFileForUser(run.userId, run.threadId, f.id)))
+              throw new RunError("unverified");
+          }),
+      );
+      await Promise.all(
+        (run.work.candidate?.files ?? []).map(async (f) => {
+          if ((await openDraft(run, f.id))?.digest !== f.digest)
+            throw new RunError("unverified");
+        }),
+      );
+    }
     const { nextId } = await settleRun(lease, finish);
     committed = true;
     return nextId ? { state: "done", nextId } : done;

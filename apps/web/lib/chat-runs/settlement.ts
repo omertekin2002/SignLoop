@@ -8,12 +8,13 @@ import { appendWebSourcesToMessage } from "@repo/chat-engine/web-citations";
 import { parseWebSources } from "@repo/chat-engine/chat-history-shared";
 import { clip } from "./text";
 import { reserveUsage } from "./budget";
-import { canWork } from "./policy";
+import { canWork, taskFilesEnabled } from "./policy";
 import { promoteFiles } from "./artifacts";
 import { coversRequest } from "./goal";
 import { assertSameRun, completeAttempt } from "./operations";
 import {
   canonicalDigest,
+  ELIGIBLE_TASK_FILE,
   lockRun,
   milestone,
   runTransaction,
@@ -127,11 +128,19 @@ async function authorizePublication(
     !allChecked(row.work, row.goalVersion)
   )
     throw new RunError("unverified");
+  if (!taskFilesEnabled(row.userId)) {
+    const workspace = await db.query(
+      `SELECT 1 FROM chat_run_actions WHERE run_id=$1 AND state='succeeded'
+       AND tool IN ('edit_file','export_file','inspect_file','deliver_file','read_file_range') LIMIT 1`,
+      [row.id],
+    );
+    if (workspace.rowCount) throw new RunError("unverified");
+  }
   const documents = row.input.files.length
     ? (
         await db.query<CheckedDocument>(
           `SELECT id,filename AS name,encode(sha256(convert_to(text_content,'UTF8')),'hex') AS digest
-     FROM chat_files WHERE thread_id=$1 AND id=ANY($2::uuid[]) AND media_type NOT LIKE 'image/%' FOR SHARE`,
+     FROM chat_files a WHERE thread_id=$1 AND id=ANY($2::uuid[]) AND ${ELIGIBLE_TASK_FILE} FOR SHARE`,
           [row.threadId, row.input.files.map((f) => f.id)],
         )
       ).rows

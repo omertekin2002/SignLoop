@@ -111,6 +111,7 @@ export type ChatThreadFocus = {
 
 export type ChatThreadDetail = {
   activeRun?: { id: string; turnId: string };
+  savedFiles?: { id: string; name: string; revision: number; mediaType: string }[];
   id: string;
   title: string;
   messages: ChatThreadMessage[];

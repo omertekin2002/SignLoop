@@ -11,8 +11,8 @@ import { validateChatImage } from "@/lib/chat-images";
 
 /**
  * Receive and validate a chat attachment, then have the parse-only function extract it. Chat
- * attachments are never stored first (temporary chats keep nothing, saved chats keep the bytes in
- * PostgreSQL), so the validated bytes go to the parse function as the request body.
+ * attachments are never stored first (temporary chats keep nothing, saved chats persist only after
+ * validation), so the validated bytes go to the parse function as the request body.
  */
 export async function prepareExtractedUpload(
   req: Request,

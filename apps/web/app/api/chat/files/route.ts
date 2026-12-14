@@ -102,6 +102,7 @@ export async function POST(req: Request) {
       threadId,
       file: document,
       data: upload.buffer,
+      signal: upload.signal,
     });
     if (!file)
       return NextResponse.json(
@@ -112,8 +113,8 @@ export async function POST(req: Request) {
       { file },
       { headers: { "Cache-Control": "no-store" } },
     );
-  } catch (error) {
-    console.error("Chat file upload failed:", error);
+  } catch {
+    console.error("Chat file upload failed");
     return NextResponse.json(
       {
         error:

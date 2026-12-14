@@ -4,6 +4,7 @@ import { PDFDocument } from "pdf-lib";
 import {
   CHAT_FILE_TYPES,
   MAX_CHAT_GENERATED_FILE_BYTES,
+  MAX_CHAT_FILE_TEXT,
   type ChatFileFormat,
 } from "@/lib/chat-files-constants";
 import type { Draft } from "./artifacts";
@@ -52,6 +53,7 @@ const MEDIA_FORMATS = Object.fromEntries(
 const FORMAT_LABEL: Record<ChatFileFormat, string> = {
   pdf: "PDF",
   txt: "TXT",
+  md: "Markdown",
   docx: "DOCX",
 };
 
@@ -177,12 +179,14 @@ async function openFile(file: Draft): Promise<Opened> {
       throw new Error(
         `it is saved as ${FORMAT_LABEL[opened.format]} but named .${extension ?? "(none)"}`,
       );
-    if (opened.format === "txt") {
+    if (opened.format === "txt" || opened.format === "md") {
       if (startsWith(data, PDF_MAGIC) || startsWith(data, ZIP_MAGIC))
         throw new Error("it holds binary data, not text");
       const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
       if (text.includes("\u0000"))
         throw new Error("it holds binary data, not text");
+      if (text.length > MAX_CHAT_FILE_TEXT)
+        throw new Error("its text exceeds the chat limit");
       opened.text = text;
     } else if (opened.format === "pdf") {
       if (!startsWith(data, PDF_MAGIC))
@@ -198,7 +202,8 @@ async function openFile(file: Draft): Promise<Opened> {
       opened.text = docxText(data);
     }
     if (!opened.text.trim()) throw new Error("it holds no readable text");
-    opened.text = clip(opened.text, MAX_OPENED_TEXT);
+    if (opened.format === "pdf" || opened.format === "docx")
+      opened.text = clip(opened.text, MAX_OPENED_TEXT);
   } catch (error) {
     opened.text = null;
     opened.error =
@@ -219,7 +224,7 @@ export type RequestedFiles = {
 };
 
 const FILE_MENTION =
-  /(?<![\w.-])(?:[\w-]{1,80}\.)?(pdf|txt|docx)s?\b|\b(?:plain[- ]text|text) (?:files?|documents?)\b|\bword (?:documents?|docs?|files?)\b/gi;
+  /(?<![\w.-])(?:[\w-]{1,80}\.)?(pdf|txt|docx|md|markdown(?= (?:files?|documents?|downloads?)\b))s?\b|\b(?:plain[- ]text|text) (?:files?|documents?)\b|\bword (?:documents?|docs?|files?)\b/gi;
 const PRODUCE =
   /\b(?:give|create|make|produce|export|generate|save|saved|put|write|prepare|deliver|send|return|provide|output|turn|convert|draft|attach|build|compile|want|need|like|include|render|format|share|email|summari[sz]e|use|add|keep|redo|regenerate)\b/i;
 const DETERMINERS = new Set([
@@ -282,6 +287,7 @@ const PAGE_WORDS: Record<string, number> = {
 
 function formatOf(match: RegExpMatchArray): ChatFileFormat {
   const word = (match[1] ?? match[0]).toLowerCase();
+  if (word === "md" || word === "markdown") return "md";
   return word === "pdf"
     ? "pdf"
     : word === "docx" || word.startsWith("word")
@@ -411,6 +417,7 @@ export function requestedFiles(request: string): RequestedFiles {
 const ARTICLE: Record<ChatFileFormat, string> = {
   pdf: "a PDF",
   txt: "a TXT file",
+  md: "a Markdown file",
   docx: "a DOCX file",
 };
 
@@ -484,12 +491,19 @@ export async function verifyTaskFiles(input: {
     // The table belongs in the requested text file; the recommendation in the requested PDF.
     const tableFormat: ChatFileFormat | null = wanted("txt")
       ? "txt"
-      : wanted("docx")
-        ? "docx"
-        : null;
+      : wanted("md")
+        ? "md"
+        : wanted("docx")
+          ? "docx"
+          : null;
     const tableDocuments = tableFormat
       ? ofFormat(tableFormat).map(asDocument)
-      : [...ofFormat("txt"), ...ofFormat("docx"), ...ofFormat("pdf")]
+      : [
+          ...ofFormat("txt"),
+          ...ofFormat("md"),
+          ...ofFormat("docx"),
+          ...ofFormat("pdf"),
+        ]
           .map(asDocument)
           .concat(answer);
     const briefFormat: ChatFileFormat | null = wanted("pdf")

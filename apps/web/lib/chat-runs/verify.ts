@@ -186,7 +186,13 @@ function validateCandidate(run: RunRow, ctx: TaskContext) {
     !candidate.text.trim() ||
     candidate.goalVersion !== run.goalVersion ||
     !coversRequest(run) ||
-    canonicalDigest(candidate.files) !== canonicalDigest(ctx.files) ||
+    canonicalDigest(candidate.files) !==
+      canonicalDigest(
+        ctx.files.filter(
+          (file) =>
+            !run.work.deliveryIds || run.work.deliveryIds.includes(file.id),
+        ),
+      ) ||
     run.work.pending?.length ||
     run.work.pendingCalls?.length ||
     ctx.actions.some((a) =>
@@ -195,6 +201,29 @@ function validateCandidate(run: RunRow, ctx: TaskContext) {
   )
     throw new RunError("unverified");
   return candidate;
+}
+
+/** Require a continuous chain from a selected version. Editing an unrelated
+ * new draft, or sending the unedited export, cannot stand in for a follow-up. */
+function deliveredEdit(ctx: TaskContext, versions: readonly string[]) {
+  const lineage = new Map(ctx.selected.map((file) => [file.id, false]));
+  for (const action of ctx.actions) {
+    if (
+      action.state !== "succeeded" ||
+      !["edit_file", "export_file"].includes(action.tool)
+    )
+      continue;
+    const source = (action.input as { expectedVersion?: string })
+      ?.expectedVersion;
+    const id = (action.result as { id?: string })?.id;
+    if (source && id && lineage.has(source)) {
+      lineage.set(
+        id,
+        lineage.get(source) === true || action.tool === "edit_file",
+      );
+    }
+  }
+  return versions.some((id) => lineage.get(id) === true);
 }
 
 async function inspect(run: RunRow, ctx: TaskContext) {
@@ -215,6 +244,27 @@ async function inspect(run: RunRow, ctx: TaskContext) {
     sources: ctx.sources,
   });
   const { failures, exceptions, opened } = checked;
+  if (run.work.deliveryIds?.some((id) => !files.some((f) => f.id === id)))
+    failures.push(
+      "A selected version has changed. Use deliver_file again with the current versions.",
+    );
+  const amendment = run.work.amendments.at(-1) ?? request;
+  if (
+    ctx.selected.length &&
+    /\b(?:change|replace|correct|revise|edit|update|rewrite|shorten)\b.{0,80}\b(?:section|paragraph|chapter|wording|clause|sentence|line|heading|document|file|draft|report|text)\b/i.test(
+      amendment,
+    ) &&
+    !/\b(?:do not|don['’]t|without|no need to)\s+(?:change|replace|correct|revise|edit|update|rewrite|shorten)/i.test(
+      amendment,
+    ) &&
+    !deliveredEdit(
+      ctx,
+      files.map((file) => file.id),
+    )
+  )
+    failures.push(
+      "The requested edit has no current edited download. Apply edit_file to the specified text and deliver the resulting version.",
+    );
   const reads = ctx.sources.filter((s) => s.status >= 200 && s.status < 300);
   const written = [candidate.text, ...opened.map((f) => f.text)];
   if (needsSources(request) && !reads.length)
@@ -234,7 +284,7 @@ async function inspect(run: RunRow, ctx: TaskContext) {
     ...ctx.actions.flatMap((action) => {
       const result = action.result;
       if (
-        action.tool !== "create_file" ||
+        !["create_file", "export_file", "edit_file"].includes(action.tool) ||
         !result ||
         typeof result !== "object"
       )
@@ -260,9 +310,14 @@ async function inspect(run: RunRow, ctx: TaskContext) {
       (d) =>
         !ctx.actions.some(
           (a) =>
-            a.tool === "read_file" &&
             a.state === "succeeded" &&
-            (a.input as { fileId?: string })?.fileId === d.id,
+            ((a.tool === "read_file" &&
+              (a.input as { fileId?: string })?.fileId === d.id) ||
+              (["read_file_range", "edit_file", "export_file"].includes(
+                a.tool,
+              ) &&
+                (a.input as { expectedVersion?: string })?.expectedVersion ===
+                  d.id)),
         ),
     )
   )
@@ -464,6 +519,10 @@ function reviewRequest(
       candidate,
       opened,
       exceptions,
+      edits: ctx.actions
+        .filter((a) => a.tool === "edit_file" && a.state === "succeeded")
+        .slice(-6)
+        .map(({ input, result }) => ({ input, result })),
       selectedDocuments: ctx.documents.map((doc) => ({
         name: doc.name,
         excerpt: clip(doc.text, 8000),

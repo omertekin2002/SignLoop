@@ -171,6 +171,7 @@ export type RunWork = {
   evidenceDigest?: string;
   reviewBytes?: number;
   discardedDrafts?: string[];
+  deliveryIds?: string[];
   reviewedDigest?: string;
   feedback?: string;
   plan?: ChatPlanItem[];

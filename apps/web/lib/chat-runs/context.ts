@@ -19,10 +19,16 @@ import {
 } from "@repo/chat-engine/chat-decision";
 import {
   getChatDocumentsForUser,
+  getChatFileForUser,
   getRecentChatMessagesForThreadForUser,
 } from "@/lib/server-db";
 import { isChatImage, type ChatDocument } from "@/lib/chat-files-constants";
-import { getActions, latestDrafts, readSources } from "./artifacts";
+import {
+  getActions,
+  latestDrafts,
+  readSources,
+  savedVersions,
+} from "./artifacts";
 import { clip } from "./text";
 import { RunError } from "./store";
 import type { RunRow, RunAction, RunWork } from "./types";
@@ -32,24 +38,48 @@ const PUBLIC = new Set(["search_web", "read_url", "http_get", "read_source"]);
 /** Re-read live history and re-seed privacy from every private tool, including ones
  * absent from the current step. Compaction need not preserve raw results for this. */
 export async function taskContext(run: RunRow) {
-  const [messages, uploads, files, sources, actions] = await Promise.all([
-    getRecentChatMessagesForThreadForUser(run.userId, run.threadId, 12),
-    getChatDocumentsForUser(
-      run.userId,
-      run.threadId,
-      run.input.files.map((f) => f.id),
-    ),
-    latestDrafts(run),
-    readSources(run),
-    getActions(run),
-  ]);
+  const [messages, uploads, files, sources, actions, selected] =
+    await Promise.all([
+      getRecentChatMessagesForThreadForUser(run.userId, run.threadId, 12),
+      getChatDocumentsForUser(
+        run.userId,
+        run.threadId,
+        run.input.files.map((f) => f.id),
+      ),
+      latestDrafts(run),
+      readSources(run),
+      getActions(run),
+      savedVersions(
+        run.userId,
+        run.threadId,
+        run.input.files.map((f) => f.id),
+      ),
+    ]);
   if (!messages) throw new RunError("gone");
   const documents = uploads.filter(
     (file): file is ChatDocument =>
       "text" in file && !isChatImage(file.mediaType),
   );
-  if (documents.length !== run.input.files.length)
+  if (
+    documents.length !== run.input.files.length ||
+    selected.length !== documents.length
+  )
     throw new RunError("unverified");
+  // Text is immutable and available from SQL. Fetch original bytes only at
+  // the first decision and verification boundaries, not on every wake.
+  if (
+    (run.work.next === "decide" && !actions.length) ||
+    run.work.next === "verify"
+  ) {
+    await Promise.all(
+      selected
+        .filter((file) => file.external)
+        .map(async (file) => {
+          if (!(await getChatFileForUser(run.userId, run.threadId, file.id)))
+            throw new RunError("unverified");
+        }),
+    );
+  }
   const replay: ChatMessage[] = [
     ...messages,
     { role: "assistant", content: "", agentMessages: run.work.history },
@@ -96,6 +126,8 @@ export async function taskContext(run: RunRow) {
   for (const m of previous) guard.addContractText(m.content);
   return {
     guard,
+    selected,
+    allDrafts: files,
     documents,
     files: files.filter((f) => !run.work.discardedDrafts?.includes(f.id)),
     sources,
@@ -137,6 +169,8 @@ export function evidenceContext(ctx: TaskContext, review = false) {
     (a) =>
       a.state === "succeeded" &&
       (a.tool === "read_file" ||
+        a.tool === "read_file_range" ||
+        a.tool === "inspect_file" ||
         a.tool === "read_source" ||
         (!review && a.tool === "search_web")),
   );

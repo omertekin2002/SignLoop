@@ -1,7 +1,8 @@
 // Zod-free chat file constants, types, and helpers for client bundles.
 // `chat-files-shared.ts` re-exports these next to its validation schemas.
 
-export const CHAT_FILE_ACCEPT = ".pdf,.txt,.md,.markdown,.docx,.png,.jpg,.jpeg,.webp";
+export const CHAT_FILE_ACCEPT =
+  ".pdf,.txt,.md,.markdown,.docx,.png,.jpg,.jpeg,.webp";
 export const MAX_CHAT_FILES_PER_MESSAGE = 4;
 // Four inline images leave room for text/documents under the 3 MiB temporary request limit.
 export const MAX_CHAT_IMAGE_BYTES = 384 * 1024;
@@ -21,6 +22,7 @@ export const MAX_CHAT_GENERATED_FILE_BYTES = 1024 * 1024;
 export const CHAT_FILE_TYPES = {
   pdf: "application/pdf",
   txt: "text/plain",
+  md: "text/markdown",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 } as const;
 export type ChatFileFormat = keyof typeof CHAT_FILE_TYPES;
@@ -61,7 +63,23 @@ const MAX_CHAT_FILE_INFO_BYTES = 4 * 1024 * 1024;
 const UUID =
   /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
 const SAVED_FILE_URL =
-  /^\/api\/chat\/threads\/[\da-f-]{36}\/files\/[\da-f-]{36}$/i;
+  /^\/api\/chat\/threads\/([\da-f-]{36})\/files\/([\da-f-]{36})$/i;
+
+export function validDownloadAddress({
+  id,
+  url,
+}: {
+  id: string;
+  url?: string;
+}) {
+  if (url === undefined) return true;
+  const match = SAVED_FILE_URL.exec(url);
+  return (
+    !!match &&
+    UUID.test(match[1]!) &&
+    match[2]!.toLowerCase() === id.toLowerCase()
+  );
+}
 const IMAGE_BASE64 =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const DOWNLOAD_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -83,7 +101,9 @@ function isBoundedString(
   min: number,
   max: number,
 ): value is string {
-  return typeof value === "string" && value.length >= min && value.length <= max;
+  return (
+    typeof value === "string" && value.length >= min && value.length <= max
+  );
 }
 
 function isPositiveSize(value: unknown, max: number): value is number {
@@ -127,7 +147,8 @@ function parseFileInfo(value: unknown): ChatFileInfo | null {
   const { url } = value;
   if (
     !base ||
-    (url !== undefined && (typeof url !== "string" || !SAVED_FILE_URL.test(url)))
+    (url !== undefined &&
+      (typeof url !== "string" || !validDownloadAddress({ id: base.id, url })))
   )
     return null;
   const { warning, ...rest } = base;
@@ -165,7 +186,11 @@ function parseDownload(value: unknown): ChatDownloadFile | null {
   const { data } = value;
   if (data === undefined) return "data" in value ? { ...info, data } : info;
   if (
-    !isBoundedString(data, 0, Math.ceil(MAX_CHAT_GENERATED_FILE_BYTES / 3) * 4) ||
+    !isBoundedString(
+      data,
+      0,
+      Math.ceil(MAX_CHAT_GENERATED_FILE_BYTES / 3) * 4,
+    ) ||
     !DOWNLOAD_BASE64.test(data)
   )
     return null;

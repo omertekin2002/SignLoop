@@ -91,7 +91,7 @@ const workspace: AccountExportData = {
     { id: "m1", threadId: "t1", role: "user", content: "Hi", position: 0, createdAt: at, model: null, provider: null },
     { id: "m2", threadId: "t1", role: "assistant", content: "![Generated image](/api/chat/threads/t1/images/i1)", position: 1, createdAt: at, model: "model", provider: "openrouter" },
   ],
-  chatFiles: [{ id: "cf1", threadId: "t1", filename: "notes.txt", mediaType: "text/plain", sizeBytes: chatText.length, warning: null, createdAt: at }],
+  chatFiles: [{ id: "cf1", fileId: "cf1", revision: 1, digest: "c".repeat(64), threadId: "t1", filename: "notes.txt", mediaType: "text/plain", sizeBytes: chatText.length, warning: null, createdAt: at }],
   chatImages: [{ id: "i1", threadId: "t1", sizeBytes: chatPng.length, createdAt: at }],
   chatRuns: [
     {
@@ -244,7 +244,7 @@ describe("GET /api/account/export", () => {
           { id: "m1", role: "user", content: "Hi", position: 0, createdAt: at, model: null, provider: null },
           { id: "m2", role: "assistant", content: "![Generated image](/api/chat/threads/t1/images/i1)", position: 1, createdAt: at, model: "model", provider: "openrouter" },
         ],
-        files: [{ id: "cf1", filename: "notes.txt", mediaType: "text/plain", sizeBytes: chatText.length, warning: null, createdAt: at, path: "files/chats/t1/notes.txt" }],
+        files: [{ id: "cf1", fileId: "cf1", revision: 1, digest: "c".repeat(64), filename: "notes.txt", mediaType: "text/plain", sizeBytes: chatText.length, warning: null, createdAt: at, path: "files/chats/t1/notes.txt" }],
         images: [{ id: "i1", sizeBytes: chatPng.length, createdAt: at, path: "files/chats/t1/i1.png" }],
         tasks: [
           {

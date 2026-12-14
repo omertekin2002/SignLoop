@@ -9,7 +9,7 @@ import type { RunAction, RunRow, RunWork } from "./types";
 import type { StepResult } from "./operations";
 
 const documentWindow = z.object({
-  input: z.object({ fileId: z.uuid() }),
+  input: z.object({ fileId: z.uuid(), expectedVersion: z.uuid().optional() }),
   result: z.object({
     offset: z.number().int().nonnegative(),
     nextOffset: z.number().int().nonnegative().nullable(),
@@ -19,13 +19,17 @@ const documentWindow = z.object({
 
 function readWindows(actions: RunAction[]) {
   return actions.flatMap((action) => {
-    if (action.tool !== "read_file" || action.state !== "succeeded") return [];
+    if (
+      !["read_file", "read_file_range"].includes(action.tool) ||
+      action.state !== "succeeded"
+    )
+      return [];
     const parsed = documentWindow.safeParse(action);
     if (!parsed.success) return [];
     const { input, result } = parsed.data;
     return [
       {
-        id: input.fileId,
+        id: input.expectedVersion ?? input.fileId,
         start: result.offset,
         end: result.nextOffset ?? result.characterCount,
       },
@@ -78,7 +82,7 @@ export function batchProgress(
   for (const a of [...previous, ...batch]) {
     const result = a.result;
     if (
-      a.tool === "create_file" &&
+      ["create_file", "export_file", "edit_file"].includes(a.tool) &&
       a.state === "succeeded" &&
       result &&
       typeof result === "object" &&
@@ -89,6 +93,14 @@ export function batchProgress(
   }
   const identity = (a: RunAction) => {
     const input = a.input;
+    if (
+      ["edit_file", "export_file"].includes(a.tool) &&
+      a.result &&
+      typeof a.result === "object" &&
+      "digest" in a.result &&
+      typeof a.result.digest === "string"
+    )
+      return a.result.digest;
     if (
       a.tool === "discard_draft" &&
       input &&
@@ -102,7 +114,14 @@ export function batchProgress(
   const changedFile = batch.some(
     (a) =>
       a.state === "succeeded" &&
-      (a.tool === "create_file" || a.tool === "discard_draft") &&
+      [
+        "create_file",
+        "discard_draft",
+        "deliver_file",
+        "edit_file",
+        "export_file",
+        "inspect_file",
+      ].includes(a.tool) &&
       !previous.some(
         (old) => old.tool === a.tool && identity(old) === identity(a),
       ),
