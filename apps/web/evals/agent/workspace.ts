@@ -777,6 +777,7 @@ export class EvalWorkspace {
           confirmedParty: null,
           partyConfirmedAt: null,
           extractionWarning: null,
+          pageCoverage: null,
           analysisCoverage: analysisCoverageOf(
             contractAnalysisSegments(contract.text),
           ),

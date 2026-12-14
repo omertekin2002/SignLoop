@@ -6,9 +6,11 @@ import {
   buildMixedPdf,
   clauseText,
   MIXED_PDF_LAYOUT,
+  PARSE_BENCH_FIXTURES,
   PDF_MIME_TYPE,
   vectorOnlyPageLines,
 } from "@/lib/parse-bench/fixtures";
+import { buildPageCoverage } from "@/lib/page-coverage";
 import { getExtractionWarning } from "@/lib/upload-pipeline";
 
 const { scannedPage, vectorOnlyPages } = MIXED_PDF_LAYOUT;
@@ -109,5 +111,19 @@ describe("vector-only PDF pages", () => {
       `Pages ${scannedPage}–${vectorOnlyPages.at(-1)} were read by OCR`,
     );
     expect(warning).not.toContain("little or no selectable text");
+
+    // The stored per-page coverage matches the fixture: every page counted, the scanned and
+    // vector-only pages read by OCR, none unread.
+    const mixed = PARSE_BENCH_FIXTURES.find(({ name }) => name === "mixed-pdf")!;
+    expect(outcome.pageCount).toBe(MIXED_PDF_LAYOUT.pages);
+    expect(buildPageCoverage(outcome)).toEqual({
+      version: 1,
+      pageCount: MIXED_PDF_LAYOUT.pages,
+      ocrPages: mixed.expected.ocrPages,
+      unreadPages: mixed.expected.sparseTextPages.map((page) => ({
+        page,
+        reason: expect.any(String),
+      })),
+    });
   }, 60_000);
 });

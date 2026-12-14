@@ -84,6 +84,7 @@ const extractedText = (overrides: Record<string, unknown> = {}) => ({
   confidence: null,
   extractionError: null,
   extractionWarning: null,
+  pageCoverage: null,
   ...overrides,
 });
 
@@ -451,6 +452,7 @@ describe("POST /api/contracts/[id]/upload", () => {
       contractId: CONTRACT_ID,
       text: "This lease renews automatically.",
       extractionWarning: null,
+      pageCoverage: null,
       projectId: PROJECT_ID,
       title: "Master services agreement",
       fileName: "lease.pdf",
@@ -497,6 +499,31 @@ describe("POST /api/contracts/[id]/upload", () => {
         extractionMethod: "tesseract_ocr",
         extractionConfidence: 42,
       }),
+    );
+  });
+
+  it("saves the PDF's per-page coverage with the text, and leaves it out of the response", async () => {
+    const pageCoverage = {
+      version: 1,
+      pageCount: 4,
+      ocrPages: [2],
+      unreadPages: [{ page: 4, reason: "ocr_cap" }],
+    };
+    auth.mockResolvedValue({ userId: "owner" });
+    getContractMetaForUser.mockResolvedValue(contractMeta());
+    prepareUpload.mockResolvedValue(preparedUpload());
+    storeUploadedFile.mockResolvedValue(storedFile());
+    parseUpload.mockResolvedValue(
+      extractedText({ method: "pdf_ocr", confidence: 75, pageCoverage }),
+    );
+    saveContractUploadForUser.mockResolvedValue("saved");
+
+    const response = await POST(uploadRequest(), params(CONTRACT_ID));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).not.toHaveProperty("pageCoverage");
+    expect(saveContractUploadForUser).toHaveBeenCalledWith(
+      expect.objectContaining({ pageCoverage, extractionMethod: "pdf_ocr" }),
     );
   });
 

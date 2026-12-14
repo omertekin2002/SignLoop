@@ -155,6 +155,7 @@ describe("scanned PDF page OCR", () => {
     await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
       text: "Page one terms. Page two terms. Page three terms.",
       method: "pdf_ocr",
+      pageCount: 3,
       confidence: 99,
       ocrPages: [1, 2, 3],
       ocrConfidence: 80,
@@ -186,6 +187,7 @@ describe("scanned PDF page OCR", () => {
         CLAUSE.repeat(3).trim(),
       ].join(" "),
       method: "pdf_ocr",
+      pageCount: 3,
       confidence: 99,
       ocrPages: [2],
       ocrConfidence: 90,
@@ -244,6 +246,7 @@ describe("scanned PDF page OCR", () => {
     await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
       text: "SCAN",
       method: "pdf_scanned",
+      pageCount: 3,
       confidence: 0,
       sparseTextPages: [1, 2, 3],
       unreadPageReasons: because("ocr_unavailable", 1, 2, 3),
@@ -267,6 +270,7 @@ describe("scanned PDF page OCR", () => {
     await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
       text: [CLAUSE.repeat(3).trim(), CLAUSE.repeat(3).trim()].join(" "),
       method: "pdf_parse",
+      pageCount: 3,
       confidence: 66,
       sparseTextPages: [2],
       unreadPageReasons: because("image_unusable", 2),
@@ -403,6 +407,7 @@ describe("scanned PDF page OCR", () => {
     await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
       text: [CLAUSE.repeat(4).trim(), CLAUSE.repeat(4).trim()].join(" "),
       method: "pdf_parse",
+      pageCount: 5,
       confidence: 40,
       sparseTextPages: [2, 3, 4],
       // Page 3 ran past the budget; pages 2 (waiting to be classified) and 4 were not reached.
@@ -437,6 +442,7 @@ describe("scanned PDF page OCR", () => {
         CLAUSE.repeat(4).trim(),
       ].join(" "),
       method: "pdf_ocr",
+      pageCount: 5,
       confidence: 80,
       sparseTextPages: [3],
       unreadPageReasons: because("ocr_unavailable", 3),
@@ -460,6 +466,7 @@ describe("scanned PDF page OCR", () => {
     await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
       text: "SCAN",
       method: "pdf_scanned",
+      pageCount: 3,
       confidence: 0,
       sparseTextPages: [1, 2, 3],
       unreadPageReasons: because("ocr_unavailable", 1, 2, 3),
@@ -510,6 +517,7 @@ describe("scanned PDF page OCR", () => {
     await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
       text: "SCAN",
       method: "pdf_scanned",
+      pageCount: 5,
       confidence: 0,
       sparseTextPages: [1, 2, 3, 4, 5],
       unreadPageReasons: because("unknown", 1, 2, 3, 4, 5),
@@ -528,6 +536,7 @@ describe("scanned PDF page OCR", () => {
     await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
       text: "",
       method: "pdf_scanned",
+      pageCount: 3,
       confidence: 0,
       sparseTextPages: [1, 2, 3],
       unreadPageReasons: because("ocr_no_text", 1, 2, 3),
@@ -591,6 +600,7 @@ describe("scanned PDF page OCR", () => {
     await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
       text: "",
       method: "pdf_scanned",
+      pageCount: 2,
       confidence: 0,
       sparseTextPages: [1, 2],
       unreadPageReasons: because("ocr_unavailable", 1, 2),
@@ -644,6 +654,7 @@ describe("drawn PDF page OCR", () => {
         CLAUSE.repeat(3).trim(),
       ].join(" "),
       method: "pdf_ocr",
+      pageCount: 5,
       confidence: 99,
       ocrPages: [2, 3, 4],
       ocrConfidence: 80,
@@ -690,6 +701,7 @@ describe("drawn PDF page OCR", () => {
       ).resolves.toEqual({
         text: [CLAUSE.repeat(3).trim(), CLAUSE.repeat(3).trim()].join(" "),
         method: "pdf_parse",
+        pageCount: 3,
         confidence: 66,
         sparseTextPages: [2],
         unreadPageReasons: because(reason, 2),

@@ -203,6 +203,7 @@ describe("workspace read tools", () => {
       title: "Aurora Services Agreement",
       status: "ANALYZED",
       extractionWarning: null,
+      pageCoverage: null,
       confirmedJurisdiction: "England and Wales",
       jurisdictionConfirmedAt: "2026-12-01T00:00:00.000Z",
       confirmedParty: "Client Co",

@@ -23,7 +23,7 @@ export async function prepareExtractedUpload(
   if (isChatImage(prepared.mimeType)) {
     try {
       validateChatImage(prepared.buffer, prepared.mimeType);
-      return { ...prepared, text: "", method: null, confidence: null, extractionError: null, extractionWarning: null };
+      return { ...prepared, text: "", method: null, confidence: null, extractionError: null, extractionWarning: null, pageCoverage: null };
     } catch (error) {
       return { ok: false, status: 422, error: error instanceof Error ? error.message : "Invalid image." };
     }

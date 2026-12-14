@@ -53,6 +53,7 @@ export async function parseDocument(
             ocrConfidence: extracted.ocrConfidence,
           }
         : {}),
+      ...(extracted.pageCount ? { pageCount: extracted.pageCount } : {}),
     };
   } catch (error: unknown) {
     if (
