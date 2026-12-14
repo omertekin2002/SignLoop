@@ -264,21 +264,6 @@ function restoreSavedThread(input: {
   input.runtime.thread.reset(toRuntimeMessages(input.messages));
 }
 
-/** Resolve once the runtime has no run in progress (a resumed run winds down after its stream). */
-function waitForRunEnd(runtime: AssistantRuntime): Promise<void> {
-  return new Promise((resolve) => {
-    if (!runtime.thread.getState().isRunning) {
-      resolve();
-      return;
-    }
-    const unsubscribe = runtime.thread.subscribe(() => {
-      if (runtime.thread.getState().isRunning) return;
-      unsubscribe();
-      resolve();
-    });
-  });
-}
-
 /**
  * Add a finished turn's stored records to the cached thread. A retried turn replaces its earlier
  * interrupted attempt on the server, so drop that attempt's question and partial reply here too.
@@ -327,7 +312,7 @@ function threadHydrationSignature(
           `${item.approvalId}=${item.decision ? (item.decision.approved ? "y" : "n") : "?"}`,
       )
       .join(",") ?? "";
-  return `${threadId}:${messages.length}:${last?.id ?? "none"}:${last?.content.length ?? 0}:${pending}:${last?.paused ?? ""}`;
+  return `${threadId}:${messages.length}:${last?.id ?? "none"}:${pending}:${last?.paused ?? ""}:${last?.content ?? ""}`;
 }
 
 type ChatApprovalContextValue = {
@@ -348,12 +333,32 @@ type PausedTurnAction =
   | { kind: "approval"; request: PendingToolApproval; approved: boolean }
   | { kind: "continue" };
 
+/** The last answer releases all approved changes in the batch, even if that answer is Deny. */
+function contractsToRefresh(
+  pending: unknown,
+  action: PausedTurnAction,
+): string[] {
+  if (action.kind !== "approval") return [];
+  const ids = new Set<string>();
+  for (const item of parsePendingToolApprovals(pending) ?? []) {
+    const approved =
+      item.approvalId === action.request.approvalId
+        ? action.approved
+        : item.decision?.approved;
+    if (approved === undefined) return [];
+    if (approved && typeof item.input.contractId === "string")
+      ids.add(item.input.contractId.toLowerCase());
+  }
+  return [...ids];
+}
+
 /**
  * Owner-approval cards for a reply that paused before a write. Only the newest reply can still be
  * answered; an older one says its request lapsed when the conversation moved on.
  */
 function MessagePendingApprovals() {
   const approval = useContext(ChatApprovalContext);
+  const incomplete = useMessage((state) => state.status?.type === "incomplete");
   const isLast = useMessage((state) => state.isLast);
   const isRunning = useThread((state) => state.isRunning);
   const rawPending = useMessage(
@@ -362,18 +367,23 @@ function MessagePendingApprovals() {
         ?.pendingApprovals,
   );
   const pending = parsePendingToolApprovals(rawPending);
-  if (!pending?.length) return null;
+  if (!pending?.length || incomplete) return null;
   if (!isLast)
     return (
       <p className="mt-2 text-[13px] text-muted-foreground">
         {pending.length === 1
-          ? "This change was not approved, so nothing was changed."
-          : "These changes were not approved, so nothing was changed."}
+          ? "This request expired without a change."
+          : "Some requests were left unanswered. No changes from this group were applied."}
       </p>
     );
   if (!approval?.canResolve) return null;
   return (
     <div className="mt-2 space-y-2">
+      {pending.length > 1 ? (
+        <p className="text-sm text-muted-foreground">
+          Answer all {pending.length} requests to apply the changes you approve. Sending a new message cancels this group.
+        </p>
+      ) : null}
       {pending.map((request) => (
         <ChatApprovalCard
           key={request.approvalId}
@@ -604,10 +614,14 @@ const AssistantModelLabel = () => {
 
 /** Announce validated tool progress, including document reads and file creation. */
 const SearchActivity = () => {
+  const running = useMessage((message) => message.status?.type === "running");
   const rawActivity = useMessage(
     (message) => message.metadata?.custom?.toolActivity,
   );
-  const activities = parseToolActivity(rawActivity);
+  // Paused or abandoned proposals have no result yet. The cards describe them.
+  const activities = parseToolActivity(rawActivity).filter(
+    (activity) => running || activity.status !== "running",
+  );
   if (!activities.length) return null;
   return (
     <div className="space-y-1 text-xs text-muted-foreground" aria-live="polite">
@@ -763,6 +777,8 @@ function ChatViewport({ children }: { children: ReactNode }) {
 
 const REPLY_END_ANNOUNCEMENTS: Partial<Record<string, string>> = {
   complete: "Reply ready",
+  approval: "Your approval is needed",
+  paused: "Reply paused. Choose Continue to resume.",
   error: "Reply failed",
   cancelled: "Reply stopped",
 };
@@ -776,6 +792,10 @@ function ReplyStatusAnnouncer() {
   const replyStatus = useThread((state) => {
     const last = state.messages.at(-1);
     if (last?.role !== "assistant") return null;
+    if (last.status.type === "complete") {
+      if (last.metadata.custom.paused) return "paused";
+      if (parsePendingToolApprovals(last.metadata.custom.pendingApprovals)) return "approval";
+    }
     return last.status.type === "incomplete"
       ? last.status.reason
       : last.status.type;
@@ -987,7 +1007,7 @@ export const ChatPanel = memo(function ChatPanel({
   const [busyContinue, setBusyContinue] = useState(false);
   const [continueError, setContinueError] = useState<string | null>(null);
   // Set while an approval or Continue resumes a paused reply, so only one runs at a time.
-  const busyResumeRef = useRef(false);
+  const busyResumeRef = useRef<symbol | null>(null);
   // The plan a run streams, per thread, shown until the run ends and the thread cache holds it.
   const [livePlans, setLivePlans] = useState<Record<string, ChatPlan | null>>(
     {},
@@ -1535,7 +1555,7 @@ export const ChatPanel = memo(function ChatPanel({
   useEffect(() => {
     setPersistenceWarning(false);
     // A thread switch cancels the runtime's run, a resumed approval or Continue included.
-    busyResumeRef.current = false;
+    busyResumeRef.current = null;
     setBusyApproval(null);
     setErrorApproval(null);
     setBusyContinue(false);
@@ -1758,7 +1778,15 @@ export const ChatPanel = memo(function ChatPanel({
     if (state.isRunning) return;
     const paused = state.messages.at(-1);
     if (paused?.role !== "assistant") return;
-    busyResumeRef.current = true;
+    const resumeId = Symbol();
+    busyResumeRef.current = resumeId;
+    const isCurrent = () =>
+      busyResumeRef.current === resumeId &&
+      activeThreadIdRef.current === threadId;
+    const contractIds = contractsToRefresh(
+      paused.metadata.custom.pendingApprovals,
+      action,
+    );
     if (action.kind === "approval") {
       setBusyApproval({
         approvalId: action.request.approvalId,
@@ -1772,18 +1800,14 @@ export const ChatPanel = memo(function ChatPanel({
     let completed: ChatApiStreamSnapshot | null = null;
     let failure: string | null = null;
     let streamedPlan: ChatPlan | null | undefined;
-    let settle!: () => void;
-    const settled = new Promise<void>((resolve) => {
-      settle = resolve;
-    });
+    let admitted = false;
     try {
-      // Typed void, but the local runtime returns the run's promise, which rejects when the stream
-      // fails; that failure is reported from `failure` below, so it must not go unhandled.
-      const run: unknown = runtime.thread.resumeRun({
+      // The local runtime returns a promise for the entire run, including failures that
+      // happen before its stream starts. The shared runtime interface types this as void.
+      await runtime.thread.resumeRun({
         parentId: state.messages.at(-2)?.id ?? null,
         stream: async function* ({ abortSignal }) {
           const savedRun = savedChatSession.beginRun(abortSignal);
-          let admitted = false;
           try {
             const response = await fetch("/api/chat", {
               method: "POST",
@@ -1821,7 +1845,10 @@ export const ChatPanel = memo(function ChatPanel({
             )) {
               savedRun.assertCurrent();
               if (snapshot.done) completed = snapshot;
-              if (snapshot.plan !== undefined && snapshot.plan !== streamedPlan) {
+              if (
+                snapshot.plan !== undefined &&
+                snapshot.plan !== streamedPlan
+              ) {
                 streamedPlan = snapshot.plan;
                 showLivePlan(threadId, snapshot.plan);
               }
@@ -1856,81 +1883,103 @@ export const ChatPanel = memo(function ChatPanel({
           } finally {
             if (admitted) void syncUsage(queryClient, completed?.quota);
             // Each plan the run streamed was saved as it went, finished or not.
-            if (streamedPlan !== undefined) settleLivePlan(threadId, streamedPlan);
-            settle();
+            if (streamedPlan !== undefined)
+              settleLivePlan(threadId, streamedPlan);
           }
         },
       });
-      if (run instanceof Promise) run.catch(() => {});
-      await settled;
-      await waitForRunEnd(runtime);
-    } finally {
-      busyResumeRef.current = false;
-      setBusyApproval(null);
-      setBusyContinue(false);
+    } catch {
+      failure ??=
+        "Could not finish the reply. Check the saved chat before trying again.";
     }
-    if (activeThreadIdRef.current !== threadId) return;
-    const done = completed as ChatApiStreamSnapshot | null;
-    const stored = done?.persisted !== false ? done?.storedMessages : undefined;
-    let messages: ChatThreadMessage[] | undefined;
-    if (stored?.length) {
-      // The stored reply keeps the paused message's id, so it replaces it in place.
-      await queryClient.cancelQueries({ queryKey: ["chat-thread", threadId] });
-      queryClient.setQueryData<ChatThreadDetail>(
-        ["chat-thread", threadId],
-        (previous) => {
-          if (!previous) return previous;
-          messages = mergeStoredTurn(previous.messages, stored);
-          return { ...previous, messages };
-        },
-      );
-    }
-    if (!messages) {
-      // Nothing usable came back: show the thread as the server has it, with its controls again.
-      if (failure) {
-        if (action.kind === "approval")
-          setErrorApproval({
-            approvalId: action.request.approvalId,
-            message: failure,
-          });
-        else setContinueError(failure);
-      }
-      const result = await activeThreadQuery.refetch();
-      if (activeThreadIdRef.current !== threadId) return;
-      messages = result.data?.id === threadId ? result.data.messages : undefined;
-    }
-    if (messages) {
-      restoreSavedThread({
-        runtime,
-        turnIds: turnIdFor,
-        preparedFiles: preparedFilesRef.current,
-        scope: `${user?.id}:${threadId}`,
-        messages,
-      });
-      hydratedSignatureRef.current = threadHydrationSignature(threadId, messages);
-    }
-    const contractId =
-      action.kind === "approval" &&
-      typeof action.request.input.contractId === "string"
-        ? action.request.input.contractId
-        : null;
-    if (action.kind === "approval" && action.approved && done && contractId) {
-      // The approved write changed this contract's records; refresh any view of them.
+    // A write can succeed before the model finishes, even if the stream is interrupted.
+    if (admitted && contractIds.length) {
       void invalidateAfterWrite(
         queryClient,
-        ["contract", contractId],
-        ["clarify-decisions", contractId],
-        ["contract-notes", contractId],
         ["contracts"],
+        ...contractIds.flatMap((id) => [
+          ["contract", id],
+          ["clarify-decisions", id],
+          ["contract-notes", id],
+        ]),
       );
     }
-    if (done?.persisted !== false)
-      void refreshWorkspaceList(queryClient, "chat-threads", "/chat/threads").catch(
-        () => {},
-      );
+    if (!isCurrent()) return;
+    try {
+      const done = completed as ChatApiStreamSnapshot | null;
+      if (done?.persisted === false) {
+        setPersistenceWarning(true);
+        return;
+      }
+      const stored = done?.storedMessages;
+      let messages: ChatThreadMessage[] | undefined;
+      if (stored?.length) {
+        // The stored reply keeps the paused message's id, so it replaces it in place.
+        await queryClient.cancelQueries({
+          queryKey: ["chat-thread", threadId],
+        });
+        if (!isCurrent()) return;
+        queryClient.setQueryData<ChatThreadDetail>(
+          ["chat-thread", threadId],
+          (previous) => {
+            if (!previous) return previous;
+            messages = mergeStoredTurn(previous.messages, stored);
+            return { ...previous, messages };
+          },
+        );
+      }
+      if (!messages) {
+        // Nothing usable came back: show the thread as the server has it, with its controls again.
+        if (failure) {
+          if (action.kind === "approval")
+            setErrorApproval({
+              approvalId: action.request.approvalId,
+              message: failure,
+            });
+          else setContinueError(failure);
+        }
+        const result = await activeThreadQuery.refetch();
+        if (!isCurrent()) return;
+        if (result.isError) {
+          setPersistenceWarning(true);
+          return;
+        }
+        messages =
+          result.data?.id === threadId ? result.data.messages : undefined;
+      }
+      if (messages) {
+        restoreSavedThread({
+          runtime,
+          turnIds: turnIdFor,
+          preparedFiles: preparedFilesRef.current,
+          scope: `${user?.id}:${threadId}`,
+          messages,
+        });
+        hydratedSignatureRef.current = threadHydrationSignature(
+          threadId,
+          messages,
+        );
+      }
+      void refreshWorkspaceList(
+        queryClient,
+        "chat-threads",
+        "/chat/threads",
+      ).catch(() => {});
+    } finally {
+      if (isCurrent()) {
+        busyResumeRef.current = null;
+        setBusyApproval(null);
+        setBusyContinue(false);
+      }
+    }
   };
   const approvalContext: ChatApprovalContextValue = {
-    canResolve: !temporary && Boolean(activeThreadId) && Boolean(user),
+    canResolve:
+      !temporary &&
+      Boolean(activeThreadId) &&
+      Boolean(user) &&
+      !persistenceWarning &&
+      privacyAcknowledged,
     busyApproval,
     errorApproval,
     decide: (request, approved) =>
@@ -1997,6 +2046,8 @@ export const ChatPanel = memo(function ChatPanel({
   };
   const composerDisabled =
     !privacyAcknowledged ||
+    busyApproval !== null ||
+    busyContinue ||
     isLoadingOlder ||
     isHydratingThread ||
     isThreadUnavailable ||

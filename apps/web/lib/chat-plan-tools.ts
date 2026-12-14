@@ -31,7 +31,10 @@ const STATUS_LABELS: Record<ChatPlanStatus, string> = {
 /** The plan as the model reads it back: numbered items with their status. */
 export function formatPlanForModel(plan: ChatPlan): string {
   return plan.items
-    .map((item, index) => `${index + 1}. [${STATUS_LABELS[item.status]}] ${item.text}`)
+    .map(
+      (item, index) =>
+        `${index + 1}. [${STATUS_LABELS[item.status]}] ${item.text}`,
+    )
     .join("\n");
 }
 
@@ -54,6 +57,7 @@ export function chatPlanExtension(input: {
     : "";
   const extension: ChatToolExtension = {
     toolNames: PLAN_TOOL_NAMES,
+    privateResults: true,
     note: `${PLAN_NOTE}${saved}`,
     describeInput: (_name, value) => {
       const items = (value as { items?: unknown })?.items;
@@ -66,6 +70,9 @@ export function chatPlanExtension(input: {
     },
     createTools: (context) => {
       let updates = 0;
+      let queue = Promise.resolve();
+      for (const item of current?.items ?? [])
+        context.egressGuard.addContractText(item.text);
       return {
         update_plan: tool({
           description: `Replace this chat's plan: a checklist of at most ${MAX_PLAN_ITEMS} short items, each pending, in_progress or done. Send the whole list every time. Send an empty list to clear the plan. It is saved with the chat and shown to the user.`,
@@ -73,7 +80,15 @@ export function chatPlanExtension(input: {
             items: z
               .array(
                 z.object({
-                  text: z.string().trim().min(1).max(MAX_PLAN_ITEM_CHARACTERS),
+                  text: z
+                    .string()
+                    .trim()
+                    .min(1)
+                    .max(MAX_PLAN_ITEM_CHARACTERS)
+                    .refine(
+                      (text) => !text.includes("\u0000"),
+                      "Plan items cannot contain NUL characters",
+                    ),
                   status: z.enum(CHAT_PLAN_STATUSES),
                 }),
               )
@@ -86,17 +101,33 @@ export function chatPlanExtension(input: {
                 error:
                   "Plan update limit reached for this turn. Carry on with the task without updating the plan.",
               };
-            const result = await saveChatThreadPlanForUser({
-              userId: input.userId,
-              threadId: input.threadId,
-              items,
+            for (const item of items)
+              context.egressGuard.addContractText(item.text);
+            // The SDK can start multiple calls in one step. Preserve call order in both the
+            // database and the stream, and recheck cancellation when a queued call starts.
+            const savedPlan = queue.then(async () => {
+              context.signal.throwIfAborted();
+              const result = await saveChatThreadPlanForUser({
+                userId: input.userId,
+                threadId: input.threadId,
+                items,
+              });
+              if (result.status === "saved") {
+                current = result.plan;
+                input.onPlan?.(result.plan);
+              }
+              return result;
             });
+            queue = savedPlan.then(
+              () => {},
+              () => {},
+            );
+            const result = await savedPlan;
             if (result.status === "not_found")
               return {
-                error: "This chat is no longer available, so the plan was not saved.",
+                error:
+                  "This chat is no longer available, so the plan was not saved.",
               };
-            current = result.plan;
-            input.onPlan?.(result.plan);
             const progress = result.plan
               ? planProgress(result.plan)
               : { done: 0, total: 0 };

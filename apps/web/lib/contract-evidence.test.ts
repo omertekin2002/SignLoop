@@ -25,6 +25,15 @@ describe("contract evidence freshness", () => {
   it("keeps a current receipt", () => {
     expect(validateContractReplay(metadata, current(v1))).toBe(metadata);
   });
+  it("expires a pending step when the transcript is no longer usable", () => {
+    for (const step of [{ paused: "out_of_time" }, { pendingApprovals: [{ approvalId: "request" }] }]) {
+      const result = validateContractReplay({ ...metadata, ...step }, current(v2));
+      expect(result.checkpointExpired).toBe(true);
+      expect(result).not.toHaveProperty("paused");
+      expect(result).not.toHaveProperty("pendingApprovals");
+      expect(result).not.toHaveProperty("agentMessages");
+    }
+  });
   it("ignores operation timestamps for content receipts", () => {
     expect(
       validateContractReplay(metadata, current(v1, "2026-10-19T00:00:00.000000")),

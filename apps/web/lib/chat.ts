@@ -64,6 +64,7 @@ export type ChatReplyStreamChunk =
 type ChatGenerationOptions = {
   primaryImageInputSupported?: boolean;
   enableDocuments?: boolean;
+  previousDownloadCount?: number;
   documents?: ChatDocument[];
   primaryModel?: string | null;
   signal?: AbortSignal;
@@ -81,6 +82,7 @@ type ChatGenerationOptions = {
    * `toolApprovalSecret` to be non-empty; otherwise write tools stay disabled.
    */
   enableContractWrites?: boolean;
+  beforeContractWrite?: () => Promise<void>;
   /** HMAC secret for signing/verifying write-tool approval requests. */
   toolApprovalSecret?: string | null;
   /** Enables generate_image; the route sets this from the live model availability snapshot. */
@@ -156,6 +158,7 @@ export async function* generateChatReplyStream(
       firstChunkTimeoutMs: options?.firstChunkTimeoutMs,
       onTiming: options?.onTiming,
       verifyAnswer: options?.verifyAnswer,
+      ...(options?.verifyAnswer ? { repairTools: ["read_contract", "check_quotes"] } : {}),
       ...(planTools
         ? {
             maxSteps: () =>
@@ -173,17 +176,20 @@ export async function* generateChatReplyStream(
         : {}),
       telemetry: chatTelemetryOptions(options?.recordTelemetry !== false),
       tools: {
-        ...(options?.enableWebSearch ? { webSearch: webSearchConfig() } : {}),
+        // Results carry text from any site, so they reach the model fenced, as page text does.
+        ...(options?.enableWebSearch
+          ? { webSearch: { ...webSearchConfig(), fenceResults: true } }
+          : {}),
         ...(options?.enableUrlReader ? { urlReader: urlReaderConfig() } : {}),
         ...(options?.enableHttpFetch ? { httpFetch: httpFetchConfig() } : {}),
         extensions: [
           contractToolExtension(
             options?.contractsUserId,
             options?.focusContract,
-            { enableWrites },
+            { enableWrites, beforeWrite: options?.beforeContractWrite },
           ),
           ...(options?.enableDocuments
-            ? [chatDocumentExtension(documents, (file) => files.push(file))]
+            ? [chatDocumentExtension(documents, (file) => files.push(file), options.previousDownloadCount)]
             : []),
           ...(planTools ? [planTools.extension] : []),
         ],

@@ -28,7 +28,7 @@ The production server is `bun run start` after a successful build. Build and typ
 - `components/`: dashboard, chat, upload, privacy, and shared UI.
 - `lib/`: SQL, extraction, analysis, SignLoop's chat-engine binding (provider chain, contract tools, environment config), client helpers, and tests. The agent loop itself is in `packages/chat-engine`.
 - `db/`: ordered migrations, migration runner, cleanup command, and integration-test setup.
-- `evals/`: deterministic contract analysis evaluations replayed through the production pipeline ([README](evals/README.md)).
+- `evals/`: deterministic evaluations of contract analysis, replayed through the production pipeline, and of the chat agent, run through the production chat route ([README](evals/README.md)).
 - `scripts/`: post-build checks (OCR build traces).
 - `proxy.ts`: Clerk route protection.
 - `instrumentation.ts`: optional AI SDK chat telemetry.

@@ -10,6 +10,53 @@ it("rejects instruction roles and malformed replay metadata", () => {
   ).toBeUndefined();
 });
 
+it("bounds the stored replay after selecting the newest exchanges of a long task", () => {
+  const steps = Array.from({ length: 23 }, (_, index) => {
+    const call = { toolName: "update_plan", toolCallId: `plan-${index}` };
+    return [
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", ...call, input: {} }],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            ...call,
+            output: { type: "text", value: "Saved" },
+          },
+        ],
+      },
+    ];
+  });
+  const pending = {
+    role: "assistant",
+    content: [
+      {
+        type: "tool-call",
+        toolCallId: "write",
+        toolName: "save_notes",
+        input: { text: "Lease" },
+      },
+      {
+        type: "tool-approval-request",
+        toolCallId: "write",
+        approvalId: "new",
+        signature: "signed",
+      },
+    ],
+  };
+  const raw = [...steps.flat(), pending];
+  // Already-stored or client-supplied history still has the original hard limit.
+  expect(parseAgentMessages(raw)).toBeUndefined();
+  expect(compactAgentMessages(steps.flat())).toEqual(steps.slice(-18).flat());
+  const replay = compactAgentMessages(raw);
+  expect(replay).toEqual([...steps.slice(-17).flat(), pending]);
+  expect(parseAgentMessages(replay)).toEqual(replay);
+  expect(compactAgentMessages(replay)).toEqual(replay);
+});
+
 it("compacts large tool results while retaining valid call/result pairs", () => {
   const replay = compactAgentMessages([
     {
@@ -40,6 +87,7 @@ it("compacts large tool results while retaining valid call/result pairs", () => 
   expect(JSON.stringify(replay).length).toBeLessThan(20000);
   expect(parseAgentMessages(replay)).toEqual(replay);
   expect(JSON.stringify(replay)).toContain("read the source again");
+  expect(compactAgentMessages(replay)).toEqual(replay);
   expect(JSON.stringify(replay)).not.toContain("Answer");
 });
 
@@ -63,12 +111,17 @@ it("drops incomplete tool exchanges without leaving orphaned results", () => {
 });
 
 it("does not duplicate text-only answers in persisted replay state", () => {
-  expect(compactAgentMessages([
-    { role: "assistant", content: "A complete answer" },
-  ])).toBeUndefined();
-  expect(compactAgentMessages([
-    { role: "assistant", content: [{ type: "text", text: "x".repeat(3500) }] },
-  ])).toBeUndefined();
+  expect(
+    compactAgentMessages([{ role: "assistant", content: "A complete answer" }]),
+  ).toBeUndefined();
+  expect(
+    compactAgentMessages([
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "x".repeat(3500) }],
+      },
+    ]),
+  ).toBeUndefined();
 });
 
 it("preserves tool-approval-request and tool-approval-response metadata across parse and compact", () => {

@@ -1,0 +1,12 @@
+{
+  "id": "repair-drops-quotes",
+  "case": "quote-repair-03",
+  "description": "The repair pass paraphrases instead of quoting, so the answer the owner asked to be quoted keeps no quotation.",
+  "patch": [
+    {
+      "path": "/steps/2/text",
+      "value": "Cancelling during the Initial Term costs half of the monthly dues left in that term, unless you move more than twenty-five miles away or have a documented medical reason you cannot exercise."
+    }
+  ],
+  "targets": ["quotes.verified_below_min"]
+}

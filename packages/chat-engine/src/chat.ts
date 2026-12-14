@@ -24,6 +24,7 @@ import {
   createImageBudget,
   createImageTool,
   createUrlReaderTool,
+  fenceUntrusted,
   type ContractEgressGuard,
 } from "./chat-tools";
 import { verifyFigures, type FigureVerification } from "./web-citations";
@@ -195,8 +196,18 @@ export type ChatToolExtension = {
   createTools?: (context: ChatToolContext) => ToolSet;
   /** Activity detail for a call to one of `toolNames`. */
   describeInput?: (toolName: string, input: unknown) => string;
-  /** Replayed results of these tools are private text that seeds the egress guard. */
+  /** Replayed arguments and results of these tools seed the egress guard. */
   privateResults?: boolean;
+};
+
+/** search_web's provider settings, and how its results reach the model. */
+export type WebSearchToolConfig = WebSearchConfig & {
+  /**
+   * Wrap the results (titles, addresses, snippets) and any grounding brief in the
+   * untrusted-content fence that read_url and http_get put around page text, so an instruction
+   * planted in a result reads as data. Unset leaves the tool's output unchanged.
+   */
+  fenceResults?: boolean;
 };
 
 /**
@@ -204,7 +215,7 @@ export type ChatToolExtension = {
  * urlReader, httpFetch) are further governed by ChatEngineOptions.researchMode.
  */
 export type ChatToolsConfig = {
-  webSearch?: WebSearchConfig;
+  webSearch?: WebSearchToolConfig;
   urlReader?: UrlReaderConfig;
   httpFetch?: HttpFetchConfig;
   imageGeneration?: ImageGenerationConfig & {
@@ -288,6 +299,8 @@ export type ChatEngineOptions = {
    * pass finishes, a `revision` chunk replaces the streamed answer. Unset leaves behavior unchanged.
    */
   verifyAnswer?: (answer: string) => Promise<string | null>;
+  /** Restrict the repair pass to these tools. By default it has the original tool set. */
+  repairTools?: readonly string[];
   /**
    * Opt-in tool approval policy forwarded to AI SDK's ToolLoopAgent. Unset leaves behavior unchanged.
    */
@@ -329,13 +342,18 @@ function collectStrings(value: unknown, into: string[]): string[] {
   return into;
 }
 
-/** Text inside replayed results of private tools (e.g. read_contract) from earlier turns. */
+/** A write may carry private text in its arguments even if its result is just a receipt. */
 function* replayedPrivateText(
   messages: readonly ChatMessage[],
   privateToolNames: ReadonlySet<string>,
 ): Generator<string> {
   for (const message of messages)
     for (const replayed of message.agentMessages ?? []) {
+      if (replayed.role === "assistant" && Array.isArray(replayed.content)) {
+        for (const part of replayed.content)
+          if (part.type === "tool-call" && privateToolNames.has(part.toolName))
+            yield* collectStrings(part.input, []);
+      }
       if (replayed.role !== "tool") continue;
       for (const part of replayed.content) {
         if (
@@ -356,7 +374,7 @@ function* replayedPrivateText(
     }
 }
 
-/** Short identifying titles inside replayed private tool results (e.g. list_contracts, read_contract). */
+/** Short identifying phrases in structured results and clipped excerpts of private tools. */
 function* replayedPrivatePhrases(
   messages: readonly ChatMessage[],
   privateToolNames: ReadonlySet<string>,
@@ -374,7 +392,15 @@ function* replayedPrivatePhrases(
         if (output.type === "json" || output.type === "error-json") {
           const value = output.value;
           if (isRecord(value)) {
-            if (typeof value.title === "string") yield value.title;
+            for (const phrase of [
+              value.title,
+              value.confirmedParty,
+              value.currentParty,
+              value.confirmedJurisdiction,
+              value.currentJurisdiction,
+            ]) {
+              if (typeof phrase === "string") yield phrase;
+            }
             if (isRecord(value.earlier) && typeof value.earlier.title === "string")
               yield value.earlier.title;
             if (isRecord(value.later) && typeof value.later.title === "string")
@@ -389,7 +415,7 @@ function* replayedPrivatePhrases(
           }
         } else if (output.type === "text" || output.type === "error-text") {
           for (const match of output.value.matchAll(
-            /"title"\s*:\s*"((?:[^"\\]|\\.)+)"/g,
+            /"(?:title|(?:confirmed|current)(?:Party|Jurisdiction))"\s*:\s*"((?:[^"\\]|\\.)+)"/g,
           )) {
             if (!match[1]) continue;
             try {
@@ -511,7 +537,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     evidence.push(text);
   };
   if (research && config.webSearch) {
-    const searchConfig = config.webSearch;
+    const { fenceResults, ...searchConfig } = config.webSearch;
     toolNotes.push(TOOL_NOTES.search_web);
     tools.search_web = tool({
       description:
@@ -541,8 +567,16 @@ export async function* generateChatReplyStream<TTool extends string = string>(
             // Results are not passed through addSource: a page becomes a numbered, citable source
             // only once read_url or http_get has actually fetched it.
             return {
-              results: result.results,
-              ...(result.brief ? { brief: result.brief } : {}),
+              results: fenceResults
+                ? fenceUntrusted(JSON.stringify(result.results))
+                : result.results,
+              ...(result.brief
+                ? {
+                    brief: fenceResults
+                      ? fenceUntrusted(result.brief)
+                      : result.brief,
+                  }
+                : {}),
               next: "These pages have not been read. Open the relevant ones with read_url (or http_get for an API) before relying on or citing them.",
             };
           } catch (error) {
@@ -665,62 +699,60 @@ export async function* generateChatReplyStream<TTool extends string = string>(
   // Only the first pass may pause for time; a repair pass is not started once time is short.
   let pauseArmed = false;
   let stoppedForTime = false;
-  const agent = new ToolLoopAgent({
-    model: routed.model,
-    instructions: `${messages
-      .filter((message) => message.role === "system")
-      .map((message) => message.content)
-      .join(
-        "\n\n",
-      )}\n\n${buildAuthoritativeUtcTimeContext(options.now?.())}\n\n${buildToolInstructions(toolNotes)}${strictResearch ? STRICT_RESEARCH_INSTRUCTIONS : ""}`,
-    tools,
-    stopWhen: [
-      ({ steps }) => steps.length >= currentStepBudget(),
-      () => {
-        if (!pauseArmed || !outOfTime()) return false;
-        stoppedForTime = true;
-        return true;
+  const createAgent = (availableTools: ToolSet) =>
+    new ToolLoopAgent({
+      model: routed.model,
+      instructions: `${messages
+        .filter((message) => message.role === "system")
+        .map((message) => message.content)
+        .join(
+          "\n\n",
+        )}\n\n${buildAuthoritativeUtcTimeContext(options.now?.())}\n\n${buildToolInstructions(toolNotes)}${strictResearch ? STRICT_RESEARCH_INSTRUCTIONS : ""}`,
+      tools: availableTools,
+      stopWhen: [
+        ({ steps }) => steps.length >= currentStepBudget(),
+        () => {
+          if (!pauseArmed || !outOfTime()) return false;
+          stoppedForTime = true;
+          return true;
+        },
+      ],
+      maxOutputTokens:
+        options.maxOutputTokens === null
+          ? undefined
+          : (options.maxOutputTokens ?? CHAT_MAX_OUTPUT_TOKENS),
+      maxRetries: 0,
+      providerOptions: {
+        openai: {
+          store: false,
+          reasoningEffort: TEXT_REASONING_EFFORT,
+          // Compatible gateways and OpenRouter use aliases the SDK cannot classify itself.
+          forceReasoning: true,
+          reasoningSummary: null,
+        },
       },
-    ],
-    maxOutputTokens:
-      options.maxOutputTokens === null
-        ? undefined
-        : (options.maxOutputTokens ?? CHAT_MAX_OUTPUT_TOKENS),
-    maxRetries: 0,
-    providerOptions: {
-      openai: {
-        store: false,
-        reasoningEffort: TEXT_REASONING_EFFORT,
-        // Compatible gateways and OpenRouter use aliases the SDK cannot classify itself.
-        forceReasoning: true,
-        reasoningSummary: null,
+      telemetry: options.telemetry,
+      ...(options.toolApproval !== undefined
+        ? { toolApproval: options.toolApproval }
+        : {}),
+      ...(options.experimental_toolApprovalSecret !== undefined
+        ? {
+            experimental_toolApprovalSecret:
+              options.experimental_toolApprovalSecret,
+          }
+        : {}),
+      prepareStep: ({ stepNumber }) => {
+        if (stepNumber >= currentStepBudget() - 1)
+          return { toolChoice: "none" as const };
+        // Until fresh evidence arrives, strict research may only call the research tools.
+        if (strictResearch && !researchEvidence.length)
+          return {
+            toolChoice: "required" as const,
+            activeTools: researchTools,
+          };
+        return {};
       },
-    },
-    telemetry: options.telemetry,
-    ...(options.toolApproval !== undefined
-      ? { toolApproval: options.toolApproval }
-      : {}),
-    ...(options.experimental_toolApprovalSecret !== undefined
-      ? {
-          experimental_toolApprovalSecret:
-            options.experimental_toolApprovalSecret,
-        }
-      : {}),
-    prepareStep: ({ stepNumber }) => {
-      if (stepNumber >= currentStepBudget() - 1)
-        return { toolChoice: "none" as const };
-      // Until fresh evidence arrives, strict research may only call the research tools.
-      if (strictResearch && !researchEvidence.length)
-        return {
-          toolChoice: "required" as const,
-          activeTools: researchTools,
-        };
-      return {};
-    },
-    onStepEnd: ({ response }) => {
-      agentMessages.push(...response.messages);
-    },
-  });
+    });
   try {
     const onStreamError = options.onStreamError;
     const nonSystemMessages = messages.filter(
@@ -785,6 +817,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     const runAgentPass = async function* (
       passMessages: ModelMessage[],
       streamDeltas: boolean,
+      availableTools: ToolSet = tools,
     ): AsyncGenerator<
       ChatReplyStreamChunk<TTool>,
       {
@@ -801,7 +834,6 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       let finished = false;
       let pausedForTime = false;
       const pendingApprovals: ChatToolApprovalRequest<TTool>[] = [];
-      const startIndex = agentMessages.length;
       // AI SDK 7 forwards stream options it does not declare, such as onError, from ToolLoopAgent
       // to streamText. Only set onError when asked, so streamText keeps its default otherwise.
       const streamOptions = {
@@ -811,7 +843,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         messages: passMessages,
         abortSignal: signal,
       };
-      const result = await agent.stream(streamOptions);
+      const result = await createAgent(availableTools).stream(streamOptions);
       for await (const part of result.fullStream) {
         if (
           part.type === "start-step" &&
@@ -947,14 +979,9 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         (!passAnswer.trim() && !pendingApprovals.length && !pausedForTime)
       )
         throw new Error("AI stream ended before successful completion");
-      // responseMessages includes initialResponseMessages (executed/denied approved tools on
-      // resume) ahead of step response messages; replace the onStepEnd slice so resume results
-      // merge cleanly with the preceding tool-approval-response message.
+      // responseMessages also includes the approved or denied calls executed on resume.
       const fullPassMessages = await withAbort(result.responseMessages, signal);
-      const merged = mergeAgentMessages(
-        agentMessages.slice(0, startIndex),
-        fullPassMessages,
-      );
+      const merged = mergeAgentMessages(agentMessages, fullPassMessages);
       agentMessages.splice(0, agentMessages.length, ...merged);
       return {
         answer: passAnswer,
@@ -986,7 +1013,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
           signal,
         );
         signal.throwIfAborted();
-        if (typeof feedback === "string" && feedback.trim()) {
+        if (typeof feedback === "string" && feedback.trim() && !outOfTime()) {
           const repairHistory: ModelMessage[] =
             firstPass.passMessages.length &&
             firstPass.passMessages.at(-1)?.role === "assistant"
@@ -995,13 +1022,24 @@ export async function* generateChatReplyStream<TTool extends string = string>(
                   ...firstPass.passMessages,
                   { role: "assistant", content: answer.trim() },
                 ];
-          const repairPass = yield* runAgentPass(
-            mergeAgentMessages(initialMessages, [
-              ...repairHistory,
-              { role: "user", content: feedback.trim() },
-            ]),
-            false,
-          );
+          // Filter the actual implementations as well as the schemas the model can see.
+          const repairTools = options.repairTools;
+          const repairPass =
+            yield *
+            runAgentPass(
+              mergeAgentMessages(initialMessages, [
+                ...repairHistory,
+                { role: "user", content: feedback.trim() },
+              ]),
+              false,
+              repairTools
+                ? Object.fromEntries(
+                    Object.entries(tools).filter(([name]) =>
+                      repairTools.includes(name),
+                    ),
+                  )
+                : tools,
+            );
           answer = repairPass.answer;
           if (repairPass.pendingApprovals.length) {
             pendingApprovals.push(...repairPass.pendingApprovals);

@@ -416,6 +416,49 @@ describe("SignLoop chat", () => {
       "Clause 4.\nKeep all Confidential Information strictly secret for five years after termination.";
     const leak = "keep all confidential information strictly secret for five";
 
+    it("guards private text replayed only in write arguments", async () => {
+      mocks.responses.mockReturnValue(
+        sequencedModel([toolStep(0, "search_web", { query: leak })]),
+      );
+      const reply = await generateChatReply(
+        [
+          { role: "user", content: "Save my notes." },
+          {
+            role: "assistant",
+            content: "Saved.",
+            agentMessages: [
+              {
+                role: "assistant",
+                content: [
+                  {
+                    type: "tool-call",
+                    toolName: "save_notes",
+                    toolCallId: "notes",
+                    input: { contractId, acceptanceReasons: clause },
+                  },
+                ],
+              },
+              {
+                role: "tool",
+                content: [
+                  {
+                    type: "tool-result",
+                    toolName: "save_notes",
+                    toolCallId: "notes",
+                    output: { type: "json", value: { status: "saved" } },
+                  },
+                ],
+              },
+            ],
+          },
+          { role: "user", content: "Search for similar clauses." },
+        ],
+        { enableWebSearch: true, contractsUserId: "user-1" },
+      );
+      expect(mocks.search).not.toHaveBeenCalled();
+      expect(reply.toolActivity?.[0]?.status).toBe("error");
+    });
+
     it("blocks a search carrying contract text read in this turn, but not the next turn", async () => {
       mocks.getContractText.mockResolvedValue({
         id: contractId,
@@ -467,11 +510,22 @@ describe("SignLoop chat", () => {
           type: "text" as const,
           value: `${JSON.stringify({ type: "json", value: { content: clause } })}\n[Replay excerpt; read the source again for more detail.]`,
         },
+        leak,
       ],
-      ["structured", { type: "json" as const, value: { content: clause } }],
-    ])("blocks contract text replayed from an earlier turn (%s)", async (_label, output) => {
+      ["structured", { type: "json" as const, value: { content: clause } }, leak],
+      [
+        "short party name",
+        { type: "json" as const, value: { confirmedParty: "Example Studio Ltd" } },
+        "Example Studio Ltd",
+      ],
+      [
+        "short metadata in a clipped result",
+        { type: "text" as const, value: '{"currentJurisdiction":"District of Columbia","other":"…' },
+        "District of Columbia",
+      ],
+    ])("blocks contract text replayed from an earlier turn (%s)", async (_label, output, query) => {
       mocks.responses.mockReturnValue(
-        sequencedModel([toolStep(0, "search_web", { query: leak })]),
+        sequencedModel([toolStep(0, "search_web", { query })]),
       );
       const reply = await generateChatReply(
         [

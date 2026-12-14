@@ -30,8 +30,7 @@ type ApprovalDetails = {
 
 function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed ? trimmed : null;
+  return value.trim() ? value : null;
 }
 
 function describeApproval(request: PendingToolApproval): ApprovalDetails {
@@ -39,7 +38,8 @@ function describeApproval(request: PendingToolApproval): ApprovalDetails {
 
   switch (request.tool) {
     case "record_decision": {
-      const itemLabel = readNonEmptyString(input.itemLabel) ?? "Unspecified item";
+      const itemLabel =
+        readNonEmptyString(input.itemLabel) ?? "Unspecified item";
       const stateLabel = isClarifyDecisionState(input.state)
         ? CLARIFY_DECISION_STATE_LABELS[input.state]
         : (readNonEmptyString(input.state) ?? "Unknown state");
@@ -121,8 +121,10 @@ export function ChatApprovalCard({
   const details = describeApproval(request);
   const isDisabled = disabled || Boolean(busyDecision);
   const errorMessage = readNonEmptyString(error);
-  const rows: readonly ApprovalRow[] = request.contractTitle
-    ? [{ label: "Contract", value: request.contractTitle }, ...details.rows]
+  const contract =
+    request.contractTitle ?? readNonEmptyString(request.input.contractId);
+  const rows: readonly ApprovalRow[] = contract
+    ? [{ label: "Contract", value: contract }, ...details.rows]
     : details.rows;
   const decision = request.decision;
 
@@ -132,7 +134,7 @@ export function ChatApprovalCard({
       className="rounded-card border border-border bg-card p-4 text-card-foreground"
     >
       <p className="text-xs font-medium uppercase tracking-wide text-primary-text">
-        Approval required
+        {decision ? "Answer recorded" : "Approval required"}
       </p>
       <h3
         id={headingId}
@@ -145,7 +147,7 @@ export function ChatApprovalCard({
         {rows.map((row) => (
           <div
             key={row.label}
-            className="grid gap-1 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-3"
+            className="grid min-w-0 grid-cols-1 gap-1 sm:grid-cols-[10rem_minmax(0,1fr)] sm:gap-3"
           >
             <dt className="text-[13px] font-medium text-subtle-foreground">
               {row.label}
@@ -176,25 +178,25 @@ export function ChatApprovalCard({
             : "Denied. Answer the other requests to continue."}
         </p>
       ) : (
-      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-        <Button
-          type="button"
-          size="sm"
-          disabled={isDisabled}
-          onClick={() => onApprove(request)}
-        >
-          {busyDecision === "approve" ? "Approving…" : "Approve"}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={isDisabled}
-          onClick={() => onDeny(request)}
-        >
-          {busyDecision === "deny" ? "Denying…" : "Deny"}
-        </Button>
-      </div>
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
+          <Button
+            type="button"
+            size="sm"
+            disabled={isDisabled}
+            onClick={() => onApprove(request)}
+          >
+            {busyDecision === "approve" ? "Approving…" : "Approve"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isDisabled}
+            onClick={() => onDeny(request)}
+          >
+            {busyDecision === "deny" ? "Denying…" : "Deny"}
+          </Button>
+        </div>
       )}
     </section>
   );

@@ -342,6 +342,41 @@ describe("a saved turn that pauses for approval", () => {
     expect(chatToolApprovalSecret).not.toHaveBeenCalled();
   });
 
+  it("does not offer actions when an empty approval turn could not be saved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    generateChatReplyStream.mockImplementation(async function* () {
+      yield { type: "approval", request: decisionRequest };
+      yield {
+        type: "done",
+        reply: {
+          message: "",
+          webSearch: null,
+          agentMessages: pausedAgentMessages([approvalId]),
+          pendingApprovals: [decisionRequest],
+        },
+      };
+    });
+    appendChatMessagesToThread.mockRejectedValueOnce(new Error("save failed"));
+    const response = await POST(
+      new Request("http://localhost/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId,
+          stream: true,
+          messages: [{ role: "user", content: question.content }],
+        }),
+      }),
+    );
+    const done = (await events(response)).at(-1);
+    expect(done).toMatchObject({
+      type: "done",
+      persisted: false,
+      message: expect.stringMatching(/could not be saved/),
+    });
+    expect(done).not.toHaveProperty("pendingApprovals");
+  });
+
   it("offers no write tools when no approval secret is configured", async () => {
     chatToolApprovalSecret.mockReturnValue(null);
     generateChatReplyStream.mockImplementation(async function* () {
@@ -397,7 +432,7 @@ describe("a saved turn that pauses for approval", () => {
       agentMessages?: unknown;
     }>;
     const earlier = history.find((message) => message.role === "assistant");
-    expect(earlier?.content).toMatch(/did not answer, so nothing was changed/);
+    expect(earlier?.content).toMatch(/No changes from that step were applied/);
     expect(earlier?.agentMessages).toBeUndefined();
   });
 });
@@ -488,6 +523,63 @@ describe("answering an approval request", () => {
     expect(generateChatReplyStream.mock.calls[0]![0].at(-1)).toMatchObject({
       approvalResponses: [{ approvalId, approved: false, reason: "Not yet." }],
     });
+  });
+
+  it("consumes the approval once before parallel writes, even if the follow-up stream fails", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    generateChatReplyStream.mockImplementation(async function* (_messages, options) {
+      await Promise.all([options.beforeContractWrite(), options.beforeContractWrite()]);
+      yield { type: "delta", text: "Checking the change" };
+      throw new Error("follow-up failed");
+    });
+    const streamed = await events(await POST(approvalRequest({ approvalId, approved: true })));
+    expect(streamed.at(-1)).toMatchObject({ type: "error" });
+    expect(updateChatAssistantMessageForUser).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        expected: { approvalId },
+        metadata: expect.objectContaining({ consumedApprovalId: approvalId }),
+        content: expect.stringMatching(/check the contract/),
+      }),
+    );
+    expect(updateChatAssistantMessageForUser.mock.calls[0]![0].metadata).not.toHaveProperty(
+      "pendingApprovals",
+    );
+  });
+
+  it("replaces the consumed step only after its writes have run", async () => {
+    generateChatReply.mockImplementation(async (_messages, options) => {
+      await options.beforeContractWrite();
+      return resumedReply;
+    });
+    const result = await POST(approvalRequest({ approvalId, approved: true }, { stream: false }));
+    expect(result.status).toBe(200);
+    expect(updateChatAssistantMessageForUser.mock.calls.map(([input]) => input.expected)).toEqual([
+      { approvalId },
+      { consumedApprovalId: approvalId },
+    ]);
+  });
+
+  it("does not submit another response for an earlier completed step", async () => {
+    const pending = pausedReply([{ ...decisionRequest, approvalId: secondApprovalId }]);
+    getRecentChatMessagesForThreadForUser.mockResolvedValue([
+      question,
+      { ...pending, agentMessages: [...resumedReply.agentMessages, ...pending.agentMessages] },
+    ]);
+    await events(await POST(approvalRequest({ approvalId: secondApprovalId, approved: true })));
+    expect(generateChatReplyStream.mock.calls[0]![0].at(-1).approvalResponses).toEqual([
+      { approvalId: secondApprovalId, approved: true },
+    ]);
+  });
+
+  it.each([
+    { ...notesRequest, tool: "set_party" },
+    { ...notesRequest, input: { ...notesInput, openQuestions: "Different notes" } },
+  ])("refuses mismatched cards before recording even a partial answer", async (card) => {
+    getRecentChatMessagesForThreadForUser.mockResolvedValue([question, pausedReply([decisionRequest, card])]);
+    const result = await POST(approvalRequest({ approvalId, approved: true }));
+    expect(result.status).toBe(409);
+    expect(admitChat).not.toHaveBeenCalled();
+    expect(recordChatApprovalDecisionForUser).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -609,7 +701,7 @@ describe("answering an approval request", () => {
 
   it("reports an approval the engine refuses as invalid", async () => {
     const signatureError = Object.assign(new Error("invalid signature"), {
-      name: "InvalidToolApprovalSignatureError",
+      name: "AI_InvalidToolApprovalSignatureError",
     });
     generateChatReply.mockRejectedValue(signatureError);
 
@@ -907,7 +999,7 @@ describe("continuing a reply that ran out of time", () => {
       yield { type: "done", reply: finished };
     });
     updateChatAssistantMessageForUser.mockImplementation(async (input) => [
-      { ...timedOutReply(input.content), paused: undefined },
+      { ...timedOutReply(input.content), paused: input.metadata.paused },
     ]);
   });
 
@@ -969,6 +1061,15 @@ describe("continuing a reply that ran out of time", () => {
       }),
     );
     expect(streamed.at(-1)).toMatchObject({ type: "done", paused: "out_of_time" });
+  });
+
+  it("does not charge for Continue when a stale contract invalidated the checkpoint", async () => {
+    getRecentChatMessagesForThreadForUser.mockResolvedValue([
+      question,
+      { ...timedOutReply(), agentMessages: undefined },
+    ]);
+    expect((await POST(continueRequest())).status).toBe(409);
+    expect(admitChat).not.toHaveBeenCalled();
   });
 
   it("refuses when the newest reply is not paused, before spending quota", async () => {

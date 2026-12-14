@@ -110,6 +110,10 @@ export function validateContractReplay(
     return { ...metadata, contractEvidence: [...upgraded.values()] };
   }
   // Preserve visible historical replies, but never send their prose or tools back to a model.
-  const { agentMessages: _agent, webSources: _sources, ...rest } = metadata;
-  return { ...rest, contractEvidenceInvalid: true };
+  const { agentMessages: _agent, webSources: _sources, pendingApprovals, paused, ...rest } = metadata;
+  return {
+    ...rest,
+    contractEvidenceInvalid: true,
+    ...(pendingApprovals || paused ? { checkpointExpired: true } : {}),
+  };
 }

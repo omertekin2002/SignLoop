@@ -719,6 +719,29 @@ describe("approval-gated workspace write tools", () => {
     expect(tools.record_decision).toBeDefined();
   });
 
+  it("blocks every mutation if the pending step could not be consumed", async () => {
+    const beforeWrite = vi.fn().mockRejectedValue(new Error("Approval expired"));
+    const tools = createContractTools({
+      userId: "owner",
+      enableWrites: true,
+      beforeWrite,
+      ...context(),
+    });
+    for (const name of writeTools) {
+      await expect(
+        tools[name]!.execute!(
+          { contractId, expectedUpdatedAt: null, jurisdiction: "Ontario" },
+          ctx,
+        ),
+      ).rejects.toThrow("Approval expired");
+    }
+    expect(beforeWrite).toHaveBeenCalledTimes(writeTools.length);
+    expect(saveClarifyDecisionForUser).not.toHaveBeenCalled();
+    expect(saveContractNotesForUser).not.toHaveBeenCalled();
+    expect(setContractPartyForUser).not.toHaveBeenCalled();
+    expect(setContractJurisdictionForUser).not.toHaveBeenCalled();
+  });
+
   it("record_decision saves owner-scoped with the expected timestamp, returns receipts and records evidence", async () => {
     const updatedAt = new Date("2026-12-01T10:00:00.123Z");
     vi.mocked(saveClarifyDecisionForUser).mockResolvedValueOnce({
@@ -789,10 +812,11 @@ describe("approval-gated workspace write tools", () => {
     } as never);
     vi.mocked(setContractJurisdictionForUser).mockResolvedValueOnce({
       status: "conflict",
-      confirmedJurisdiction: "Ontario",
+      confirmedJurisdiction: "District of Columbia",
       jurisdictionConfirmedAt: newer,
     } as never);
-    const tools = createContractTools({ userId: "owner", enableWrites: true, ...context() });
+    const deps = context();
+    const tools = createContractTools({ userId: "owner", enableWrites: true, ...deps });
     const stale = "2026-12-01T00:00:00.000Z";
 
     const results = [
@@ -828,6 +852,8 @@ describe("approval-gated workspace write tools", () => {
         currentUpdatedAt: newer.toISOString(),
       });
     }
+    expect(deps.egressGuard.check("Example Studio Ltd")).not.toBeNull();
+    expect(deps.egressGuard.check("District of Columbia")).not.toBeNull();
     expect(saveClarifyDecisionForUser).toHaveBeenCalledOnce();
     expect(saveContractNotesForUser).toHaveBeenCalledOnce();
     expect(setContractPartyForUser).toHaveBeenCalledExactlyOnceWith({

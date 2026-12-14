@@ -497,7 +497,7 @@ export type ContractJurisdictionRecord = {
 
 /**
  * The party the owner confirmed they are (migration 027), picked from the latest analysis's
- * `parties`. It is shown to the owner only: no chat or analysis prompt receives it.
+ * `parties`. Signed-in chat can read it through get_analysis. Analysis prompts omit it.
  */
 export type ContractPartyRecord = {
   confirmedParty: string | null;
@@ -2978,7 +2978,11 @@ export async function deleteAnalysisForContract(input: {
 // without reading the owner's whole chat history on every delete. A message without agent state or
 // receipts can name no contract, so it is skipped before its JSON is walked.
 const SCRUB_DELETED_CONTRACT_REPLAY = `
-  UPDATE chat_messages m SET metadata_json = (m.metadata_json - 'agentMessages' - 'webSources') || '{"contractEvidenceInvalid":true}'::jsonb
+  UPDATE chat_messages m SET metadata_json =
+    (m.metadata_json - 'agentMessages' - 'webSources' - 'pendingApprovals' - 'paused')
+    || '{"contractEvidenceInvalid":true}'::jsonb
+    || CASE WHEN m.metadata_json ?| array['pendingApprovals', 'paused']
+            THEN '{"checkpointExpired":true}'::jsonb ELSE '{}'::jsonb END
   FROM chat_threads t
   WHERE t.id = m.thread_id AND t.user_id = $1
     AND m.metadata_json ?| array['agentMessages', 'contractEvidence']
@@ -3782,18 +3786,24 @@ function mapChatMessageRow(
     ? (metadata.interruptedReason === "error" ? "error" : "stopped")
     : null;
   const quoteChecks = parseChatQuoteChecks(metadata.quoteChecks);
+  const expired = metadata.checkpointExpired === true ||
+    (metadata.contractEvidenceInvalid === true && isPausedReplyMetadata(metadata));
   const pendingApprovals =
-    role === "assistant"
+    role === "assistant" && !expired
       ? parsePendingToolApprovals(metadata.pendingApprovals)
       : undefined;
   const paused =
-    role === "assistant" && !pendingApprovals && metadata.paused === "out_of_time";
+    role === "assistant" && !expired && !pendingApprovals && metadata.paused === "out_of_time";
 
   return {
     id: row.id,
     threadId: row.threadId,
     role,
-    content: replayState === "include" && metadata.contractEvidenceInvalid === true ? STALE_CONTRACT_REPLY : row.content,
+    content: replayState === "include" && metadata.contractEvidenceInvalid === true
+      ? STALE_CONTRACT_REPLY
+      : expired
+        ? [row.content, "This step expired because a contract changed or became unavailable. Ask again to use the current contract."].filter(Boolean).join("\n\n")
+        : row.content,
     position: row.position,
     createdAt: row.createdAt,
     ...(replayState === "include"
@@ -4550,20 +4560,14 @@ export async function appendChatMessagesToThread(input: {
 }
 
 /**
- * Replace an awaiting-approval assistant message in place once the owner approves or denies a
- * gated tool call. Locks the owning thread row, verifies `expectedApprovalId` is still pending on
- * that assistant message, validates contract receipts, stores any generated files/images, and
- * updates the row atomically. Returns null when the thread or pending approval no longer matches.
+ * Replace the newest assistant message under the thread lock. A write first consumes the
+ * owner's last unanswered approval. Only that run can then replace its interruption notice.
  */
 export async function updateChatAssistantMessageForUser(input: {
   userId: string;
   threadId: string;
   messageId: string;
-  /**
-   * What the stored reply must still be waiting for: the approval request this resume answers, or
-   * (Continue) a pause for time. Anything else means another request resumed it first.
-   */
-  expected: { approvalId: string } | { pausedForTime: true };
+  expected: { approvalId: string } | { consumedApprovalId: string } | { pausedForTime: true };
   content: string;
   metadata: JsonObject;
   generatedFiles?: GeneratedChatFile[];
@@ -4599,6 +4603,7 @@ export async function updateChatAssistantMessageForUser(input: {
       `SELECT metadata_json AS metadata
        FROM chat_messages
        WHERE id = $1 AND thread_id = $2 AND role = 'assistant'
+         AND position = (SELECT max(position) FROM chat_messages WHERE thread_id = $2)
        LIMIT 1`,
       [input.messageId, input.threadId],
     );
@@ -4606,19 +4611,20 @@ export async function updateChatAssistantMessageForUser(input: {
     const existingMetadata = existingRow ? parseJsonObject(existingRow.metadata) : {};
     const existingPending = parsePendingToolApprovals(existingMetadata.pendingApprovals);
     const expected = input.expected;
-    const stillWaiting = !existingRow
-      ? false
-      : "approvalId" in expected
-        ? Boolean(
-            existingPending?.some(
-              (approval) => approval.approvalId === expected.approvalId,
-            ),
-          )
+    const unanswered = existingPending?.filter((approval) => !approval.decision);
+    const stillWaiting = "approvalId" in expected
+      ? unanswered?.length === 1 && unanswered[0]?.approvalId === expected.approvalId
+      : "consumedApprovalId" in expected
+        ? existingMetadata.consumedApprovalId === expected.consumedApprovalId
         : !existingPending?.length && existingMetadata.paused === "out_of_time";
-    if (!stillWaiting) {
+    if (!existingRow || !stillWaiting || existingMetadata.contractEvidenceInvalid === true) {
       await client.query("ROLLBACK");
       return null;
     }
+
+    const previousFiles = parseChatFileInfos(existingMetadata.files);
+    if (previousFiles.length)
+      metadata.files = [...previousFiles, ...parseChatFileInfos(metadata.files)];
 
     for (const file of input.generatedFiles ?? []) {
       await client.query(
@@ -4633,6 +4639,10 @@ export async function updateChatAssistantMessageForUser(input: {
       client,
     );
     metadata = validateContractReplay(metadata, revisions) as JsonObject;
+    if (metadata.consumedApprovalId && metadata.contractEvidenceInvalid === true) {
+      await client.query("ROLLBACK");
+      return null;
+    }
 
     const inlineImage =
       /!\[Generated image\]\(data:image\/png;base64,([A-Za-z0-9+/=]+)\)/g;
@@ -4733,6 +4743,7 @@ export async function recordChatApprovalDecisionForUser(input: {
     if (
       !latest ||
       latest.id !== input.messageId ||
+      metadata.contractEvidenceInvalid === true ||
       !pending?.some(
         (approval) =>
           approval.approvalId === input.approvalId && !approval.decision,

@@ -41,6 +41,7 @@ import {
   getContractWindowForUser,
   getContractSourceForUser,
   saveContractNotesForUser,
+  getContractNotesForUser,
   getAnalysisForUser,
   upsertUserSettings,
   getUserSettingsByUserId,
@@ -778,7 +779,7 @@ describe.skipIf(!connectionString)("database integration", () => {
     const userId = "focus-owner";
     const item = await createContractForUser({ userId, title: "Office lease" });
     await setContractJurisdictionForUser({ userId, contractId: item.id, jurisdiction: "Ontario" });
-    // A confirmed party never reaches a chat: the focus records below hold no confirmedParty.
+    // Chat can read the party through get_analysis. The focus records omit it.
     await pool.current!.query(
       "UPDATE contracts SET confirmed_party = 'Example Studio Ltd', party_confirmed_at = now() WHERE id = $1",
       [item.id],
@@ -1048,6 +1049,192 @@ describe.skipIf(!connectionString)("database integration", () => {
     );
   });
 
+  it("round-trips two signed approval batches through the chat route, SDK and PostgreSQL", async () => {
+    // Use the offline Responses API replay, but keep the real history, admission, lease and writes.
+    const { createModelReplay } = await import("../evals/agent/model-replay");
+    const { REPLAY_BASE_URL } = await import("../evals/transport");
+    const { REPLAY_MODEL } = await import("../evals/harness");
+    const userId = "approval-owner";
+    const thread = await createChatThreadForUser({ userId, title: "Studio agreement" });
+    const { id: contractId } = await createContractForUser({ userId, title: "Studio agreement" });
+    const text = "The Client pays a booking fee.";
+    const question = "Is the booking fee refundable?";
+    await pool.current!.query("UPDATE contracts SET text_content = $1 WHERE id = $2", [text, contractId]);
+    const analysis = await createAnalysisForContract({
+      userId,
+      contractId,
+      expectedRevision: (await getContractWithLatestAnalysisForUser(userId, contractId))!.revision,
+      riskBadge: "LOW",
+      resultJson: attachAnalysisSources(
+        {
+          parties: ["Studio", "The Client"],
+          next_actions: { questions_to_ask: [question], email_templates: [] },
+        },
+        contractId,
+        text,
+      ),
+      llmProvider: "test",
+      llmModel: "test",
+    });
+    const itemKey = questionDecisionKey(question);
+    const target = { contractId, expectedUpdatedAt: null };
+    const replay = createModelReplay([
+      {
+        tool_calls: [
+          { name: "get_analysis", input: { contractId } },
+          { name: "get_notes", input: { contractId } },
+          { name: "list_decisions", input: { contractId } },
+          { name: "create_file", input: { name: "Follow up", format: "txt", content: question } },
+        ],
+      },
+      {
+        tool_calls: [
+          {
+            name: "record_decision",
+            input: { ...target, analysisId: analysis.id, itemKey, state: "open", reason: "Ask the studio." },
+          },
+          { name: "save_notes", input: { ...target, acceptanceReasons: "", openQuestions: question } },
+        ],
+      },
+      {
+        expect: { input_includes: ['"status":"saved"'] },
+        tool_calls: [
+          { name: "set_party", input: { ...target, party: "The Client" } },
+          { name: "set_jurisdiction", input: { ...target, jurisdiction: "  New   York " } },
+        ],
+      },
+      { text: "Saved your decision, notes and party. I left jurisdiction unchanged." },
+    ]);
+    // The suite has already imported model settings. Reload them with offline endpoints.
+    vi.resetModules();
+    vi.stubGlobal("fetch", replay.fetch);
+    vi.stubEnv("CHAT_TOOL_APPROVAL_SECRET", "integration-test-only-key");
+    vi.stubEnv("PRIMARY_LLM_BASE_URL", REPLAY_BASE_URL);
+    vi.stubEnv("PRIMARY_LLM_MODEL", REPLAY_MODEL);
+    vi.stubEnv("PRIMARY_LLM_API_KEY", "offline");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.stubEnv("LANGFUSE_PUBLIC_KEY", "");
+    vi.stubEnv("LANGFUSE_SECRET_KEY", "");
+    vi.doMock("@/lib/auth", () => ({ auth: async () => ({ userId }) }));
+    vi.doMock("@/lib/chat-title", () => ({ generateChatTitle: async () => null }));
+    vi.doMock("@/lib/model-settings", async (original) => ({
+      ...(await original<typeof import("./model-settings")>()),
+      getModelAvailabilitySnapshot: async () => ({
+        availablePrimaryModels: [REPLAY_MODEL],
+        availableImageInputModels: [],
+        imageGenerationAvailable: false,
+      }),
+    }));
+    try {
+      const { POST } = await import("@/app/api/chat/route");
+      const send = (body: Record<string, unknown>) =>
+        POST(
+          new Request("http://localhost/api/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ threadId: thread.id, ...body }),
+          }),
+        );
+      const answer = (approvalId: string, approved = true) => send({ approval: { approvalId, approved } });
+      const latest = async () => (await getChatThreadByIdForUser(userId, thread.id))!.messages.at(-1)!;
+      const first = await send({
+        turnId: crypto.randomUUID(),
+        messages: [
+          {
+            role: "user",
+            content: "Make a follow-up file, save my notes and decision, and set my party and jurisdiction.",
+          },
+        ],
+      });
+      expect(first.status, JSON.stringify(replay.violations)).toBe(200);
+      const paused = await latest();
+      expect(paused.files).toHaveLength(1);
+      const decision = paused.pendingApprovals!.find((item) => item.tool === "record_decision")!;
+      const notes = paused.pendingApprovals!.find((item) => item.tool === "save_notes")!;
+      expect(decision.input.itemLabel).toBe(question);
+      expect((await answer(decision.approvalId)).status).toBe(200);
+      expect(await listClarifyDecisionsForUser(userId, contractId)).toEqual([]);
+      expect((await answer(notes.approvalId)).status).toBe(200);
+      expect(await getContractNotesForUser(userId, contractId)).toMatchObject({ openQuestions: question });
+      expect(await listClarifyDecisionsForUser(userId, contractId)).toMatchObject([
+        { itemKey, state: "open", itemLabel: question },
+      ]);
+      expect((await answer(notes.approvalId)).status).toBe(409);
+      const next = await latest();
+      const party = next.pendingApprovals!.find((item) => item.tool === "set_party")!;
+      const region = next.pendingApprovals!.find((item) => item.tool === "set_jurisdiction")!;
+      expect(region.input.jurisdiction).toBe("New York");
+      expect((await answer(party.approvalId)).status).toBe(200);
+      const final = await answer(region.approvalId, false);
+      expect(await final.json()).toMatchObject({ persisted: true, files: paused.files });
+      expect(await getContractByIdForUser(userId, contractId)).toMatchObject({
+        confirmedParty: "The Client",
+        confirmedJurisdiction: null,
+      });
+      expect(await latest()).toMatchObject({ id: paused.id, files: paused.files });
+      expect((await latest()).pendingApprovals).toBeUndefined();
+      expect(replay.violations).toEqual([]);
+      expect(replay.unusedSteps()).toBe(0);
+    } finally {
+      vi.doUnmock("@/lib/auth");
+      vi.doUnmock("@/lib/chat-title");
+      vi.doUnmock("@/lib/model-settings");
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  }, 30_000);
+
+  it("removes pending changes and their approval controls when the contract is deleted", async () => {
+    const userId = "approval-owner";
+    const thread = await createChatThreadForUser({ userId });
+    const { id: contractId } = await createContractForUser({ userId, title: "Short lease" });
+    const input = {
+      contractId,
+      acceptanceReasons: "Draft-only reason",
+      openQuestions: "",
+      expectedUpdatedAt: null,
+    };
+    const result = await appendChatMessagesToThread({
+      userId,
+      threadId: thread.id,
+      messages: [
+        { role: "user", content: "Save this note" },
+        {
+          role: "assistant",
+          content: "",
+          metadata: {
+            contractEvidence: [],
+            agentMessages: [
+              {
+                role: "assistant",
+                content: [
+                  { type: "tool-call", toolCallId: "write", toolName: "save_notes", input },
+                  {
+                    type: "tool-approval-request",
+                    toolCallId: "write",
+                    approvalId: "answer",
+                    signature: "signed",
+                  },
+                ],
+              },
+            ],
+            pendingApprovals: [{ tool: "save_notes", input, approvalId: "answer" }],
+          },
+        },
+      ],
+    });
+    expect(result[1]?.pendingApprovals).toHaveLength(1);
+    await deleteContractForUser({ userId, contractId });
+    const reply = (await getChatThreadByIdForUser(userId, thread.id))?.messages.at(-1);
+    expect(reply?.pendingApprovals).toBeUndefined();
+    expect(reply?.content).toContain("This step expired");
+    const stored = await pool.current!.query("SELECT metadata_json FROM chat_messages WHERE id = $1", [
+      result[1]!.id,
+    ]);
+    expect(JSON.stringify(stored.rows[0].metadata_json)).not.toContain("Draft-only reason");
+  });
+
   it("keeps a turn paused for approval, records one answer at a time, and resumes it in place, owner-scoped", async () => {
     const thread = await createChatThreadForUser({ userId: "approval-owner", title: "Approvals" });
     const notes = { contractId: crypto.randomUUID(), expectedUpdatedAt: null, summary: "Fair rent", openQuestions: "" };
@@ -1142,7 +1329,16 @@ describe.skipIf(!connectionString)("database integration", () => {
       });
     expect(await resume({ userId: "approval-intruder" })).toBeNull();
     expect(await resume({ expected: { approvalId: "approval-forged" } })).toBeNull();
-    const resumed = await resume({});
+    expect(await resume({ expected: { approvalId: "approval-a" } })).toBeNull();
+    const claim = await resume({
+      content: "Approval received.",
+      metadata: { consumedApprovalId: "approval-b" },
+    });
+    expect(claim?.[0]?.content).toBe("Approval received.");
+    expect(claim?.[0]?.pendingApprovals).toBeUndefined();
+    expect(await resume({})).toBeNull();
+    expect(await resume({ expected: { consumedApprovalId: "approval-a" } })).toBeNull();
+    const resumed = await resume({ expected: { consumedApprovalId: "approval-b" } });
     expect(resumed).toHaveLength(1);
     expect(resumed?.[0]).toMatchObject({
       id: paused.id,
@@ -1157,6 +1353,7 @@ describe.skipIf(!connectionString)("database integration", () => {
       ["assistant", "Saved your notes. I did not change your party."],
     ]);
     expect(await resume({ content: "Again" })).toBeNull();
+    expect(await resume({ expected: { consumedApprovalId: "approval-b" } })).toBeNull();
     expect(await getChatThreadByIdForUser("approval-intruder", thread.id)).toBeNull();
   });
 

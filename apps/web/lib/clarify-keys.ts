@@ -20,8 +20,7 @@ import { isRecord } from "@/lib/utils";
  * Pure and synchronous: the browser builds the checklist inside `useMemo`, so the hash is plain
  * JavaScript and needs neither `node:crypto` nor `crypto.subtle`.
  *
- * Keys are not shown, sent to the model or put in Ask URLs (`lib/clarify-ask.ts` keeps its
- * positional keys).
+ * Chat tools exchange these keys. Ask URLs keep the positional keys from `lib/clarify-ask.ts`.
  */
 
 /** Bumped when a key's inputs change, so decisions stored under an older scheme fall to "earlier". */

@@ -46,9 +46,11 @@ if (unexpectedOutputs.length) {
 }
 
 // The AI SDK's URL downloader loads undici lazily with a runtime require() that bundling cannot
-// see. Ship the installed (lockfile-pinned) copy beside the bundle so that require resolves.
+// see. Resolve it from the engine, which declares undici, so both isolated and hoisted
+// Bun installs ship the same lockfile-pinned copy beside the bundle.
+const engineDirectory = dirname(Bun.resolveSync("@repo/chat-engine", gatewayRoot));
 const undiciDirectory = dirname(
-  Bun.resolveSync("undici/package.json", join(gatewayRoot, "src")),
+  Bun.resolveSync("undici/package.json", engineDirectory),
 );
 await cp(undiciDirectory, join(functionDirectory, "node_modules", "undici"), {
   recursive: true,

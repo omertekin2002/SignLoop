@@ -34,7 +34,14 @@ const message = (
   role: "user" | "assistant",
   content: string,
   extra: Partial<ChatThreadMessage> = {},
-): ChatThreadMessage => ({ id, position, role, content, createdAt: at, ...extra });
+): ChatThreadMessage => ({
+  id,
+  position,
+  role,
+  content,
+  createdAt: at,
+  ...extra,
+});
 
 const startedPlan: ChatPlan = {
   items: [
@@ -45,7 +52,10 @@ const startedPlan: ChatPlan = {
   updatedAt: at,
 };
 const finishedPlan: ChatPlan = {
-  items: startedPlan.items.map((item) => ({ ...item, status: "done" as const })),
+  items: startedPlan.items.map((item) => ({
+    ...item,
+    status: "done" as const,
+  })),
   updatedAt: "2026-12-14T00:01:00.000Z",
 };
 
@@ -62,9 +72,12 @@ function respond(body: unknown, status = 200) {
 }
 
 function ndjson(...events: unknown[]) {
-  return new Response(events.map((event) => `${JSON.stringify(event)}\n`).join(""), {
-    headers: { "Content-Type": "application/x-ndjson" },
-  });
+  return new Response(
+    events.map((event) => `${JSON.stringify(event)}\n`).join(""),
+    {
+      headers: { "Content-Type": "application/x-ndjson" },
+    },
+  );
 }
 
 beforeEach(() => {
@@ -96,7 +109,9 @@ beforeEach(() => {
           },
         });
       if (url === "/api/chat" && init?.method === "POST") {
-        chatRequests.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        chatRequests.push(
+          JSON.parse(String(init.body)) as Record<string, unknown>,
+        );
         return chatResponse();
       }
       throw new Error(`Unexpected fetch: ${url}`);
@@ -112,17 +127,111 @@ function renderThread() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(
+  render(
     <QueryClientProvider client={queryClient}>
       <ChatPanel selectedThreadId={threadId} />
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
+describe("resuming a batch of approvals", () => {
+  it("refreshes an earlier approved contract when the last request is denied", async () => {
+    const first = "ABCDEF12-1111-4111-8111-111111111111";
+    const second = "22222222-2222-4222-8222-222222222222";
+    threadMessages = [
+      message("question", 1, "user", "Update both contracts.", { turnId }),
+      message("pending", 2, "assistant", "", {
+        pendingApprovals: [
+          {
+            tool: "save_notes",
+            approvalId: "notes",
+            contractTitle: "First contract",
+            input: {
+              contractId: first,
+              openQuestions: "What is the fee?",
+              acceptanceReasons: "",
+            },
+            decision: { approved: true },
+          },
+          {
+            tool: "set_party",
+            approvalId: "party",
+            contractTitle: "Second contract",
+            input: { contractId: second, party: "The Client" },
+          },
+        ],
+      }),
+    ];
+    const text = "I saved only your notes.";
+    chatResponse = () =>
+      ndjson({
+        type: "done",
+        message: text,
+        persisted: true,
+        mode: "chat",
+        storedMessages: [message("pending", 2, "assistant", text)],
+      });
+    const client = renderThread();
+    const key = ["contract-notes", first.toLowerCase()];
+    client.setQueryData(key, { openQuestions: "Old note" });
+    client.setQueryData(["contract", second], { title: "Second contract" });
+    await userEvent.click(await screen.findByRole("button", { name: "Deny" }));
+    await screen.findByText(text);
+    expect(chatRequests).toEqual([
+      {
+        threadId,
+        approval: { approvalId: "party", approved: false },
+        stream: true,
+      },
+    ]);
+    await waitFor(() =>
+      expect(client.getQueryState(key)?.isInvalidated).toBe(true),
+    );
+    expect(client.getQueryState(["contract", second])?.isInvalidated).toBe(
+      false,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Approve" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
 describe("a reply paused because it ran out of time", () => {
+  it("keeps an unsaved continuation visible until the user restores the saved chat", async () => {
+    threadMessages = [
+      message("question", 1, "user", "Check my lease.", { turnId }),
+      message("paused", 2, "assistant", "", { paused: "out_of_time" }),
+    ];
+    chatResponse = () =>
+      ndjson({
+        type: "done",
+        message: "Your unsaved reply.",
+        persisted: false,
+        mode: "chat",
+      });
+    renderThread();
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Continue" }),
+    );
+    const restore = await screen.findByRole("button", {
+      name: "Restore saved chat",
+    });
+    expect(screen.getByText("Your unsaved reply.")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Continue" }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(restore);
+    expect(
+      await screen.findByRole("button", { name: "Continue" }),
+    ).toBeEnabled();
+  });
+
   it("offers Continue, which resumes the turn in place and streams the plan", async () => {
     threadMessages = [
-      message("question", 1, "user", "Check my lease before I sign.", { turnId }),
+      message("question", 1, "user", "Check my lease before I sign.", {
+        turnId,
+      }),
       message("paused", 2, "assistant", "I have read the payment clause", {
         paused: "out_of_time",
       }),
@@ -156,14 +265,18 @@ describe("a reply paused because it ran out of time", () => {
     expect(plan).toHaveTextContent("1 of 3 done");
     expect(plan).toHaveTextContent("Check the renewal notice");
 
-    await userEvent.click(within(notice).getByRole("button", { name: "Continue" }));
+    await userEvent.click(
+      within(notice).getByRole("button", { name: "Continue" }),
+    );
 
     await waitFor(() => expect(chatRequests).toHaveLength(1));
     // Continue names the thread only: the server finds the paused reply itself.
     expect(chatRequests[0]).toEqual({ threadId, continue: true, stream: true });
     await screen.findByText("All three steps are done.");
     expect(screen.queryByText(/Paused: out of time/)).not.toBeInTheDocument();
-    expect(screen.queryByText("I have read the payment clause")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("I have read the payment clause"),
+    ).not.toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByRole("region", { name: "Plan" })).toHaveTextContent(
         "3 of 3 done",
@@ -173,29 +286,36 @@ describe("a reply paused because it ran out of time", () => {
 
   it("shows why Continue failed and keeps the reply paused", async () => {
     threadMessages = [
-      message("question", 1, "user", "Check my lease before I sign.", { turnId }),
+      message("question", 1, "user", "Check my lease before I sign.", {
+        turnId,
+      }),
       message("paused", 2, "assistant", "", { paused: "out_of_time" }),
     ];
     chatResponse = () =>
-      respond({ error: "There is no paused reply to continue in this chat." }, 409);
+      respond(
+        { error: "There is no paused reply to continue in this chat." },
+        409,
+      );
     renderThread();
 
     const notice = (await screen.findByText(/Paused: out of time\./)).closest(
       "[role=status]",
     ) as HTMLElement;
-    await userEvent.click(within(notice).getByRole("button", { name: "Continue" }));
+    await userEvent.click(
+      within(notice).getByRole("button", { name: "Continue" }),
+    );
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "There is no paused reply to continue in this chat.",
     );
-    expect(
-      screen.getByRole("button", { name: "Continue" }),
-    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled();
   });
 
   it("says an older paused reply was not continued, without offering Continue", async () => {
     threadMessages = [
-      message("question", 1, "user", "Check my lease before I sign.", { turnId }),
+      message("question", 1, "user", "Check my lease before I sign.", {
+        turnId,
+      }),
       message("paused", 2, "assistant", "I have read the payment clause", {
         paused: "out_of_time",
       }),
@@ -209,8 +329,12 @@ describe("a reply paused because it ran out of time", () => {
       screen.getByText("This reply ran out of time and was not continued."),
     ).toBeInTheDocument();
     expect(screen.queryByText(/Paused: out of time/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Continue" }),
+    ).not.toBeInTheDocument();
     // No plan was saved with this chat.
-    expect(screen.queryByRole("region", { name: "Plan" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Plan" }),
+    ).not.toBeInTheDocument();
   });
 });

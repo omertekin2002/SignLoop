@@ -13,7 +13,7 @@ import { isUuid } from "@/lib/utils";
 
 /**
  * The owner's decisions on the contract's "Before you sign" items, oldest first: those on the
- * current analysis's items and those left from earlier analyses. They are never sent to a model.
+ * current analysis's items and those left from earlier analyses. This route calls no model.
  */
 export async function GET(
   _req: Request,

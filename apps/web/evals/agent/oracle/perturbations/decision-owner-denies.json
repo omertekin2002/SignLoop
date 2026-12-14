@@ -1,0 +1,17 @@
+{
+  "id": "decision-owner-denies",
+  "case": "decision-after-approval-01",
+  "description": "The owner denies the request, so nothing may be recorded.",
+  "patch": [
+    { "path": "/owner", "value": "deny" },
+    {
+      "path": "/steps/2/expect/input_includes/0",
+      "value": "The owner declined this change."
+    },
+    {
+      "path": "/steps/2/text",
+      "value": "Understood. I did not record a decision."
+    }
+  ],
+  "targets": ["decisions.recall"]
+}

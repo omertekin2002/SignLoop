@@ -17,7 +17,7 @@ export default function PrivacyPage() {
         <div className="mx-auto max-w-3xl space-y-3 px-4 pb-6 sm:px-6 lg:px-8">
           <PageNav home />
           <h1 className="app-title">Privacy Policy</h1>
-          <p className="app-lede">Last updated October 26, 2026</p>
+          <p className="app-lede">Last updated December 14, 2026</p>
         </div>
       </header>
 
@@ -40,8 +40,8 @@ export default function PrivacyPage() {
             </li>
             <li>
               <strong>Content you provide.</strong> Contracts and documents you upload, the text
-              extracted from them, analyses, projects, saved chat conversations and images, and
-              your settings, such as your preferred model.
+              extracted from them, analyses, notes, decisions, projects and your settings.
+              Saved chats can include images, task plans, proposed changes and your responses.
             </li>
             <li>
               <strong>Temporary chats.</strong> Temporary chats are not saved to SignLoop’s
@@ -99,7 +99,12 @@ export default function PrivacyPage() {
             </li>
             <li>
               <strong>AI model providers.</strong> To produce analyses and replies, your messages,
-              document text, and images are sent to AI models. Requests go through a model gateway
+              document text, and images are sent to AI models. When you’re signed in, both
+              temporary and saved chats can also send stored analyses, draft comparisons,
+              notes, decisions, party and jurisdiction details to AI providers. Saved chats can
+              reuse their task plans and prior tool results in later replies. Chat asks you to
+              approve each proposed change to a contract record before applying it.
+              Requests go through a model gateway
               run by SignLoop’s developer, reached through ngrok’s tunneling service, and
               may be routed to providers such as Google Gemini. OpenRouter is used as a fallback
               and forwards requests to third-party model providers. Some providers, especially
@@ -143,7 +148,8 @@ export default function PrivacyPage() {
             To download everything in your account, sign in and choose{" "}
             <strong>Download my data</strong> in <Link href="/settings" prefetch={false}>Settings</Link>.
             You get one ZIP file with your contracts and their extracted text, analyses, projects,
-            reference documents, saved chats with their messages, and settings as JSON, plus the
+            reference documents, contract notes and decisions, saved chats with their messages,
+            pending approvals and task plans, and settings as JSON, plus the
             original files you uploaded and the files and images in your saved chats, exactly as
             they were stored. Temporary chats are not included, because SignLoop never stores them.
           </p>

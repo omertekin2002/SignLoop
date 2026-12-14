@@ -1193,6 +1193,43 @@ describe("verifyAnswer repair pass", () => {
     }
   });
 
+  it("does not execute a tool excluded from the repair pass even if the model calls it", async () => {
+    const save = vi.fn(async () => ({ saved: true }));
+    const model = sequencedModel([
+      textStep("Unverified draft."),
+      toolStep(1, "save_notes", {}),
+      textStep("Corrected quotation."),
+    ]);
+    mocks.responses.mockReturnValue(model);
+    const reply = await engine.generateChatReply(messages, {
+      ...options(),
+      tools: {
+        extensions: [
+          {
+            toolNames: ["save_notes", "check_quotes"],
+            createTools: () => ({
+              save_notes: tool({ inputSchema: z.object({}), execute: save }),
+              check_quotes: tool({
+                inputSchema: z.object({}),
+                execute: async () => [],
+              }),
+            }),
+          },
+        ],
+      },
+      verifyAnswer: async () => "Fix the quotation.",
+      repairTools: ["check_quotes"],
+    });
+    expect(model.doStreamCalls[0]?.tools?.map((t) => t.name)).toContain(
+      "save_notes",
+    );
+    expect(model.doStreamCalls[1]?.tools?.map((t) => t.name)).toEqual([
+      "check_quotes",
+    ]);
+    expect(save).not.toHaveBeenCalled();
+    expect(reply.message).toBe("Corrected quotation.");
+  });
+
   it("returns the repaired answer from non-streaming generateChatReply", async () => {
     const model = sequencedModel([
       textStep("Unverified draft."),

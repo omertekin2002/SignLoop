@@ -351,7 +351,7 @@ export function applyPatch<T>(document: T, patch: Perturbation["patch"]): T {
   return copy;
 }
 
-/** Every fixture file (contracts, cases, oracles), relative to evals/, for hygiene checks. */
+/** Every fixture file (contracts, cases, oracles, agent cases), relative to evals/, for hygiene checks. */
 export function fixtureFiles(): string[] {
   const walk = (directory: string): string[] =>
     readdirSync(path.join(EVALS_DIR, directory))
@@ -362,5 +362,5 @@ export function fixtureFiles(): string[] {
           ? walk(relative)
           : [relative];
       });
-  return ["contracts", "cases", "oracle"].flatMap(walk);
+  return ["contracts", "cases", "oracle", "agent/cases", "agent/oracle"].flatMap(walk);
 }

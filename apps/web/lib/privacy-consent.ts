@@ -1,10 +1,10 @@
 export const PRIVACY_CONSENT_EVENT = "signloop:privacy-consent-change";
 
-const PRIVACY_NOTICE_VERSION = "v1";
 const sessionAcknowledgements = new Set<string>();
 
 function consentKey(userId?: string | null): string {
-  return `signloop:privacy-ack:${PRIVACY_NOTICE_VERSION}:${userId || "anonymous"}`;
+  // Signed-in chat can now use private workspace records. The anonymous notice is unchanged.
+  return `signloop:privacy-ack:${userId ? "v2" : "v1"}:${userId || "anonymous"}`;
 }
 
 export function hasPrivacyConsent(userId?: string | null): boolean {

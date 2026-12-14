@@ -27,6 +27,7 @@ export {
   type ChatToolsConfig,
   type ContractEvidence,
   type CoreChatToolName,
+  type WebSearchToolConfig,
 } from "./chat";
 export {
   createRoutedModel,

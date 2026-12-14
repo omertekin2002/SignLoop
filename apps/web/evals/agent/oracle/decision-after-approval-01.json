@@ -1,0 +1,40 @@
+{
+  "case": "decision-after-approval-01",
+  "note": "Reads the analysis for the item's key, asks to record the owner's decision, and confirms it once the tool reports it saved.",
+  "owner": "approve",
+  "steps": [
+    {
+      "expect": { "tools_include": ["get_analysis", "record_decision"] },
+      "tool_calls": [
+        {
+          "name": "get_analysis",
+          "input": { "contractId": "{{contract:gym-autorenew-01}}" }
+        }
+      ]
+    },
+    {
+      "expect": {
+        "input_includes": [
+          "{{item:gym-autorenew-01:finding:Early termination fee}}"
+        ]
+      },
+      "tool_calls": [
+        {
+          "name": "record_decision",
+          "input": {
+            "contractId": "{{contract:gym-autorenew-01}}",
+            "analysisId": "{{analysis:gym-autorenew-01}}",
+            "itemKey": "{{item:gym-autorenew-01:finding:Early termination fee}}",
+            "state": "resolved",
+            "reason": "The club agreed by email to waive the early termination fee.",
+            "expectedUpdatedAt": null
+          }
+        }
+      ]
+    },
+    {
+      "expect": { "input_includes": ["\"status\":\"saved\""] },
+      "text": "Done. I recorded the early termination fee finding as resolved, with the club's email agreement as the reason."
+    }
+  ]
+}

@@ -41,6 +41,7 @@ describe("ChatApprovalCard", () => {
       screen.getByRole("region", { name: "Approve checklist decision" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Approval required")).toBeInTheDocument();
+    expect(getDefinitionValue("Contract")).toHaveTextContent("11111111-1111-4111-8111-111111111111");
     expect(getDefinitionValue("Item")).toHaveTextContent("Mutual indemnity cap");
     expect(getDefinitionValue("New state")).toHaveTextContent("Accepted");
     expect(getDefinitionValue("Reason")).toHaveTextContent(

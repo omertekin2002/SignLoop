@@ -31,7 +31,7 @@ export function parseChatPlanItems(value: unknown): ChatPlanItem[] | null {
     )
       return null;
     const text = item.text.trim();
-    if (!text || text.length > MAX_PLAN_ITEM_CHARACTERS) return null;
+    if (!text || text.includes("\u0000") || text.length > MAX_PLAN_ITEM_CHARACTERS) return null;
     items.push({ text, status: item.status as ChatPlanStatus });
   }
   return items;

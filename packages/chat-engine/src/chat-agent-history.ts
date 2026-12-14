@@ -15,7 +15,10 @@ export {
   parseWebSources,
 } from "./chat-history-shared";
 
-const historySchema = z.array(modelMessageSchema).max(36);
+const MAX_REPLAY_MESSAGES = 36;
+const EXCERPT_SUFFIX =
+  "\n[Replay excerpt; read the source again for more detail.]";
+const historySchema = z.array(modelMessageSchema).max(MAX_REPLAY_MESSAGES);
 
 /**
  * AI SDK 7's Zod `toolApprovalRequestSchema` omits `signature` and `isAutomatic` even though
@@ -49,7 +52,11 @@ function parseAndPreserveApprovalFields(
     }
     if (message.role === "assistant") {
       const content = [];
-      for (let partIndex = 0; partIndex < message.content.length; partIndex += 1) {
+      for (
+        let partIndex = 0;
+        partIndex < message.content.length;
+        partIndex += 1
+      ) {
         const part = message.content[partIndex]!;
         const rawPart = rawMessage.content[partIndex];
         if (part.type === "tool-approval-request" && isRecord(rawPart)) {
@@ -81,7 +88,11 @@ function parseAndPreserveApprovalFields(
       restored.push({ ...message, content } as ModelMessage);
     } else if (message.role === "tool") {
       const content = [];
-      for (let partIndex = 0; partIndex < message.content.length; partIndex += 1) {
+      for (
+        let partIndex = 0;
+        partIndex < message.content.length;
+        partIndex += 1
+      ) {
         const part = message.content[partIndex]!;
         const rawPart = rawMessage.content[partIndex];
         if (part.type === "tool-approval-response" && isRecord(rawPart)) {
@@ -124,13 +135,16 @@ export function parseAgentMessages(value: unknown): ModelMessage[] | undefined {
 export function compactAgentMessages(
   value: unknown,
 ): ModelMessage[] | undefined {
-  const parsed = parseAndPreserveApprovalFields(value);
+  // A task can produce two messages per step plus a resumed prefix. Bound the raw
+  // tail before parsing it. The grouping below drops any leading orphaned result.
+  if (!Array.isArray(value)) return undefined;
+  const parsed = parseAndPreserveApprovalFields(
+    value.slice(-MAX_REPLAY_MESSAGES),
+  );
   if (!parsed) return undefined;
   if (isPlainAssistantReplay(parsed)) return undefined;
   const clip = (text: string) =>
-    text.length > 2_000
-      ? `${text.slice(0, 2_000)}\n[Replay excerpt; read the source again for more detail.]`
-      : text;
+    text.length > 2_000 ? text.slice(0, 2_000) + EXCERPT_SUFFIX : text;
   const groups: ModelMessage[][] = [];
   for (const message of parsed) {
     if (message.role === "assistant") {
@@ -140,8 +154,7 @@ export function compactAgentMessages(
         Array.isArray(message.content) &&
         message.content.some(
           (part) =>
-            part.type === "tool-call" ||
-            part.type === "tool-approval-request",
+            part.type === "tool-call" || part.type === "tool-approval-request",
         )
           ? message.content.filter((part) => part.type !== "text")
           : [];
@@ -160,6 +173,13 @@ export function compactAgentMessages(
         ...message,
         content: message.content.map((part) => {
           if (part.type !== "tool-result") return part;
+          // Do not re-serialize and clip our own excerpt on every save and resume.
+          if (
+            part.output.type === "text" &&
+            part.output.value.endsWith(EXCERPT_SUFFIX) &&
+            part.output.value.length <= 2_000 + EXCERPT_SUFFIX.length
+          )
+            return part;
           const serialized = JSON.stringify(part.output);
           return serialized.length > 2_000
             ? {

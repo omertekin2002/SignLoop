@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   assistantMessageForClient,
   toPublicChatMessage,
@@ -19,11 +20,13 @@ import {
 import { chatToolApprovalSecret } from "@/lib/chat-engine-config";
 import {
   MAX_APPROVAL_REASON_CHARACTERS,
+  MAX_PENDING_APPROVALS,
   parsePendingToolApproval,
   parsePendingToolApprovals,
   type PendingToolApproval,
 } from "@/lib/chat-approval";
 import { CHAT_PAUSE_AFTER_MS } from "@repo/chat-engine/chat";
+import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
 import { IMAGE_INPUT_UNAVAILABLE } from "@repo/chat-engine/routing";
 import { GeminiWebSearchError } from "@repo/chat-engine/gemini-search";
 import { WebSearchError } from "@repo/chat-engine/web-search";
@@ -133,9 +136,9 @@ const INTERRUPTED_TURN_SAVE_TIMEOUT_MS = 10_000;
 const INTERRUPTED_REPLY_NOTE =
   "[This reply was interrupted before it finished.]";
 
-// A paused reply the user moved on from without answering: nothing it asked for was changed.
+// Earlier steps of the same reply may already have run.
 const ABANDONED_APPROVAL_NOTE =
-  "[This reply asked the user to approve a change to their workspace. The user did not answer, so nothing was changed.]";
+  "[The user moved on before answering every approval request in the last step. No changes from that step were applied.]";
 // A reply that ran out of time, which the user moved on from instead of continuing it.
 const OUT_OF_TIME_NOTE =
   "[This reply ran out of time before it finished; the user did not continue it.]";
@@ -191,13 +194,16 @@ const ADMISSION_REJECTIONS: Record<AdmissionReason, string> = {
 function isInvalidToolApprovalError(error: unknown): boolean {
   return (
     error instanceof Error &&
-    (error.name === "InvalidToolApprovalError" ||
-      error.name === "InvalidToolApprovalSignatureError" ||
-      error.name === "ToolCallNotFoundForApprovalError")
+    (error.name === "AI_InvalidToolApprovalError" ||
+      error.name === "AI_InvalidToolApprovalSignatureError" ||
+      error.name === "AI_ToolCallNotFoundForApprovalError")
   );
 }
 
+class CheckpointError extends Error {}
+
 function getPublicChatErrorMessage(error: unknown): string {
+  if (error instanceof CheckpointError) return error.message;
   if (isInvalidToolApprovalError(error)) {
     return "That approval request is no longer valid.";
   }
@@ -269,25 +275,80 @@ function earlierContextFileIds(
 const approvalResumeSchema = z.strictObject({
   approvalId: z.string().trim().min(1).max(200),
   approved: z.boolean(),
-  reason: z.string().trim().max(MAX_APPROVAL_REASON_CHARACTERS).optional(),
+  reason: z
+    .string()
+    .trim()
+    .max(MAX_APPROVAL_REASON_CHARACTERS)
+    .refine((reason) => !reason.includes("\u0000"))
+    .optional(),
 });
 
 /** Answer given to requests of a paused step that the stored list never showed the owner. */
 const UNSHOWN_APPROVAL_REASON =
   "Not shown to the owner: request at most a few writes at a time.";
 
-/** Every approval request id in a paused turn's stored transcript. */
-function approvalRequestIds(
+/** Match the cards to the signed calls in the last step, excluding any earlier, completed steps. */
+function pendingRequestIds(
   agentMessages: ChatMessageRecord["agentMessages"],
-): string[] {
-  if (!Array.isArray(agentMessages)) return [];
-  return agentMessages.flatMap((message) =>
-    message.role === "assistant" && Array.isArray(message.content)
-      ? message.content.flatMap((part) =>
-          part.type === "tool-approval-request" ? [part.approvalId] : [],
-        )
-      : [],
+  pending: readonly PendingToolApproval[],
+): string[] | null {
+  if (!agentMessages?.length || !pending.length) return null;
+  let index = agentMessages.length - 1;
+  while (agentMessages[index]?.role === "tool") index--;
+  const step = agentMessages[index];
+  if (step?.role !== "assistant" || !Array.isArray(step.content)) return null;
+  const calls = step.content.filter((part) => part.type === "tool-call");
+  const requests = step.content.filter(
+    (part) => part.type === "tool-approval-request",
   );
+  const ids = requests.map((part) => part.approvalId);
+  if (
+    new Set(ids).size !== ids.length ||
+    new Set(requests.map((request) => request.toolCallId)).size !==
+      requests.length ||
+    new Set(pending.map((item) => item.approvalId)).size !== pending.length ||
+    new Set(calls.map((call) => call.toolCallId)).size !== calls.length
+  )
+    return null;
+  // A step may have run reads alongside the writes that are waiting for approval.
+  for (const message of agentMessages.slice(index + 1)) {
+    if (message.role !== "tool") return null;
+    for (const part of message.content) {
+      if (
+        part.type === "tool-approval-response" ||
+        requests.some((request) => request.toolCallId === part.toolCallId)
+      )
+        return null;
+    }
+  }
+  for (const card of pending) {
+    const request = requests.find(
+      (part) => part.approvalId === card.approvalId,
+    );
+    if (!request?.signature) return null;
+    const call = calls.find((part) => part.toolCallId === request.toolCallId);
+    if (
+      call?.toolName !== card.tool ||
+      !isDeepStrictEqual(call.input, card.input)
+    )
+      return null;
+  }
+  return ids;
+}
+
+/** Never offer a button for a step too large to fit in saved history. */
+function checkedApprovals(reply: ChatReply): PendingToolApproval[] | undefined {
+  const pending = parsePendingToolApprovals(reply.pendingApprovals);
+  if (
+    (reply.pendingApprovals?.length &&
+      (!pending || !pendingRequestIds(reply.agentMessages, pending))) ||
+    (reply.paused && !reply.agentMessages?.length)
+  ) {
+    throw new CheckpointError(
+      "This step could not be saved for later. Try asking for one smaller change at a time.",
+    );
+  }
+  return pending;
 }
 
 /**
@@ -325,23 +386,6 @@ async function withContractTitles(
     const title = id ? known.get(id) : null;
     return title ? { ...approval, contractTitle: title } : approval;
   });
-}
-
-function hasMatchingApprovalRequest(
-  agentMessages: ChatMessageRecord["agentMessages"],
-  approvalId: string,
-): boolean {
-  if (!Array.isArray(agentMessages)) return false;
-  return agentMessages.some(
-    (message) =>
-      message.role === "assistant" &&
-      Array.isArray(message.content) &&
-      message.content.some(
-        (part) =>
-          part.type === "tool-approval-request" &&
-          part.approvalId === approvalId,
-      ),
-  );
 }
 
 function mergeToolActivity(
@@ -497,7 +541,7 @@ function formatUnverifiedQuotesFeedback(
   return [
     QUOTE_REPAIR_PREFIX,
     "The following quotation(s) were not found verbatim in the contract text:",
-    listed,
+    fenceUntrusted(listed),
     `Call read_contract with contractId ${contractId} to inspect the exact wording (and check_quotes to verify your draft quotes), then rewrite your complete answer using only verbatim quotations from the contract text—or explain the point in plain prose without quoting text that is not in the contract. Do not apologize or mention this check; output only the corrected answer.`,
   ].join("\n\n");
 }
@@ -690,7 +734,7 @@ function toTemporaryAgentMessages(
 }
 
 /** Build the final event, using saved URLs or temporary inline downloads according to persistence. */
-function toDoneStreamEvent(input: {
+function completedReplyForClient(input: {
   reply: ChatReply;
   message: string;
   temporary: boolean;
@@ -698,21 +742,31 @@ function toDoneStreamEvent(input: {
   storedMessages: ChatMessageRecord[];
   quota?: AccountQuota;
   quoteChecks?: ChatQuoteChecks | null;
-  /** Pending owner-approval requests when the loop paused before running gated write tools. */
-  pendingApprovals?: PendingToolApproval[];
   /** The thread's title is still being written and is stored after the response. */
   titlePending?: boolean;
-  /** The turn ran out of time partway; the client offers Continue. */
-  paused?: boolean;
   /** The plan this turn left (update_plan), when it changed it; null once cleared. */
   plan?: ChatPlan | null;
 }): Record<string, unknown> {
-  const { reply, message, temporary, persisted = true } = input;
+  const { reply, message, temporary, persisted = true, storedMessages } = input;
+  const saved =
+    persisted && !temporary
+      ? storedMessages.find((item) => item.role === "assistant")
+      : undefined;
+  const files =
+    persisted && !temporary
+      ? saved?.files
+      : reply.files?.map(({ text: _text, ...file }) => file);
 
   return {
-    type: "done",
-    storedMessages: input.storedMessages.map(toPublicChatMessage),
-    message,
+    storedMessages: storedMessages.map(toPublicChatMessage),
+    message:
+      !persisted && !message.trim()
+        ? "This step could not be saved. Restore the chat to check its status."
+        : assistantMessageForClient(
+            message,
+            storedMessages,
+            persisted && !temporary,
+          ),
     provider: reply.provider,
     model: reply.model,
     mode: temporary ? "temporary-chat" : "chat",
@@ -726,11 +780,11 @@ function toDoneStreamEvent(input: {
     // The account quota as of this request's admission, so the client can update without a refetch.
     quota: input.quota,
     ...(input.quoteChecks ? { quoteChecks: input.quoteChecks } : {}),
-    ...(input.pendingApprovals?.length
-      ? { pendingApprovals: input.pendingApprovals }
+    ...(saved?.pendingApprovals?.length
+      ? { pendingApprovals: saved.pendingApprovals }
       : {}),
     ...(input.titlePending ? { titlePending: true } : {}),
-    ...(input.paused ? { paused: "out_of_time" } : {}),
+    ...(saved?.paused ? { paused: saved.paused } : {}),
     ...(input.plan !== undefined ? { plan: input.plan } : {}),
     ...(temporary && reply.files?.length
       ? {
@@ -739,16 +793,7 @@ function toDoneStreamEvent(input: {
           ),
         }
       : {}),
-    ...(reply.files?.length
-      ? {
-          files:
-            !temporary && persisted
-              ? (input.storedMessages.find(
-                  (message) => message.role === "assistant",
-                )?.files ?? [])
-              : reply.files.map(({ text: _text, ...file }) => file),
-        }
-      : {}),
+    ...(files?.length ? { files } : {}),
   };
 }
 
@@ -810,7 +855,6 @@ export async function POST(req: Request) {
   let releaseAdmission: (() => Promise<void>) | null = null;
   let streaming = false;
   let endGeneration = () => {};
-  let storedMessages: ChatMessageRecord[] = [];
   const disconnect = new AbortController();
   // Naming follows the turn until the turn is saved. A title still being written then is left to
   // finish after the response, detached from the turn, so the client closing its finished stream
@@ -1134,15 +1178,8 @@ export async function POST(req: Request) {
         const target = pendingList.find(
           (item) => item.approvalId === approvalResponse!.approvalId,
         );
-        if (
-          !lastMessage ||
-          !target ||
-          target.decision ||
-          !hasMatchingApprovalRequest(
-            lastMessage.agentMessages,
-            approvalResponse.approvalId,
-          )
-        ) {
+        const requestIds = pendingRequestIds(lastMessage?.agentMessages, pendingList);
+        if (!lastMessage || !target || target.decision || !requestIds) {
           return NextResponse.json(
             { error: "No pending approval matches that approvalId." },
             { status: 409 },
@@ -1194,7 +1231,7 @@ export async function POST(req: Request) {
           ),
           { approvalId: target.approvalId, ...decision },
           // Requests past the stored list's cap were never shown, so they are refused.
-          ...approvalRequestIds(lastMessage.agentMessages)
+          ...requestIds
             .filter((id) => !listedIds.has(id))
             .map((id) => ({
               approvalId: id,
@@ -1222,6 +1259,7 @@ export async function POST(req: Request) {
             agentMessages: lastMessage.agentMessages,
             awaitingApproval: true,
             approvalResponses,
+            fileIds: lastMessage.files?.map((file) => file.id),
             contractEvidence: lastMessage.contractEvidence,
             webSources: lastMessage.webSources,
           },
@@ -1230,7 +1268,7 @@ export async function POST(req: Request) {
         // Only the newest reply can be continued, and only while it is still paused for time: a
         // second Continue, or one after the conversation moved on, is refused before any quota.
         const lastMessage = recentMessages.at(-1);
-        if (lastMessage?.role !== "assistant" || !lastMessage.paused) {
+        if (lastMessage?.role !== "assistant" || !lastMessage.paused || !lastMessage.agentMessages?.length) {
           return NextResponse.json(
             { error: "There is no paused reply to continue in this chat." },
             { status: 409 },
@@ -1255,6 +1293,7 @@ export async function POST(req: Request) {
             content: lastMessage.content,
             agentMessages: lastMessage.agentMessages,
             pausedForTime: true,
+            fileIds: lastMessage.files?.map((file) => file.id),
             contractEvidence: lastMessage.contractEvidence,
             webSources: lastMessage.webSources,
           },
@@ -1514,6 +1553,34 @@ export async function POST(req: Request) {
     const enableContractWrites = Boolean(
       userId && !isTemporaryChat && approvalSecret,
     );
+    // The SDK checks the signed calls before executing them. Consume the whole answered step
+    // once, even when several writes run concurrently. A lost connection or failed follow-up
+    // model call can then never leave an already executed approval available for a second run.
+    let writeClaim: Promise<void> | undefined;
+    const consumeApproval = async () => {
+      if (
+        !userId ||
+        !pendingAssistantMessage ||
+        !approvalResponse ||
+        !approvalResponses.some((item) => item.approved)
+      )
+        throw new Error("No approved changes are pending.");
+      const claimed = await updateChatAssistantMessageForUser({
+        userId,
+        threadId,
+        messageId: pendingAssistantMessage.id,
+        expected: { approvalId: approvalResponse.approvalId },
+        content:
+          "Your approval was received. If the reply was interrupted, check the contract before requesting the change again.",
+        metadata: {
+          consumedApprovalId: approvalResponse.approvalId,
+          contractEvidence: pendingAssistantMessage.contractEvidence,
+        },
+        signal: operationSignal,
+      });
+      if (!claimed) throw new Error("This approval is no longer pending.");
+    };
+    const beforeContractWrite = () => (writeClaim ??= consumeApproval());
     // Contract titles read for this turn's approval requests, by lowercased contract id.
     const approvalTitles = new Map<string, string | null>();
     const persistCompletedOrPausedTurn = async (input: {
@@ -1545,12 +1612,15 @@ export async function POST(req: Request) {
         userId &&
         (approvalResponse || isContinueResume)
       ) {
+        if (writeClaim) await writeClaim;
         const updated = await updateChatAssistantMessageForUser({
           userId,
           threadId,
           messageId: pendingAssistantMessage.id,
           expected: approvalResponse
-            ? { approvalId: approvalResponse.approvalId }
+            ? writeClaim
+              ? { consumedApprovalId: approvalResponse.approvalId }
+              : { approvalId: approvalResponse.approvalId }
             : { pausedForTime: true },
           content: input.assistantMessage,
           generatedFiles: input.reply.files,
@@ -1607,6 +1677,126 @@ export async function POST(req: Request) {
     // Saved chats keep a plan and can resume a reply, so only they get update_plan and the pause.
     const resumable = Boolean(userId && !isTemporaryChat);
 
+    // The two transports share the same tools, checkpoint validation and saved reply.
+    let turnSaved = false;
+    // Undefined means update_plan did not run. Null means it cleared the plan.
+    let latestPlan: ChatPlan | null | undefined;
+    const generationOptions = (
+      controller?: ReadableStreamDefaultController<Uint8Array>,
+    ): NonNullable<Parameters<typeof generateChatReply>[1]> => ({
+      primaryModel: selectedPrimaryModel,
+      primaryImageInputSupported,
+      signal: operationSignal,
+      enableWebSearch,
+      enableDocuments: Boolean(userId),
+      documents,
+      enableUrlReader: enableWebSearch,
+      enableHttpFetch: enableWebSearch,
+      contractsUserId: userId,
+      focusContract,
+      enableContractWrites,
+      beforeContractWrite,
+      previousDownloadCount: pendingAssistantMessage?.files?.length,
+      toolApprovalSecret: approvalSecret,
+      verifyAnswer,
+      recordTelemetry: !isTemporaryChat,
+      onTiming: isTemporaryChat ? undefined : timings.mark,
+      enableImageGeneration: modelSnapshot.imageGenerationAvailable,
+      userId,
+      ...(resumable
+        ? {
+            pauseAfterMs: CHAT_PAUSE_AFTER_MS,
+            plan: {
+              threadId,
+              plan: threadPlan,
+              onPlan: (plan) => {
+                latestPlan = plan;
+                if (controller && !operationSignal.aborted)
+                  controller.enqueue(streamEvent({ type: "plan", plan }));
+              },
+            },
+          }
+        : {}),
+    });
+
+    const finishReply = async (reply: ChatReply) => {
+      const { message, webSearch, readSources, figures } = reply;
+      endGeneration();
+      timings.mark("generation_complete");
+      const parsedApprovals = checkedApprovals(reply);
+      const pendingApprovals =
+        parsedApprovals && userId
+          ? await withContractTitles(userId, parsedApprovals, approvalTitles)
+          : undefined;
+      const awaitingApproval = Boolean(pendingApprovals?.length);
+      const paused = !awaitingApproval && reply.paused === "out_of_time";
+      const assistantMessage =
+        awaitingApproval || paused
+          ? message
+          : appendWebSourcesToMessage(message, webSearch?.sources ?? [], {
+              readThisTurn: readSources,
+              figures,
+            });
+
+      const [quoteChecks, title] = await Promise.all([
+        checksQuotations && !awaitingApproval && !paused
+          ? checkReplyQuotations({ userId, focusContract, reply: message })
+          : null,
+        timings.measure("title_wait", () =>
+          titleWithin(generatedTitle, TITLE_GRACE_MS),
+        ),
+      ]);
+      let storedMessages: ChatMessageRecord[] = [];
+      let persisted = true;
+      try {
+        storedMessages = await timings.measure("persistence", async () =>
+          persistCompletedOrPausedTurn({
+            reply,
+            assistantMessage,
+            quoteChecks,
+            pendingApprovals,
+            paused,
+            generatedTitle: title ?? null,
+          }),
+        );
+        turnSaved = !isTemporaryChat;
+        if (turnSaved && title === undefined && userId && namesThread)
+          scheduleTitle(userId);
+      } catch (error) {
+        if (
+          streaming &&
+          (req.signal.aborted ||
+            disconnect.signal.aborted ||
+            isAbortError(error))
+        )
+          throw error;
+        // Keep a generated answer visible even if it could not be saved. Only a saved
+        // checkpoint may offer approval or Continue controls.
+        persisted = false;
+        console.error("Chat persist failed:", error);
+      }
+      timings.outcome = persisted ? "success" : "unpersisted";
+      return completedReplyForClient({
+        reply: pendingAssistantMessage
+          ? {
+              ...reply,
+              toolActivity: mergeToolActivity(
+                pendingAssistantMessage.toolActivity,
+                reply.toolActivity,
+              ),
+            }
+          : reply,
+        message: assistantMessage,
+        temporary: isTemporaryChat,
+        persisted,
+        storedMessages,
+        quota,
+        quoteChecks,
+        titlePending: titleScheduled,
+        plan: latestPlan,
+      });
+    };
+
     timings.outcome = "error";
     endGeneration = timings.start("generation");
     const wantsStream = isRecord(body) && body.stream === true;
@@ -1626,46 +1816,12 @@ export async function POST(req: Request) {
         async start(controller) {
           let sentDone = false;
           let streamedText = "";
-          let turnSaved = false;
           let readContracts = false;
+          let approvalsShown = 0;
           let interruption: ChatTurnInterruption = "stopped";
-          // The plan as update_plan last saved it this turn; undefined while it never ran.
-          let latestPlan: ChatPlan | null | undefined;
 
           try {
-            for await (const chunk of generateChatReplyStream(promptMessages, {
-              primaryModel: selectedPrimaryModel,
-              primaryImageInputSupported,
-              signal: operationSignal,
-              enableWebSearch,
-              enableDocuments: Boolean(userId),
-              documents,
-              enableUrlReader: enableWebSearch,
-              enableHttpFetch: enableWebSearch,
-              contractsUserId: userId,
-              focusContract,
-              enableContractWrites,
-              toolApprovalSecret: approvalSecret,
-              verifyAnswer,
-              recordTelemetry: !isTemporaryChat,
-              onTiming: isTemporaryChat ? undefined : timings.mark,
-              enableImageGeneration: modelSnapshot.imageGenerationAvailable,
-              userId,
-              ...(resumable
-                ? {
-                    pauseAfterMs: CHAT_PAUSE_AFTER_MS,
-                    plan: {
-                      threadId,
-                      plan: threadPlan,
-                      onPlan: (plan) => {
-                        latestPlan = plan;
-                        if (disconnect.signal.aborted || req.signal.aborted) return;
-                        controller.enqueue(streamEvent({ type: "plan", plan }));
-                      },
-                    },
-                  }
-                : {}),
-            })) {
+            for await (const chunk of generateChatReplyStream(promptMessages, generationOptions(controller))) {
               if (req.signal.aborted || disconnect.signal.aborted) {
                 return;
               }
@@ -1700,7 +1856,8 @@ export async function POST(req: Request) {
                 timings.mark("first_output");
                 readContracts = true;
                 const request = parsePendingToolApproval(chunk.request);
-                if (request && userId) {
+                if (request && userId && approvalsShown < MAX_PENDING_APPROVALS) {
+                  approvalsShown++;
                   const [named] = await withContractTitles(
                     userId,
                     [request],
@@ -1713,113 +1870,9 @@ export async function POST(req: Request) {
                 continue;
               }
 
-              endGeneration();
-              timings.mark("generation_complete");
-              const parsedApprovals = parsePendingToolApprovals(
-                chunk.reply.pendingApprovals,
-              );
-              const pendingApprovals =
-                parsedApprovals && userId
-                  ? await withContractTitles(
-                      userId,
-                      parsedApprovals,
-                      approvalTitles,
-                    )
-                  : undefined;
-              const awaitingApproval = Boolean(pendingApprovals?.length);
-              const paused =
-                !awaitingApproval && chunk.reply.paused === "out_of_time";
-              // A reply that stopped partway gets its sources once it finishes.
-              const assistantMessage =
-                awaitingApproval || paused
-                  ? chunk.reply.message
-                  : appendWebSourcesToMessage(
-                      chunk.reply.message,
-                      chunk.reply.webSearch?.sources ?? [],
-                      {
-                        readThisTurn: chunk.reply.readSources,
-                        figures: chunk.reply.figures,
-                      },
-                    );
-
-              // The full answer has already been streamed to (and rendered by) the client, so a
-              // persistence failure here must NOT flip the visible message to an error state.
-              // Log it, mark the done event as unpersisted, and still finalize the turn.
-              // Quotations are checked from the model's own text, before web sources are appended
-              // to it, while the title gets its short grace period; neither ever rejects.
-              const [quoteChecks, title] = await Promise.all([
-                checksQuotations && !awaitingApproval && !paused
-                  ? checkReplyQuotations({
-                      userId,
-                      focusContract,
-                      reply: chunk.reply.message,
-                    })
-                  : null,
-                timings.measure("title_wait", () =>
-                  titleWithin(generatedTitle, TITLE_GRACE_MS),
-                ),
-              ]);
-              let persisted = true;
-              try {
-                storedMessages = await timings.measure(
-                  "persistence",
-                  async () =>
-                    persistCompletedOrPausedTurn({
-                      reply: chunk.reply,
-                      assistantMessage,
-                      quoteChecks,
-                      pendingApprovals,
-                      paused,
-                      generatedTitle: title ?? null,
-                    }),
-                );
-                turnSaved = !isTemporaryChat;
-                if (turnSaved && title === undefined && userId && namesThread)
-                  scheduleTitle(userId);
-              } catch (persistError) {
-                if (
-                  req.signal.aborted ||
-                  disconnect.signal.aborted ||
-                  isAbortError(persistError)
-                ) {
-                  return;
-                }
-                persisted = false;
-                console.error("Chat persist (stream) failed:", persistError);
-              }
-
-              const finalReply: ChatReply = pendingAssistantMessage
-                ? {
-                    ...chunk.reply,
-                    toolActivity: mergeToolActivity(
-                      pendingAssistantMessage.toolActivity,
-                      chunk.reply.toolActivity,
-                    ),
-                  }
-                : chunk.reply;
-
-              controller.enqueue(
-                streamEvent(
-                  toDoneStreamEvent({
-                    reply: finalReply,
-                    message: assistantMessageForClient(
-                      assistantMessage,
-                      storedMessages,
-                      persisted && !isTemporaryChat,
-                    ),
-                    temporary: isTemporaryChat,
-                    persisted,
-                    storedMessages,
-                    quota,
-                    quoteChecks,
-                    pendingApprovals,
-                    titlePending: titleScheduled,
-                    paused,
-                    plan: latestPlan,
-                  }),
-                ),
-              );
-              timings.outcome = persisted ? "success" : "unpersisted";
+              const completed = await finishReply(chunk.reply);
+              if (req.signal.aborted || disconnect.signal.aborted) return;
+              controller.enqueue(streamEvent({ type: "done", ...completed }));
               sentDone = true;
             }
 
@@ -1912,149 +1965,10 @@ export async function POST(req: Request) {
       });
     }
 
-    let latestPlan: ChatPlan | null | undefined;
-    const reply = await generateChatReply(promptMessages, {
-      primaryModel: selectedPrimaryModel,
-      primaryImageInputSupported,
-      signal: operationSignal,
-      enableWebSearch,
-      enableDocuments: Boolean(userId),
-      documents,
-      enableUrlReader: enableWebSearch,
-      enableHttpFetch: enableWebSearch,
-      contractsUserId: userId,
-      focusContract,
-      enableContractWrites,
-      toolApprovalSecret: approvalSecret,
-      verifyAnswer,
-      recordTelemetry: !isTemporaryChat,
-      onTiming: isTemporaryChat ? undefined : timings.mark,
-      enableImageGeneration: modelSnapshot.imageGenerationAvailable,
-      userId,
-      ...(resumable
-        ? {
-            pauseAfterMs: CHAT_PAUSE_AFTER_MS,
-            plan: {
-              threadId,
-              plan: threadPlan,
-              onPlan: (plan) => {
-                latestPlan = plan;
-              },
-            },
-          }
-        : {}),
-    });
-    const {
-      message,
-      provider,
-      model,
-      webSearch,
-      agentMessages,
-      toolActivity,
-      readSources,
-      figures,
-      files,
-    } = reply;
-    endGeneration();
-    timings.mark("generation_complete");
-    const parsedApprovals = parsePendingToolApprovals(reply.pendingApprovals);
-    const pendingApprovals =
-      parsedApprovals && userId
-        ? await withContractTitles(userId, parsedApprovals, approvalTitles)
-        : undefined;
-    const awaitingApproval = Boolean(pendingApprovals?.length);
-    const paused = !awaitingApproval && reply.paused === "out_of_time";
-    const assistantMessage =
-      awaitingApproval || paused
-        ? message
-        : appendWebSourcesToMessage(message, webSearch?.sources ?? [], {
-            readThisTurn: readSources,
-            figures,
-          });
-
-    const [quoteChecks, title] = await Promise.all([
-      checksQuotations && !awaitingApproval && !paused
-        ? checkReplyQuotations({ userId, focusContract, reply: message })
-        : null,
-      timings.measure("title_wait", () =>
-        titleWithin(generatedTitle, TITLE_GRACE_MS),
-      ),
-    ]);
-    let persisted = true;
-    if (!isTemporaryChat) {
-      if (!userId) {
-        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-      }
-
-      try {
-        storedMessages = await timings.measure("persistence", async () =>
-          persistCompletedOrPausedTurn({
-            reply,
-            assistantMessage,
-            quoteChecks,
-            pendingApprovals,
-            paused,
-            generatedTitle: title ?? null,
-          }),
-        );
-        if (title === undefined && namesThread) scheduleTitle(userId);
-      } catch (persistError) {
-        // Match the streaming path: inference already succeeded, so keep the useful reply while
-        // clearly telling the client not to treat the in-memory turn as canonical history.
-        persisted = false;
-        console.error("Chat persist (non-stream) failed:", persistError);
-      }
-    }
-
-    const mergedToolActivity = pendingAssistantMessage
-      ? mergeToolActivity(pendingAssistantMessage.toolActivity, toolActivity)
-      : (toolActivity ?? []);
-
-    timings.outcome = persisted ? "success" : "unpersisted";
+    const reply = await generateChatReply(promptMessages, generationOptions());
+    const completed = await finishReply(reply);
     timings.mark("response_ready");
-    return NextResponse.json(
-      {
-        message: assistantMessageForClient(
-          assistantMessage,
-          storedMessages,
-          persisted && !isTemporaryChat,
-        ),
-        storedMessages: storedMessages.map(toPublicChatMessage),
-        provider,
-        model,
-        mode: isTemporaryChat ? "temporary-chat" : "chat",
-        persisted: isTemporaryChat ? undefined : persisted,
-        agentMessages: toTemporaryAgentMessages(
-          { agentMessages } as ChatReply,
-          isTemporaryChat,
-        ),
-        toolActivity: mergedToolActivity,
-        webSearchQuery: webSearch?.query ?? null,
-        webSearchAttempts: webSearch?.attemptedQueries ?? [],
-        webSearchSuccessfulCount: webSearch?.successfulSearches ?? 0,
-        webSources: webSearch?.sources ?? [],
-        quota,
-        ...(quoteChecks ? { quoteChecks } : {}),
-        ...(pendingApprovals?.length ? { pendingApprovals } : {}),
-        ...(paused ? { paused: "out_of_time" } : {}),
-        ...(latestPlan !== undefined ? { plan: latestPlan } : {}),
-        ...(titleScheduled ? { titlePending: true } : {}),
-        ...(isTemporaryChat && files?.length
-          ? { documents: files.map(({ data: _data, ...document }) => document) }
-          : {}),
-        ...(files?.length
-          ? {
-              files:
-                persisted && !isTemporaryChat
-                  ? (storedMessages.find(
-                      (message) => message.role === "assistant",
-                    )?.files ?? [])
-                  : files.map(({ text: _text, ...file }) => file),
-            }
-          : {}),
-      },
-      { headers: rateLimitHeaders(quota) },
-    );
+    return NextResponse.json(completed, { headers: rateLimitHeaders(quota) });
   } catch (error: unknown) {
     timings.outcome = "error";
     console.error("Chat API error:", error);

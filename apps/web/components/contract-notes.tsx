@@ -269,9 +269,8 @@ export function ContractNotes({ contractId }: { contractId: string }) {
           Your notes
         </CardTitle>
         <CardDescription>
-          Your own reasons and open questions, kept separate from the analysis.
-          Only you can see them, and they are not part of the analysis or the
-          downloaded brief.
+          These notes stay separate from the analysis and downloaded brief.
+          While you’re signed in, chat can share them with AI providers.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4 text-sm">

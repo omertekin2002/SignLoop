@@ -73,6 +73,7 @@ describe("ContractNotes", () => {
 
     expect(region()).toBeInTheDocument();
     expect(within(region()).getByRole("heading", { name: "Your notes" })).toBeInTheDocument();
+    expect(region()).toHaveTextContent("chat can share them with AI providers");
     expect(acceptField()).toBeDisabled();
     expect(questionsField()).toBeDisabled();
     expect(saveButton()).toBeDisabled();

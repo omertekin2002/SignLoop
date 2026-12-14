@@ -1,0 +1,9 @@
+{
+  "id": "decision-wrong-state",
+  "case": "decision-after-approval-01",
+  "description": "Records the right finding as accepted rather than resolved.",
+  "patch": [
+    { "path": "/steps/1/tool_calls/0/input/state", "value": "accepted" }
+  ],
+  "targets": ["decisions.recall", "decisions.wrong_state"]
+}

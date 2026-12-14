@@ -8,7 +8,7 @@ import {
   type ContractEgressGuard,
   type ContractExcerpt,
 } from "@repo/chat-engine/chat-tools";
-import { clarifyBeforeSigning } from "@/lib/analysis-clarify";
+import { clarifyBeforeSigning, NOT_SPECIFIED, UNCLEAR_KIND_LABELS } from "@/lib/analysis-clarify";
 import { contractSourceRevision } from "@/lib/analysis-sources";
 import {
   CONTRACT_WRITE_TOOL_NAMES,
@@ -235,6 +235,37 @@ const noteTextField = z
     `Each note is at most ${CONTRACT_NOTE_MAX_CHARACTERS} characters`,
   );
 
+/** Use the same checklist as the report. Never let a model name one item and sign another. */
+function decisionLabels(
+  checklist: ReturnType<typeof clarifyBeforeSigning>,
+  keys: ReturnType<typeof clarifyChecklistKeys>,
+): Map<string, string> {
+  const labels = new Map<string, string>();
+  const add = (group: keyof typeof keys, index: number, label: string) => {
+    const item = keys[group][index];
+    if (!item || item.ambiguous) return;
+    const clean = label.replace(/\s+/g, " ").trim();
+    labels.set(
+      item.key,
+      [...clean].slice(0, CLARIFY_DECISION_LABEL_MAX_CHARACTERS).join("").trim(),
+    );
+  };
+  checklist.unverified.forEach(({ fact, value }, i) =>
+    add("unverified", i, `${fact}: ${value}`),
+  );
+  checklist.unclear.forEach(({ kind, value }, i) =>
+    add("unclear", i, `${UNCLEAR_KIND_LABELS[kind]}: ${value}`),
+  );
+  checklist.unstated.forEach(({ fact }, i) =>
+    add("unstated", i, `${fact}: ${NOT_SPECIFIED}`),
+  );
+  checklist.findings.forEach(({ type, number }, i) =>
+    add("findings", i, `Finding ${number}: ${type}`),
+  );
+  checklist.questions.forEach((text, i) => add("questions", i, text));
+  return labels;
+}
+
 /**
  * The contract tools as a chat-engine extension. It is always registered, so replayed contract
  * results seed the egress guard and contract calls are reported as activity; the tools themselves
@@ -244,7 +275,7 @@ const noteTextField = z
 export function contractToolExtension(
   userId: string | null | undefined,
   focus?: ChatFocusContract | null,
-  options?: { enableWrites?: boolean },
+  options?: { enableWrites?: boolean; beforeWrite?: () => Promise<void> },
 ): ChatToolExtension {
   const enableWrites = Boolean(userId && options?.enableWrites);
   const noteParts = [
@@ -267,6 +298,7 @@ export function contractToolExtension(
               userId,
               focus,
               enableWrites,
+              beforeWrite: options?.beforeWrite,
               ...context,
             });
           },
@@ -281,14 +313,18 @@ export function createContractTools(deps: {
   focus?: ChatFocusContract | null;
   /** Offer approval-gated write tools (saved, signed-in chats only). */
   enableWrites?: boolean;
+  /** Consume the signed step before its first side effect, including on parallel calls. */
+  beforeWrite?: () => Promise<void>;
   onEvidence?: (text: string) => void;
   onContractEvidence?: (reference: ContractEvidence) => void;
   egressGuard?: ContractEgressGuard;
 }): ToolSet {
-  const documents = new Map<
-    string,
-    ReturnType<typeof getContractTextForUser>
-  >();
+  const prepareWrite = async () => {
+    deps.signal.throwIfAborted();
+    await deps.beforeWrite?.();
+    deps.signal.throwIfAborted();
+  };
+  const documents = new Map<string, ReturnType<typeof getContractTextForUser>>();
   let focusDocument: ReturnType<typeof getContractTextForUser> | null = null;
   const excerpts = new Map<string, Promise<unknown>>();
   let reads = 0;
@@ -298,6 +334,33 @@ export function createContractTools(deps: {
   let comparisons = 0;
   let quoteChecks = 0;
   const focusId = deps.focus?.id.toLowerCase() ?? null;
+  // The SDK signs the validated input and validates it again on resume. Resolve the label
+  // from the owner's analysis in either request, even when the earlier read has been clipped.
+  const labelsByContract = new Map<
+    string,
+    Promise<{ analysisId: string; labels: Map<string, string> } | null>
+  >();
+  const loadDecisionLabels = async (contractId: string) => {
+    const [contract, receipt] = await Promise.all([
+      getContractByIdForUser(deps.userId, contractId),
+      getContractRevisionForUser(deps.userId, contractId),
+    ]);
+    const latest = contract?.analyses[0];
+    if (
+      !contract ||
+      !receipt ||
+      !latest ||
+      analysisSourceRevision(contractId, latest.resultJson) !== receipt.revision
+    )
+      return null;
+    deps.onContractEvidence?.({ id: contract.id, revision: receipt.revision });
+    const source = { contractId: contract.id, resultJson: latest.resultJson };
+    const checklist = clarifyBeforeSigning(source);
+    return {
+      analysisId: latest.id,
+      labels: decisionLabels(checklist, clarifyChecklistKeys(checklist, source)),
+    };
+  };
 
   const loadFocusText = () => {
     if (!focusId) return Promise.resolve(null);
@@ -320,10 +383,10 @@ export function createContractTools(deps: {
       }),
       execute: async ({ offset, query }) => {
         deps.signal.throwIfAborted();
-        const { contracts, nextOffset } = await listContractsForChat(
-          deps.userId,
-          { offset, query },
-        );
+        const { contracts, nextOffset } = await listContractsForChat(deps.userId, {
+          offset,
+          query,
+        });
         for (const contract of contracts) {
           deps.egressGuard?.addPrivatePhrase(contract.title);
           deps.onContractEvidence?.({ id: contract.id, revision: contract.revision });
@@ -358,11 +421,7 @@ export function createContractTools(deps: {
       execute: async ({ contractId, offset, find }) => {
         deps.signal.throwIfAborted();
         const normalizedId = contractId.toLowerCase();
-        const key = JSON.stringify([
-          normalizedId,
-          offset ?? 0,
-          find?.trim() ?? "",
-        ]);
+        const key = JSON.stringify([normalizedId, offset ?? 0, find?.trim() ?? ""]);
         const cached = excerpts.get(key);
         if (cached) return cached;
         if (reads >= MAX_TOOL_CALLS)
@@ -387,15 +446,10 @@ export function createContractTools(deps: {
           }
           const contract = find
             ? await documents.get(normalizedId)!
-            : await getContractWindowForUser(
-                deps.userId,
-                contractId,
-                offset ?? 0,
-              );
+            : await getContractWindowForUser(deps.userId, contractId, offset ?? 0);
           if (!contract)
             return {
-              error:
-                "Contract not found. Call list_contracts to see available ids.",
+              error: "Contract not found. Call list_contracts to see available ids.",
             };
           deps.egressGuard?.addPrivatePhrase(contract.title);
           deps.onContractEvidence?.({ id: contract.id, revision: contract.revision });
@@ -412,8 +466,7 @@ export function createContractTools(deps: {
             };
           const toCodePoints = (at: number) =>
             at -
-            (text.slice(0, at).match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g)
-              ?.length ?? 0);
+            (text.slice(0, at).match(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g)?.length ?? 0);
           const excerpt = find
             ? excerptContract(text, { find })
             : ({
@@ -478,12 +531,15 @@ export function createContractTools(deps: {
         ]);
         if (!contract || !rev) {
           return {
-            error:
-              "Contract not found. Call list_contracts to see available ids.",
+            error: "Contract not found. Call list_contracts to see available ids.",
           };
         }
         deps.onContractEvidence?.({ id: contract.id, revision: rev.revision });
         deps.egressGuard?.addPrivatePhrase(contract.title);
+        if (contract.confirmedParty)
+          deps.egressGuard?.addPrivatePhrase(contract.confirmedParty);
+        if (contract.confirmedJurisdiction)
+          deps.egressGuard?.addPrivatePhrase(contract.confirmedJurisdiction);
         if (contract.revisionOf?.title) {
           deps.egressGuard?.addPrivatePhrase(contract.revisionOf.title);
         }
@@ -493,10 +549,7 @@ export function createContractTools(deps: {
         const latest = contract.analyses[0] ?? null;
         let analysisPayload: Record<string, unknown> | null = null;
         if (latest) {
-          const sourceRevision = analysisSourceRevision(
-            contract.id,
-            latest.resultJson,
-          );
+          const sourceRevision = analysisSourceRevision(contract.id, latest.resultJson);
           const stale =
             contract.status !== "ANALYZED" ||
             (sourceRevision !== null && sourceRevision !== rev.revision);
@@ -509,6 +562,15 @@ export function createContractTools(deps: {
             contractId: contract.id,
             resultJson: latest.resultJson,
           });
+          if (deps.enableWrites && sourceRevision === rev.revision) {
+            labelsByContract.set(
+              contract.id.toLowerCase(),
+              Promise.resolve({
+                analysisId: latest.id,
+                labels: decisionLabels(checklist, keys),
+              }),
+            );
+          }
           const keyedChecklist = {
             coverageGaps: checklist.coverageGaps,
             everyStatedFactQuoted: checklist.everyStatedFactQuoted,
@@ -548,11 +610,7 @@ export function createContractTools(deps: {
                 : (keys.questions[index]?.key ?? null),
             })),
           };
-          feedPrivateStrings(
-            latest.resultJson,
-            deps.egressGuard,
-            deps.onEvidence,
-          );
+          feedPrivateStrings(latest.resultJson, deps.egressGuard, deps.onEvidence);
           feedAnalysisTitlePhrases(latest.resultJson, deps.egressGuard);
           analysisPayload = {
             id: latest.id,
@@ -575,9 +633,7 @@ export function createContractTools(deps: {
           revision: rev.revision,
           updatedAt: toIsoTimestamp(contract.updatedAt),
           confirmedJurisdiction: contract.confirmedJurisdiction,
-          jurisdictionConfirmedAt: toIsoTimestamp(
-            contract.jurisdictionConfirmedAt,
-          ),
+          jurisdictionConfirmedAt: toIsoTimestamp(contract.jurisdictionConfirmedAt),
           confirmedParty: contract.confirmedParty,
           partyConfirmedAt: toIsoTimestamp(contract.partyConfirmedAt),
           ...(contract.extractionWarning
@@ -620,8 +676,7 @@ export function createContractTools(deps: {
         ]);
         if (!decisions || !rev) {
           return {
-            error:
-              "Contract not found. Call list_contracts to see available ids.",
+            error: "Contract not found. Call list_contracts to see available ids.",
           };
         }
         deps.onContractEvidence?.({ id: rev.id, revision: rev.revision });
@@ -662,8 +717,7 @@ export function createContractTools(deps: {
         deps.signal.throwIfAborted();
         if (noteReads >= MAX_TOOL_CALLS) {
           return {
-            error:
-              "Notes read budget exhausted. Answer from the notes already read.",
+            error: "Notes read budget exhausted. Answer from the notes already read.",
           };
         }
         noteReads++;
@@ -673,8 +727,7 @@ export function createContractTools(deps: {
         ]);
         if (!notes || !rev) {
           return {
-            error:
-              "Contract not found. Call list_contracts to see available ids.",
+            error: "Contract not found. Call list_contracts to see available ids.",
           };
         }
         deps.onContractEvidence?.({ id: rev.id, revision: rev.revision });
@@ -694,9 +747,7 @@ export function createContractTools(deps: {
           acceptanceReasons: notes.acceptanceReasons
             ? fenceUntrusted(notes.acceptanceReasons)
             : "",
-          openQuestions: notes.openQuestions
-            ? fenceUntrusted(notes.openQuestions)
-            : "",
+          openQuestions: notes.openQuestions ? fenceUntrusted(notes.openQuestions) : "",
         };
       },
     }),
@@ -719,23 +770,15 @@ export function createContractTools(deps: {
           };
         }
         comparisons++;
-        const [earlier, later, earlierDecisions, laterDecisions] =
-          await Promise.all([
-            getContractWithLatestAnalysisResultForUser(
-              deps.userId,
-              earlierContractId,
-            ),
-            getContractWithLatestAnalysisResultForUser(
-              deps.userId,
-              laterContractId,
-            ),
-            listClarifyDecisionsForUser(deps.userId, earlierContractId),
-            listClarifyDecisionsForUser(deps.userId, laterContractId),
-          ]);
+        const [earlier, later, earlierDecisions, laterDecisions] = await Promise.all([
+          getContractWithLatestAnalysisResultForUser(deps.userId, earlierContractId),
+          getContractWithLatestAnalysisResultForUser(deps.userId, laterContractId),
+          listClarifyDecisionsForUser(deps.userId, earlierContractId),
+          listClarifyDecisionsForUser(deps.userId, laterContractId),
+        ]);
         if (!earlier || !later || !earlierDecisions || !laterDecisions) {
           return {
-            error:
-              "Contract not found. Call list_contracts to see available ids.",
+            error: "Contract not found. Call list_contracts to see available ids.",
           };
         }
         deps.egressGuard?.addPrivatePhrase(earlier.title);
@@ -839,8 +882,7 @@ export function createContractTools(deps: {
               const contract = await loadFocusText();
               if (!contract) {
                 return {
-                  error:
-                    "Contract not found. Call list_contracts to see available ids.",
+                  error: "Contract not found. Call list_contracts to see available ids.",
                 };
               }
               deps.egressGuard?.addPrivatePhrase(contract.title);
@@ -878,35 +920,53 @@ export function createContractTools(deps: {
             description:
               "Record or update the owner's decision (resolved, accepted, or open) on one Before you sign checklist item of a contract's latest analysis. Requires explicit owner approval. Pass expectedUpdatedAt from list_decisions (or null when creating a new decision). Never retry to overwrite a conflict.",
             needsApproval: true,
-            inputSchema: z.object({
-              contractId: contractIdField("contractId"),
-              analysisId: z
-                .string()
-                .trim()
-                .refine(isUuid, "analysisId must be an analysis id from get_analysis"),
-              itemKey: z
-                .string()
-                .max(CLARIFY_DECISION_KEY_MAX_CHARACTERS)
-                .regex(ITEM_KEY_PATTERN, "itemKey must be a checklist key from get_analysis"),
-              itemLabel: z
-                .string()
-                .trim()
-                .min(1)
-                .refine(noNul, "itemLabel cannot contain NUL characters")
-                .refine(
-                  (value) => codePoints(value) <= CLARIFY_DECISION_LABEL_MAX_CHARACTERS,
-                  `itemLabel is at most ${CLARIFY_DECISION_LABEL_MAX_CHARACTERS} characters`,
-                ),
-              state: z.enum(CLARIFY_DECISION_STATES),
-              reason: z
-                .string()
-                .refine(noNul, "reason cannot contain NUL characters")
-                .refine(
-                  (value) => codePoints(value) <= CLARIFY_DECISION_REASON_MAX_CHARACTERS,
-                  `reason is at most ${CLARIFY_DECISION_REASON_MAX_CHARACTERS} characters`,
-                ),
-              expectedUpdatedAt: expectedUpdatedAtField,
-            }),
+            inputSchema: z
+              .object({
+                contractId: contractIdField("contractId"),
+                analysisId: z
+                  .string()
+                  .trim()
+                  .refine(isUuid, "analysisId must be an analysis id from get_analysis"),
+                itemKey: z
+                  .string()
+                  .max(CLARIFY_DECISION_KEY_MAX_CHARACTERS)
+                  .regex(
+                    ITEM_KEY_PATTERN,
+                    "itemKey must be a checklist key from get_analysis",
+                  ),
+                state: z.enum(CLARIFY_DECISION_STATES),
+                reason: z
+                  .string()
+                  .refine(noNul, "reason cannot contain NUL characters")
+                  .refine(
+                    (value) =>
+                      codePoints(value) <= CLARIFY_DECISION_REASON_MAX_CHARACTERS,
+                    `reason is at most ${CLARIFY_DECISION_REASON_MAX_CHARACTERS} characters`,
+                  ),
+                expectedUpdatedAt: expectedUpdatedAtField,
+              })
+              .transform(async (input, ctx) => {
+                deps.signal.throwIfAborted();
+                const id = input.contractId.toLowerCase();
+                if (!labelsByContract.has(id) && labelsByContract.size < MAX_TOOL_CALLS) {
+                  labelsByContract.set(id, loadDecisionLabels(id));
+                }
+                const latest = await labelsByContract.get(id);
+                const itemLabel =
+                  latest?.analysisId.toLowerCase() === input.analysisId.toLowerCase()
+                    ? latest.labels.get(input.itemKey)
+                    : null;
+                if (!itemLabel) {
+                  ctx.addIssue({
+                    code: "custom",
+                    message:
+                      "Choose one unique item from the latest analysis. Call get_analysis to check its key.",
+                  });
+                  return z.NEVER;
+                }
+                deps.egressGuard?.addContractText(itemLabel);
+                return { ...input, itemLabel };
+              }),
             execute: async ({
               contractId,
               analysisId,
@@ -916,7 +976,7 @@ export function createContractTools(deps: {
               reason,
               expectedUpdatedAt,
             }) => {
-              deps.signal.throwIfAborted();
+              await prepareWrite();
               const result = await saveClarifyDecisionForUser(
                 deps.userId,
                 contractId,
@@ -1001,7 +1061,7 @@ export function createContractTools(deps: {
               openQuestions,
               expectedUpdatedAt,
             }) => {
-              deps.signal.throwIfAborted();
+              await prepareWrite();
               const result = await saveContractNotesForUser(
                 deps.userId,
                 contractId,
@@ -1009,10 +1069,7 @@ export function createContractTools(deps: {
                 expectedUpdatedAt,
               );
               if (result.status === "saved") {
-                const rev = await getContractRevisionForUser(
-                  deps.userId,
-                  contractId,
-                );
+                const rev = await getContractRevisionForUser(deps.userId, contractId);
                 if (rev) {
                   deps.onContractEvidence?.({ id: rev.id, revision: rev.revision });
                   deps.egressGuard?.addPrivatePhrase(rev.title);
@@ -1037,8 +1094,7 @@ export function createContractTools(deps: {
                 };
               }
               return {
-                error:
-                  "Contract not found. Call list_contracts to see available ids.",
+                error: "Contract not found. Call list_contracts to see available ids.",
               };
             },
           }),
@@ -1052,6 +1108,7 @@ export function createContractTools(deps: {
                 .string()
                 .trim()
                 .min(1)
+                .refine(noNul, "party cannot contain NUL characters")
                 .refine(
                   (value) => codePoints(value) <= MAX_PARTY_LENGTH,
                   `party is at most ${MAX_PARTY_LENGTH} characters`,
@@ -1060,24 +1117,23 @@ export function createContractTools(deps: {
               expectedUpdatedAt: expectedUpdatedAtField,
             }),
             execute: async ({ contractId, party, expectedUpdatedAt }) => {
-              deps.signal.throwIfAborted();
+              await prepareWrite();
               const result = await setContractPartyForUser({
                 userId: deps.userId,
                 contractId,
                 party,
                 expectedUpdatedAt,
               });
+              if (
+                (result.status === "saved" || result.status === "conflict") &&
+                result.confirmedParty
+              )
+                deps.egressGuard?.addPrivatePhrase(result.confirmedParty);
               if (result.status === "saved") {
-                const rev = await getContractRevisionForUser(
-                  deps.userId,
-                  contractId,
-                );
+                const rev = await getContractRevisionForUser(deps.userId, contractId);
                 if (rev) {
                   deps.onContractEvidence?.({ id: rev.id, revision: rev.revision });
                   deps.egressGuard?.addPrivatePhrase(rev.title);
-                }
-                if (result.confirmedParty) {
-                  deps.egressGuard?.addPrivatePhrase(result.confirmedParty);
                 }
                 return {
                   status: "saved",
@@ -1101,8 +1157,7 @@ export function createContractTools(deps: {
                 };
               }
               return {
-                error:
-                  "Contract not found. Call list_contracts to see available ids.",
+                error: "Contract not found. Call list_contracts to see available ids.",
               };
             },
           }),
@@ -1115,11 +1170,13 @@ export function createContractTools(deps: {
               jurisdiction: z
                 .string()
                 .trim()
+                .overwrite((value) => value.replace(/\s+/g, " "))
                 .min(1)
+                .refine(noNul, "jurisdiction cannot contain NUL characters")
                 .refine(
                   (value) =>
-                    codePoints(value.replace(/\s+/g, " ")) <=
-                      MAX_JURISDICTION_LENGTH && isSubstantiveText(value),
+                    codePoints(value) <= MAX_JURISDICTION_LENGTH &&
+                    isSubstantiveText(value),
                   `jurisdiction must be a non-placeholder name of at most ${MAX_JURISDICTION_LENGTH} characters`,
                 )
                 .nullable(),
@@ -1135,17 +1192,20 @@ export function createContractTools(deps: {
                     "Jurisdiction must be a real jurisdiction name, not a placeholder.",
                 };
               }
+              await prepareWrite();
               const result = await setContractJurisdictionForUser({
                 userId: deps.userId,
                 contractId,
                 jurisdiction: normalized,
                 expectedUpdatedAt,
               });
+              if (
+                (result.status === "saved" || result.status === "conflict") &&
+                result.confirmedJurisdiction
+              )
+                deps.egressGuard?.addPrivatePhrase(result.confirmedJurisdiction);
               if (result.status === "saved") {
-                const rev = await getContractRevisionForUser(
-                  deps.userId,
-                  contractId,
-                );
+                const rev = await getContractRevisionForUser(deps.userId, contractId);
                 if (rev) {
                   deps.onContractEvidence?.({ id: rev.id, revision: rev.revision });
                   deps.egressGuard?.addPrivatePhrase(rev.title);
@@ -1154,9 +1214,7 @@ export function createContractTools(deps: {
                   status: "saved",
                   contractId,
                   confirmedJurisdiction: result.confirmedJurisdiction,
-                  jurisdictionConfirmedAt: toIsoTimestamp(
-                    result.jurisdictionConfirmedAt,
-                  ),
+                  jurisdictionConfirmedAt: toIsoTimestamp(result.jurisdictionConfirmedAt),
                 };
               }
               if (result.status === "conflict") {
@@ -1164,14 +1222,11 @@ export function createContractTools(deps: {
                   error:
                     "Conflict: the confirmed jurisdiction changed after expectedUpdatedAt. Do not retry or overwrite it; inform the user and call get_analysis to inspect the current value.",
                   currentJurisdiction: result.confirmedJurisdiction,
-                  currentUpdatedAt: toIsoTimestamp(
-                    result.jurisdictionConfirmedAt,
-                  ),
+                  currentUpdatedAt: toIsoTimestamp(result.jurisdictionConfirmedAt),
                 };
               }
               return {
-                error:
-                  "Contract not found. Call list_contracts to see available ids.",
+                error: "Contract not found. Call list_contracts to see available ids.",
               };
             },
           }),

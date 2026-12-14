@@ -66,7 +66,7 @@ export function ChatPlanCard({ plan }: { plan: ChatPlan | null | undefined }) {
       <ol
         id={listId}
         hidden={!open}
-        className="space-y-1.5 border-t border-border px-4 py-3"
+        className="max-h-[30dvh] space-y-1.5 overflow-y-auto overscroll-contain border-t border-border px-4 py-3"
       >
         {plan.items.map((item, index) => {
           const Icon = STATUS_ICONS[item.status];
