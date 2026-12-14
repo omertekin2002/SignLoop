@@ -18,6 +18,7 @@ import {
 import { MAX_DIRECT_UPLOAD_FILE_SIZE } from "./upload-constants";
 import { parseDocument, parseStoredDocument } from "./document-parser";
 import { MAX_PARSE_BYTES } from "./parse-protocol";
+import { UNREAD_PAGE_REASONS } from "./unread-pages";
 import { createUploadCleanupIntent } from "@/lib/server-db";
 import type { ReportProgress } from "./operation-progress";
 
@@ -230,8 +231,9 @@ describe("prepareUpload then parseUpload", () => {
       method: "pdf_parse",
       confidence: 66,
       extractionError: null,
+      // Page 2 paints only an 8×8 raster, too small to hold content, so it is classified blank.
       extractionWarning:
-        "Page 2 has little or no selectable text. Any text on it is included, but if it is a scanned image, its content is missing from the analysis. Verify that page in the original before relying on the analysis.",
+        "Page 2 appears blank apart from any text on it, which is included. Check it in the original.",
     });
     if (!result.ok) throw new Error("expected a prepared upload");
     expect(result.text).toContain("MASTER SERVICES AGREEMENT");
@@ -264,9 +266,10 @@ describe("prepareUpload then parseUpload", () => {
     });
     expect(result.text).toMatch(/^EXHIBIT A SCHEDULE OF SERVICES 1\. Scope\./);
     // The page is still flagged, since a scan can carry this little text, but the stored warning
-    // says its text is included rather than that the page was not read.
-    expect(result.extractionWarning).toMatch(
-      /^Page 1 has little or no selectable text\. Any text on it is included,/,
+    // says its text is included rather than that the page was not read. Nothing else is drawn on
+    // it, so it is described as blank apart from that text.
+    expect(result.extractionWarning).toBe(
+      "Page 1 appears blank apart from any text on it, which is included. Check it in the original.",
     );
     expect(result.extractionWarning).not.toMatch(/not read|omitted|skipped/i);
   });
@@ -297,8 +300,9 @@ describe("prepareUpload then parseUpload", () => {
       confidence: 0,
       extractionError: null,
     });
-    expect(result.extractionWarning).toMatch(
-      /^This PDF appears to be scanned, and pages 1–3 could not be read, so their content may be missing from the analysis\. .*upload a copy with selectable text/,
+    // The pages draw nothing, so they are named as blank, and the recovery advice is kept.
+    expect(result.extractionWarning).toBe(
+      "This PDF appears to be scanned. Pages 1–3 appear blank apart from any text on them, which is included. Check them in the original. To have the unread pages read, upload a copy with selectable text, for example an export from the app that created it or a copy run through an OCR tool.",
     );
   });
 
@@ -478,6 +482,191 @@ describe("getExtractionWarning", () => {
       "Page 2 was read by OCR (confidence 90%) and its text is included in the analysis. OCR can misread names, numbers and dates, so check that page against the original. " +
         "Pages 11–12 have little or no selectable text. Any text on them is included, but if they are scanned images, their content is missing from the analysis. Verify those pages in the original before relying on the analysis.",
     );
+  });
+
+  describe("with the reason each unread page was not read", () => {
+    const because = (
+      reason: (typeof UNREAD_PAGE_REASONS)[number],
+      ...pages: number[]
+    ) => pages.map((page) => ({ page, reason }));
+    const VERIFY_ONE =
+      "Its content may be missing from the analysis, so verify that page in the original before relying on the analysis.";
+    const VERIFY_MANY =
+      "Their content may be missing from the analysis, so verify those pages in the original before relying on the analysis.";
+
+    it.each([
+      [
+        "ocr_cap",
+        [21],
+        `Page 21 was not read by OCR: SignLoop reads at most 10 pages per document by OCR. ${VERIFY_ONE}`,
+      ],
+      [
+        "ocr_cap",
+        [21, 22, 23],
+        `Pages 21–23 were not read by OCR: SignLoop reads at most 10 pages per document by OCR. ${VERIFY_MANY}`,
+      ],
+      [
+        "ocr_budget",
+        [5],
+        `Page 5 was not read by OCR: OCR ran out of time before reading it. ${VERIFY_ONE}`,
+      ],
+      [
+        "ocr_budget",
+        [5, 6],
+        `Pages 5–6 were not read by OCR: OCR ran out of time before reading them. ${VERIFY_MANY}`,
+      ],
+      [
+        "ocr_unavailable",
+        [2, 4],
+        `Pages 2 and 4 were not read by OCR: OCR was unavailable. ${VERIFY_MANY}`,
+      ],
+      [
+        "image_unusable",
+        [3],
+        `The image on page 3 could not be read by OCR (for example, it is too small or too large, or partly covered or cut off). ${VERIFY_ONE}`,
+      ],
+      [
+        "image_unusable",
+        [3, 8],
+        `The images on pages 3 and 8 could not be read by OCR (for example, they are too small or too large, or partly covered or cut off). ${VERIFY_MANY}`,
+      ],
+      [
+        "drawing_not_rendered",
+        [7],
+        `Page 7 is drawn in a way SignLoop can't render for OCR. ${VERIFY_ONE}`,
+      ],
+      [
+        "drawing_not_rendered",
+        [7, 8],
+        `Pages 7–8 are drawn in a way SignLoop can't render for OCR. ${VERIFY_MANY}`,
+      ],
+      ["ocr_no_text", [9], `OCR found no text on page 9. ${VERIFY_ONE}`],
+      [
+        "ocr_no_text",
+        [9, 10],
+        `OCR found no text on pages 9–10. ${VERIFY_MANY}`,
+      ],
+      [
+        "blank",
+        [4],
+        "Page 4 appears blank apart from any text on it, which is included. Check it in the original.",
+      ],
+      [
+        "blank",
+        [4, 6],
+        "Pages 4 and 6 appear blank apart from any text on them, which is included. Check them in the original.",
+      ],
+    ] as const)("describes %s pages %j", (reason, pages, expected) => {
+      expect(
+        getExtractionWarning({
+          ...digital,
+          sparseTextPages: pages,
+          unreadPageReasons: because(reason, ...pages),
+        }),
+      ).toBe(expected);
+    });
+
+    it("keeps today's wording when every page's reason is unknown", () => {
+      const sparseTextPages = [7, 8, 9, 12];
+      const expected = getExtractionWarning({ ...digital, sparseTextPages });
+      expect(
+        getExtractionWarning({
+          ...digital,
+          sparseTextPages,
+          unreadPageReasons: because("unknown", ...sparseTextPages),
+        }),
+      ).toBe(expected);
+      expect(
+        getExtractionWarning({
+          method: "pdf_scanned",
+          confidence: 0,
+          sparseTextPages,
+          unreadPageReasons: because("unknown", ...sparseTextPages),
+        }),
+      ).toBe(
+        getExtractionWarning({
+          method: "pdf_scanned",
+          confidence: 0,
+          sparseTextPages,
+        }),
+      );
+      // An empty list is as good as none.
+      expect(
+        getExtractionWarning({
+          ...digital,
+          sparseTextPages,
+          unreadPageReasons: [],
+        }),
+      ).toBe(expected);
+    });
+
+    it("groups mixed reasons, after the OCR'd pages, and keeps the generic sentence for pages without a known reason", () => {
+      const warning = getExtractionWarning({
+        method: "pdf_ocr",
+        confidence: 50,
+        ocrPages: [1],
+        ocrConfidence: 90,
+        sparseTextPages: [2, 3, 4, 11, 12, 13],
+        unreadPageReasons: [
+          { page: 2, reason: "blank" },
+          { page: 3, reason: "unknown" },
+          { page: 11, reason: "ocr_cap" },
+          { page: 12, reason: "ocr_cap" },
+          { page: 13, reason: "ocr_cap" },
+          // Not an unread page: ignored.
+          { page: 40, reason: "ocr_budget" },
+          // Page 4 has no reason: described with the generic wording, with page 3.
+        ],
+      });
+      expect(warning).toBe(
+        [
+          "Page 1 was read by OCR (confidence 90%) and its text is included in the analysis. OCR can misread names, numbers and dates, so check that page against the original.",
+          `Pages 11–13 were not read by OCR: SignLoop reads at most 10 pages per document by OCR. ${VERIFY_MANY}`,
+          "Pages 3–4 have little or no selectable text. Any text on them is included, but if they are scanned images, their content is missing from the analysis. Verify those pages in the original before relying on the analysis.",
+          "Page 2 appears blank apart from any text on it, which is included. Check it in the original.",
+        ].join(" "),
+      );
+    });
+
+    it("keeps a scanned PDF's recovery advice and names its unread pages by reason", () => {
+      expect(
+        getExtractionWarning({
+          method: "pdf_scanned",
+          confidence: 0,
+          sparseTextPages: [1, 2, 3],
+          unreadPageReasons: [
+            { page: 1, reason: "ocr_unavailable" },
+            { page: 2, reason: "ocr_unavailable" },
+            { page: 3, reason: "unknown" },
+          ],
+        }),
+      ).toBe(
+        `This PDF appears to be scanned. Pages 1–2 were not read by OCR: OCR was unavailable. ${VERIFY_MANY} Page 3 could not be read, so its content may be missing from the analysis. Check that page against the original. To have the unread pages read, upload a copy with selectable text, for example an export from the app that created it or a copy run through an OCR tool.`,
+      );
+    });
+
+    it("stays bounded however many pages are unread, with every reason present", () => {
+      // 500 pages, every other one unread, cycling through every reason.
+      const sparseTextPages = Array.from(
+        { length: 250 },
+        (_, index) => index * 2 + 1,
+      );
+      const unreadPageReasons = sparseTextPages.map((page, index) => ({
+        page,
+        reason: UNREAD_PAGE_REASONS[index % UNREAD_PAGE_REASONS.length]!,
+      }));
+      for (const method of ["pdf_parse", "pdf_scanned"] as const) {
+        const warning = getExtractionWarning({
+          method,
+          confidence: 0,
+          sparseTextPages,
+          unreadPageReasons,
+        });
+        expect(warning!.length).toBeLessThan(2_500);
+        // Each reason's group lists at most six ranges and a count of the rest.
+        expect(warning).toContain("and 25 more pages");
+      }
+    });
   });
 });
 

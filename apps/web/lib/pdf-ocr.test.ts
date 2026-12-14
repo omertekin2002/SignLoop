@@ -87,6 +87,10 @@ const read = (text: string, confidence = 90): Recognition => ({
   data: { text, confidence },
 });
 
+/** The unreadPageReasons of these pages, all left unread for one reason. */
+const because = (reason: string, ...pages: number[]) =>
+  pages.map((page) => ({ page, reason }));
+
 /** These pages are drawn only as vector paths and render to a small stand-in raster. */
 function drawnPages(pages: number[]) {
   mocks.classifyUnreadPage.mockImplementation(
@@ -242,6 +246,7 @@ describe("scanned PDF page OCR", () => {
       method: "pdf_scanned",
       confidence: 0,
       sparseTextPages: [1, 2, 3],
+      unreadPageReasons: because("ocr_unavailable", 1, 2, 3),
     });
     expect(mocks.largestPageRaster).not.toHaveBeenCalled();
     expect(mocks.createWorker).not.toHaveBeenCalled();
@@ -255,6 +260,8 @@ describe("scanned PDF page OCR", () => {
       pdfPages([CLAUSE.repeat(3), "", CLAUSE.repeat(3)]),
     );
     rasters({ 2: size });
+    // The page paints a raster that can hold content, as a scan does, but not one OCR reads.
+    mocks.classifyUnreadPage.mockResolvedValue("scanned");
     const { extractTextFromPdf } = await loadExtraction();
 
     await expect(extractTextFromPdf(Buffer.from("%PDF-1.7"))).resolves.toEqual({
@@ -262,6 +269,7 @@ describe("scanned PDF page OCR", () => {
       method: "pdf_parse",
       confidence: 66,
       sparseTextPages: [2],
+      unreadPageReasons: because("image_unusable", 2),
     });
     // No usable raster, so the OCR engine is never started.
     expect(mocks.createWorker).not.toHaveBeenCalled();
@@ -307,6 +315,9 @@ describe("scanned PDF page OCR", () => {
       Array.from({ length: MAX_PDF_OCR_PAGES }, (_, i) => i + 1),
     );
     expect(result.sparseTextPages).toEqual([11, 12]);
+    // Pages past the cap are named as not reached, without being looked at.
+    expect(result.unreadPageReasons).toEqual(because("ocr_cap", 11, 12));
+    expect(mocks.classifyUnreadPage).not.toHaveBeenCalled();
     expect(result).toMatchObject({ method: "pdf_ocr", confidence: 83 });
   });
 
@@ -332,6 +343,7 @@ describe("scanned PDF page OCR", () => {
       method: "pdf_ocr",
       ocrPages: [1, 2],
       sparseTextPages: [3],
+      unreadPageReasons: because("ocr_budget", 3),
     });
   });
 
@@ -359,6 +371,8 @@ describe("scanned PDF page OCR", () => {
       method: "pdf_ocr",
       ocrPages: [1],
       sparseTextPages: [2, 3],
+      // Page 2 was cut off by the budget, and page 3 was not reached.
+      unreadPageReasons: because("ocr_budget", 2, 3),
     });
     // The busy worker cannot be reused, so it is terminated.
     expect(worker.terminate).toHaveBeenCalledOnce();
@@ -391,6 +405,8 @@ describe("scanned PDF page OCR", () => {
       method: "pdf_parse",
       confidence: 40,
       sparseTextPages: [2, 3, 4],
+      // Page 3 ran past the budget; pages 2 (waiting to be classified) and 4 were not reached.
+      unreadPageReasons: because("ocr_budget", 2, 3, 4),
     });
     // Page 4 is not tried once the budget is spent.
     expect(mocks.largestPageRaster).toHaveBeenCalledTimes(2);
@@ -423,6 +439,7 @@ describe("scanned PDF page OCR", () => {
       method: "pdf_ocr",
       confidence: 80,
       sparseTextPages: [3],
+      unreadPageReasons: because("ocr_unavailable", 3),
       ocrPages: [2],
       ocrConfidence: 90,
     });
@@ -445,6 +462,7 @@ describe("scanned PDF page OCR", () => {
       method: "pdf_scanned",
       confidence: 0,
       sparseTextPages: [1, 2, 3],
+      unreadPageReasons: because("ocr_unavailable", 1, 2, 3),
     });
   });
 
@@ -457,7 +475,11 @@ describe("scanned PDF page OCR", () => {
 
     await expect(
       extractTextFromPdf(Buffer.from("%PDF-1.7")),
-    ).resolves.toMatchObject({ method: "pdf_parse", sparseTextPages: [2] });
+    ).resolves.toMatchObject({
+      method: "pdf_parse",
+      sparseTextPages: [2],
+      unreadPageReasons: because("unknown", 2),
+    });
     expect(mocks.createWorker).not.toHaveBeenCalled();
   });
 
@@ -471,7 +493,11 @@ describe("scanned PDF page OCR", () => {
 
     await expect(
       extractTextFromPdf(Buffer.from("%PDF-1.7")),
-    ).resolves.toMatchObject({ method: "pdf_parse", sparseTextPages: [2] });
+    ).resolves.toMatchObject({
+      method: "pdf_parse",
+      sparseTextPages: [2],
+      unreadPageReasons: because("ocr_no_text", 2),
+    });
   });
 
   it("names every unread page of a scanned PDF whose pages have no usable raster", async () => {
@@ -486,6 +512,7 @@ describe("scanned PDF page OCR", () => {
       method: "pdf_scanned",
       confidence: 0,
       sparseTextPages: [1, 2, 3, 4, 5],
+      unreadPageReasons: because("unknown", 1, 2, 3, 4, 5),
     });
     expect(mocks.createWorker).not.toHaveBeenCalled();
   });
@@ -503,6 +530,7 @@ describe("scanned PDF page OCR", () => {
       method: "pdf_scanned",
       confidence: 0,
       sparseTextPages: [1, 2, 3],
+      unreadPageReasons: because("ocr_no_text", 1, 2, 3),
     });
   });
 
@@ -565,6 +593,7 @@ describe("scanned PDF page OCR", () => {
       method: "pdf_scanned",
       confidence: 0,
       sparseTextPages: [1, 2],
+      unreadPageReasons: because("ocr_unavailable", 1, 2),
     });
 
     finishImage(read("Active image."));
@@ -642,9 +671,13 @@ describe("drawn PDF page OCR", () => {
     });
   });
 
-  it.each(["blank", "unknown", "scanned"] as const)(
+  it.each([
+    ["blank", "blank"],
+    ["unknown", "unknown"],
+    ["scanned", "image_unusable"],
+  ] as const)(
     "leaves a page classified %s flagged without rendering it or starting the engine",
-    async (content) => {
+    async (content, reason) => {
       mocks.getDocumentProxy.mockResolvedValue(
         pdfPages([CLAUSE.repeat(3), "", CLAUSE.repeat(3)]),
       );
@@ -659,6 +692,7 @@ describe("drawn PDF page OCR", () => {
         method: "pdf_parse",
         confidence: 66,
         sparseTextPages: [2],
+        unreadPageReasons: because(reason, 2),
       });
       expect(mocks.classifyUnreadPage).toHaveBeenCalledOnce();
       expect(mocks.renderDrawnPage).not.toHaveBeenCalled();
@@ -678,7 +712,11 @@ describe("drawn PDF page OCR", () => {
 
     await expect(
       extractTextFromPdf(Buffer.from("%PDF-1.7")),
-    ).resolves.toMatchObject({ method: "pdf_parse", sparseTextPages: [2] });
+    ).resolves.toMatchObject({
+      method: "pdf_parse",
+      sparseTextPages: [2],
+      unreadPageReasons: because("drawing_not_rendered", 2),
+    });
     expect(mocks.renderDrawnPage).toHaveBeenCalledOnce();
     expect(mocks.createWorker).not.toHaveBeenCalled();
   });
@@ -699,6 +737,7 @@ describe("drawn PDF page OCR", () => {
       method: "pdf_ocr",
       ocrPages: [3],
       sparseTextPages: [1, 2],
+      unreadPageReasons: because("unknown", 1, 2),
     });
     expect(worker.recognize).toHaveBeenCalledOnce();
   });
@@ -719,6 +758,7 @@ describe("drawn PDF page OCR", () => {
       method: "pdf_ocr",
       ocrPages: [2],
       sparseTextPages: [1],
+      unreadPageReasons: because("ocr_no_text", 1),
     });
   });
 
@@ -746,6 +786,7 @@ describe("drawn PDF page OCR", () => {
       method: "pdf_ocr",
       ocrPages: pages.slice(0, MAX_PDF_OCR_PAGES),
       sparseTextPages: [11, 12],
+      unreadPageReasons: because("ocr_cap", 11, 12),
     });
     expect(result.text).toContain("Drawn page 1. Drawn page 2.");
     expect(result.text).not.toContain("Drawn page 11.");
@@ -753,11 +794,15 @@ describe("drawn PDF page OCR", () => {
       method: result.method,
       confidence: result.confidence ?? null,
       sparseTextPages: result.sparseTextPages,
+      unreadPageReasons: result.unreadPageReasons,
       ocrPages: result.ocrPages,
       ocrConfidence: result.ocrConfidence,
     });
     expect(warning).toContain("Pages 1–10 were read by OCR");
-    expect(warning).toContain("Pages 11–12 have little or no selectable text");
+    expect(warning).toContain(
+      "Pages 11–12 were not read by OCR: SignLoop reads at most 10 pages per document by OCR.",
+    );
+    expect(warning).not.toMatch(/blank|scanned/i);
   });
 
   it.each([
@@ -801,6 +846,7 @@ describe("drawn PDF page OCR", () => {
         method: "pdf_ocr",
         ocrPages: [2],
         sparseTextPages: [3, 4],
+        unreadPageReasons: because("ocr_budget", 3, 4),
       });
       // Every page is first tried for a raster; drawn page 4 is not tried once the budget is spent.
       expect(mocks.largestPageRaster).toHaveBeenCalledTimes(3);
@@ -831,6 +877,7 @@ describe("drawn PDF page OCR", () => {
     ).resolves.toMatchObject({
       method: "pdf_scanned",
       sparseTextPages: [1, 2, 3],
+      unreadPageReasons: because("ocr_budget", 1, 2, 3),
     });
     expect(mocks.largestPageRaster).toHaveBeenCalledOnce();
     expect(mocks.classifyUnreadPage).not.toHaveBeenCalled();
@@ -861,6 +908,10 @@ describe("drawn PDF page OCR", () => {
       method: "pdf_ocr",
       ocrPages: [...drawn.slice(0, MAX_PDF_OCR_PAGES - 1), scannedPage],
       sparseTextPages: drawn.slice(MAX_PDF_OCR_PAGES - 1),
+      unreadPageReasons: because(
+        "ocr_cap",
+        ...drawn.slice(MAX_PDF_OCR_PAGES - 1),
+      ),
     });
     expect(mocks.classifyUnreadPage).toHaveBeenCalledTimes(
       MAX_PDF_OCR_PAGES - 1,
@@ -911,5 +962,71 @@ describe("drawn PDF page OCR", () => {
 
     await expect(job).rejects.toThrow(/Failed to parse PDF/);
     expect(mocks.createWorker).not.toHaveBeenCalled();
+  });
+});
+
+describe("unread page reasons", () => {
+  it("gives every unread page exactly one reason, and none to a page that was read", async () => {
+    // Pages 1 and 7 have text; 2 is a scan OCR reads; 3 is blank; 4 is drawn in a way the renderer
+    // refuses; 5 is a scan OCR finds no text on; 6 paints a scan too small to read.
+    mocks.getDocumentProxy.mockResolvedValue(
+      pdfPages([CLAUSE.repeat(4), "", "", "", "", "", CLAUSE.repeat(4)]),
+    );
+    rasters({ 2: PAGE, 5: PAGE, 6: { width: 100, height: 100 } });
+    const classes: Record<number, string> = {
+      3: "blank",
+      4: "drawn",
+      6: "scanned",
+    };
+    mocks.classifyUnreadPage.mockImplementation(
+      async (_pdf: unknown, pageNumber: number) =>
+        classes[pageNumber] ?? "unknown",
+    );
+    mocks.renderDrawnPage.mockResolvedValue(null);
+    mocks.createWorker.mockResolvedValueOnce(
+      fakeWorker(read("Signed schedule."), read(" \n", 0)),
+    );
+    const { extractTextFromPdf } = await loadExtraction();
+
+    const result = await extractTextFromPdf(Buffer.from("%PDF-1.7"));
+
+    expect(result).toMatchObject({
+      method: "pdf_ocr",
+      ocrPages: [2],
+      sparseTextPages: [3, 4, 5, 6],
+    });
+    expect(result.unreadPageReasons).toEqual([
+      { page: 3, reason: "blank" },
+      { page: 4, reason: "drawing_not_rendered" },
+      { page: 5, reason: "ocr_no_text" },
+      { page: 6, reason: "image_unusable" },
+    ]);
+    // Each unread page is described by its own reason in the stored warning.
+    const warning = getExtractionWarning({
+      method: result.method,
+      confidence: result.confidence ?? null,
+      sparseTextPages: result.sparseTextPages,
+      unreadPageReasons: result.unreadPageReasons,
+      ocrPages: result.ocrPages,
+      ocrConfidence: result.ocrConfidence,
+    });
+    expect(warning).toMatch(/^Page 2 was read by OCR/);
+    expect(warning).toContain("The image on page 6 could not be read by OCR");
+    expect(warning).toContain("Page 4 is drawn in a way SignLoop can't render");
+    expect(warning).toContain("OCR found no text on page 5.");
+    expect(warning).toContain("Page 3 appears blank");
+  });
+
+  it("gives no reasons for a PDF whose every page has text", async () => {
+    mocks.getDocumentProxy.mockResolvedValue(
+      pdfPages([CLAUSE.repeat(3), CLAUSE.repeat(3)]),
+    );
+    const { extractTextFromPdf } = await loadExtraction();
+
+    const result = await extractTextFromPdf(Buffer.from("%PDF-1.7"));
+
+    expect(result).toMatchObject({ method: "pdf_parse", confidence: 100 });
+    expect(result).not.toHaveProperty("sparseTextPages");
+    expect(result).not.toHaveProperty("unreadPageReasons");
   });
 });

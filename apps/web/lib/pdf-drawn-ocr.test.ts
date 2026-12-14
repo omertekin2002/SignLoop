@@ -141,6 +141,11 @@ describe("OCR of PDF pages drawn as vector paths", () => {
       method: "pdf_ocr",
       ocrPages: [1],
       sparseTextPages: [2, 3, 4],
+      unreadPageReasons: [
+        { page: 2, reason: "blank" },
+        { page: 3, reason: "drawing_not_rendered" },
+        { page: 4, reason: "drawing_not_rendered" },
+      ],
       ocrConfidence: 88,
     });
     expect(mocks.createWorker).toHaveBeenCalledOnce();
@@ -163,6 +168,11 @@ describe("OCR of PDF pages drawn as vector paths", () => {
     expect(result).toMatchObject({
       method: "pdf_scanned",
       sparseTextPages: [1, 2, 3],
+      unreadPageReasons: [
+        { page: 1, reason: "blank" },
+        { page: 2, reason: "drawing_not_rendered" },
+        { page: 3, reason: "drawing_not_rendered" },
+      ],
     });
     expect(result.ocrPages).toBeUndefined();
     expect(mocks.createWorker).not.toHaveBeenCalled();
@@ -184,6 +194,49 @@ describe("OCR of PDF pages drawn as vector paths", () => {
       method: "pdf_ocr",
       ocrPages: Array.from({ length: MAX_PDF_OCR_PAGES }, (_, i) => i + 1),
       sparseTextPages: [MAX_PDF_OCR_PAGES + 1, MAX_PDF_OCR_PAGES + 2],
+      unreadPageReasons: [
+        { page: MAX_PDF_OCR_PAGES + 1, reason: "ocr_cap" },
+        { page: MAX_PDF_OCR_PAGES + 2, reason: "ocr_cap" },
+      ],
     });
+  });
+
+  it("says a blank page is blank and pages past the cap were not reached, in the stored warning", async () => {
+    const worker = fakeWorker();
+    mocks.createWorker.mockResolvedValueOnce(worker);
+    const { extractTextFromPdf, MAX_PDF_OCR_PAGES } = await loadExtraction();
+    const { getExtractionWarning } = await import("./upload-pipeline");
+    // A blank first page, then one drawn page more than OCR reads.
+    const kinds: PageKind[] = [
+      "blank",
+      ...Array.from({ length: MAX_PDF_OCR_PAGES + 1 }, () => "drawn" as const),
+    ];
+    const lastPage = kinds.length;
+
+    const result = await extractTextFromPdf(await buildPdf(kinds));
+
+    expect(worker.recognize).toHaveBeenCalledTimes(MAX_PDF_OCR_PAGES);
+    expect(result).toMatchObject({
+      method: "pdf_ocr",
+      sparseTextPages: [1, lastPage],
+      unreadPageReasons: [
+        { page: 1, reason: "blank" },
+        { page: lastPage, reason: "ocr_cap" },
+      ],
+    });
+    expect(
+      getExtractionWarning({
+        method: result.method,
+        confidence: result.confidence ?? null,
+        sparseTextPages: result.sparseTextPages,
+        unreadPageReasons: result.unreadPageReasons,
+        ocrPages: result.ocrPages,
+        ocrConfidence: result.ocrConfidence,
+      }),
+    ).toBe(
+      "Pages 2–11 were read by OCR (confidence 88%) and their text is included in the analysis. OCR can misread names, numbers and dates, so check those pages against the original. " +
+        "Page 12 was not read by OCR: SignLoop reads at most 10 pages per document by OCR. Its content may be missing from the analysis, so verify that page in the original before relying on the analysis. " +
+        "Page 1 appears blank apart from any text on it, which is included. Check it in the original.",
+    );
   });
 });
