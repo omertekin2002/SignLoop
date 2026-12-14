@@ -38,6 +38,7 @@ const AGENT_ENVIRONMENT = {
   OPENROUTER_BASE_URL: FALLBACK_REPLAY_BASE_URL,
   // Signs and verifies approval requests, as CHAT_TOOL_APPROVAL_SECRET does in production.
   CHAT_TOOL_APPROVAL_SECRET: "agent-eval-approval-secret-not-a-real-key",
+  CHAT_TOOL_SELECTION: "1",
   WEB_SEARCH_PROVIDER: "",
   BRAVE_SEARCH_API_KEY: "",
   FIRECRAWL_API_KEY: "",

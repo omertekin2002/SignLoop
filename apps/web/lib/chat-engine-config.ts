@@ -97,6 +97,11 @@ export function imageGenerationConfig(): ImageGenerationConfig {
 
 const MIN_APPROVAL_SECRET_LENGTH = 16;
 
+/** Deployment rollback switch for the web menu. It never changes approval policy. */
+export function chatToolSelectionEnabled(): boolean {
+  return process.env.CHAT_TOOL_SELECTION !== "0";
+}
+
 /**
  * HMAC secret for signing and verifying owner-approved chat write requests. Returns null when
  * unset or too short so unsigned approval requests are never issued.

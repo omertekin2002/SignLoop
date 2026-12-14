@@ -76,7 +76,7 @@ Each metric's ideal is documented in `AGENT_METRIC_IDEALS` (`score.ts`).
 - **`profile`:** `baseline` is today's chat. The harness wraps `@/lib/chat` and removes any `toolSelection` the route passes, so every enabled tool is offered on every call. `route` passes the route's own selection through to the binding.
 - **`fallback`:** configures the simulated OpenRouter fallback at `https://openrouter.replay.invalid/api/v1`. A scripted step with `fail: { status }` makes the primary refuse that request, and the routed model retries it on the fallback.
 
-A step's `expect.profiles.<profile>` holds offer checks that apply only under that profile. Checks outside `profiles` hold under every profile, so outcome-level requirements stay profile-independent. Oracles script the baseline's tool calls, so only `prose-only-08` also runs under `route` today. A selector that gates tools behind a discovery call (`find_tools`) will need its own oracle for the cases that call tools. The outcome metrics and `tools.needed_unoffered` let the two profiles be compared on the same cases.
+A step's `expect.profiles.<profile>` holds offer checks that apply only under that profile. Checks outside `profiles` hold under every profile, so outcome-level requirements stay profile-independent. Every ideal script now runs under both profiles with the same model responses. A negative control verifies that a scripted injected write is unavailable on the selected menu. The outcome metrics and `tools.needed_unoffered` let the two profiles be compared on the same cases.
 
 ## Baseline measurements (today's chat)
 
@@ -89,7 +89,7 @@ Pinned in `baselines/baseline.json`:
 Seen in the volatile traces, not pinned:
 
 - **Request size:** tool definitions are about half of every request's characters (in one run, 54,655 of 111,967 for the vendor case's five calls).
-- **Figure notice:** today's chat appends "_The figures above could not be matched to the text of the pages that were read._" to the mixed case's contract-only answer, where no page was read, because "Section 4.1" counts as a figure. It also appends that notice to the vendor answers, whose totals are computed rather than quoted. The scorer does not count this notice as disclosing anything. This is product behaviour that may deserve a fix.
+- **Figure notice.** The original chat treated “Section 4.1” as a measured quantity. SignLoop now skips clause references in replies backed by contract evidence. It still flags unmatched prices and asks the reader to check derived figures.
 
 ## Reusing the fixtures
 

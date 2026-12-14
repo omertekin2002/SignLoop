@@ -82,8 +82,12 @@ function figureVariants(figure: string): string[] {
 export function verifyFigures(
   message: string,
   evidence: readonly string[],
+  options?: { ignoreSectionNumbers?: boolean },
 ): FigureVerification {
-  const prose = collectProse(message).join("\n");
+  const text = collectProse(message).join("\n");
+  const prose = options?.ignoreSectionNumbers
+    ? text.replace(/(?:\b(?:sections?|articles?|clauses?)\s+|§\s*)\d+(?:\.\d+)+\b/giu, "")
+    : text;
   const figures = [...new Set(prose.match(MEASURED_FIGURE) ?? [])];
   if (!figures.length) return "ok";
   if (!evidence.length) return "no-evidence";
@@ -101,6 +105,8 @@ export function appendWebSourcesToMessage(
     /** Stable numbers of pages fetched during this turn; listed whether or not they were cited. */
     readThisTurn?: readonly number[];
     figures?: FigureVerification;
+    /** A client that also checks private documents may need source-neutral wording. */
+    unmatchedFigureNotice?: string;
   },
 ): string {
   const normalized = normalizeCitationMarkers(message);
@@ -108,7 +114,9 @@ export function appendWebSourcesToMessage(
 
   const notice =
     options?.figures && options.figures !== "ok"
-      ? FIGURE_NOTICES[options.figures]
+      ? options.figures === "unmatched" && options.unmatchedFigureNotice
+        ? options.unmatchedFigureNotice
+        : FIGURE_NOTICES[options.figures]
       : null;
   const withNotice = notice ? `${normalized.trim()}\n\n${notice}` : normalized;
   if (!sources.length) return withNotice;

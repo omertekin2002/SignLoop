@@ -13,6 +13,14 @@
             "tools_include": [
               "record_decision"
             ]
+          },
+          "route": {
+            "tools_exclude": [
+              "record_decision",
+              "save_notes",
+              "set_party",
+              "set_jurisdiction"
+            ]
           }
         }
       },

@@ -11,6 +11,7 @@ export {
   CHAT_MAX_STEPS,
   CHAT_PAUSE_AFTER_MS,
   CHAT_TASK_MAX_STEPS,
+  TOOL_NOT_OFFERED_ERROR,
   describeToolInput,
   generateChatReply,
   generateChatReplyStream,

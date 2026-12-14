@@ -118,6 +118,12 @@ describe("sources listed from what was fetched", () => {
 });
 
 describe("verifyFigures", () => {
+  it("can ignore clause numbers without treating a nearby price as verified", () => {
+    const options = { ignoreSectionNumbers: true };
+    expect(verifyFigures("See Section 4.1 and § 3.2.", [], options)).toBe("ok");
+    expect(verifyFigures("See Section 4.1.", [])).toBe("no-evidence");
+    expect(verifyFigures("Clause 4.1 charges $19.50.", ["4.1"], options)).toBe("unmatched");
+  });
   it("passes an answer with no measured figures", () => {
     expect(verifyFigures("There are 3 renewal options in 2026.", [])).toBe("ok");
   });

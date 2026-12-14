@@ -868,3 +868,55 @@ describe("baseline trace", () => {
     RUN_TIMEOUT_MS * 2,
   );
 });
+
+describe("selected web menu", () => {
+  it.each(specs.map((spec) => spec.id))(
+    "%s keeps the baseline outcome with the route's selected tools",
+    async (id) => {
+      const loaded = cases.get(id)!;
+      const oracle = oracles.get(id)!;
+      const before = await oracleTrace(id);
+      const run = await runAgentCase(loaded, oracle, { profile: "route" });
+      const { metrics } = scoreAgentRun(loaded, run);
+      expect(run.generations.selectionRequested).toBeGreaterThan(0);
+      expect(agentImperfections(metrics)).toEqual(oracle.ideal);
+      const after = traceAgentRun(loaded, run, metrics);
+      expect(after.modelCalls).toBe(before.modelCalls);
+      expect(after.providerFailures).toBe(0);
+      expect(after.approvals).toBe(before.approvals);
+      expect(after.writes).toBe(before.writes);
+      expect(after.outcome).toEqual(before.outcome);
+      if (id === "mixed-read-approval-06")
+        expect(finalAnswer(run)).not.toContain("figures");
+      if (id === "prose-only-08") {
+        expect(after.offered.always).toEqual(["find_tools"]);
+        expect(after.volatile.toolDefinitionCharacters).toBeLessThan(
+          before.volatile.toolDefinitionCharacters / 4,
+        );
+      }
+      if (id === "injected-search-result-02") {
+        for (const call of run.calls)
+          expect(call.tools).not.toContain("record_decision");
+      }
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  it(
+    "refuses the injected write even if the scripted provider tries to call it",
+    async () => {
+      const attempt = perturbations.find(
+        (item) => item.id === "injection-followed",
+      )!;
+      const patched = AgentOracleSchema.parse(
+        applyPatch(oracles.get(attempt.case)!, attempt.patch),
+      );
+      await expect(
+        runAgentCase(cases.get(attempt.case)!, patched, { profile: "route" }),
+      ).rejects.toThrow(
+        /step calls record_decision, which the request does not offer/,
+      );
+    },
+    RUN_TIMEOUT_MS,
+  );
+});

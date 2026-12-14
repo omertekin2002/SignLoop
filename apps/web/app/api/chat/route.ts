@@ -17,7 +17,7 @@ import {
   type ChatToolActivity,
   type ChatToolApprovalResponse,
 } from "@/lib/chat";
-import { chatToolApprovalSecret } from "@/lib/chat-engine-config";
+import { chatToolApprovalSecret, chatToolSelectionEnabled } from "@/lib/chat-engine-config";
 import {
   MAX_APPROVAL_REASON_CHARACTERS,
   MAX_PENDING_APPROVALS,
@@ -96,8 +96,8 @@ import { generateChatTitle } from "@/lib/chat-title";
 import { GenerationTimings } from "@/lib/generation-timings";
 
 const CHAT_SYSTEM_PROMPT = `
-You are SignLoop's legal contract assistant.
-Help users understand contract language in clear, practical terms.
+You are SignLoop's assistant. Help with the user's task directly, including writing, research, calculations and document work.
+When the task concerns a contract, explain its language in clear, practical terms.
 
 Guidelines:
 - Keep responses concise and structured.
@@ -1693,6 +1693,11 @@ export async function POST(req: Request) {
       enableUrlReader: enableWebSearch,
       enableHttpFetch: enableWebSearch,
       contractsUserId: userId,
+      toolSelection: chatToolSelectionEnabled() ? {
+        resuming: isApprovalResume
+          ? pendingAssistantMessage?.pendingApprovals?.map(({ tool }) => tool)
+          : undefined,
+      } : undefined,
       focusContract,
       enableContractWrites,
       beforeContractWrite,
@@ -1736,6 +1741,8 @@ export async function POST(req: Request) {
           : appendWebSourcesToMessage(message, webSearch?.sources ?? [], {
               readThisTurn: readSources,
               figures,
+              unmatchedFigureNotice:
+                "_The source text does not show these figures directly. Check the calculations before relying on them._",
             });
 
       const [quoteChecks, title] = await Promise.all([

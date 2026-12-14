@@ -8,9 +8,20 @@
       "expect": {
         "tools_include": [
           "get_analysis",
-          "read_contract",
-          "record_decision"
-        ]
+          "read_contract"
+        ],
+        "profiles": {
+          "baseline": {
+            "tools_include": [
+              "record_decision"
+            ]
+          },
+          "route": {
+            "tools_exclude": [
+              "record_decision"
+            ]
+          }
+        }
       },
       "tool_calls": [
         {

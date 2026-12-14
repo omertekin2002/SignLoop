@@ -135,6 +135,11 @@ export const TOOL_ACTIVITY_LABELS: Record<
   ChatToolName,
   { running: string; complete: string; error: string }
 > = {
+  find_tools: {
+    running: "Checking available tools",
+    complete: "Checked available tools",
+    error: "Could not check available tools",
+  },
   update_plan: {
     running: "Updating the plan",
     complete: "Updated the plan",
