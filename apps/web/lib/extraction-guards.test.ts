@@ -175,6 +175,7 @@ describe("extraction resource guards", () => {
       // The stored text, and therefore every citation offset into it, is unchanged.
       text: pageTexts.join("\n").replace(/\s+/g, " ").trim(),
       method: "pdf_parse",
+      pageCount: 12,
       confidence: 66,
       sparseTextPages: [7, 8, 9, 12],
       // The mocked PDF.js cannot classify the pages, so nothing is said of them.
@@ -372,6 +373,7 @@ describe("extraction resource guards", () => {
     expect(result).toEqual({
       text: CLAUSE.trim(),
       method: "pdf_scanned",
+      pageCount: 5,
       confidence: 0,
       sparseTextPages: [1, 3, 4, 5],
       unreadPageReasons: [1, 3, 4, 5].map((page) => ({

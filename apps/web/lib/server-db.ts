@@ -47,6 +47,7 @@ import {
   type ChatPlanItem,
 } from "@/lib/chat-plan";
 import type { ContractNotes } from "@/lib/contract-notes";
+import { parsePageCoverage, type PageCoverage } from "@/lib/page-coverage";
 import {
   clarifyItemKeyStatus,
   hasAttachedClarifyDecision,
@@ -509,6 +510,11 @@ export type ContractRecord = ContractSummaryRecord &
   ContractPartyRecord & {
   /** Quality warning for the current extracted text, recorded by its upload. */
   extractionWarning: string | null;
+  /**
+   * How the uploaded PDF was read page by page, recorded by its upload (migration 030); null for
+   * other files, contracts uploaded before it, and a stored value that does not parse.
+   */
+  pageCoverage: PageCoverage | null;
   /** How much of the current text one analysis covers; counts and offsets only, never text. */
   analysisCoverage: AnalysisCoverage;
   analysesHasMore: boolean;
@@ -1400,6 +1406,7 @@ export async function getContractByIdForUser(
         ContractJurisdictionRecord &
         ContractPartyRecord & {
           extractionWarning: string | null;
+          storedPageCoverage: unknown;
           storedCoverage: unknown;
           characterCount: number | null;
           sectionedText: string | null;
@@ -1414,6 +1421,7 @@ export async function getContractByIdForUser(
         c.title,
         c.status,
         c.extraction_warning as "extractionWarning",
+        c.page_coverage_json as "storedPageCoverage",
         case when k.cached then c.analysis_coverage_json end as "storedCoverage",
         case when not k.cached
           then coalesce(char_length(c.text_content), 0)::integer
@@ -1465,7 +1473,14 @@ export async function getContractByIdForUser(
   if (!row) {
     return null;
   }
-  const { storedCoverage, characterCount, sectionedText, textRevision, ...contract } = row;
+  const {
+    storedCoverage,
+    storedPageCoverage,
+    characterCount,
+    sectionedText,
+    textRevision,
+    ...contract
+  } = row;
   const analysisCoverage =
     parseStoredCoverage(storedCoverage) ??
     (await countAnalysisCoverage(userId, contractId, characterCount, sectionedText, textRevision));
@@ -1488,6 +1503,7 @@ export async function getContractByIdForUser(
 
   return {
     ...contract,
+    pageCoverage: parsePageCoverage(storedPageCoverage),
     analysisCoverage,
     analyses,
     analysesHasMore: analysisRows.length > 50,
@@ -2752,6 +2768,7 @@ export async function saveContractUploadForUser(
   input: UploadedContractFileInput & {
     text: string;
     extractionWarning?: string | null;
+    pageCoverage?: PageCoverage | null;
   },
 ): Promise<ContractUploadSaveResult> {
   await ensureSchema();
@@ -2760,6 +2777,7 @@ export async function saveContractUploadForUser(
   // read the text back to count it. The trigger from migration 028 sets text_revision from the same
   // text, and the coverage names that revision, so a later text change makes it visibly stale.
   const coverage = JSON.stringify(storedAnalysisCoverage(input.text));
+  const pageCoverage = input.pageCoverage ? JSON.stringify(input.pageCoverage) : null;
 
   // Commit extracted text, file metadata, and cancellation of the cleanup intent atomically.
   // An uncertain commit result must never trigger immediate deletion of the uploaded object.
@@ -2771,7 +2789,7 @@ export async function saveContractUploadForUser(
     const { rowCount } = await client.query(
       `UPDATE contracts
        SET text_content = $1, status = 'DRAFT', updated_at = clock_timestamp(), extraction_warning = $4,
-         analysis_coverage_json = $5::jsonb
+         analysis_coverage_json = $5::jsonb, page_coverage_json = $6::jsonb
        WHERE id = $2 AND user_id = $3
          AND (text_content ~ '[^[:space:]]') IS NOT TRUE`,
       [
@@ -2780,6 +2798,7 @@ export async function saveContractUploadForUser(
         input.userId,
         input.extractionWarning ?? null,
         coverage,
+        pageCoverage,
       ],
     );
 
@@ -3552,6 +3571,8 @@ export type AccountExportData = {
     status: string;
     textContent: string | null;
     extractionWarning: string | null;
+    /** How the uploaded PDF was read page by page, or null (see ContractRecord.pageCoverage). */
+    pageCoverage: PageCoverage | null;
     confirmedJurisdiction: string | null;
     jurisdictionConfirmedAt: string | null;
     confirmedParty: string | null;
@@ -3602,7 +3623,8 @@ export type AccountExportData = {
 // loads them one at a time with getChatFileForUser and getChatImageForUser.
 const ACCOUNT_EXPORT_QUERIES = {
   contracts: `SELECT id, project_id AS "projectId", title, status, text_content AS "textContent",
-      extraction_warning AS "extractionWarning", confirmed_jurisdiction AS "confirmedJurisdiction",
+      extraction_warning AS "extractionWarning", page_coverage_json AS "pageCoverage",
+      confirmed_jurisdiction AS "confirmedJurisdiction",
       jurisdiction_confirmed_at AS "jurisdictionConfirmedAt", confirmed_party AS "confirmedParty",
       party_confirmed_at AS "partyConfirmedAt", revision_of AS "revisionOf",
       created_at AS "createdAt", updated_at AS "updatedAt"
@@ -3666,7 +3688,11 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
     const read = async <T extends Record<string, unknown>>(query: string) =>
       (await client.query<T>(query, [userId])).rows;
     const data: AccountExportData = {
-      contracts: await read(ACCOUNT_EXPORT_QUERIES.contracts),
+      contracts: (
+        await read<AccountExportData["contracts"][number] & { pageCoverage: unknown }>(
+          ACCOUNT_EXPORT_QUERIES.contracts,
+        )
+      ).map((contract) => ({ ...contract, pageCoverage: parsePageCoverage(contract.pageCoverage) })),
       contractFiles: await read(ACCOUNT_EXPORT_QUERIES.contractFiles),
       contractNotes: await read(ACCOUNT_EXPORT_QUERIES.contractNotes),
       clarifyDecisions: await read(ACCOUNT_EXPORT_QUERIES.clarifyDecisions),

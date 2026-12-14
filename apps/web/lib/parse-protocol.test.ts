@@ -165,6 +165,20 @@ describe("parse outcome schema", () => {
     expect(parseOutcomeSchema.parse(parsed)).toEqual(parsed);
   });
 
+  it("accepts a PDF result with its page count, and one without it", () => {
+    const outcome = { ...parsed, pageCount: 4 };
+    expect(parseOutcomeSchema.parse(outcome)).toEqual(outcome);
+    expect(parseOutcomeSchema.parse(parsed)).not.toHaveProperty("pageCount");
+  });
+
+  it("refuses a page count that is not a positive integer", () => {
+    for (const pageCount of [0, -1, 2.5, "4"]) {
+      expect(
+        parseOutcomeSchema.safeParse({ ...parsed, pageCount }).success,
+      ).toBe(false);
+    }
+  });
+
   it("refuses invalid OCR page numbers or confidence", () => {
     expect(
       parseOutcomeSchema.safeParse({ ...parsed, ocrPages: [0] }).success,

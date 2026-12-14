@@ -75,6 +75,9 @@ export const parseOutcomeSchema = z.discriminatedUnion("ok", [
     // PDF pages read by OCR (method pdf_ocr) and their mean OCR confidence.
     ocrPages: z.array(z.number().int().positive()).optional(),
     ocrConfidence: z.number().min(0).max(100).optional(),
+    // A PDF's page count (pdf.numPages), on every PDF method. Optional: non-PDF answers and an
+    // older parse function's answers leave it out, and then no per-page coverage is recorded.
+    pageCount: z.number().int().positive().optional(),
   }),
   z.object({
     ok: z.literal(false),

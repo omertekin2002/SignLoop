@@ -206,6 +206,7 @@ describe("prepareUpload then parseUpload", () => {
       text,
       method: "plain_text",
       extractionError: null,
+      pageCoverage: null,
     });
   });
 
@@ -234,6 +235,12 @@ describe("prepareUpload then parseUpload", () => {
       // Page 2 paints only an 8×8 raster, too small to hold content, so it is classified blank.
       extractionWarning:
         "Page 2 appears blank apart from any text on it, which is included. Check it in the original.",
+      pageCoverage: {
+        version: 1,
+        pageCount: 3,
+        ocrPages: [],
+        unreadPages: [{ page: 2, reason: "blank" }],
+      },
     });
     if (!result.ok) throw new Error("expected a prepared upload");
     expect(result.text).toContain("MASTER SERVICES AGREEMENT");
@@ -299,6 +306,12 @@ describe("prepareUpload then parseUpload", () => {
       method: "pdf_scanned",
       confidence: 0,
       extractionError: null,
+      pageCoverage: {
+        version: 1,
+        pageCount: 3,
+        ocrPages: [],
+        unreadPages: [1, 2, 3].map((page) => ({ page, reason: "blank" })),
+      },
     });
     // The pages draw nothing, so they are named as blank, and the recovery advice is kept.
     expect(result.extractionWarning).toBe(
@@ -329,6 +342,7 @@ describe("prepareUpload then parseUpload", () => {
       method: "pdf_ocr",
       confidence: 99,
       extractionError: null,
+      pageCoverage: { version: 1, pageCount: 1, ocrPages: [1], unreadPages: [] },
     });
     expect(result.text.replace(/\s+/g, " ")).toBe(
       "Termination fee: 250 USD Notice period: 30 days",
@@ -704,6 +718,7 @@ describe("toExtractedText", () => {
       confidence: null,
       extractionError: "Text extraction failed",
       extractionWarning: null,
+      pageCoverage: null,
     });
   });
 
@@ -787,7 +802,50 @@ describe("toExtractedText", () => {
       extractionError: null,
       extractionWarning:
         "OCR confidence is low (42%). Verify the extracted text before relying on the analysis.",
+      pageCoverage: null,
     });
+  });
+
+  it("builds a PDF's per-page coverage from the parse result", () => {
+    expect(
+      toExtractedText(
+        {
+          ok: true,
+          text: "Signed by both parties.",
+          method: "pdf_ocr",
+          confidence: 66,
+          sparseTextPages: [3],
+          unreadPageReasons: [{ page: 3, reason: "ocr_cap" }],
+          ocrPages: [2],
+          ocrConfidence: 90,
+          pageCount: 3,
+        },
+        live(),
+      ),
+    ).toMatchObject({
+      ok: true,
+      pageCoverage: {
+        version: 1,
+        pageCount: 3,
+        ocrPages: [2],
+        unreadPages: [{ page: 3, reason: "ocr_cap" }],
+      },
+    });
+  });
+
+  it("records no coverage for a PDF answer without a page count, as from an older parse function", () => {
+    expect(
+      toExtractedText(
+        {
+          ok: true,
+          text: "Signed by both parties.",
+          method: "pdf_parse",
+          confidence: 100,
+          sparseTextPages: [],
+        },
+        live(),
+      ),
+    ).toMatchObject({ ok: true, pageCoverage: null });
   });
 });
 

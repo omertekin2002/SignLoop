@@ -658,6 +658,8 @@ export interface ExtractionResult {
   ocrPages?: number[];
   /** Mean OCR confidence (0–100) of `ocrPages`. */
   ocrConfidence?: number;
+  /** A PDF's page count. Set for PDFs only. */
+  pageCount?: number;
 }
 
 export type ExtractionMethod = ExtractionResult["method"];
@@ -990,6 +992,7 @@ export async function extractTextFromPdf(
       return {
         text: merged.join("\n").replace(/\s+/g, " ").trim(),
         method: "pdf_ocr",
+        pageCount: totalPages,
         // As for pdf_parse, the share of pages read (here by text layer or OCR), below 100
         // because OCR can misread.
         confidence: Math.min(
@@ -1016,6 +1019,7 @@ export async function extractTextFromPdf(
       return {
         text: extractedText,
         method: "pdf_scanned",
+        pageCount: totalPages,
         confidence: 0,
         ...(ocrCandidates.length > 0 ? unread(ocrCandidates) : {}),
       };
@@ -1030,6 +1034,7 @@ export async function extractTextFromPdf(
       return {
         text: extractedText,
         method: "pdf_parse",
+        pageCount: totalPages,
         confidence: Math.min(99, Math.floor((textPages / pageCount) * 100)),
         // Outside a scanned document the OCR candidates are exactly the sparse pages.
         ...unread(sparseTextPages),
@@ -1039,6 +1044,7 @@ export async function extractTextFromPdf(
     return {
       text: extractedText,
       method: "pdf_parse",
+      pageCount: totalPages,
       confidence: 100,
     };
   } catch (error: unknown) {

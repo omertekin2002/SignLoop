@@ -11,6 +11,7 @@ import { validateFileSignature, validateMimeType } from "@/lib/file-types";
 import { requestParse } from "@/lib/parse-client";
 import { MAX_PARSE_BYTES, type ParseOutcome } from "@/lib/parse-protocol";
 import type { ExtractionMethod } from "@/lib/text-extraction";
+import { buildPageCoverage, type PageCoverage } from "@/lib/page-coverage";
 import {
   MAX_PDF_OCR_PAGES,
   UNREAD_PAGE_REASONS,
@@ -79,6 +80,9 @@ export type ExtractedText = {
   // empty/null.
   extractionError: string | null;
   extractionWarning: string | null;
+  // How a PDF was read page by page (lib/page-coverage.ts); null for any other file, a failed
+  // parse, or a parse answer without a consistent page count.
+  pageCoverage: PageCoverage | null;
 };
 
 /** "7–9, 12" style page list for [7, 8, 9, 12]; a long list ends with a count of the other pages. */
@@ -411,6 +415,7 @@ export function toExtractedText(
       confidence: null,
       extractionError: outcome.message,
       extractionWarning: null,
+      pageCoverage: null,
     };
   }
   // The parse function enforces this bound too; never trust a larger answer.
@@ -428,6 +433,7 @@ export function toExtractedText(
     confidence: outcome.confidence,
     extractionError: null,
     extractionWarning: getExtractionWarning(outcome),
+    pageCoverage: buildPageCoverage(outcome),
   };
 }
 

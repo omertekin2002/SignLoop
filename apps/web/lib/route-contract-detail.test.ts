@@ -50,6 +50,7 @@ const contractRecord = () => ({
   title: "Master services agreement",
   status: "analyzed",
   extractionWarning: null,
+  pageCoverage: null,
   createdAt: "2026-10-01T10:00:00.000Z",
   updatedAt: "2026-10-01T10:05:00.000Z",
   analyses: [
@@ -146,6 +147,40 @@ describe("GET /api/contracts/[id]", () => {
     for (const key of ["text", "textContent", "text_content"]) {
       expect(body).not.toHaveProperty(key);
     }
+  });
+
+  it("includes the stored per-page coverage so the page can show it before analysis", async () => {
+    const pageCoverage = {
+      version: 1,
+      pageCount: 9,
+      ocrPages: [3],
+      unreadPages: [
+        { page: 7, reason: "ocr_budget" },
+        { page: 8, reason: "unknown" },
+      ],
+    };
+    auth.mockResolvedValue({ userId: "owner" });
+    getContractByIdForUser.mockResolvedValue({
+      ...contractRecord(),
+      status: "DRAFT",
+      analyses: [],
+      analysesHasMore: false,
+      pageCoverage,
+    });
+
+    const response = await GET(getRequest(), params(CONTRACT_ID));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ pageCoverage, analyses: [] });
+  });
+
+  it("serves a null per-page coverage as null", async () => {
+    auth.mockResolvedValue({ userId: "owner" });
+    getContractByIdForUser.mockResolvedValue(contractRecord());
+
+    const response = await GET(getRequest(), params(CONTRACT_ID));
+
+    expect(await response.json()).toHaveProperty("pageCoverage", null);
   });
 
   it("includes the analysis coverage counts and no contract text", async () => {
