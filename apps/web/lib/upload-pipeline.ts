@@ -12,6 +12,12 @@ import { requestParse } from "@/lib/parse-client";
 import { MAX_PARSE_BYTES, type ParseOutcome } from "@/lib/parse-protocol";
 import type { ExtractionMethod } from "@/lib/text-extraction";
 import {
+  MAX_PDF_OCR_PAGES,
+  UNREAD_PAGE_REASONS,
+  type UnreadPageReason,
+  type UnreadPageReasonEntry,
+} from "@/lib/unread-pages";
+import {
   getStorageBucketName,
   getUploadCleanupKey,
   readUploadedBlob,
@@ -139,15 +145,104 @@ function describeScannedPdf(pages: readonly number[] | undefined): string {
     : `This PDF appears to be scanned, and pages ${list} could not be read, so their content may be missing from the analysis. Check those pages against the original, or ${SCANNED_PDF_RECOVERY}.`;
 }
 
+/**
+ * The unread pages grouped by why they were not read, in UNREAD_PAGE_REASONS order, each group in
+ * page order. A page without a reason is `unknown`; a reason for a page that is not unread is
+ * ignored. Null when no page has a known reason, so the caller keeps the generic wording.
+ */
+function groupUnreadPages(
+  pages: readonly number[] | undefined,
+  reasons: readonly UnreadPageReasonEntry[] | undefined,
+): Array<[UnreadPageReason, number[]]> | null {
+  if (!pages?.length || !reasons?.length) return null;
+  const reasonByPage = new Map(
+    reasons.map(({ page, reason }) => [page, reason]),
+  );
+  const groups = new Map<UnreadPageReason, number[]>();
+  for (const page of pages) {
+    const reason = reasonByPage.get(page) ?? "unknown";
+    const group = groups.get(reason);
+    if (group) group.push(page);
+    else groups.set(reason, [page]);
+  }
+  if (groups.size === 1 && groups.has("unknown")) return null;
+  return UNREAD_PAGE_REASONS.flatMap((reason) => {
+    const group = groups.get(reason);
+    return group ? [[reason, group] as [UnreadPageReason, number[]]] : [];
+  });
+}
+
+/**
+ * One sentence or two for unread pages that share a known reason. Every group but `blank` says
+ * its content may be missing and asks for those pages to be verified; blank pages are still named.
+ * A sparse page's short text (a cover title, a stamp) is kept, so a blank page is blank apart from
+ * it. `unknown` keeps the generic wording for the document's kind.
+ */
+function describeUnreadGroup(
+  reason: UnreadPageReason,
+  pages: readonly number[],
+  scanned: boolean,
+): string {
+  const list = formatPageList(pages);
+  const one = pages.length === 1;
+  const subject = one ? `Page ${list}` : `Pages ${list}`;
+  const wasNotRead = one ? "was not read by OCR" : "were not read by OCR";
+  const missing = one
+    ? "Its content may be missing from the analysis, so verify that page in the original before relying on the analysis."
+    : "Their content may be missing from the analysis, so verify those pages in the original before relying on the analysis.";
+  switch (reason) {
+    case "ocr_cap":
+      return `${subject} ${wasNotRead}: SignLoop reads at most ${MAX_PDF_OCR_PAGES} pages per document by OCR. ${missing}`;
+    case "ocr_budget":
+      return `${subject} ${wasNotRead}: OCR ran out of time before reading ${one ? "it" : "them"}. ${missing}`;
+    case "ocr_unavailable":
+      return `${subject} ${wasNotRead}: OCR was unavailable. ${missing}`;
+    case "image_unusable":
+      // The raster is one largestPageRaster refuses: too small or too large, covered, cut off,
+      // tiled, not shown as its own pixels, or in an encoding it cannot decode.
+      return one
+        ? `The image on page ${list} could not be read by OCR (for example, it is too small or too large, or partly covered or cut off). ${missing}`
+        : `The images on pages ${list} could not be read by OCR (for example, they are too small or too large, or partly covered or cut off). ${missing}`;
+    case "drawing_not_rendered":
+      return `${subject} ${one ? "is" : "are"} drawn in a way SignLoop can't render for OCR. ${missing}`;
+    case "ocr_no_text":
+      return `OCR found no text on ${one ? "page" : "pages"} ${list}. ${missing}`;
+    case "blank":
+      return one
+        ? `Page ${list} appears blank apart from any text on it, which is included. Check it in the original.`
+        : `Pages ${list} appear blank apart from any text on them, which is included. Check them in the original.`;
+    case "unknown":
+      if (!scanned) return describeSparseTextPages(pages);
+      return one
+        ? `Page ${list} could not be read, so its content may be missing from the analysis. Check that page against the original.`
+        : `Pages ${list} could not be read, so their content may be missing from the analysis. Check those pages against the original.`;
+  }
+}
+
+/**
+ * The extraction warning an upload stores. When the parse says why unread PDF pages were not read
+ * (unreadPageReasons), they are described by reason; otherwise, as for an older parse answer,
+ * with the generic wording. Each group's page list is capped by formatPageList and there is at
+ * most one group per reason, so the warning stays bounded however many pages are unread.
+ */
 export function getExtractionWarning(input: {
   method: ExtractionMethod | null;
   confidence: number | null;
   sparseTextPages?: readonly number[];
+  unreadPageReasons?: readonly UnreadPageReasonEntry[];
   ocrPages?: readonly number[];
   ocrConfidence?: number | null;
 }): string | null {
+  const unreadGroups = groupUnreadPages(
+    input.sparseTextPages,
+    input.unreadPageReasons,
+  );
   if (input.method === "pdf_scanned") {
-    return describeScannedPdf(input.sparseTextPages);
+    if (!unreadGroups) return describeScannedPdf(input.sparseTextPages);
+    const groups = unreadGroups.map(([reason, pages]) =>
+      describeUnreadGroup(reason, pages, true),
+    );
+    return `This PDF appears to be scanned. ${groups.join(" ")} To have the unread pages read, ${SCANNED_PDF_RECOVERY}.`;
   }
 
   const warnings: string[] = [];
@@ -156,7 +251,11 @@ export function getExtractionWarning(input: {
       describeOcrPages(input.ocrPages, input.ocrConfidence ?? null),
     );
   }
-  if (input.sparseTextPages?.length) {
+  if (unreadGroups) {
+    for (const [reason, pages] of unreadGroups) {
+      warnings.push(describeUnreadGroup(reason, pages, false));
+    }
+  } else if (input.sparseTextPages?.length) {
     warnings.push(describeSparseTextPages(input.sparseTextPages));
   }
   if (warnings.length) return warnings.join(" ");

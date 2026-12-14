@@ -177,6 +177,11 @@ describe("extraction resource guards", () => {
       method: "pdf_parse",
       confidence: 66,
       sparseTextPages: [7, 8, 9, 12],
+      // The mocked PDF.js cannot classify the pages, so nothing is said of them.
+      unreadPageReasons: [7, 8, 9, 12].map((page) => ({
+        page,
+        reason: "unknown",
+      })),
     });
   });
 
@@ -369,6 +374,10 @@ describe("extraction resource guards", () => {
       method: "pdf_scanned",
       confidence: 0,
       sparseTextPages: [1, 3, 4, 5],
+      unreadPageReasons: [1, 3, 4, 5].map((page) => ({
+        page,
+        reason: "unknown",
+      })),
     });
   });
 

@@ -34,6 +34,12 @@ import {
 } from "@/lib/pdf-rasters";
 import { encodePng, type RawRaster } from "@/lib/png-encode";
 import {
+  MAX_PDF_OCR_PAGES,
+  type UnreadPageReason,
+  type UnreadPageReasonEntry,
+} from "@/lib/unread-pages";
+export { MAX_PDF_OCR_PAGES } from "@/lib/unread-pages";
+import {
   DOC_MIME_TYPE,
   DOCX_MIME_TYPE,
   hasPrefix,
@@ -66,8 +72,8 @@ const OCR_LANGUAGE = "eng";
 // 150 s deadline: at most this many recognitions per PDF, within this budget for reading page
 // images (or rendering drawn pages) and recognizing them. Waiting
 // for the shared worker (PDF_OCR_QUEUE_WAIT_MS) and starting it (OCR_WORKER_INIT_TIMEOUT_MS) are
-// bounded separately: 10 + 60 + 70 s leaves room for the text pass.
-export const MAX_PDF_OCR_PAGES = 10;
+// bounded separately: 10 + 60 + 70 s leaves room for the text pass. MAX_PDF_OCR_PAGES lives in
+// lib/unread-pages.ts, so the extraction warning can name it without importing the parsers.
 export const PDF_OCR_BUDGET_MS = 70_000;
 const PDF_OCR_QUEUE_WAIT_MS = 10_000;
 // Smaller rasters are stamps, logos or placeholders rather than a page of text.
@@ -385,6 +391,16 @@ async function discardOcrEngine(engine: OcrEngine | null): Promise<void> {
 
 type PdfOcrPage = { text: string; confidence: number };
 
+// A PDF page's recognition is bounded by what is left of PDF_OCR_BUDGET_MS, which is always less
+// than OCR_RECOGNITION_TIMEOUT_MS, so this timeout means the budget ran out.
+const PDF_PAGE_OCR_TIMEOUT = "PDF page OCR ran out of time.";
+
+/** What OCR made of a PDF's candidate pages: the pages it read, and why it left each other one. */
+type PdfOcrRun = {
+  read: Map<number, PdfOcrPage>;
+  unread: Map<number, UnreadPageReason>;
+};
+
 function isOcrRasterSize({
   width,
   height,
@@ -413,7 +429,9 @@ function isOcrRasterSize({
  * raster or rendering. It stops after MAX_PDF_OCR_PAGES recognitions, when
  * PDF_OCR_BUDGET_MS is spent (reading, classifying and rendering pages count against it; waiting
  * for the queue and starting the engine have their own bounds), or at the first OCR failure. Pages
- * it does not read keep their flag; only the caller's abort makes it throw.
+ * it does not read keep their flag, each with the reason it was left unread (UNREAD_PAGE_REASONS);
+ * pages it never reached take the reason it stopped for, without being classified or rendered.
+ * Only the caller's abort makes it throw.
  *
  * `strict` is the same PDF opened with stopAtErrors: a page PDF.js could only read by leaving
  * something out, such as an image over the pixel limit, stays flagged (see largestPageRaster and
@@ -424,8 +442,11 @@ async function ocrPdfPages(
   strict: PdfDocumentProxy,
   candidates: readonly number[],
   signal: AbortSignal | undefined,
-): Promise<Map<number, PdfOcrPage>> {
+): Promise<PdfOcrRun> {
   const read = new Map<number, PdfOcrPage>();
+  const unread = new Map<number, UnreadPageReason>();
+  // Why the loop stopped before the end of the queue, if it did.
+  let stopped: UnreadPageReason | null = null;
   const jobSignal = signal ?? new AbortController().signal;
   let deadline = Date.now() + PDF_OCR_BUDGET_MS;
   let recognitions = 0;
@@ -439,7 +460,14 @@ async function ocrPdfPages(
   const queue = candidates.map((pageNumber) => ({ pageNumber, render: false }));
   try {
     for (const { pageNumber, render } of queue) {
-      if (recognitions >= MAX_PDF_OCR_PAGES || Date.now() >= deadline) break;
+      if (recognitions >= MAX_PDF_OCR_PAGES) {
+        stopped = "ocr_cap";
+        break;
+      }
+      if (Date.now() >= deadline) {
+        stopped = "ocr_budget";
+        break;
+      }
       jobSignal.throwIfAborted();
 
       let png: Buffer | null = null;
@@ -459,16 +487,33 @@ async function ocrPdfPages(
             strict,
           );
           if (!raster) queue.push({ pageNumber, render: true });
-        } else if (
-          (await classifyUnreadPage(pdf, pageNumber, pageSignal, strict)) ===
-          "drawn"
-        ) {
-          // No raster to read, but the page draws its content as vector paths: read a rendering.
-          raster = await renderDrawnPage(pdf, pageNumber, {
-            scale: DRAWN_PAGE_RENDER_SCALE,
-            maxPixels: MAX_DRAWN_PAGE_PIXELS,
-            signal: pageSignal,
-          });
+        } else {
+          const content = await classifyUnreadPage(
+            pdf,
+            pageNumber,
+            pageSignal,
+            strict,
+          );
+          if (content === "drawn") {
+            // No raster to read, but the page draws its content as vector paths: read a rendering.
+            raster = await renderDrawnPage(pdf, pageNumber, {
+              scale: DRAWN_PAGE_RENDER_SCALE,
+              maxPixels: MAX_DRAWN_PAGE_PIXELS,
+              signal: pageSignal,
+            });
+            if (!raster) unread.set(pageNumber, "drawing_not_rendered");
+          } else {
+            // A scanned page here paints a raster, but none OCR can read (largestPageRaster
+            // refused it: too small or too large, covered, cut off, and so on).
+            unread.set(
+              pageNumber,
+              content === "scanned"
+                ? "image_unusable"
+                : content === "blank"
+                  ? "blank"
+                  : "unknown",
+            );
+          }
         }
         if (raster) {
           const encoded = encodePng(raster);
@@ -480,9 +525,11 @@ async function ocrPdfPages(
           console.warn(
             `Reading PDF page ${pageNumber} for OCR ran past the OCR budget.`,
           );
+          stopped = "ocr_budget";
           break;
         }
         console.warn(`Could not read PDF page ${pageNumber} for OCR:`, error);
+        unread.set(pageNumber, "unknown");
       }
       if (!png) continue;
 
@@ -490,6 +537,7 @@ async function ocrPdfPages(
         // Bounded like an image upload: one active job plus one waiter.
         if (pendingOcrJobs >= MAX_PENDING_OCR_JOBS) {
           console.warn("OCR is busy; unread PDF pages stay flagged.");
+          stopped = "ocr_unavailable";
           break;
         }
         pendingOcrJobs += 1;
@@ -505,6 +553,7 @@ async function ocrPdfPages(
         } catch (error: unknown) {
           jobSignal.throwIfAborted();
           console.warn("OCR is busy; unread PDF pages stay flagged.", error);
+          stopped = "ocr_unavailable";
           break;
         }
         try {
@@ -516,13 +565,17 @@ async function ocrPdfPages(
             "OCR is unavailable; unread PDF pages stay flagged.",
             error,
           );
+          stopped = "ocr_unavailable";
           break;
         }
         deadline += Date.now() - started;
       }
 
       const remaining = deadline - Date.now();
-      if (remaining <= 0) break;
+      if (remaining <= 0) {
+        stopped = "ocr_budget";
+        break;
+      }
       recognitions += 1;
       let result: { text: string; confidence: number };
       try {
@@ -531,7 +584,7 @@ async function ocrPdfPages(
           png,
           jobSignal,
           Math.min(remaining, OCR_RECOGNITION_TIMEOUT_MS),
-          "PDF page OCR ran out of time.",
+          PDF_PAGE_OCR_TIMEOUT,
         );
       } catch (error: unknown) {
         await discardOcrEngine(engine);
@@ -539,17 +592,31 @@ async function ocrPdfPages(
         jobSignal.throwIfAborted();
         // Pages read so far are kept; this page and the rest stay flagged.
         console.warn(`OCR of PDF page ${pageNumber} failed:`, error);
+        // A recognition cut short by the budget ran out of time; any other failure is OCR's.
+        stopped =
+          Date.now() >= deadline ||
+          (error instanceof ExtractionUnavailableError &&
+            error.message === PDF_PAGE_OCR_TIMEOUT)
+            ? "ocr_budget"
+            : "ocr_unavailable";
         break;
       }
       const text = result.text.trim();
       // An empty result (a blank or illegible page) leaves the page flagged.
       if (text) read.set(pageNumber, { text, confidence: result.confidence });
+      else unread.set(pageNumber, "ocr_no_text");
     }
   } finally {
     release?.();
     if (holdsPendingJob) pendingOcrJobs -= 1;
   }
-  return read;
+  // The pages the loop did not reach, or stopped on, take the reason it stopped for.
+  for (const pageNumber of candidates) {
+    if (!read.has(pageNumber) && !unread.has(pageNumber)) {
+      unread.set(pageNumber, stopped ?? "unknown");
+    }
+  }
+  return { read, unread };
 }
 
 // Lazily construct and cache a single WordExtractor instance on first .doc/.docx use.
@@ -582,6 +649,11 @@ export interface ExtractionResult {
    * text those pages do have is retained in `text`.
    */
   sparseTextPages?: number[];
+  /**
+   * Why each page in `sparseTextPages` was not read, in page order: exactly one entry per page,
+   * and none for any other page. Set for PDFs only.
+   */
+  unreadPageReasons?: UnreadPageReasonEntry[];
   /** One-based numbers of PDF pages whose text was read by OCR (method `pdf_ocr`). */
   ocrPages?: number[];
   /** Mean OCR confidence (0–100) of `ocrPages`. */
@@ -722,6 +794,7 @@ function visiblePdfAnnotationText(
  * returns the extracted text with method pdf_scanned and the unread pages in sparseTextPages, or
  * else lists the individual pages with
  * little or no selectable text in sparseTextPages; their text, if any, stays in the result.
+ * Whenever sparseTextPages is set, unreadPageReasons says why each of its pages was not read.
  * Callers turn each of these into a warning.
  */
 export async function extractTextFromPdf(
@@ -853,6 +926,7 @@ export async function extractTextFromPdf(
       count < unreadThreshold ? [index + 1] : [],
     );
     let ocr = new Map<number, PdfOcrPage>();
+    let unreadReasons = new Map<number, UnreadPageReason>();
     if (ocrCandidates.length > 0) {
       try {
         strictPdf = await getDocumentProxy(new Uint8Array(buffer), {
@@ -867,9 +941,27 @@ export async function extractTextFromPdf(
         );
       }
       if (strictPdf) {
-        ocr = await ocrPdfPages(pdf, strictPdf, ocrCandidates, options?.signal);
+        ({ read: ocr, unread: unreadReasons } = await ocrPdfPages(
+          pdf,
+          strictPdf,
+          ocrCandidates,
+          options?.signal,
+        ));
+      } else {
+        for (const page of ocrCandidates) {
+          unreadReasons.set(page, "ocr_unavailable");
+        }
       }
     }
+    // The unread pages, and why each was not read. Every unread page is an OCR candidate, so
+    // ocrPdfPages gave it a reason; `unknown` is only a safeguard.
+    const unread = (pages: number[]) => ({
+      sparseTextPages: pages,
+      unreadPageReasons: pages.map((page): UnreadPageReasonEntry => ({
+        page,
+        reason: unreadReasons.get(page) ?? "unknown",
+      })),
+    });
     if (ocr.size > 0) {
       // Each OCR'd page's text goes in its place in page order, after the page's own (sparse)
       // selectable text: a stamp or correction drawn as text is not in the raster OCR reads.
@@ -904,7 +996,7 @@ export async function extractTextFromPdf(
           99,
           Math.floor(((pageCount - unreadPages.length) / pageCount) * 100),
         ),
-        ...(unreadPages.length > 0 ? { sparseTextPages: unreadPages } : {}),
+        ...(unreadPages.length > 0 ? unread(unreadPages) : {}),
         ocrPages,
         ocrConfidence:
           Math.round(
@@ -925,7 +1017,7 @@ export async function extractTextFromPdf(
         text: extractedText,
         method: "pdf_scanned",
         confidence: 0,
-        ...(ocrCandidates.length > 0 ? { sparseTextPages: ocrCandidates } : {}),
+        ...(ocrCandidates.length > 0 ? unread(ocrCandidates) : {}),
       };
     }
 
@@ -939,7 +1031,8 @@ export async function extractTextFromPdf(
         text: extractedText,
         method: "pdf_parse",
         confidence: Math.min(99, Math.floor((textPages / pageCount) * 100)),
-        sparseTextPages,
+        // Outside a scanned document the OCR candidates are exactly the sparse pages.
+        ...unread(sparseTextPages),
       };
     }
 

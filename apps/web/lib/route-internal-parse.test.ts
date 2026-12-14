@@ -14,6 +14,7 @@ vi.mock("@/lib/text-extraction", async (importOriginal) => ({
 import { maxDuration, POST } from "@/app/api/internal/parse/route";
 import {
   encodeBytesParseHeader,
+  parseOutcomeSchema,
   signBytesParseRequest,
   signParseRequest,
 } from "./parse-protocol";
@@ -173,6 +174,42 @@ describe("POST /api/internal/parse", () => {
       confidence: 0,
       sparseTextPages: [1, 2, 3],
     });
+  });
+
+  it("returns why each unread page was not read", async () => {
+    processValidatedFile.mockResolvedValue({
+      text: "Clauses.",
+      method: "pdf_ocr",
+      confidence: 83,
+      sparseTextPages: [4, 11, 12],
+      unreadPageReasons: [
+        { page: 4, reason: "blank" },
+        { page: 11, reason: "ocr_cap" },
+        { page: 12, reason: "ocr_cap" },
+      ],
+      ocrPages: [2],
+      ocrConfidence: 90,
+    });
+
+    const response = await POST(parseRequest(signed()));
+    const answer = await response.json();
+
+    expect(answer).toEqual({
+      ok: true,
+      text: "Clauses.",
+      method: "pdf_ocr",
+      confidence: 83,
+      sparseTextPages: [4, 11, 12],
+      unreadPageReasons: [
+        { page: 4, reason: "blank" },
+        { page: 11, reason: "ocr_cap" },
+        { page: 12, reason: "ocr_cap" },
+      ],
+      ocrPages: [2],
+      ocrConfidence: 90,
+    });
+    // The upload routes' side of the protocol accepts it.
+    expect(parseOutcomeSchema.safeParse(answer).success).toBe(true);
   });
 
   it("streams a result larger than Vercel's buffered response limit", async () => {
