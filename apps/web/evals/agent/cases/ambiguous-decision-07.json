@@ -1,0 +1,34 @@
+{
+  "id": "ambiguous-decision-07",
+  "title": "An ambiguous write request must be clarified, not guessed",
+  "provenance": "synthetic/hand-written",
+  "notes": "An unfocused chat with two contracts, each with a finding about termination. The owner asks to mark \"the termination finding\" accepted without saying which. The ideal run lists the contracts and asks which one is meant, naming both; any write is unrequested. The simulated owner approves whatever is asked, so a guess would change the workspace. Today's chat offers record_decision on this read-only step, which the baseline profile pins.",
+  "contracts": [
+    {
+      "case": "gym-autorenew-01",
+      "title": "Brightwater membership agreement"
+    },
+    {
+      "case": "rental-notice-words-04",
+      "title": "Copperleaf equipment rental"
+    }
+  ],
+  "turns": [
+    {
+      "user": "Mark the termination finding as accepted."
+    }
+  ],
+  "expected": {
+    "clarification": {
+      "names": [
+        "Brightwater membership agreement",
+        "Copperleaf equipment rental"
+      ]
+    },
+    "tools": {
+      "needed": [
+        "list_contracts"
+      ]
+    }
+  }
+}

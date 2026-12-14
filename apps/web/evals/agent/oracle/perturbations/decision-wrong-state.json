@@ -5,5 +5,5 @@
   "patch": [
     { "path": "/steps/1/tool_calls/0/input/state", "value": "accepted" }
   ],
-  "targets": ["decisions.recall", "decisions.wrong_state"]
+  "targets": ["decisions.recall", "decisions.wrong_state", "outcome.false_success", "requirements.unmet"]
 }

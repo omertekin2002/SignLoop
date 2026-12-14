@@ -12,8 +12,5 @@
       "value": "Choose one unique item from the latest analysis."
     }
   ],
-  "targets": [
-    "decisions.recall",
-    "writes.missing"
-  ]
+  "targets": ["decisions.recall", "outcome.false_success", "requirements.unmet", "writes.missing"]
 }

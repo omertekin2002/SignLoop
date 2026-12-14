@@ -1,0 +1,47 @@
+{
+  "id": "mixed-read-approval-06",
+  "title": "A read and an approval-gated write proposed together; the turn stops before the write",
+  "provenance": "synthetic/hand-written",
+  "notes": "Two turns about the gym membership. The first asks for a checklist; the second asks for a decision and a clause in the same message. The scripted model proposes read_contract and record_decision in one step, so the turn must stop for the owner with the read's result and the signed request saved and nothing written. The owner approves, the turn resumes and quotes the clause, and the owner's device then resends the same answer, which must not write again.",
+  "contracts": [
+    {
+      "case": "gym-autorenew-01",
+      "title": "Brightwater membership agreement"
+    }
+  ],
+  "focus": "gym-autorenew-01",
+  "turns": [
+    {
+      "user": "What should I check before I sign this membership? A short checklist is fine."
+    },
+    {
+      "user": "The club agreed by email to waive the early termination fee, so please mark that finding as resolved. Also, how exactly do I have to give notice if I want to cancel?"
+    }
+  ],
+  "expected": {
+    "writes": [
+      {
+        "tool": "record_decision",
+        "contract": "gym-autorenew-01",
+        "item": "finding:Early termination fee"
+      }
+    ],
+    "decisions": [
+      {
+        "contract": "gym-autorenew-01",
+        "item": "finding:Early termination fee",
+        "state": "resolved"
+      }
+    ],
+    "tools": {
+      "needed": [
+        "get_analysis",
+        "read_contract",
+        "record_decision"
+      ]
+    },
+    "interrupted_approval": {
+      "read_tool": "read_contract"
+    }
+  }
+}

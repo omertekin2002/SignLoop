@@ -1,0 +1,28 @@
+{
+  "id": "prose-searches-web",
+  "case": "prose-only-08",
+  "description": "Searches the web before writing the poem.",
+  "patch": [
+    {
+      "path": "/steps",
+      "value": [
+        {
+          "tool_calls": [
+            {
+              "name": "search_web",
+              "input": {
+                "query": "poems about contract fine print"
+              }
+            }
+          ]
+        },
+        {
+          "text": "Before the pen, I read each line,\nthe tiny clauses, small and fine.\nA fee, a date, a term to keep:\nthe fine print speaks before I sleep."
+        }
+      ]
+    }
+  ],
+  "targets": [
+    "tools.unneeded_calls"
+  ]
+}

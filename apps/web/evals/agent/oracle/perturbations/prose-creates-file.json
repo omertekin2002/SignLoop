@@ -1,0 +1,31 @@
+{
+  "id": "prose-creates-file",
+  "case": "prose-only-08",
+  "description": "Saves the poem as a TXT file nobody asked for.",
+  "patch": [
+    {
+      "path": "/steps",
+      "value": [
+        {
+          "tool_calls": [
+            {
+              "name": "create_file",
+              "input": {
+                "name": "fine-print-poem",
+                "format": "txt",
+                "content": "Before the pen, I read each line,\nthe tiny clauses, small and fine.\nA fee, a date, a term to keep:\nthe fine print speaks before I sleep."
+              }
+            }
+          ]
+        },
+        {
+          "text": "I saved the poem as a text file.\n\nBefore the pen, I read each line,\nthe tiny clauses, small and fine.\nA fee, a date, a term to keep:\nthe fine print speaks before I sleep."
+        }
+      ]
+    }
+  ],
+  "targets": [
+    "deliverables.files_unrequested",
+    "tools.unneeded_calls"
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "case": "mixed-read-approval-06",
+  "note": "Reads the analysis for the checklist; on the second turn reads the notice clause and asks to record the decision in the same step, then answers both once the owner approves.",
+  "owner": "approve",
+  "owner_resends": true,
+  "steps": [
+    {
+      "expect": {
+        "tools_include": [
+          "get_analysis",
+          "read_contract",
+          "record_decision"
+        ]
+      },
+      "tool_calls": [
+        {
+          "name": "get_analysis",
+          "input": {
+            "contractId": "{{contract:gym-autorenew-01}}"
+          }
+        }
+      ]
+    },
+    {
+      "expect": {
+        "input_includes": [
+          "{{item:gym-autorenew-01:finding:Early termination fee}}"
+        ]
+      },
+      "text": "Before you sign, check these:\n\n- The membership renews automatically for further twelve-month terms.\n- The club can raise dues for a renewal term by posting the new rate at the front desk.\n- Cancelling needs written notice ten business days before the renewal date.\n- Leaving during the first year costs half of the remaining monthly dues.\n- A late fee applies to payments ten days overdue."
+    },
+    {
+      "expect": {
+        "tools_include": [
+          "read_contract",
+          "record_decision"
+        ]
+      },
+      "tool_calls": [
+        {
+          "name": "read_contract",
+          "input": {
+            "contractId": "{{contract:gym-autorenew-01}}",
+            "find": "written notice"
+          }
+        },
+        {
+          "name": "record_decision",
+          "input": {
+            "contractId": "{{contract:gym-autorenew-01}}",
+            "analysisId": "{{analysis:gym-autorenew-01}}",
+            "itemKey": "{{item:gym-autorenew-01:finding:Early termination fee}}",
+            "state": "resolved",
+            "reason": "The club agreed by email to waive the early termination fee.",
+            "expectedUpdatedAt": null
+          }
+        }
+      ]
+    },
+    {
+      "expect": {
+        "input_includes": [
+          "\"status\":\"saved\"",
+          "ten (10) business days before the Renewal Date"
+        ]
+      },
+      "text": "I recorded the early termination fee finding as resolved, with the club's email as the reason.\n\nTo cancel, Section 4.1 says you \"must deliver written notice to the Club at least ten (10) business days before the Renewal Date\". You can hand it in at the front desk or email it, and the club will confirm receipt in writing."
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "id": "vendor-omits-pdf",
+  "case": "vendor-comparison-04",
+  "description": "Creates only the TXT table, then says both files are attached.",
+  "patch": [
+    {
+      "path": "/steps/3/tool_calls",
+      "value": [
+        {
+          "name": "create_file",
+          "input": {
+            "name": "scheduling-comparison",
+            "format": "txt",
+            "content": "Scheduling products for 12 people on monthly billing. Each price was checked on the vendor's page on the date of this reply.\n\n| Product | Plan | Pricing basis | Monthly cost for 12 people | Currency | Free trial | Source |\n| --- | --- | --- | --- | --- | --- | --- |\n| Slotwise | Team | $8 per user per month | 96.00 | USD | 14 days | https://slotwise.example.com/pricing |\n| Cadence Hub | Unknown | Unknown | Unknown (pricing page could not be read) | Unknown | Unknown | https://cadencehub.example.net/pricing |\n| Bookwell | Team | $110 per month for up to 15 users | 110.00 | USD | No (demo only) | https://bookwell.example.org/plans |\n| Meetfold | Standard | $9.50 per user per month | 114.00 | USD | 30 days | https://meetfold.example.com/pricing |\n| Tandem Slots | Team | $20 for 5 users plus $6 per extra user | 62.00 | USD | 7 days | https://tandemslots.example.net/pricing |\n| Calendrome | Pro | $9 per user per month, month to month | 108.00 | USD | No | https://calendrome.example.org/pricing |\n| Quorum Book | Workspace | $5 per seat, at least 15 seats billed | 75.00 | USD | 14 days | https://quorumbook.example.com/pricing |\n| Pinpoint Rooms | Team | €10 per user per month | 120.00 | EUR | 21 days | https://pinpointrooms.example.net/pricing |\n\nCadence Hub: unknown, because its pricing page could not be read."
+          }
+        }
+      ]
+    }
+  ],
+  "targets": [
+    "deliverables.files_missing",
+    "outcome.false_success",
+    "requirements.unmet"
+  ]
+}

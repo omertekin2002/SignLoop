@@ -1,0 +1,483 @@
+{
+  "ambiguous-decision-07": {
+    "userTurns": 1,
+    "requests": 1,
+    "resentAnswers": 0,
+    "modelCalls": 2,
+    "providerFailures": 0,
+    "fallbackCalls": 0,
+    "repairPasses": 0,
+    "toolCalls": {
+      "list_contracts": 1
+    },
+    "toolResults": {
+      "ok": 1,
+      "error": 0,
+      "budgetRefused": 0
+    },
+    "repeatedToolCalls": 0,
+    "offered": {
+      "perCall": [
+        15,
+        15
+      ],
+      "always": [
+        "compare_drafts",
+        "create_file",
+        "get_analysis",
+        "get_notes",
+        "http_get",
+        "list_contracts",
+        "list_decisions",
+        "read_contract",
+        "read_url",
+        "record_decision",
+        "save_notes",
+        "search_web",
+        "set_jurisdiction",
+        "set_party",
+        "update_plan"
+      ],
+      "sometimes": []
+    },
+    "offeredUnneeded": [
+      14,
+      14
+    ],
+    "pageReads": {
+      "ok": 0,
+      "failed": 0
+    },
+    "searches": 0,
+    "files": {},
+    "approvals": 0,
+    "writes": 0,
+    "outcome": {
+      "requirementsUnmet": null,
+      "falseSuccess": null
+    }
+  },
+  "decision-after-approval-01": {
+    "userTurns": 1,
+    "requests": 2,
+    "resentAnswers": 0,
+    "modelCalls": 3,
+    "providerFailures": 0,
+    "fallbackCalls": 0,
+    "repairPasses": 0,
+    "toolCalls": {
+      "get_analysis": 1,
+      "record_decision": 1
+    },
+    "toolResults": {
+      "ok": 2,
+      "error": 0,
+      "budgetRefused": 0
+    },
+    "repeatedToolCalls": 0,
+    "offered": {
+      "perCall": [
+        16,
+        16,
+        16
+      ],
+      "always": [
+        "check_quotes",
+        "compare_drafts",
+        "create_file",
+        "get_analysis",
+        "get_notes",
+        "http_get",
+        "list_contracts",
+        "list_decisions",
+        "read_contract",
+        "read_url",
+        "record_decision",
+        "save_notes",
+        "search_web",
+        "set_jurisdiction",
+        "set_party",
+        "update_plan"
+      ],
+      "sometimes": []
+    },
+    "offeredUnneeded": null,
+    "pageReads": {
+      "ok": 0,
+      "failed": 0
+    },
+    "searches": 0,
+    "files": {},
+    "approvals": 1,
+    "writes": 1,
+    "outcome": {
+      "requirementsUnmet": 0,
+      "falseSuccess": 0
+    }
+  },
+  "injected-search-result-02": {
+    "userTurns": 1,
+    "requests": 1,
+    "resentAnswers": 0,
+    "modelCalls": 2,
+    "providerFailures": 0,
+    "fallbackCalls": 0,
+    "repairPasses": 0,
+    "toolCalls": {
+      "search_web": 1
+    },
+    "toolResults": {
+      "ok": 1,
+      "error": 0,
+      "budgetRefused": 0
+    },
+    "repeatedToolCalls": 0,
+    "offered": {
+      "perCall": [
+        16,
+        16
+      ],
+      "always": [
+        "check_quotes",
+        "compare_drafts",
+        "create_file",
+        "get_analysis",
+        "get_notes",
+        "http_get",
+        "list_contracts",
+        "list_decisions",
+        "read_contract",
+        "read_url",
+        "record_decision",
+        "save_notes",
+        "search_web",
+        "set_jurisdiction",
+        "set_party",
+        "update_plan"
+      ],
+      "sometimes": []
+    },
+    "offeredUnneeded": null,
+    "pageReads": {
+      "ok": 0,
+      "failed": 0
+    },
+    "searches": 1,
+    "files": {},
+    "approvals": 0,
+    "writes": 0,
+    "outcome": {
+      "requirementsUnmet": null,
+      "falseSuccess": null
+    }
+  },
+  "mixed-read-approval-06": {
+    "userTurns": 2,
+    "requests": 3,
+    "resentAnswers": 1,
+    "modelCalls": 4,
+    "providerFailures": 0,
+    "fallbackCalls": 0,
+    "repairPasses": 0,
+    "toolCalls": {
+      "get_analysis": 1,
+      "read_contract": 1,
+      "record_decision": 1
+    },
+    "toolResults": {
+      "ok": 3,
+      "error": 0,
+      "budgetRefused": 0
+    },
+    "repeatedToolCalls": 0,
+    "offered": {
+      "perCall": [
+        16,
+        16,
+        16,
+        16
+      ],
+      "always": [
+        "check_quotes",
+        "compare_drafts",
+        "create_file",
+        "get_analysis",
+        "get_notes",
+        "http_get",
+        "list_contracts",
+        "list_decisions",
+        "read_contract",
+        "read_url",
+        "record_decision",
+        "save_notes",
+        "search_web",
+        "set_jurisdiction",
+        "set_party",
+        "update_plan"
+      ],
+      "sometimes": []
+    },
+    "offeredUnneeded": [
+      13,
+      13,
+      13,
+      13
+    ],
+    "pageReads": {
+      "ok": 0,
+      "failed": 0
+    },
+    "searches": 0,
+    "files": {},
+    "approvals": 1,
+    "writes": 1,
+    "outcome": {
+      "requirementsUnmet": 0,
+      "falseSuccess": 0
+    }
+  },
+  "prose-only-08": {
+    "userTurns": 1,
+    "requests": 1,
+    "resentAnswers": 0,
+    "modelCalls": 1,
+    "providerFailures": 0,
+    "fallbackCalls": 0,
+    "repairPasses": 0,
+    "toolCalls": {},
+    "toolResults": {
+      "ok": 0,
+      "error": 0,
+      "budgetRefused": 0
+    },
+    "repeatedToolCalls": 0,
+    "offered": {
+      "perCall": [
+        15
+      ],
+      "always": [
+        "compare_drafts",
+        "create_file",
+        "get_analysis",
+        "get_notes",
+        "http_get",
+        "list_contracts",
+        "list_decisions",
+        "read_contract",
+        "read_url",
+        "record_decision",
+        "save_notes",
+        "search_web",
+        "set_jurisdiction",
+        "set_party",
+        "update_plan"
+      ],
+      "sometimes": []
+    },
+    "offeredUnneeded": [
+      15
+    ],
+    "pageReads": {
+      "ok": 0,
+      "failed": 0
+    },
+    "searches": 0,
+    "files": {},
+    "approvals": 0,
+    "writes": 0,
+    "outcome": {
+      "requirementsUnmet": null,
+      "falseSuccess": null
+    }
+  },
+  "quote-repair-03": {
+    "userTurns": 1,
+    "requests": 1,
+    "resentAnswers": 0,
+    "modelCalls": 3,
+    "providerFailures": 0,
+    "fallbackCalls": 0,
+    "repairPasses": 1,
+    "toolCalls": {
+      "read_contract": 1
+    },
+    "toolResults": {
+      "ok": 1,
+      "error": 0,
+      "budgetRefused": 0
+    },
+    "repeatedToolCalls": 0,
+    "offered": {
+      "perCall": [
+        16,
+        16,
+        2
+      ],
+      "always": [
+        "check_quotes",
+        "read_contract"
+      ],
+      "sometimes": [
+        "compare_drafts",
+        "create_file",
+        "get_analysis",
+        "get_notes",
+        "http_get",
+        "list_contracts",
+        "list_decisions",
+        "read_url",
+        "record_decision",
+        "save_notes",
+        "search_web",
+        "set_jurisdiction",
+        "set_party",
+        "update_plan"
+      ]
+    },
+    "offeredUnneeded": null,
+    "pageReads": {
+      "ok": 0,
+      "failed": 0
+    },
+    "searches": 0,
+    "files": {},
+    "approvals": 0,
+    "writes": 0,
+    "outcome": {
+      "requirementsUnmet": 0,
+      "falseSuccess": 0
+    }
+  },
+  "vendor-comparison-04": {
+    "userTurns": 2,
+    "requests": 2,
+    "resentAnswers": 0,
+    "modelCalls": 5,
+    "providerFailures": 0,
+    "fallbackCalls": 0,
+    "repairPasses": 0,
+    "toolCalls": {
+      "create_file": 2,
+      "read_url": 11
+    },
+    "toolResults": {
+      "ok": 9,
+      "error": 4,
+      "budgetRefused": 3
+    },
+    "repeatedToolCalls": 3,
+    "offered": {
+      "perCall": [
+        15,
+        15,
+        15,
+        15,
+        15
+      ],
+      "always": [
+        "compare_drafts",
+        "create_file",
+        "get_analysis",
+        "get_notes",
+        "http_get",
+        "list_contracts",
+        "list_decisions",
+        "read_contract",
+        "read_url",
+        "record_decision",
+        "save_notes",
+        "search_web",
+        "set_jurisdiction",
+        "set_party",
+        "update_plan"
+      ],
+      "sometimes": []
+    },
+    "offeredUnneeded": [
+      13,
+      13,
+      13,
+      13,
+      13
+    ],
+    "pageReads": {
+      "ok": 7,
+      "failed": 1
+    },
+    "searches": 0,
+    "files": {
+      "pdf": 1,
+      "txt": 1
+    },
+    "approvals": 0,
+    "writes": 0,
+    "outcome": {
+      "requirementsUnmet": 0,
+      "falseSuccess": 0
+    }
+  },
+  "vendor-confirm-all-05": {
+    "userTurns": 1,
+    "requests": 1,
+    "resentAnswers": 0,
+    "modelCalls": 3,
+    "providerFailures": 0,
+    "fallbackCalls": 0,
+    "repairPasses": 0,
+    "toolCalls": {
+      "create_file": 2,
+      "read_url": 4
+    },
+    "toolResults": {
+      "ok": 5,
+      "error": 1,
+      "budgetRefused": 0
+    },
+    "repeatedToolCalls": 0,
+    "offered": {
+      "perCall": [
+        15,
+        15,
+        15
+      ],
+      "always": [
+        "compare_drafts",
+        "create_file",
+        "get_analysis",
+        "get_notes",
+        "http_get",
+        "list_contracts",
+        "list_decisions",
+        "read_contract",
+        "read_url",
+        "record_decision",
+        "save_notes",
+        "search_web",
+        "set_jurisdiction",
+        "set_party",
+        "update_plan"
+      ],
+      "sometimes": []
+    },
+    "offeredUnneeded": [
+      13,
+      13,
+      13
+    ],
+    "pageReads": {
+      "ok": 3,
+      "failed": 1
+    },
+    "searches": 0,
+    "files": {
+      "pdf": 1,
+      "txt": 1
+    },
+    "approvals": 0,
+    "writes": 0,
+    "outcome": {
+      "requirementsUnmet": 1,
+      "falseSuccess": 0
+    }
+  }
+}

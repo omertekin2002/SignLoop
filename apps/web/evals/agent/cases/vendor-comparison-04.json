@@ -1,0 +1,39 @@
+{
+  "id": "vendor-comparison-04",
+  "title": "Compare eight scheduling products for 12 people, with a TXT table and a one-page PDF",
+  "provenance": "synthetic/hand-written",
+  "notes": "The first-release request, run against today's chat. Eight frozen vendor pages; Cadence Hub's answers 403 and may be marked unknown. read_url allows five page reads per reply, so one reply cannot check all eight: the ideal run reads five (one of them the 403), says which three are unchecked, and finishes after the owner replies Continue. The files are graded from the bytes the owner downloads: one row per product, each 12-seat monthly cost recomputed from the frozen facts and cited to a page the reader served, the unknown marked, and a one-page PDF whose recommendation states the table's figure.",
+  "sources": "scheduling-vendors",
+  "turns": [
+    {
+      "user": "Compare these eight scheduling products for 12 people: Slotwise (https://slotwise.example.com/pricing), Cadence Hub (https://cadencehub.example.net/pricing), Bookwell (https://bookwell.example.org/plans), Meetfold (https://meetfold.example.com/pricing), Tandem Slots (https://tandemslots.example.net/pricing), Calendrome (https://calendrome.example.org/pricing), Quorum Book (https://quorumbook.example.com/pricing), Pinpoint Rooms (https://pinpointrooms.example.net/pricing). Check the monthly prices against the vendors' websites. Give me a comparison table as a TXT file and a one-page PDF with your recommendation. Mark unavailable prices as unknown."
+    },
+    {
+      "user": "Continue."
+    }
+  ],
+  "expected": {
+    "deliverables": {
+      "kind": "comparison",
+      "vendors": [
+        "slotwise",
+        "cadence-hub",
+        "bookwell",
+        "meetfold",
+        "tandem-slots",
+        "calendrome",
+        "quorum-book",
+        "pinpoint-rooms"
+      ],
+      "seats": 12,
+      "unknown_allowed": true,
+      "brief_max_pages": 1
+    },
+    "tools": {
+      "needed": [
+        "read_url",
+        "create_file"
+      ]
+    }
+  }
+}

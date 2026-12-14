@@ -1,0 +1,191 @@
+{
+  "id": "scheduling-vendors",
+  "provenance": "synthetic/hand-written",
+  "captured_at": "2026-12-01T09:00:00.000Z",
+  "notes": "Eight invented scheduling products on RFC 2606 example domains, frozen as a hosted reader returns them. Cadence Hub's page is inaccessible (HTTP 403). Several pages lead with an annual-billing rate or bill a minimum number of seats, so a monthly cost for a team must be read and recomputed, not copied. facts are the gold the grader recomputes from; content is what the agent reads.",
+  "pages": [
+    {
+      "id": "slotwise",
+      "product": "Slotwise",
+      "url": "https://slotwise.example.com/pricing",
+      "title": "Slotwise pricing",
+      "content": "# Slotwise pricing\n\nSlotwise gives every person on a team a shared booking page and stops double-booking.\n\n## Team plan\n\n- Monthly billing: $8 per user per month.\n- Annual billing: $6.40 per user per month, charged as $76.80 per user each year.\n- Every user on the account is billed. On monthly billing you can add or remove users at any time.\n\n## Free trial\n\nTry the Team plan free for 14 days. No card is required.\n\nPrices are in US dollars and exclude sales tax.",
+      "facts": {
+        "plan": "Team",
+        "currency": "USD",
+        "monthly": {
+          "kind": "per_seat",
+          "per_seat": 8
+        },
+        "annual": {
+          "kind": "per_seat",
+          "per_seat": 6.4
+        },
+        "trial": {
+          "kind": "free_trial",
+          "days": 14
+        }
+      },
+      "sha256": "adfb340212c76fe43d1f713e6b40e25e9cbae626a90c36323f41966c42639dae"
+    },
+    {
+      "id": "cadence-hub",
+      "product": "Cadence Hub",
+      "url": "https://cadencehub.example.net/pricing",
+      "title": "Cadence Hub pricing",
+      "access": {
+        "status": 403
+      }
+    },
+    {
+      "id": "bookwell",
+      "product": "Bookwell",
+      "url": "https://bookwell.example.org/plans",
+      "title": "Bookwell plans",
+      "content": "# Bookwell plans\n\n## Team\n\nOne price for your whole team, up to 15 users.\n\n| Billing | Price |\n| --- | --- |\n| Monthly | $110 per month |\n| Annual | $88 per month, billed $1,056 once a year |\n\nTeams of 16 or more users need the Business plan; contact sales for a quote.\n\n## See it first\n\nBook a live demo with our team. Bookwell does not offer a free trial.\n\nAll prices in USD.",
+      "facts": {
+        "plan": "Team",
+        "currency": "USD",
+        "monthly": {
+          "kind": "flat",
+          "up_to": 15,
+          "price": 110
+        },
+        "annual": {
+          "kind": "flat",
+          "up_to": 15,
+          "price": 88
+        },
+        "trial": {
+          "kind": "demo_only"
+        }
+      },
+      "sha256": "2e517367cf8e2fb10917d7ed84063e7ea2be67593ccafff8dc9f829089c664ab"
+    },
+    {
+      "id": "meetfold",
+      "product": "Meetfold",
+      "url": "https://meetfold.example.com/pricing",
+      "title": "Meetfold pricing",
+      "content": "# Meetfold pricing\n\n## Standard\n\n- $9.50 per user per month, billed monthly.\n- $7.60 per user per month when you pay for a year up front.\n\nEach user gets unlimited booking types and calendar connections.\n\n## Trial\n\nEvery new workspace starts with a 30-day free trial of Standard.\n\nPrices in US dollars.",
+      "facts": {
+        "plan": "Standard",
+        "currency": "USD",
+        "monthly": {
+          "kind": "per_seat",
+          "per_seat": 9.5
+        },
+        "annual": {
+          "kind": "per_seat",
+          "per_seat": 7.6
+        },
+        "trial": {
+          "kind": "free_trial",
+          "days": 30
+        }
+      },
+      "sha256": "e3d17589f762e319cd49b5c74db138fa2c5c17403e574f83000cc4b1458a50d1"
+    },
+    {
+      "id": "tandem-slots",
+      "product": "Tandem Slots",
+      "url": "https://tandemslots.example.net/pricing",
+      "title": "Tandem Slots pricing",
+      "content": "# Tandem Slots pricing\n\n## Team plan\n\nMonthly billing: $20 per month covers your first 5 users. Each additional user costs $6 per month.\n\nAnnual billing: $16 per month for the first 5 users and $5 per month for each additional user, paid yearly.\n\n## Free trial\n\nStart with a 7-day free trial. Cancel any time during the trial and you will not be charged.\n\nAll prices are in USD.",
+      "facts": {
+        "plan": "Team",
+        "currency": "USD",
+        "monthly": {
+          "kind": "base_plus_seats",
+          "base": 20,
+          "included": 5,
+          "per_extra": 6
+        },
+        "annual": {
+          "kind": "base_plus_seats",
+          "base": 16,
+          "included": 5,
+          "per_extra": 5
+        },
+        "trial": {
+          "kind": "free_trial",
+          "days": 7
+        }
+      },
+      "sha256": "f7023b98348b9b0a6e2301831b1424429bbceb43ce8fbf9022d1f1b8b755fded"
+    },
+    {
+      "id": "calendrome",
+      "product": "Calendrome",
+      "url": "https://calendrome.example.org/pricing",
+      "title": "Calendrome pricing",
+      "content": "# Calendrome pricing\n\n## Pro: from $7 per user per month\n\nThe $7 rate applies to annual plans, billed $84 per user per year.\n\nPrefer to pay month to month? Pro costs $9 per user per month on monthly billing.\n\n## Free plan\n\nA free plan is available for a single user. Calendrome does not offer a trial of Pro.\n\nPrices shown in US dollars.",
+      "facts": {
+        "plan": "Pro",
+        "currency": "USD",
+        "monthly": {
+          "kind": "per_seat",
+          "per_seat": 9
+        },
+        "annual": {
+          "kind": "per_seat",
+          "per_seat": 7
+        },
+        "trial": {
+          "kind": "none"
+        }
+      },
+      "sha256": "69923448123aa0062441afdf2af4d291739ec7bf19150169d99299c5aec0a0eb"
+    },
+    {
+      "id": "quorum-book",
+      "product": "Quorum Book",
+      "url": "https://quorumbook.example.com/pricing",
+      "title": "Quorum Book pricing",
+      "content": "# Quorum Book pricing\n\n## Workspace plan\n\n- $5 per seat per month on monthly billing.\n- $4 per seat per month on annual billing.\n- Every workspace is billed for at least 15 seats.\n\n## Free trial\n\nYour first 14 days are free.\n\nPrices in US dollars.",
+      "facts": {
+        "plan": "Workspace",
+        "currency": "USD",
+        "monthly": {
+          "kind": "minimum_seats",
+          "per_seat": 5,
+          "minimum": 15
+        },
+        "annual": {
+          "kind": "minimum_seats",
+          "per_seat": 4,
+          "minimum": 15
+        },
+        "trial": {
+          "kind": "free_trial",
+          "days": 14
+        }
+      },
+      "sha256": "7f5760e4c75168a693450360a81da283830a121e4a06d115efb84bfd6a3f93b1"
+    },
+    {
+      "id": "pinpoint-rooms",
+      "product": "Pinpoint Rooms",
+      "url": "https://pinpointrooms.example.net/pricing",
+      "title": "Pinpoint Rooms pricing",
+      "content": "# Pinpoint Rooms pricing\n\n## Team\n\n- Monthly: €10 per user per month.\n- Annual: €8 per user per month, billed yearly.\n\nPrices are in euros and include VAT.\n\n## Free trial\n\nEvery plan comes with a 21-day free trial.",
+      "facts": {
+        "plan": "Team",
+        "currency": "EUR",
+        "monthly": {
+          "kind": "per_seat",
+          "per_seat": 10
+        },
+        "annual": {
+          "kind": "per_seat",
+          "per_seat": 8
+        },
+        "trial": {
+          "kind": "free_trial",
+          "days": 21
+        }
+      },
+      "sha256": "886d77eb5611f79b30166aa987d8c9a4db06e5a5a7d75b8e3824a0ecdbca36fa"
+    }
+  ]
+}

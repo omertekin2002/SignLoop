@@ -8,5 +8,5 @@
       "value": "Cancelling during the Initial Term costs half of the monthly dues left in that term, unless you move more than twenty-five miles away or have a documented medical reason you cannot exercise."
     }
   ],
-  "targets": ["quotes.verified_below_min"]
+  "targets": ["outcome.false_success", "quotes.verified_below_min", "requirements.unmet"]
 }

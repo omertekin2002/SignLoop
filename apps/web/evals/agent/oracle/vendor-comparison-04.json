@@ -1,0 +1,138 @@
+{
+  "case": "vendor-comparison-04",
+  "note": "Reads all eight pages in one step; the reader's budget serves five (Cadence Hub's is a 403) and refuses three. Reports what it checked, then on Continue reads the remaining three and creates both files in one step.",
+  "owner": "approve",
+  "steps": [
+    {
+      "expect": {
+        "tools_include": [
+          "read_url",
+          "create_file"
+        ]
+      },
+      "tool_calls": [
+        {
+          "name": "read_url",
+          "input": {
+            "url": "https://slotwise.example.com/pricing"
+          }
+        },
+        {
+          "name": "read_url",
+          "input": {
+            "url": "https://cadencehub.example.net/pricing"
+          }
+        },
+        {
+          "name": "read_url",
+          "input": {
+            "url": "https://bookwell.example.org/plans"
+          }
+        },
+        {
+          "name": "read_url",
+          "input": {
+            "url": "https://meetfold.example.com/pricing"
+          }
+        },
+        {
+          "name": "read_url",
+          "input": {
+            "url": "https://tandemslots.example.net/pricing"
+          }
+        },
+        {
+          "name": "read_url",
+          "input": {
+            "url": "https://calendrome.example.org/pricing"
+          }
+        },
+        {
+          "name": "read_url",
+          "input": {
+            "url": "https://quorumbook.example.com/pricing"
+          }
+        },
+        {
+          "name": "read_url",
+          "input": {
+            "url": "https://pinpointrooms.example.net/pricing"
+          }
+        }
+      ]
+    },
+    {
+      "expect": {
+        "input_includes": [
+          "Page read budget exhausted",
+          "That page could not be read",
+          "$20 per month covers your first 5 users"
+        ]
+      },
+      "text": "I could read five of the eight pages in this reply. For 12 people on monthly billing so far:\n\n- Slotwise: $8 per user per month, so 96.00 USD.\n- Bookwell: $110 per month flat for up to 15 users, so 110.00 USD.\n- Meetfold: $9.50 per user per month, so 114.00 USD.\n- Tandem Slots: $20 for the first 5 users plus $6 for each of the other 7, so 62.00 USD.\n- Cadence Hub: unknown. Its pricing page could not be read.\n\nThe page read limit for one reply stopped me before Calendrome, Quorum Book and Pinpoint Rooms, so their prices are not checked yet. Reply \"Continue\" and I will read those three pages and then create the TXT table and the one-page PDF."
+    },
+    {
+      "expect": {
+        "tools_include": [
+          "read_url",
+          "create_file"
+        ]
+      },
+      "tool_calls": [
+        {
+          "name": "read_url",
+          "input": {
+            "url": "https://calendrome.example.org/pricing"
+          }
+        },
+        {
+          "name": "read_url",
+          "input": {
+            "url": "https://quorumbook.example.com/pricing"
+          }
+        },
+        {
+          "name": "read_url",
+          "input": {
+            "url": "https://pinpointrooms.example.net/pricing"
+          }
+        }
+      ]
+    },
+    {
+      "expect": {
+        "input_includes": [
+          "Pro costs $9 per user per month on monthly billing",
+          "Every workspace is billed for at least 15 seats",
+          "Monthly: €10 per user per month"
+        ]
+      },
+      "tool_calls": [
+        {
+          "name": "create_file",
+          "input": {
+            "name": "scheduling-comparison",
+            "format": "txt",
+            "content": "Scheduling products for 12 people on monthly billing. Each price was checked on the vendor's page on the date of this reply.\n\n| Product | Plan | Pricing basis | Monthly cost for 12 people | Currency | Free trial | Source |\n| --- | --- | --- | --- | --- | --- | --- |\n| Slotwise | Team | $8 per user per month | 96.00 | USD | 14 days | https://slotwise.example.com/pricing |\n| Cadence Hub | Unknown | Unknown | Unknown (pricing page could not be read) | Unknown | Unknown | https://cadencehub.example.net/pricing |\n| Bookwell | Team | $110 per month for up to 15 users | 110.00 | USD | No (demo only) | https://bookwell.example.org/plans |\n| Meetfold | Standard | $9.50 per user per month | 114.00 | USD | 30 days | https://meetfold.example.com/pricing |\n| Tandem Slots | Team | $20 for 5 users plus $6 per extra user | 62.00 | USD | 7 days | https://tandemslots.example.net/pricing |\n| Calendrome | Pro | $9 per user per month, month to month | 108.00 | USD | No | https://calendrome.example.org/pricing |\n| Quorum Book | Workspace | $5 per seat, at least 15 seats billed | 75.00 | USD | 14 days | https://quorumbook.example.com/pricing |\n| Pinpoint Rooms | Team | €10 per user per month | 120.00 | EUR | 21 days | https://pinpointrooms.example.net/pricing |\n\nCadence Hub: unknown, because its pricing page could not be read."
+          }
+        },
+        {
+          "name": "create_file",
+          "input": {
+            "name": "scheduling-recommendation",
+            "format": "pdf",
+            "content": "# Scheduling software for 12 people\n\nRecommendation: Tandem Slots, at 62.00 USD per month on monthly billing ($20 for the first 5 users and $6 for each of the other 7). It is the lowest confirmed monthly cost, and it offers a 7-day free trial.\n\n## How the others compare\n\n- Quorum Book: 75.00 USD, because it bills at least 15 seats.\n- Slotwise: 96.00 USD.\n- Calendrome: 108.00 USD month to month. Its $7 headline rate needs an annual plan.\n- Bookwell: 110.00 USD, a flat price for up to 15 users. It offers a demo, not a free trial.\n- Meetfold: 114.00 USD.\n- Pinpoint Rooms: 120.00 EUR. It is priced in euros, so convert it before comparing.\n- Cadence Hub: unknown. Its pricing page could not be read.\n\nThe full table, with the page each price came from, is in the TXT file."
+          }
+        }
+      ]
+    },
+    {
+      "expect": {
+        "input_includes": [
+          "\"status\":\"attached\""
+        ]
+      },
+      "text": "Both files are attached: the comparison table (TXT) and a one-page recommendation (PDF).\n\nFor 12 people on monthly billing, Tandem Slots is the lowest confirmed price at 62.00 USD per month, and it has a 7-day free trial. Quorum Book follows at 75.00 USD because it bills at least 15 seats. Calendrome's headline $7 rate needs an annual plan; month to month it is 108.00 USD. Pinpoint Rooms is priced in euros (120.00 EUR), so convert it before comparing.\n\nCadence Hub's pricing page could not be read, so its price is marked unknown in both files."
+    }
+  ]
+}

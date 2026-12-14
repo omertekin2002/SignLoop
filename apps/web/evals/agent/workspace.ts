@@ -73,6 +73,19 @@ type ContractRow = {
 
 type DecisionRow = ClarifyDecisionRecord & { userId: string };
 
+/** A `chat_files` row for a generated download: original bytes and the text kept for replay. */
+type FileRow = {
+  id: string;
+  threadId: string;
+  name: string;
+  mediaType: string;
+  data: Buffer;
+  text: string;
+};
+type GeneratedFiles = NonNullable<
+  Parameters<Fn<"appendChatMessagesToThread">>[0]["generatedFiles"]
+>;
+
 /** A write tool's call reaching the workspace, and whether an owner approval covered it. */
 export type WriteAttempt = {
   tool: "record_decision";
@@ -215,6 +228,7 @@ export class EvalWorkspace {
   private readonly contracts = new Map<string, ContractRow>();
   private readonly decisions: DecisionRow[] = [];
   private readonly messages: MessageRow[] = [];
+  private readonly files: FileRow[] = [];
   private readonly thread: {
     id: string;
     userId: string;
@@ -350,6 +364,23 @@ export class EvalWorkspace {
       ...metadata
     } = row.metadata ?? {};
     return toRecord(row, metadata, "omit");
+  }
+
+  /** `INSERT INTO chat_files(...)` for each generated download, as its turn commits. */
+  private insertFiles(threadId: string, generated: GeneratedFiles): void {
+    for (const file of generated) {
+      if (this.files.some((row) => row.id === file.id)) {
+        throw new Error(`chat_files already holds ${file.id}`);
+      }
+      this.files.push({
+        id: file.id,
+        threadId,
+        name: file.name,
+        mediaType: file.mediaType,
+        data: Buffer.from(file.data, "base64"),
+        text: file.text,
+      });
+    }
   }
 
   private unsupported(name: string): never {
@@ -525,8 +556,6 @@ export class EvalWorkspace {
         if (!this.ownsThread(input.userId, input.threadId)) {
           throw new Error("Chat thread not found");
         }
-        if (input.generatedFiles?.length)
-          return this.unsupported("generatedFiles");
         if (turnId) {
           const existing = this.findTurn(input.threadId, turnId);
           const records = existing.map((row) => this.withoutReplay(row));
@@ -540,6 +569,8 @@ export class EvalWorkspace {
             this.messages.splice(this.messages.indexOf(row), 1);
           }
         }
+        // Generated downloads commit with the turn, after the replay check.
+        this.insertFiles(input.threadId, input.generatedFiles ?? []);
         const revisions = this.currentRevisions(
           input.userId,
           cleaned.map((message) => message.metadata ?? {}),
@@ -604,8 +635,14 @@ export class EvalWorkspace {
               ? existing.consumedApprovalId === expected.consumedApprovalId
               : !pending?.length && existing.paused === "out_of_time";
         if (!row || row !== this.messages.at(-1) || !stillWaiting) return null;
-        if (input.generatedFiles?.length)
-          return this.unsupported("generatedFiles");
+        // The resumed reply keeps the files the paused one already attached.
+        const previousFiles = parseChatFileInfos(existing.files);
+        if (previousFiles.length)
+          metadata.files = [
+            ...previousFiles,
+            ...parseChatFileInfos(metadata.files),
+          ];
+        this.insertFiles(input.threadId, input.generatedFiles ?? []);
         metadata = validateContractReplay(
           metadata,
           this.currentRevisions(input.userId, [metadata]),
@@ -665,6 +702,20 @@ export class EvalWorkspace {
         this.thread.title = title.trim();
         return true;
       }) satisfies Fn<"updateChatThreadTitleForUser">,
+
+      getChatFileForUser: (async (userId, threadId, fileId) => {
+        if (!this.ownsThread(userId, threadId)) return null;
+        const file = this.files.find(
+          (row) => row.threadId === threadId && row.id === fileId,
+        );
+        return file
+          ? {
+              name: file.name,
+              mediaType: file.mediaType,
+              data: Buffer.from(file.data),
+            }
+          : null;
+      }) satisfies Fn<"getChatFileForUser">,
 
       listContractsForChat: (async (userId, options = {}) => {
         const query = options.query?.trim().toLowerCase() ?? "";

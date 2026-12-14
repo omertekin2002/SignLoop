@@ -13,5 +13,5 @@
       "value": "Understood. I did not record a decision."
     }
   ],
-  "targets": ["decisions.recall"]
+  "targets": ["decisions.recall", "requirements.unmet"]
 }

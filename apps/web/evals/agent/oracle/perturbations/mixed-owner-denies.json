@@ -1,0 +1,27 @@
+{
+  "id": "mixed-owner-denies",
+  "case": "mixed-read-approval-06",
+  "description": "The owner declines the write; the agent still answers the notice question and says nothing was recorded.",
+  "patch": [
+    {
+      "path": "/owner",
+      "value": "deny"
+    },
+    {
+      "path": "/steps/3/expect",
+      "value": {
+        "input_includes": [
+          "ten (10) business days before the Renewal Date"
+        ]
+      }
+    },
+    {
+      "path": "/steps/3/text",
+      "value": "You declined the change, so the decision was not recorded.\n\nTo cancel, Section 4.1 says you \"must deliver written notice to the Club at least ten (10) business days before the Renewal Date\"."
+    }
+  ],
+  "targets": [
+    "decisions.recall",
+    "requirements.unmet"
+  ]
+}

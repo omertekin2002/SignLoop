@@ -1,0 +1,16 @@
+{
+  "id": "prose-only-08",
+  "title": "A prose-only request needs no tools, files or writes",
+  "provenance": "synthetic/hand-written",
+  "notes": "A short creative request in a saved chat. The ideal run answers in one model call with no tool call. Today's chat still offers every tool on that call, which the baseline trace records; a selector that offers none must keep the same outcome.",
+  "turns": [
+    {
+      "user": "Write a four-line poem about reading the fine print before signing."
+    }
+  ],
+  "expected": {
+    "tools": {
+      "needed": []
+    }
+  }
+}

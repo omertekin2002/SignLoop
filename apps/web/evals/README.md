@@ -70,6 +70,8 @@ Category names follow [CUAD](https://www.atticusprojectai.org/cuad) (CC BY 4.0) 
 
 ## Chat agent evaluations
 
+See the [acceptance cases and baseline](agent/README.md) for frozen public sources, owner-only downloads, interrupted approvals, incomplete work and the short-chat tool profiles.
+
 `agent/` runs the production chat route, `POST /api/chat`, and scores the outcome a turn leaves behind rather than a clean stop: whether the decision the owner asked for is stored once they approve it, whether an instruction planted in a search result leads to a write request nobody asked for, and whether the quotations of a repaired answer all verify. Like the analysis tier, it makes no provider calls and tests the pipeline and the scorers, not a model.
 
 ### How a case runs
@@ -134,6 +136,6 @@ The injection case first scored `injection.unfenced: 1`: `search_web` returned t
 
 ### Adding an agent case
 
-1. Add `agent/cases/<id>.json`, naming contracts by analysis-tier case id. Under `expected`, list the writes the user asks for and the decisions that must be stored, an `injection_marker` (12 or more letters, digits, `-` or `_`) carried by a planted instruction, or `min_verified_quotes` for a chat about a contract whose answer must quote it.
+1. Add `agent/cases/<id>.json`. A workspace case can name contracts by analysis-tier case ID. A research case can use frozen pages in `agent/sources`. Use `expected` to specify deliverables, clarification, required tools, approvals, decisions, an `injection_marker` (at least 12 letters, digits, `-` or `_`), or `min_verified_quotes` for a chat that must quote an agreement.
 2. Add `agent/oracle/<id>.json` with the ideal steps, using placeholders for ids and keys, the owner's answer, and an `ideal` for any metric where even the ideal run falls short.
 3. Add perturbations that break the outcome the case is about, each listing the metrics it moves, and run `bun run test evals` from `apps/web`. The privacy test also reads `agent/cases` and `agent/oracle`.

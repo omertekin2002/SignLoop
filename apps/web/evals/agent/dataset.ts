@@ -17,9 +17,12 @@ import {
   type AgentCase,
   type AgentOracle,
 } from "./case-schema";
+import { loadFrozenSourceSet, type FrozenSourceSet } from "./sources";
 
 /** Fixed owner of every agent-tier workspace; never a real account id. */
 export const EVAL_OWNER_ID = "eval-owner-agent-tier";
+/** Another signed-in owner, who must not reach the evaluation owner's files. */
+export const EVAL_FOREIGN_OWNER_ID = "eval-foreign-owner-agent-tier";
 
 /** A workspace contract: an analysis-tier case, its stored analysis, and its checklist keys. */
 export type WorkspaceContractFixture = {
@@ -41,6 +44,8 @@ export type LoadedAgentCase = {
   turnIds: string[];
   contracts: Map<string, WorkspaceContractFixture>;
   focusContractId: string | null;
+  /** The frozen pages the reader serves for this case, or null when it reads none. */
+  sources: FrozenSourceSet | null;
 };
 
 /** Deterministic ids, derived like the analysis tier's contract ids. */
@@ -166,6 +171,26 @@ export function buildAgentCase(
     }
   };
   if (spec.focus !== undefined) knownItem(spec.focus, undefined, "focus");
+  let sources: FrozenSourceSet | null = null;
+  if (spec.sources !== undefined) {
+    try {
+      sources = loadFrozenSourceSet(spec.sources);
+    } catch (error) {
+      problems.push(error instanceof Error ? error.message : String(error));
+    }
+  }
+  const deliverables = spec.expected.deliverables;
+  if (deliverables) {
+    if (!spec.sources) problems.push("deliverables need a frozen source set");
+    for (const vendor of deliverables.vendors) {
+      if (sources && !sources.pages.some((page) => page.id === vendor)) {
+        problems.push(`deliverables name ${vendor}, which ${spec.sources} lacks`);
+      }
+    }
+    if (new Set(deliverables.vendors).size !== deliverables.vendors.length) {
+      problems.push("deliverables name a vendor twice");
+    }
+  }
   spec.expected.writes.forEach((write, index) =>
     knownItem(write.contract, write.item, `expected.writes[${index}]`),
   );
@@ -185,6 +210,7 @@ export function buildAgentCase(
     ),
     contracts,
     focusContractId: spec.focus ? contracts.get(spec.focus)!.id : null,
+    sources,
   };
 }
 
