@@ -35,6 +35,8 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[]): string
     "                 updates, the changes you approved or declined, the sources it captured",
     "                 and every version of its files. \"published\" is true for a version it",
     "                 delivered to the chat. The others are provisional drafts.",
+    '                 Each action includes the proposed change, your decision and its time',
+    '                 when available. An unanswered proposal has a null "approved" value.',
     '                 Matching "fileId" values link revisions across tasks. Each "id" identifies',
     '                 a single immutable version. Its "digest" is the SHA-256 of the download.',
     '                 "jobs" lists isolated runs, test results and capped logs when present.',

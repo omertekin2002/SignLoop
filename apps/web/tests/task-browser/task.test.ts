@@ -1,5 +1,6 @@
 import {
   database,
+  db,
   setupTaskDatabase,
   taskOwner,
 } from "@/lib/chat-runs/test-database";
@@ -38,10 +39,24 @@ import {
 import { jobs } from "@/lib/chat-runs/compute/jobs";
 import type { executeSandbox } from "@/lib/chat-runs/compute/sandbox";
 import { POST as upload } from "@/app/api/chat/files/route";
-import { getInferenceQuota } from "@/lib/server-db";
+import {
+  createAnalysisForContract,
+  createContractForUser,
+  getContractWithLatestAnalysisForUser,
+  getInferenceQuota,
+  saveContractUploadForUser,
+} from "@/lib/server-db";
+import {
+  CONTRACT_ID as FIXTURE_CONTRACT_ID,
+  CONTRACT_TEXT,
+  storedAnalysis,
+} from "@/lib/fixtures/clarify-analysis";
 import { GET as usage } from "@/app/api/usage/route";
 import { POST as send } from "@/app/api/chat/route";
-import { GET as list } from "@/app/api/chat/threads/route";
+import {
+  GET as list,
+  POST as createThread,
+} from "@/app/api/chat/threads/route";
 import { GET as thread } from "@/app/api/chat/threads/[id]/route";
 import { GET as file } from "@/app/api/chat/threads/[id]/files/[fileId]/route";
 import { GET as screenshot } from "@/app/api/chat/runs/[id]/sources/[sourceId]/screenshot/route";
@@ -138,7 +153,11 @@ async function bridge(request: Request, theme: string, faults: Faults) {
       faults.loseAcceptance = false;
       return null;
     }
-  } else if (path === "/api/chat/threads") response = await list(request);
+  } else if (path === "/api/chat/threads")
+    response =
+      request.method === "POST"
+        ? await createThread(request)
+        : await list(request);
   else if (path.startsWith("/api/chat/threads/") && id) {
     if (sub === "files" && fileId)
       response = await file(request, {
@@ -188,6 +207,7 @@ async function device(
   width: number,
   theme: "light" | "dark",
   faults: Faults = {},
+  path?: string,
 ) {
   const access = randomUUID();
   const server = createServer(async (req, res) => {
@@ -250,7 +270,7 @@ async function device(
   const page = await context.newPage();
   page.setDefaultTimeout(7000);
   page.on("pageerror", (error) => issues.push(error.message.slice(0, 300)));
-  await page.goto(base + "/?" + owner.threadId);
+  await page.goto(base + (path ?? "/?" + owner.threadId));
   return page;
 }
 const button = (page: Page, name: string | RegExp) =>
@@ -285,6 +305,91 @@ async function accepted() {
   expect(run).toBeTruthy();
   return { ...owner, ...run! };
 }
+// A scrollable card may hold controls below the fold; none may overflow sideways.
+async function fitsWidth(page: Page) {
+  expect(
+    await card(page).evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  ).toBe(true);
+  for (const control of await card(page).getByRole("button").all()) {
+    await control.scrollIntoViewIfNeeded();
+    const box = await control.boundingBox();
+    expect(box).toBeTruthy();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+  }
+}
+const CONTRACT_TITLE = "Gym membership";
+async function analysedContract(userId: string) {
+  const contract = await createContractForUser({
+    userId,
+    title: CONTRACT_TITLE,
+  });
+  expect(
+    await saveContractUploadForUser({
+      userId,
+      contractId: contract.id,
+      projectId: null,
+      title: CONTRACT_TITLE,
+      fileName: "gym.txt",
+      storageKey: "task-browser-" + contract.id,
+      bucket: "test",
+      contentType: "text/plain",
+      sizeBytes: CONTRACT_TEXT.length,
+      extractionMethod: null,
+      extractionConfidence: null,
+      text: CONTRACT_TEXT,
+    }),
+  ).toBe("saved");
+  const current = await getContractWithLatestAnalysisForUser(
+    userId,
+    contract.id,
+  );
+  const { id: analysisId } = await createAnalysisForContract({
+    userId,
+    contractId: contract.id,
+    expectedRevision: current!.revision,
+    riskBadge: "LOW",
+    resultJson: JSON.parse(
+      JSON.stringify(storedAnalysis()).replaceAll(
+        FIXTURE_CONTRACT_ID,
+        contract.id,
+      ),
+    ),
+    llmProvider: "test",
+    llmModel: "test",
+  });
+  return { contractId: contract.id, analysisId };
+}
+async function savedFields(contractId: string) {
+  const { rows } = await db().query<{
+    jurisdiction: string | null;
+    notes: { acceptanceReasons: string; openQuestions: string }[];
+  }>(
+    `SELECT c.confirmed_jurisdiction AS jurisdiction,
+       coalesce((SELECT jsonb_agg(jsonb_build_object('acceptanceReasons',n.acceptance_reasons,
+         'openQuestions',n.open_questions)) FROM contract_notes n WHERE n.contract_id=c.id),'[]') AS notes
+     FROM contracts c WHERE c.id=$1`,
+    [contractId],
+  );
+  return rows[0]!;
+}
+async function proposedChanges(runId: string) {
+  const { rows } = await db().query<{
+    tool: string;
+    state: string;
+    approved: boolean | null;
+  }>(
+    `SELECT tool,state,approved FROM chat_run_actions
+      WHERE run_id=$1 AND effect IN ('local','external') ORDER BY batch,ordinal`,
+    [runId],
+  );
+  return rows;
+}
 
 database("saved tasks on independent devices", () => {
   setupTaskDatabase();
@@ -307,6 +412,9 @@ database("saved tasks on independent devices", () => {
     vi.stubEnv("CHAT_TASK_AUTO", "1");
     vi.stubEnv("CHAT_TASK_FILES", "1");
     vi.stubEnv("CHAT_TASK_COMPUTE", "0");
+    vi.stubEnv("CHAT_TASK_CONTRACTS", "0");
+    vi.stubEnv("CHAT_TASK_APPROVALS", "0");
+    vi.stubEnv("CHAT_TOOL_APPROVAL_SECRET", "");
     sandbox.mockReset();
     for (const key of [
       "BRAVE_SEARCH_API_KEY",
@@ -800,5 +908,261 @@ database("saved tasks on independent devices", () => {
     await card(page).getByText("Write a poem.", { exact: true }).waitFor();
     expect((await accepted()).id).not.toBe(current.id);
     expect((await getInferenceQuota(owner.userId)).account.used).toBe(2);
+  });
+
+  it("approves contract notes by keyboard on a phone, denies the jurisdiction after a desktop reload and saves only the approved change", async () => {
+    vi.stubEnv("CHAT_TASK_CONTRACTS", "1");
+    vi.stubEnv("CHAT_TASK_APPROVALS", "1");
+    vi.stubEnv(
+      "CHAT_TOOL_APPROVAL_SECRET",
+      "synthetic-task-approval-secret-0123456789",
+    );
+    const { contractId, analysisId } = await analysedContract(owner.userId);
+    const nothingSaved = { jurisdiction: null, notes: [] };
+    const notes = {
+      acceptanceReasons: "The monthly fee is fixed for twelve months.",
+      openQuestions: "Can the membership be paused while travelling?",
+    };
+    const text =
+      "Save my contract notes and set the jurisdiction to England and Wales.";
+
+    // Start where the contract page's Ask button leads: a new chat about it.
+    const phone = await device(
+      320,
+      "light",
+      {},
+      "/#" +
+        new URLSearchParams({ contract: contractId, title: CONTRACT_TITLE }),
+    );
+    await phone.getByRole("link", { name: CONTRACT_TITLE }).waitFor();
+    await mode(phone).selectOption("30");
+    await input(phone).fill(text);
+    await button(phone, "Send message").press("Enter");
+    await button(phone, "Pause").waitFor();
+    const started = await db().query<{ threadId: string }>(
+      `SELECT r.thread_id AS "threadId" FROM chat_runs r
+        JOIN chat_threads t ON t.id=r.thread_id WHERE t.user_id=$1`,
+      [owner.userId],
+    );
+    expect(started.rows).toHaveLength(1);
+    owner = { ...owner, threadId: started.rows[0]!.threadId };
+    const run = await accepted();
+
+    const t = await task(
+      text,
+      async (i, current) => {
+        const target = current.focus!.contractId;
+        if (i === 0)
+          return [
+            { name: "get_notes", input: { contractId: target } },
+            { name: "get_analysis", input: { contractId: target } },
+          ];
+        if (i === 1) {
+          const reads = await getActions(current);
+          const read = (tool: string) =>
+            reads.find((a) => a.tool === tool && a.state === "succeeded")!
+              .result as Record<string, string | null>;
+          return [
+            {
+              name: "save_notes",
+              input: {
+                contractId: target,
+                ...notes,
+                expectedUpdatedAt: read("get_notes").updatedAt,
+              },
+            },
+            {
+              name: "set_jurisdiction",
+              input: {
+                contractId: target,
+                jurisdiction: "England and Wales",
+                expectedUpdatedAt: read("get_analysis").jurisdictionConfirmedAt,
+              },
+            },
+          ];
+        }
+        return "I saved your contract notes. You declined the jurisdiction change, so it was not set.";
+      },
+      { accepted: run },
+    );
+    expect((await t.load()).focus).toMatchObject({
+      contractId,
+      title: CONTRACT_TITLE,
+      analysisId,
+    });
+    // Plan, both reads proposed, each read run, then both changes proposed.
+    await t.advanceMany(5);
+    const waiting = await t.snapshot();
+    expect(waiting).toMatchObject({
+      status: "needs_input",
+      approvals: [
+        {
+          kind: "contract",
+          tool: "save_notes",
+          contractTitle: CONTRACT_TITLE,
+          cost: 0,
+          input: { ...notes, expectedUpdatedAt: null },
+        },
+        {
+          kind: "contract",
+          tool: "set_jurisdiction",
+          contractTitle: CONTRACT_TITLE,
+          cost: 0,
+          input: { jurisdiction: "England and Wales", expectedUpdatedAt: null },
+        },
+      ],
+    });
+    expect(JSON.stringify(waiting)).not.toMatch(/signature|binding/);
+    expect(await t.advance()).toMatchObject({ state: "sleep" });
+    expect(await savedFields(contractId)).toEqual(nothingSaved);
+
+    const group = (page: Page) =>
+      page.getByRole("group", { name: "2 changes need your approval" });
+    const notesCard = (page: Page) =>
+      group(page).getByRole("region", {
+        name: /^Approve contract notes update\s*, change 1 of 2$/,
+      });
+    const placeCard = (page: Page) =>
+      group(page).getByRole("region", {
+        name: /^Approve confirmed jurisdiction\s*, change 2 of 2$/,
+      });
+    const approvedNote =
+      "Approved. SignLoop makes this change after you answer the other requests.";
+    await button(phone, /^Needs your approval/).waitFor();
+    for (const value of [
+      CONTRACT_TITLE,
+      notes.acceptanceReasons,
+      notes.openQuestions,
+    ])
+      await notesCard(phone).getByText(value, { exact: true }).waitFor();
+    await placeCard(phone)
+      .getByText("England and Wales", { exact: true })
+      .waitFor();
+    expect(await button(phone, "Pause").count()).toBe(0);
+    await notesCard(phone)
+      .getByRole("button", { name: "Approve change 1 of 2" })
+      .press("Enter");
+    await notesCard(phone).getByText(approvedNote).waitFor();
+    await notesCard(phone).getByText("Answer recorded").waitFor();
+    await group(phone)
+      .getByText(/^1 of 2 answered/)
+      .waitFor();
+    expect(await notesCard(phone).getByRole("button").count()).toBe(0);
+    const nextHeading = placeCard(phone).getByRole("heading", {
+      name: /^Approve confirmed jurisdiction\s*, change 2 of 2$/,
+    });
+    await expect
+      .poll(
+        () => nextHeading.evaluate((node) => node === document.activeElement),
+        { timeout: 5000 },
+      )
+      .toBe(true);
+    // One answer is not authority to write while its sibling waits.
+    expect(await proposedChanges(run.id)).toEqual([
+      { tool: "save_notes", state: "pending", approved: true },
+      { tool: "set_jurisdiction", state: "proposed", approved: null },
+    ]);
+    expect(await t.advance()).toMatchObject({ state: "sleep" });
+    expect(await savedFields(contractId)).toEqual(nothingSaved);
+    await fitsWidth(phone);
+    await expectNoA11yViolations(phone, { theme: "light" });
+    await phone.context().close();
+
+    const desktop = await device(1280, "dark");
+    await group(desktop).waitFor();
+    await desktop.reload();
+    await desktop.getByRole("link", { name: CONTRACT_TITLE }).waitFor();
+    await notesCard(desktop).getByText(approvedNote).waitFor();
+    expect(await notesCard(desktop).getByRole("button").count()).toBe(0);
+    await group(desktop)
+      .getByText(/^1 of 2 answered/)
+      .waitFor();
+    await placeCard(desktop)
+      .getByRole("button", { name: "Approve change 2 of 2" })
+      .waitFor();
+    await expectNoA11yViolations(desktop, { theme: "dark" });
+    await placeCard(desktop)
+      .getByRole("button", { name: "Deny change 2 of 2" })
+      .press("Enter");
+    await group(desktop).waitFor({ state: "detached" });
+    const outcome = (summary: string) =>
+      card(desktop).getByRole("listitem").filter({ hasText: summary });
+    await outcome(
+      "Confirmed jurisdiction — you declined this change.",
+    ).waitFor();
+    expect(
+      await desktop.getByRole("button", { name: /^(Approve|Deny)\b/ }).count(),
+    ).toBe(0);
+    // Focus leaves with the answered buttons and lands on the progress line.
+    await expect
+      .poll(
+        () =>
+          desktop.evaluate(() =>
+            document.activeElement?.getAttribute("role") === "status"
+              ? (document.activeElement.textContent ?? "")
+              : "",
+          ),
+        { timeout: 5000 },
+      )
+      .toContain("Continuing your task");
+    expect(await proposedChanges(run.id)).toEqual([
+      { tool: "save_notes", state: "pending", approved: true },
+      { tool: "set_jurisdiction", state: "denied", approved: false },
+    ]);
+    expect(await savedFields(contractId)).toEqual(nothingSaved);
+
+    // The worker makes the approved change once, in its own checkpoint.
+    await t.advanceMany(1);
+    const saved = { jurisdiction: null, notes: [notes] };
+    expect(await savedFields(contractId)).toEqual(saved);
+    expect(await proposedChanges(run.id)).toEqual([
+      { tool: "save_notes", state: "succeeded", approved: true },
+      { tool: "set_jurisdiction", state: "denied", approved: false },
+    ]);
+    await outcome("Saved the contract notes.").waitFor();
+    await outcome(
+      "Confirmed jurisdiction — you declined this change.",
+    ).waitFor();
+    await expectNoA11yViolations(desktop, { theme: "dark" });
+    const commands = await db().query<{ operationId: string }>(
+      `SELECT body->>'operationId' AS "operationId" FROM chat_run_commands
+        WHERE run_id=$1 AND body->>'type'='approval'`,
+      [run.id],
+    );
+    expect(new Set(commands.rows.map((c) => c.operationId)).size).toBe(2);
+    expect(requests).toHaveLength(3);
+    expect(requests.filter((r) => r === "send")).toHaveLength(1);
+    expect(new Set(requests).size).toBe(3);
+
+    // The denied sibling keeps the verifier from accepting a complete answer.
+    await t.drain();
+    expect((await t.snapshot())?.status).toBe("partial");
+    expect(t.reviews).toHaveLength(0);
+    expect(t.tools[0]).toEqual(
+      expect.arrayContaining(["get_notes", "get_analysis"]),
+    );
+    expect(t.tools[0]).not.toContain("save_notes");
+    expect(t.tools[1]).toEqual(
+      expect.arrayContaining(["save_notes", "set_jurisdiction"]),
+    );
+    for (const offered of t.tools.slice(2)) {
+      expect(offered).not.toContain("save_notes");
+      expect(offered).not.toContain("set_jurisdiction");
+    }
+    expect(t.prompts[2]).toContain("denied");
+    // The receipt also appears in the live card. Wait for the saved reply.
+    await card(desktop).waitFor({ state: "detached" });
+    await desktop
+      .getByText(
+        "Confirmed jurisdiction — you declined this change. It was not made.",
+      )
+      .first()
+      .waitFor();
+    expect(await card(desktop).count()).toBe(0);
+    expect(
+      await desktop.getByRole("button", { name: /^(Approve|Deny)\b/ }).count(),
+    ).toBe(0);
+    expect(await savedFields(contractId)).toEqual(saved);
+    expect(await proposedChanges(run.id)).toHaveLength(2);
   });
 });

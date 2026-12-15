@@ -118,11 +118,21 @@ export function needsSources(request: string) {
     wording,
   );
 }
+function taskRequirements(run: Pick<RunRow, "input" | "work">) {
+  const required = compileGoal(instructionsFor(run));
+  if (run.input.focusContractId)
+    for (const item of required) {
+      item.evidence =
+        "The selected contract and its current records, with receipts for changes and verified quotations";
+    }
+  return required;
+}
+
 export function coversRequest(
   run: Pick<RunRow, "input" | "work">,
   work: RunWork = run.work,
 ) {
-  const required = compileGoal(instructionsFor(run));
+  const required = taskRequirements(run);
   return (
     required.length > 0 &&
     required.length === work.requirements.length &&
@@ -141,7 +151,7 @@ export function coversRequest(
 }
 
 export function planTask(run: RunRow): RunWork {
-  const requirements = compileGoal(instructionsFor(run));
+  const requirements = taskRequirements(run);
   return {
     ...run.work,
     next: "decide",

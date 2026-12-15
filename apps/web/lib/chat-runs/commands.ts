@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { canStartTask, canWork } from "./policy";
+import { canStartTask, canWork, taskContractsEnabled } from "./policy";
+import { answerApproval } from "./approvals";
 import { storableText } from "./text";
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
 import {
@@ -31,6 +32,11 @@ export const commandSchema = z.strictObject({
     z.strictObject({ type: z.literal("pause") }),
     z.strictObject({ type: z.literal("resume") }),
     z.strictObject({ type: z.literal("stop") }),
+    z.strictObject({
+      type: z.literal("approval"),
+      operationId: z.uuid().toLowerCase(),
+      approved: z.boolean(),
+    }),
     z.strictObject({ type: z.literal("cancel_job"), jobId: z.uuid() }),
     z.strictObject({ type: z.literal("steer"), text: change }),
     z.strictObject({ type: z.literal("queue_next"), text: change }),
@@ -113,6 +119,19 @@ export async function submitCommand(
     let goalVersion = run.goalVersion;
     const isQueue = action.type === "queue_next";
     switch (action.type) {
+      case "approval": {
+        const pending = await answerApproval(
+          db,
+          run,
+          action.operationId,
+          action.approved,
+        );
+        status = pending ? "needs_input" : "working";
+        message = pending
+          ? "Decision saved. Review the remaining changes."
+          : "Decisions saved. Continuing your task.";
+        break;
+      }
       case "cancel_job": {
         const live = await db.query(
           `SELECT 1 FROM chat_run_actions WHERE run_id=$1 AND id=$2 AND state='executing'
@@ -155,7 +174,12 @@ export async function submitCommand(
         message = "Updated the goal. The affected results need a fresh check.";
         break;
       case "queue_next":
-        if (!canStartTask(userId)) throw new RunError("conflict");
+        if (
+          !canStartTask(userId) ||
+          (run.input.focusContractId &&
+            (!run.focus || !taskContractsEnabled(userId)))
+        )
+          throw new RunError("conflict");
         if (
           (
             await db.query(
@@ -173,15 +197,17 @@ export async function submitCommand(
             text: action.text,
             files: [],
             budgetMinutes: run.input.budgetMinutes,
+            ...(run.focus ? { focusContractId: run.focus.contractId } : {}),
           },
           true,
+          run.focus ?? undefined,
         );
         break;
     }
     const seq = run.commandSeq + 1;
     // Queueing a separate question must not invalidate work in flight on this one.
     const version = run.version + (isQueue ? 0 : 1);
-    if (!isQueue && action.type !== "resume") {
+    if (!isQueue && action.type !== "resume" && action.type !== "approval") {
       await db.query(
         "UPDATE chat_sandbox_cleanup SET due_at=clock_timestamp() WHERE run_id=$1",
         [id],

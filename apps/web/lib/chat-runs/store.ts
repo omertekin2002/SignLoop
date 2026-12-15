@@ -13,8 +13,14 @@ import {
 } from "@/lib/chat-files-constants";
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
 import type { AccountQuota, AdmissionRejection } from "@/lib/inference-policy";
+import { describeTaskEffect } from "@/lib/chat-approval";
 import { chargeTaskRequest } from "./admission";
-import { canStartTask, taskComputeEnabled } from "./policy";
+import {
+  canStartTask,
+  taskComputeEnabled,
+  taskContractsEnabled,
+} from "./policy";
+import { contractTarget, type ContractTarget } from "./focus";
 import { storableText } from "./text";
 import { EMPTY_USAGE } from "./budget";
 import {
@@ -88,7 +94,7 @@ export const RUN_COLUMNS = `r.id, r.thread_id AS "threadId", t.user_id AS "userI
   r.status, r.event_seq AS "lastSeq", r.command_seq AS "commandSeq", r.last_message AS message, r.work_json AS work,
   r.usage_json AS usage, r.lease_generation AS generation, r.slot_token AS slot,
   coalesce(r.lease_until > clock_timestamp(),false) AS "leaseLive", r.dispatch_key AS "dispatchKey",
-  r.workflow_id AS "workflowId", r.runtime_version AS "runtimeVersion",
+  r.workflow_id AS "workflowId", r.runtime_version AS "runtimeVersion",r.focus_json AS focus,
   greatest(0,extract(epoch FROM (r.deadline_at - coalesce(r.frozen_at, r.completed_at, clock_timestamp()))) * 1000)::integer AS "remainingMs",
   greatest(0,extract(epoch FROM (r.next_wake_at - clock_timestamp())) * 1000)::integer AS "wakeInMs",
   clock_timestamp() AS "asOf", r.frozen_at + interval '24 hours' AS "expiresAt"`;
@@ -175,6 +181,7 @@ export async function insertRun(
   turnId: string,
   input: RunSubmission,
   queued = false,
+  focus?: ContractTarget,
 ) {
   // Derive every descriptor from the locked thread, including after a long upload.
   if (
@@ -184,6 +191,8 @@ export async function insertRun(
     input.files.length > MAX_CHAT_FILES_PER_MESSAGE ||
     ![30, 60].includes(input.budgetMinutes)
   )
+    throw new RunError("invalid");
+  if (input.focusContractId !== focus?.contractId || (focus && input.compute))
     throw new RunError("invalid");
   const ids = input.files.map((f) => f.id.toLowerCase());
   const docs = await db.query<ChatFileInfo & { characters: number }>(
@@ -214,10 +223,10 @@ export async function insertRun(
   const id = randomUUID();
   await db.query(
     `INSERT INTO chat_runs
-    (id,thread_id,turn_id,input_json,input_digest,budget_minutes,status,work_json,usage_json,started_at,deadline_at,last_message)
+    (id,thread_id,turn_id,input_json,input_digest,budget_minutes,status,work_json,usage_json,started_at,deadline_at,last_message,runtime_version,focus_json)
     VALUES ($1,$2,$3,$4::jsonb,$5,$6::smallint,$7,$8,$9,
       CASE WHEN $10 THEN NULL ELSE clock_timestamp() END,
-      CASE WHEN $10 THEN NULL ELSE clock_timestamp()+$6::smallint*interval '1 minute' END,$11)`,
+      CASE WHEN $10 THEN NULL ELSE clock_timestamp()+$6::smallint*interval '1 minute' END,$11,$12,$13)`,
     [
       id,
       threadId,
@@ -230,16 +239,26 @@ export async function insertRun(
       JSON.stringify(EMPTY_USAGE),
       queued,
       queued ? "Queued for the next turn" : "Starting your task",
+      focus ? 2 : 1,
+      focus ? JSON.stringify(focus) : null,
     ],
   );
   // The owner must be able to find a first task from another device before
   // it has an assistant message or a generated title.
   await db.query(
+    // A first focused turn is visible on another device before it has
+    // messages. The message trigger takes over when the turn is published.
     `UPDATE chat_threads SET updated_at=now(),
+      focus_contract_id=coalesce(focus_contract_id,$4::text),
       title=CASE WHEN title='New chat' AND NOT EXISTS (
         SELECT 1 FROM chat_messages WHERE thread_id=$1
       ) AND NOT $3 THEN left($2,80) ELSE title END WHERE id=$1`,
-    [threadId, input.text.trim().split(/\r?\n/)[0], queued],
+    [
+      threadId,
+      input.text.trim().split(/\r?\n/)[0],
+      queued,
+      focus?.contractId ?? null,
+    ],
   );
   await milestone(db, id);
   return id;
@@ -276,7 +295,26 @@ export async function acceptRun(
       if (match.digest !== inputDigest(input)) throw new RunError("conflict");
       return { id: match.id, duplicate: true };
     }
-    if (rows.length || thread.focus || input.focusContractId)
+    const focusId = input.focusContractId?.toLowerCase();
+    if (rows.length || (thread.focus && thread.focus !== focusId))
+      throw new RunError("conflict");
+    if (focusId && (!taskContractsEnabled(owner.userId) || input.compute))
+      throw new RunError("invalid");
+    const focus = focusId
+      ? (await contractTarget(owner.userId, focusId, db))?.target
+      : undefined;
+    if (focusId && !focus) throw new RunError("gone");
+    // Do not introduce contract scope to an existing general thread.
+    if (
+      focusId &&
+      !thread.focus &&
+      (
+        await db.query(
+          "SELECT 1 FROM chat_messages WHERE thread_id=$1 LIMIT 1",
+          [owner.threadId],
+        )
+      ).rowCount
+    )
       throw new RunError("conflict");
     const replay = await prepareChatTurnInTransaction(
       db,
@@ -295,6 +333,16 @@ export async function acceptRun(
         throw new RunError("conflict");
       return { replay };
     }
+    // Only the latest assistant turn can resume a legacy signed batch.
+    // A new timed task must not displace it before its owner has answered.
+    const waiting = await db.query(
+      `SELECT 1 FROM (SELECT metadata_json AS m FROM chat_messages WHERE thread_id=$1
+        ORDER BY position DESC LIMIT 1) last_turn WHERE m ? 'pendingApprovals'
+        AND m->'pendingApprovals' NOT IN ('[]'::jsonb,'null'::jsonb)
+        AND coalesce(m->>'contractEvidenceInvalid','false')<>'true'`,
+      [owner.threadId],
+    );
+    if (waiting.rowCount) throw new RunError("conflict");
     // A live short-reply lease (claimGenerationOperation, lib/server-db.ts) owns the thread's next
     // turn, and a task accepted beside it would interleave with that reply and charge twice. The
     // claim commits its lease before it waits for this lock and looks again for a run, so this
@@ -312,7 +360,14 @@ export async function acceptRun(
         (input.compute !== true || !taskComputeEnabled(owner.userId)))
     )
       throw new RunError("gone");
-    const id = await insertRun(db, owner.threadId, turnId, input);
+    const id = await insertRun(
+      db,
+      owner.threadId,
+      turnId,
+      focus ? { ...input, focusContractId: focus.contractId } : input,
+      false,
+      focus,
+    );
     // The global quota lock is held only until COMMIT. A refusal rolls back the outbox too.
     return { id, duplicate: false, quota: await charge(db, owner.userId) };
   }, signal);
@@ -328,7 +383,7 @@ export async function loadWorkerRun(
     `SELECT ${RUN_COLUMNS} FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
       JOIN application_users u ON u.id=t.user_id
       WHERE r.id=$1 AND r.dispatch_key=$2 AND r.workflow_id=$3 AND r.completed_at IS NULL
-        AND r.status<>'queued' AND r.runtime_version=1`,
+        AND r.status<>'queued' AND r.runtime_version IN (1,2)`,
     [worker.id, worker.dispatchKey, worker.workflowId],
   );
   return rows[0] ?? null;
@@ -351,7 +406,11 @@ export async function getRunSnapshot(
 ): Promise<RunSnapshot | null> {
   await ensureSchema();
   const { rows } = await sql.query<
-    RunRow & Pick<RunSnapshot, "sources" | "files" | "queued" | "jobs">
+    RunRow &
+      Pick<
+        RunSnapshot,
+        "sources" | "files" | "queued" | "jobs" | "approvals" | "effects"
+      >
   >(
     `SELECT ${RUN_COLUMNS},
      coalesce((SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(s))) FROM (
@@ -368,6 +427,16 @@ export async function getRunSnapshot(
          left(coalesce(receipt_json->>'stderr',''),1024) AS stderr
        FROM chat_run_actions WHERE run_id=r.id AND tool IN ('run_code','run_tests')
          AND receipt_json->>'kind'='compute-v1' ORDER BY batch DESC, ordinal DESC LIMIT 4) j),'[]') AS jobs,
+     (SELECT jsonb_agg((a.approval_json->'preview') ||
+        CASE WHEN a.approved IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('decision',jsonb_build_object('approved',a.approved)) END
+        ORDER BY a.ordinal)
+      FROM chat_run_actions a WHERE a.run_id=r.id AND r.status='needs_input' AND a.goal_version=r.goal_version
+        AND a.batch=(r.work_json->>'batch')::integer AND a.approval_json IS NOT NULL
+        AND a.state IN ('proposed','denied','pending')) AS approvals,
+     (SELECT jsonb_agg(jsonb_build_object('operationId',a.id,'tool',a.tool,'state',a.state,
+        'summary',left(coalesce(a.receipt_json->>'summary',''),500)) ORDER BY a.batch,a.ordinal)
+      FROM chat_run_actions a WHERE a.run_id=r.id AND a.effect IN ('local','external') AND a.approval_json IS NOT NULL
+        AND (a.state IN ('denied','succeeded','failed','unknown') OR (a.state='obsolete' AND a.approved))) AS effects,
      (SELECT input_json->>'text' FROM chat_runs q WHERE q.thread_id=t.id AND q.status='queued') AS queued
      FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id WHERE t.user_id=$1 AND r.id=$2`,
     [userId, id],
@@ -407,6 +476,15 @@ export async function getRunSnapshot(
     files: run.files.filter((f) => !run.work.discardedDrafts?.includes(f.id)),
     sources: run.sources,
     queued: run.queued,
+    ...(run.approvals?.length ? { approvals: run.approvals } : {}),
+    ...(run.effects?.length
+      ? {
+          effects: run.effects.map((item) => ({
+            ...item,
+            summary: describeTaskEffect(item.tool, item.state, item.summary),
+          })),
+        }
+      : {}),
     ...(run.input.compute
       ? {
           jobs: run.jobs?.map((job) =>
@@ -461,7 +539,7 @@ export async function claimDispatches(
   await ensureSchema();
   const { rows } = await sql.query<Dispatch & { terminal: boolean }>(
     `WITH due AS (SELECT id FROM chat_runs WHERE completed_at IS NULL AND status<>'queued'
-       AND runtime_version=1 AND ($1::uuid IS NULL OR id=$1)
+       AND runtime_version IN (1,2) AND ($1::uuid IS NULL OR id=$1)
        AND (frozen_at IS NULL OR frozen_at <= clock_timestamp() - interval '24 hours')
        AND recover_at<=clock_timestamp() AND (delivery_until IS NULL OR delivery_until<=clock_timestamp())
        AND (lease_until IS NULL OR lease_until<=clock_timestamp())

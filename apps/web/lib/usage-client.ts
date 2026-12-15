@@ -64,6 +64,7 @@ export function parseUsageResponse(value: unknown): UsageResponse | null {
     isRecord(value.tasks) && typeof value.tasks.automatic === "boolean"
       ? {
           automatic: value.tasks.automatic,
+          ...(value.tasks.contracts === true ? { contracts: true } : {}),
           ...(value.tasks.files === true ? { files: true } : {}),
           ...(value.tasks.files === true && value.tasks.compute === true
             ? { compute: true }

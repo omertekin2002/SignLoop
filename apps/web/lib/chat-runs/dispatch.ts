@@ -102,7 +102,7 @@ export async function wakeTask(id: string): Promise<WakeResult> {
     }>(
       `SELECT dispatch_key AS "dispatchKey", workflow_id AS "workflowId",
         status='stopping' AND (lease_until IS NULL OR lease_until<=clock_timestamp()) AS stopping FROM chat_runs
-       WHERE id=$1 AND completed_at IS NULL AND status<>'queued' AND runtime_version=1`,
+       WHERE id=$1 AND completed_at IS NULL AND status<>'queued' AND runtime_version IN (1,2)`,
       [id],
     ));
   } catch {
@@ -199,7 +199,7 @@ export async function handoffTask(
          delivery_attempts=delivery_attempts+1, delivery_until=clock_timestamp()+interval '30 seconds',
          recover_at=clock_timestamp()+interval '30 seconds'
        WHERE id=$1 AND dispatch_key=$2 AND workflow_id=$3 AND completed_at IS NULL
-         AND status<>'queued' AND runtime_version=1
+         AND status<>'queued' AND runtime_version IN (1,2)
          AND (lease_until IS NULL OR lease_until<=clock_timestamp())
        RETURNING id, dispatch_key AS "dispatchKey"`,
       [worker.id, worker.dispatchKey, worker.workflowId],

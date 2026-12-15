@@ -15,6 +15,9 @@ import {
   taskFilesEnabled,
   taskBrowserEnabled,
 } from "./policy";
+import { effectDigest, effectSummary, readEffects } from "./approvals";
+import { confirmContractResults } from "./contract-results";
+import { contractTarget, verifiedFocus } from "./focus";
 import { promoteFiles } from "./artifacts";
 import { browserDestinations } from "./browser/pages";
 import { coversRequest, requestFor } from "./goal";
@@ -78,6 +81,8 @@ export function candidateDigest(work: RunWork) {
     requirements: work.requirements,
     amendments: work.amendments,
     evidenceDigest: work.evidenceDigest,
+    ...(work.effectDigest ? { effectDigest: work.effectDigest } : {}),
+    ...(work.quoteChecks ? { quoteChecks: work.quoteChecks } : {}),
     ...(work.computeProof ? { computeProof: work.computeProof } : {}),
     exceptions: work.exceptions ?? [],
   });
@@ -183,6 +188,7 @@ async function authorizePublication(
   db: VercelPoolClient,
   row: RunRow,
   pages: CheckedPage[],
+  effects: Awaited<ReturnType<typeof readEffects>>,
 ) {
   if (
     !canWork(row.userId) ||
@@ -193,6 +199,17 @@ async function authorizePublication(
     !allChecked(row.work, row.goalVersion)
   )
     throw new RunError("unverified");
+  const focus = await verifiedFocus(row, db);
+  if (
+    row.work.effectDigest !== effectDigest(effects) ||
+    (row.work.quoteChecks &&
+      (!focus ||
+        row.work.quoteChecks.contractId !== focus.id ||
+        row.work.quoteChecks.revision !== row.focus?.revision ||
+        row.work.quoteChecks.checks.some((q) => q.status !== "found")))
+  )
+    throw new RunError("unverified");
+  await confirmContractResults(db, row, effects);
   if (!taskFilesEnabled(row.userId)) {
     const workspace = await db.query(
       `SELECT 1 FROM chat_run_actions WHERE run_id=$1 AND state='succeeded'
@@ -265,7 +282,12 @@ export async function settleRun(lease: Lease, finish: Finish) {
       throw new RunError("stale");
     if ((row.status === "stopping") !== (finish.status === "cancelled"))
       throw new RunError("stale");
-    const status = finish.status;
+    const effects = await readEffects(db, row);
+    const status =
+      finish.status === "blocked" &&
+      effects.some((a) => a.state === "succeeded" && a.receipt)
+        ? "partial"
+        : finish.status;
     const work = row.work;
     const reason =
       finish.status === "completed" ? null : clip(finish.reason.trim(), 4000);
@@ -278,7 +300,8 @@ export async function settleRun(lease: Lease, finish: Finish) {
         [row.id],
       )
     ).rows;
-    if (status === "completed") await authorizePublication(db, row, pages);
+    if (status === "completed")
+      await authorizePublication(db, row, pages, effects);
     const sources = pages
       .map((p, i) => ({ ...p, number: i + 1 }))
       .filter((p) => p.status >= 200 && p.status < 300)
@@ -289,10 +312,18 @@ export async function settleRun(lease: Lease, finish: Finish) {
       }));
     const answer =
       finish.status === "completed"
-        ? appendWebSourcesToMessage(work.candidate!.text, sources, {
-            readThisTurn: sources.map((s) => s.number),
-          })
-        : `**${labels[status]}.** ${reason}`;
+        ? [
+            appendWebSourcesToMessage(work.candidate!.text, sources, {
+              readThisTurn: sources.map((s) => s.number),
+            }),
+            ...effects
+              .filter((a) => a.state === "obsolete" && a.approved)
+              .map(effectSummary),
+          ].join("\n\n")
+        : [
+            `**${labels[status]}.** ${reason}`,
+            ...effects.map(effectSummary).filter(Boolean),
+          ].join("\n\n");
     const files = status === "completed" ? work.candidate!.files : [];
     const publishedBytes = files.reduce((sum, file) => sum + file.size, 0);
     // The archive keeps the draft too. Account for the additional download
@@ -318,7 +349,11 @@ export async function settleRun(lease: Lease, finish: Finish) {
         {
           role: "user",
           content: question,
-          metadata: { runId: row.id, files: row.input.files },
+          metadata: {
+            runId: row.id,
+            files: row.input.files,
+            focusContractId: row.input.focusContractId,
+          },
         },
         {
           role: "assistant",
@@ -334,11 +369,21 @@ export async function settleRun(lease: Lease, finish: Finish) {
             provider: work.provider,
             webSources:
               status === "completed" ? parseWebSources(sources) : undefined,
-            contractEvidence: [],
+            contractEvidence: row.focus
+              ? [{ id: row.focus.contractId, revision: row.focus.revision }]
+              : [],
+            ...(status === "completed" && work.quoteChecks
+              ? { quoteChecks: work.quoteChecks }
+              : {}),
             // Compute transcripts include script bodies, test data and job
             // output. Keep them on the owner-scoped run, out of later turns.
             agentMessages:
-              status === "completed" && !row.input.compute ? work.history : [],
+              status === "completed" &&
+              !row.input.compute &&
+              !row.focus &&
+              !effects.length
+                ? work.history
+                : [],
             files: files.map((f) => savedChatFile(f, row.threadId)),
           },
         },
@@ -363,7 +408,7 @@ export async function settleRun(lease: Lease, finish: Finish) {
     if (status !== "completed") {
       await db.query(
         `UPDATE chat_run_actions SET state='obsolete' WHERE run_id=$1
-        AND state IN ('pending','proposed','executing') AND effect IN ('read','draft')`,
+        AND (state IN ('pending','proposed') OR (state='executing' AND effect IN ('read','draft')))`,
         [row.id],
       );
     }
@@ -400,7 +445,24 @@ export async function settleRun(lease: Lease, finish: Finish) {
       [row.threadId],
     );
     const nextId = next.rows[0]?.id ?? null;
-    if (nextId) await milestone(db, nextId);
+    if (nextId) {
+      // This is a new turn with no approved actions. Bind it to the current
+      // contract before its first read, without refreshing any older proposal.
+      if (row.focus) {
+        const current = await contractTarget(
+          row.userId,
+          row.focus.contractId,
+          db,
+        );
+        if (current)
+          await db.query(
+            `UPDATE chat_runs SET focus_json=$2::jsonb WHERE id=$1 AND runtime_version=2
+           AND input_json->>'focusContractId'=$3`,
+            [nextId, JSON.stringify(current.target), row.focus.contractId],
+          );
+      }
+      await milestone(db, nextId);
+    }
     return { turnId: row.turnId, nextId, stored };
   });
   const stored =

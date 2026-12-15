@@ -8,10 +8,19 @@ import { requestFor } from "./goal";
 import { prepareModel, type TaskProviders } from "./model";
 import { batchProgress, recordProgress, retryDecision } from "./progress";
 import type { Lease, RunRow, Proposal, RunAction, RunWork } from "./types";
-import type { StepResult } from "./operations";
+import type { StepCommit, StepResult } from "./operations";
+import {
+  approvalSecret,
+  claimApproved,
+  isEffect,
+  requestApproval,
+} from "./approvals";
+import { isContractWriteToolName } from "@/lib/chat-approval";
+import { matchesRead, requestedContractWrites } from "./contract-menu";
+import { executeContractMutation } from "./contract-mutations";
 import { reserveUsage, taskTimePhase } from "./budget";
 import { jobs, outputFor, isProgram } from "./compute/jobs";
-import { taskMenu } from "./task-tools";
+import { taskMenu, type ToolOutcome } from "./task-tools";
 import { RunError } from "./store";
 import { parseComparisonRequest } from "./pricing-checks";
 import { storableText } from "./text";
@@ -49,7 +58,7 @@ function taskPrompt(run: RunRow, ctx: TaskContext): ModelMessage[] {
     state: a.state,
     goal: a.goalVersion,
     ...(a.effect === "local" || a.effect === "external"
-      ? { receipt: a.receipt }
+      ? { input: a.input, receipt: a.receipt }
       : {}),
   }));
   const state = fenceUntrusted(
@@ -107,6 +116,7 @@ export function prepareDecision(
       .filter(Boolean)
       .join("\n\n"),
     tools: menu.tools,
+    toolApprovalSecret: approvalSecret(run) ?? undefined,
   });
   return {
     operation: { kind: "decision" as const, amount: model.amount },
@@ -162,19 +172,40 @@ export function prepareDecision(
         const effect = menu.effect(p.toolName);
         if (
           !effect ||
-          p.type !== "tool-call" ||
-          p.approval ||
+          (p.type === "tool-call" && p.approval) ||
           !p.toolCallId.trim() ||
           p.toolCallId.length > 256
         )
           return retryDecision(run, usage);
+        const write = effect === "local" || effect === "external";
+        if (write !== (p.type === "approval-request"))
+          return retryDecision(run, usage);
+        const approval =
+          p.type === "approval-request" ? await requestApproval(run, p) : null;
+        if (
+          write &&
+          (!approval ||
+            proposals.some((a) => a.tool === p.toolName) ||
+            (effect === "local" &&
+              (!isContractWriteToolName(p.toolName) ||
+                !matchesRead(run, ctx.actions, p.toolName, p.input))))
+        ) {
+          const next = retryDecision(run, usage);
+          next.work.feedback =
+            "Check the latest saved record before proposing each change. Use the exact last-read version, one request per field.";
+          return next;
+        }
         proposals.push({
+          ...(approval ? { approval } : {}),
           callId: p.toolCallId,
           tool: p.toolName,
           input: p.input,
           effect,
         });
       }
+      const approvals = proposals.filter(isEffect);
+      if (approvals.length > 8 || !usableExchange(approvals, 12_000))
+        return retryDecision(run, usage);
       const pending = {
         ...work,
         pendingCalls: decision.proposals,
@@ -204,8 +235,10 @@ export function prepareDecision(
         work: { ...pending, batch: lease.generation, next: "act" },
         proposals,
         usage,
-        message:
-          proposals.length === 1
+        ...(approvals.length ? { status: "needs_input" as const } : {}),
+        message: approvals.length
+          ? "Review the proposed changes"
+          : proposals.length === 1
             ? "Saved the next action"
             : `Saved ${proposals.length} actions`,
       };
@@ -220,7 +253,10 @@ function pendingBatch(run: RunRow, ctx: TaskContext) {
   const action = batch.find(
     (a) => a.state === "pending" || a.state === "executing",
   );
-  if (!action || (action.effect !== "read" && action.effect !== "draft"))
+  if (
+    !batch.length ||
+    batch.some((a) => ["proposed", "unknown", "obsolete"].includes(a.state))
+  )
     throw new RunError("unverified");
   return { batch, action };
 }
@@ -231,13 +267,73 @@ export function prepareAction(
   signal: AbortSignal,
 ) {
   const { batch, action } = pendingBatch(run, ctx);
+  if (!action) {
+    // All requested changes were declined. Pair those durable decisions before
+    // asking the model about independent work, without running any tool.
+    if (batch.some((a) => a.state !== "denied"))
+      throw new RunError("unverified");
+    return {
+      operation: { kind: "plan" as const },
+      async execute(): Promise<StepResult> {
+        return completeBatch(run, ctx, batch, {
+          work: { ...run.work },
+          message: "Skipped the changes you declined",
+        });
+      },
+    };
+  }
   const menu = taskMenu(run, ctx, signal);
+  if (action.effect === "local") {
+    if (menu.effect(action.tool) !== "local") throw new RunError("unverified");
+    return {
+      operation: {
+        kind: "effect" as const,
+        actionId: action.id,
+        amount: { storedBytes: 2048 },
+      },
+      async execute(lease: Lease): Promise<StepCommit> {
+        return async (db, current) => {
+          signal.throwIfAborted();
+          if (lease.actionId !== action.id || !current.focus)
+            throw new RunError("unverified");
+          const approved = await claimApproved(db, current, action.id, "local");
+          if (
+            !isContractWriteToolName(approved.tool) ||
+            !requestedContractWrites(current).includes(approved.tool) ||
+            !matchesRead(current, ctx.actions, approved.tool, approved.input)
+          )
+            throw new RunError("unverified");
+          const result = await executeContractMutation(
+            db,
+            current.userId,
+            current.focus,
+            approved.tool,
+            approved.input,
+          );
+          signal.throwIfAborted();
+          const receipt = {
+            kind: "contract-v1",
+            operationId: approved.id,
+            ...result,
+          };
+          return finishAction(current, ctx, batch, approved, {
+            receipt,
+            output: result,
+            failed: !result.ok,
+            message: result.summary,
+          });
+        };
+      },
+    };
+  }
+  if (action.effect !== "read" && action.effect !== "draft")
+    throw new RunError("unverified");
   const operation = menu.operation(action);
   return {
     operation,
     async execute(lease: Lease): Promise<StepResult> {
       const result = await menu.execute(action, lease);
-      const { output, failed, change, receipt, sources, drafts } = result;
+      const { output, failed, sources } = result;
       const retries = run.work.readRetries ?? 0;
       if (
         failed &&
@@ -269,73 +365,98 @@ export function prepareAction(
           };
         }
       }
-      const finished: RunAction = {
-        ...action,
-        state: failed ? "failed" : "succeeded",
-        result: output,
-        receipt,
-      };
-      const updated = batch.map((a) => (a.id === action.id ? finished : a));
-      const work: RunWork = { ...run.work, ...change, readRetries: undefined };
-      const outcome: StepResult = {
-        work,
-        action: { result: output, receipt, sources, drafts },
-        failure: failed,
-        message: result.message,
-        usage: result.usage,
-      };
-      if (work.next === "finish") {
-        // A terminal refusal invalidates the rest of this batch. Settlement
-        // marks those actions obsolete without replaying an incomplete call.
-        work.pending = undefined;
-        work.pendingCalls = undefined;
-        work.batch = undefined;
-        return outcome;
-      }
-      if (updated.some((a) => a.state === "pending" || a.state === "executing"))
-        return outcome;
-      let history: ModelMessage[];
-      try {
-        history = completeExchange(work, updated);
-      } catch {
-        // Keep the last good exchange and commit the action, usage and evidence
-        // even when the SDK response cannot form a safe replay group.
-        return {
-          ...outcome,
-          work: {
-            ...work,
-            next: "finish",
-            pending: undefined,
-            pendingCalls: undefined,
-            batch: undefined,
-            ending: {
-              status: "blocked",
-              reason:
-                "The last result could not be safely restored for another decision.",
-            },
-          },
-        };
-      }
-      const { key, progress } = batchProgress(updated, ctx, sources);
-      const next = recordProgress(
-        run,
-        {
-          ...work,
-          next: "decide",
-          history,
-          pending: undefined,
-          pendingCalls: undefined,
-          batch: undefined,
-        },
-        key,
-        progress,
-      );
-      if (work.question) {
-        outcome.status = "needs_input";
-        outcome.message = work.question;
-      }
-      outcome.work = next;
-      return outcome;
+      return finishAction(run, ctx, batch, action, result);
     },
   };
+}
+
+function finishAction(
+  run: RunRow,
+  ctx: TaskContext,
+  batch: RunAction[],
+  action: RunAction,
+  result: ToolOutcome,
+): StepResult {
+  const { output, failed, change, receipt, sources, drafts } = result;
+  const finished: RunAction = {
+    ...action,
+    state: failed ? "failed" : "succeeded",
+    result: output,
+    receipt,
+  };
+  const updated = batch.map((a) => (a.id === action.id ? finished : a));
+  const work: RunWork = { ...run.work, ...change, readRetries: undefined };
+  const outcome: StepResult = {
+    work,
+    action: { result: output, receipt, sources, drafts },
+    failure: failed,
+    message: result.message,
+    usage: result.usage,
+  };
+  if (work.next === "finish") {
+    // A terminal refusal invalidates the rest of this batch. Settlement
+    // marks those actions obsolete without replaying an incomplete call.
+    work.pending = undefined;
+    work.pendingCalls = undefined;
+    work.batch = undefined;
+    return outcome;
+  }
+  if (updated.some((a) => a.state === "pending" || a.state === "executing"))
+    return outcome;
+  return completeBatch(run, ctx, updated, outcome);
+}
+
+function completeBatch(
+  run: RunRow,
+  ctx: TaskContext,
+  updated: RunAction[],
+  outcome: StepResult,
+): StepResult {
+  const { work } = outcome;
+  let history: ModelMessage[];
+  try {
+    history = completeExchange(work, updated);
+  } catch {
+    // Keep the last good exchange and commit the action, usage and evidence
+    // even when the SDK response cannot form a safe replay group.
+    return {
+      ...outcome,
+      work: {
+        ...work,
+        next: "finish",
+        pending: undefined,
+        pendingCalls: undefined,
+        batch: undefined,
+        ending: {
+          status: "blocked",
+          reason:
+            "The last result could not be safely restored for another decision.",
+        },
+      },
+    };
+  }
+  const { key, progress } = batchProgress(
+    updated,
+    ctx,
+    outcome.action?.sources,
+  );
+  const next = recordProgress(
+    run,
+    {
+      ...work,
+      next: "decide",
+      history,
+      pending: undefined,
+      pendingCalls: undefined,
+      batch: undefined,
+    },
+    key,
+    progress,
+  );
+  if (work.question) {
+    outcome.status = "needs_input";
+    outcome.message = work.question;
+  }
+  outcome.work = next;
+  return outcome;
 }

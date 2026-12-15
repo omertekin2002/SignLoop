@@ -18,6 +18,7 @@ import {
   surrenderAttempt,
   type Operation,
   type StepResult,
+  type StepCommit,
 } from "./operations";
 import { canWork, taskComputeEnabled } from "./policy";
 import { settleRun, type Finish } from "./settlement";
@@ -42,7 +43,7 @@ const wait = (delayMs: number): AdvanceResult => ({
 
 type PreparedOperation = {
   operation: Operation;
-  execute: (lease: Lease) => Promise<StepResult>;
+  execute: (lease: Lease) => Promise<StepResult | StepCommit>;
 };
 
 async function prepareOperation(
@@ -319,9 +320,9 @@ async function runStep(
     const result = await step.execute(current);
     signal.throwIfAborted();
     if (!authorized(run)) return advance;
-    await saveStep(lease, result);
+    const delay = await saveStep(lease, result);
     committed = true;
-    return result.delayMs ? wait(result.delayMs) : advance;
+    return delay ? wait(delay) : advance;
   } catch (error) {
     if (lease) {
       await surrenderAttempt(lease);

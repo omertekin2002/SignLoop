@@ -38,6 +38,7 @@ import { parseChatQuoteChecks, type ChatQuoteChecks } from "@/lib/chat-quote-che
 import {
   parsePendingToolApprovals,
   type PendingToolApproval,
+  type TaskApproval,
   type ToolApprovalDecision,
 } from "@/lib/chat-approval";
 import { bindChatObject, loadChatBytes, stageChatObject, type FileBytes } from "@/lib/chat-file-storage";
@@ -1709,7 +1710,7 @@ export async function getContractMetaForUser(
 const CONTRACT_CONTENT_REVISION = `'sha256:' || encode(digest(convert_to(coalesce(text_content, ''), 'UTF8'), 'sha256'), 'hex')`;
 // The same identity as stored with the text (migration 028's trigger keeps text_revision equal to
 // the expression above whenever the text is written); the expression covers a row without one.
-const CONTRACT_TEXT_REVISION = `coalesce(text_revision, ${CONTRACT_CONTENT_REVISION})`;
+export const CONTRACT_TEXT_REVISION = `coalesce(text_revision, ${CONTRACT_CONTENT_REVISION})`;
 const CONTRACT_UPDATED_REVISION = `to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
 
 export type ChatContractSummaryRecord = {
@@ -1754,7 +1755,8 @@ export async function getChatFocusContractForUser(
 /*
  * The contract a saved thread is about is the `focusContractId` on its earliest user message that
  * carries one, so a later turn naming another id never moves it. chat_threads.focus_contract_id
- * stores exactly that text: migration 028's triggers on chat_messages recompute it by that rule
+ * stores exactly that text. While a first focused task is in progress, the pending user message
+ * supplies its focus. Migration 028's triggers on chat_messages recompute it by the same rule
  * whenever a message that could decide it is written or removed. Both a thread's restored focus
  * and a contract's chat list read the column, so the two cannot disagree.
  */
@@ -2217,6 +2219,65 @@ export async function getContractWithLatestAnalysisResultForUser(
   };
 }
 
+/** The owner's contract as an approved change finds it, read under the contract's row lock. */
+export type ContractMutationLock = {
+  title: string;
+  /** The text revision, as getContractRevisionForUser reports it. */
+  revision: string;
+  /** The latest analysis and the text revision it names (null when it names none). */
+  latestAnalysis: { id: string; sourceRevision: string | null } | null;
+};
+
+/**
+ * Lock the owner's contract inside the caller's open transaction on `client` before an approved
+ * change. It share-locks the owner's application_users row first (fencing deleteAccountForUser, in
+ * its lock order), then locks the contract row FOR UPDATE, which holds off uploads, analysis
+ * creation and deletion, and contract deletion until that transaction ends. The latest analysis is
+ * read in a separate statement, so READ COMMITTED takes a fresh snapshot once the lock is granted.
+ * Null when the owner or the contract is gone or not theirs. It never begins, commits or rolls back.
+ */
+export async function lockContractMutationTarget(
+  client: VercelPoolClient,
+  userId: string,
+  contractId: string,
+): Promise<ContractMutationLock | null> {
+  // A malformed id would fail the uuid comparison and abort the caller's transaction.
+  if (!isUuid(contractId)) return null;
+  const { rowCount: ownerExists } = await client.query(
+    "SELECT id FROM application_users WHERE id = $1 FOR SHARE",
+    [userId],
+  );
+  if (!ownerExists) return null;
+  const { rows: contracts } = await client.query<{ title: string; revision: string }>(
+    `SELECT title, ${CONTRACT_TEXT_REVISION} AS revision
+     FROM contracts
+     WHERE id = $1 AND user_id = $2
+     FOR UPDATE`,
+    [contractId, userId],
+  );
+  const contract = contracts[0];
+  if (!contract) return null;
+  const { rows: analyses } = await client.query<{ id: string; source: unknown }>(
+    `SELECT id, result_json->'source' AS source
+     FROM analyses
+     WHERE contract_id = $1
+     ORDER BY created_at DESC, id DESC
+     LIMIT 1`,
+    [contractId],
+  );
+  const latest = analyses[0];
+  return {
+    title: contract.title,
+    revision: contract.revision,
+    latestAnalysis: latest
+      ? {
+          id: latest.id,
+          sourceRevision: analysisSourceRevision(contractId, { source: latest.source }),
+        }
+      : null,
+  };
+}
+
 export type SetContractJurisdictionResult =
   | ({ status: "saved" } & ContractJurisdictionRecord)
   /** Another save changed the confirmed jurisdiction after expectedUpdatedAt. */
@@ -2271,42 +2332,64 @@ export async function setContractJurisdictionForUser(input: {
     return rows[0] ?? null;
   }
 
-  const expected = input.expectedUpdatedAt;
-  const { rows } = await sql<ContractJurisdictionRecord>`
-    update contracts
-    set confirmed_jurisdiction = ${input.jurisdiction}::text,
+  return setContractJurisdictionWithClient(sql, {
+    userId: input.userId,
+    contractId: input.contractId,
+    jurisdiction: input.jurisdiction,
+    expectedUpdatedAt: input.expectedUpdatedAt,
+  });
+}
+
+/**
+ * setContractJurisdictionForUser's guarded save (with `expectedUpdatedAt`) on `client`, which may
+ * be a connection inside the caller's transaction: it never begins, commits or rolls back.
+ */
+export async function setContractJurisdictionWithClient(
+  client: Pick<VercelPoolClient, "query">,
+  input: {
+    userId: string;
+    contractId: string;
+    jurisdiction: string | null;
+    expectedUpdatedAt: string | null;
+  },
+): Promise<SetContractJurisdictionResult> {
+  const { rows } = await client.query<ContractJurisdictionRecord>(
+    `update contracts
+    set confirmed_jurisdiction = $1::text,
       jurisdiction_confirmed_at = case
-        when ${input.jurisdiction}::text is null then null
+        when $1::text is null then null
         else greatest(
           date_trunc('milliseconds', now()),
           coalesce(jurisdiction_confirmed_at, '-infinity'::timestamptz) + interval '1 millisecond'
         )
       end
-    where id = ${input.contractId}
-      and user_id = ${input.userId}
+    where id = $2
+      and user_id = $3
       and (
-        (${expected}::timestamptz is null and jurisdiction_confirmed_at is null)
+        ($4::timestamptz is null and jurisdiction_confirmed_at is null)
         or (
-          ${expected}::timestamptz is not null
+          $4::timestamptz is not null
           and date_trunc('milliseconds', jurisdiction_confirmed_at) =
-            date_trunc('milliseconds', ${expected}::timestamptz)
+            date_trunc('milliseconds', $4::timestamptz)
         )
       )
     returning
       confirmed_jurisdiction as "confirmedJurisdiction",
-      jurisdiction_confirmed_at as "jurisdictionConfirmedAt"
-  `;
+      jurisdiction_confirmed_at as "jurisdictionConfirmedAt"`,
+    [input.jurisdiction, input.contractId, input.userId, input.expectedUpdatedAt],
+  );
   const saved = rows[0];
   if (saved) return { status: "saved", ...saved };
-  const { rows: current } = await sql<ContractJurisdictionRecord>`
-    select
+  const { rows: current } = await client.query<ContractJurisdictionRecord>(
+    `select
       confirmed_jurisdiction as "confirmedJurisdiction",
       jurisdiction_confirmed_at as "jurisdictionConfirmedAt"
     from contracts
-    where id = ${input.contractId}
-      and user_id = ${input.userId}
-    limit 1
-  `;
+    where id = $1
+      and user_id = $2
+    limit 1`,
+    [input.contractId, input.userId],
+  );
   const row = current[0];
   return row ? { status: "conflict", ...row } : { status: "not_found" };
 }
@@ -2336,11 +2419,26 @@ export async function setContractPartyForUser(input: {
   expectedUpdatedAt?: string | null;
 }): Promise<SetContractPartyResult> {
   await ensureSchema();
+  return setContractPartyWithClient(sql, input);
+}
 
+/**
+ * setContractPartyForUser's checks and save on `client`, which may be a connection inside the
+ * caller's transaction: it never begins, commits or rolls back.
+ */
+export async function setContractPartyWithClient(
+  client: Pick<VercelPoolClient, "query">,
+  input: {
+    userId: string;
+    contractId: string;
+    party: string | null;
+    expectedUpdatedAt?: string | null;
+  },
+): Promise<SetContractPartyResult> {
   let latestAnalysisId: string | null = null;
   if (input.party !== null) {
-    const { rows } = await sql<{ analysisId: string | null; parties: unknown }>`
-      select latest.id as "analysisId", latest.parties
+    const { rows } = await client.query<{ analysisId: string | null; parties: unknown }>(
+      `select latest.id as "analysisId", latest.parties
       from contracts c
       left join lateral (
         select a.id, a.result_json->'parties' as parties
@@ -2349,10 +2447,11 @@ export async function setContractPartyForUser(input: {
         order by a.created_at desc, a.id desc
         limit 1
       ) latest on true
-      where c.id = ${input.contractId}
-        and c.user_id = ${input.userId}
-      limit 1
-    `;
+      where c.id = $1
+        and c.user_id = $2
+      limit 1`,
+      [input.contractId, input.userId],
+    );
     const row = rows[0];
     if (!row) return { status: "not_found" };
     if (!row.analysisId || !partyChoices(row.parties).includes(input.party)) {
@@ -2363,48 +2462,56 @@ export async function setContractPartyForUser(input: {
 
   const checkExpected = input.expectedUpdatedAt !== undefined;
   const expected = input.expectedUpdatedAt ?? null;
-  const { rows } = await sql<ContractPartyRecord>`
-    update contracts c
-    set confirmed_party = ${input.party}::text,
+  const { rows } = await client.query<ContractPartyRecord>(
+    `update contracts c
+    set confirmed_party = $1::text,
       party_confirmed_at = case
-        when ${input.party}::text is null then null
+        when $1::text is null then null
         else greatest(
           date_trunc('milliseconds', now()),
           coalesce(c.party_confirmed_at, '-infinity'::timestamptz) + interval '1 millisecond'
         )
       end
-    where c.id = ${input.contractId}
-      and c.user_id = ${input.userId}
+    where c.id = $2
+      and c.user_id = $3
       and (
-        ${latestAnalysisId}::uuid is null
+        $4::uuid is null
         or (
           select a.id
           from analyses a
           where a.contract_id = c.id
           order by a.created_at desc, a.id desc
           limit 1
-        ) = ${latestAnalysisId}::uuid
+        ) = $4::uuid
       )
       and (
-        not ${checkExpected}::boolean
-        or (${expected}::timestamptz is null and c.party_confirmed_at is null)
+        not $5::boolean
+        or ($6::timestamptz is null and c.party_confirmed_at is null)
         or (
-          ${expected}::timestamptz is not null
+          $6::timestamptz is not null
           and date_trunc('milliseconds', c.party_confirmed_at) =
-            date_trunc('milliseconds', ${expected}::timestamptz)
+            date_trunc('milliseconds', $6::timestamptz)
         )
       )
     returning
       c.confirmed_party as "confirmedParty",
-      c.party_confirmed_at as "partyConfirmedAt"
-  `;
+      c.party_confirmed_at as "partyConfirmedAt"`,
+    [
+      input.party,
+      input.contractId,
+      input.userId,
+      latestAnalysisId,
+      checkExpected,
+      expected,
+    ],
+  );
   const saved = rows[0];
   if (saved) return { status: "saved", ...saved };
   // Nothing updated: distinguish missing contract, concurrency conflict, and replaced analysis.
-  const { rows: still } = await sql<
+  const { rows: still } = await client.query<
     ContractPartyRecord & { latestAnalysisId: string | null }
-  >`
-    select
+  >(
+    `select
       c.confirmed_party as "confirmedParty",
       c.party_confirmed_at as "partyConfirmedAt",
       (
@@ -2415,10 +2522,11 @@ export async function setContractPartyForUser(input: {
         limit 1
       ) as "latestAnalysisId"
     from contracts c
-    where c.id = ${input.contractId}
-      and c.user_id = ${input.userId}
-    limit 1
-  `;
+    where c.id = $1
+      and c.user_id = $2
+    limit 1`,
+    [input.contractId, input.userId],
+  );
   const existing = still[0];
   if (!existing) return { status: "not_found" };
   if (
@@ -2493,33 +2601,15 @@ export async function saveContractNotesForUser(
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
-    // The first save is an owner-rooted insert: it share-locks the owner's application_users row
-    // (see deleteAccountForUser) and takes its owner from the contract itself.
-    const { rows } =
-      expectedUpdatedAt === null
-        ? await client.query<ContractNotesRecord>(
-            `INSERT INTO contract_notes(contract_id, user_id, acceptance_reasons, open_questions)
-             SELECT c.id, c.user_id, $3, $4
-             FROM contracts c JOIN application_users u ON u.id = c.user_id
-             WHERE c.id = $1 AND c.user_id = $2
-             FOR SHARE OF u
-             ON CONFLICT (contract_id) DO NOTHING
-             RETURNING ${CONTRACT_NOTES_COLUMNS}`,
-            [contractId, userId, notes.acceptanceReasons, notes.openQuestions],
-          )
-        : await client.query<ContractNotesRecord>(
-            `UPDATE contract_notes
-             SET acceptance_reasons = $3, open_questions = $4,
-               updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
-             WHERE contract_id = $1 AND user_id = $2 AND updated_at = $5::timestamptz
-             RETURNING ${CONTRACT_NOTES_COLUMNS}`,
-            [contractId, userId, notes.acceptanceReasons, notes.openQuestions, expectedUpdatedAt],
-          );
-    const saved = rows[0];
-    const current = saved ? null : await readContractNotes(client, userId, contractId);
+    const result = await saveContractNotesInTransaction(
+      client,
+      userId,
+      contractId,
+      notes,
+      expectedUpdatedAt,
+    );
     await client.query("COMMIT");
-    if (saved) return { status: "saved", notes: saved };
-    return current ? { status: "conflict", notes: current } : { status: "not_found" };
+    return result;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     // The contract was deleted between the ownership check and the insert's foreign-key check.
@@ -2528,6 +2618,47 @@ export async function saveContractNotesForUser(
   } finally {
     client.release();
   }
+}
+
+/**
+ * saveContractNotesForUser's save inside the caller's open transaction on `client`; it never
+ * begins, commits or rolls back. A contract deleted concurrently fails the first save's
+ * foreign-key check (23503) and aborts that transaction, so a caller that must keep it usable
+ * locks the contract row first.
+ */
+export async function saveContractNotesInTransaction(
+  client: VercelPoolClient,
+  userId: string,
+  contractId: string,
+  notes: ContractNotes,
+  expectedUpdatedAt: string | null,
+): Promise<SaveContractNotesResult> {
+  // The first save is an owner-rooted insert: it share-locks the owner's application_users row
+  // (see deleteAccountForUser) and takes its owner from the contract itself.
+  const { rows } =
+    expectedUpdatedAt === null
+      ? await client.query<ContractNotesRecord>(
+          `INSERT INTO contract_notes(contract_id, user_id, acceptance_reasons, open_questions)
+           SELECT c.id, c.user_id, $3, $4
+           FROM contracts c JOIN application_users u ON u.id = c.user_id
+           WHERE c.id = $1 AND c.user_id = $2
+           FOR SHARE OF u
+           ON CONFLICT (contract_id) DO NOTHING
+           RETURNING ${CONTRACT_NOTES_COLUMNS}`,
+          [contractId, userId, notes.acceptanceReasons, notes.openQuestions],
+        )
+      : await client.query<ContractNotesRecord>(
+          `UPDATE contract_notes
+           SET acceptance_reasons = $3, open_questions = $4,
+             updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
+           WHERE contract_id = $1 AND user_id = $2 AND updated_at = $5::timestamptz
+           RETURNING ${CONTRACT_NOTES_COLUMNS}`,
+          [contractId, userId, notes.acceptanceReasons, notes.openQuestions, expectedUpdatedAt],
+        );
+  const saved = rows[0];
+  if (saved) return { status: "saved", notes: saved };
+  const current = await readContractNotes(client, userId, contractId);
+  return current ? { status: "conflict", notes: current } : { status: "not_found" };
 }
 
 /** The owner's decision on one "Before you sign" item (migration 025). */
@@ -2620,114 +2751,19 @@ export async function saveClarifyDecisionForUser(
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
-    // The insert below is owner-rooted, so this read share-locks the owner's application_users row
-    // (see deleteAccountForUser) before anything is written.
-    const { rows: analyses } = await client.query<{ resultJson: unknown }>(
-      `SELECT a.result_json AS "resultJson"
-       FROM analyses a
-       JOIN contracts c ON c.id = a.contract_id
-       JOIN application_users u ON u.id = c.user_id
-       WHERE a.id = $1 AND c.id = $2 AND c.user_id = $3
-       FOR SHARE OF u`,
-      [input.analysisId, contractId, userId],
+    const result = await saveClarifyDecisionInTransaction(
+      client,
+      userId,
+      contractId,
+      input,
+      expectedUpdatedAt,
+      options,
     );
-    const analysis = analyses[0];
-    if (!analysis) {
-      await client.query("ROLLBACK");
-      return { status: "not_found" };
-    }
-    if (options.requireLatestAnalysis) {
-      // Share-lock the contract after the owner (matching deleteAccountForUser's order), then read
-      // the latest analysis in a separate statement so PostgreSQL takes a fresh READ COMMITTED
-      // snapshot after any concurrent createAnalysisForContract commits.
-      const { rowCount: contractExists } = await client.query(
-        `SELECT id FROM contracts WHERE id = $1 AND user_id = $2 FOR SHARE`,
-        [contractId, userId],
-      );
-      if (!contractExists) {
-        await client.query("ROLLBACK");
-        return { status: "not_found" };
-      }
-      const { rows: latestRows } = await client.query<{ latestId: string }>(
-        `SELECT id AS "latestId"
-         FROM analyses
-         WHERE contract_id = $1
-         ORDER BY created_at DESC, id DESC
-         LIMIT 1`,
-        [contractId],
-      );
-      const latestId = latestRows[0]?.latestId;
-      if (!latestId) {
-        await client.query("ROLLBACK");
-        return { status: "not_found" };
-      }
-      if (latestId.toLowerCase() !== input.analysisId.toLowerCase()) {
-        await client.query("ROLLBACK");
-        return { status: "stale_analysis" };
-      }
-    }
-    const resultJson = parseJsonObject(analysis.resultJson);
-    const sourceRevision = analysisSourceRevision(contractId, resultJson);
-    if (!sourceRevision) {
-      await client.query("ROLLBACK");
-      return { status: "no_revision" };
-    }
-    const item = clarifyItemKeyStatus(contractId, resultJson, input.itemKey);
-    if (item !== "ok") {
-      await client.query("ROLLBACK");
-      return { status: item === "unknown" ? "unknown_item" : "ambiguous_item" };
-    }
-
-    const { rows } =
-      expectedUpdatedAt === null
-        ? await client.query<ClarifyDecisionRecord>(
-            `INSERT INTO clarify_decisions(contract_id, user_id, item_key, source_revision,
-               analysis_id, state, reason, item_label)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (contract_id, item_key, source_revision) DO NOTHING
-             RETURNING ${CLARIFY_DECISION_COLUMNS}`,
-            [
-              contractId,
-              userId,
-              input.itemKey,
-              sourceRevision,
-              input.analysisId,
-              input.state,
-              input.reason,
-              input.itemLabel,
-            ],
-          )
-        : await client.query<ClarifyDecisionRecord>(
-            `UPDATE clarify_decisions
-             SET analysis_id = $5, state = $6, reason = $7, item_label = $8,
-               updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
-             WHERE contract_id = $1 AND user_id = $2 AND item_key = $3 AND source_revision = $4
-               AND updated_at = $9::timestamptz
-             RETURNING ${CLARIFY_DECISION_COLUMNS}`,
-            [
-              contractId,
-              userId,
-              input.itemKey,
-              sourceRevision,
-              input.analysisId,
-              input.state,
-              input.reason,
-              input.itemLabel,
-              expectedUpdatedAt,
-            ],
-          );
-    const saved = rows[0];
-    const current = saved
-      ? null
-      : (
-          await client.query<ClarifyDecisionRecord>(
-            `SELECT ${CLARIFY_DECISION_COLUMNS} FROM clarify_decisions
-             WHERE contract_id = $1 AND user_id = $2 AND item_key = $3 AND source_revision = $4`,
-            [contractId, userId, input.itemKey, sourceRevision],
-          )
-        ).rows[0] ?? null;
-    await client.query("COMMIT");
-    return saved ? { status: "saved", decision: saved } : { status: "conflict", decision: current };
+    // Only a save or a conflict read anything worth keeping; every other outcome wrote nothing.
+    await client.query(
+      result.status === "saved" || result.status === "conflict" ? "COMMIT" : "ROLLBACK",
+    );
+    return result;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     // The contract or analysis was deleted between the ownership check and the foreign-key check.
@@ -2736,6 +2772,116 @@ export async function saveClarifyDecisionForUser(
   } finally {
     client.release();
   }
+}
+
+/**
+ * saveClarifyDecisionForUser's checks and save inside the caller's open transaction on `client`;
+ * it never begins, commits or rolls back, and writes nothing unless it returns `saved`. A contract
+ * or analysis deleted concurrently fails the insert's foreign-key check (23503) and aborts that
+ * transaction, so a caller that must keep it usable locks the contract row first (analyses are
+ * only created and deleted under that lock).
+ */
+export async function saveClarifyDecisionInTransaction(
+  client: VercelPoolClient,
+  userId: string,
+  contractId: string,
+  input: ClarifyDecisionInput,
+  expectedUpdatedAt: string | null,
+  options: { requireLatestAnalysis?: boolean } = {},
+): Promise<SaveClarifyDecisionResult> {
+  // The insert below is owner-rooted, so this read share-locks the owner's application_users row
+  // (see deleteAccountForUser) before anything is written.
+  const { rows: analyses } = await client.query<{ resultJson: unknown }>(
+    `SELECT a.result_json AS "resultJson"
+     FROM analyses a
+     JOIN contracts c ON c.id = a.contract_id
+     JOIN application_users u ON u.id = c.user_id
+     WHERE a.id = $1 AND c.id = $2 AND c.user_id = $3
+     FOR SHARE OF u`,
+    [input.analysisId, contractId, userId],
+  );
+  const analysis = analyses[0];
+  if (!analysis) return { status: "not_found" };
+  if (options.requireLatestAnalysis) {
+    // Share-lock the contract after the owner (matching deleteAccountForUser's order), then read
+    // the latest analysis in a separate statement so PostgreSQL takes a fresh READ COMMITTED
+    // snapshot after any concurrent createAnalysisForContract commits.
+    const { rowCount: contractExists } = await client.query(
+      `SELECT id FROM contracts WHERE id = $1 AND user_id = $2 FOR SHARE`,
+      [contractId, userId],
+    );
+    if (!contractExists) return { status: "not_found" };
+    const { rows: latestRows } = await client.query<{ latestId: string }>(
+      `SELECT id AS "latestId"
+       FROM analyses
+       WHERE contract_id = $1
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1`,
+      [contractId],
+    );
+    const latestId = latestRows[0]?.latestId;
+    if (!latestId) return { status: "not_found" };
+    if (latestId.toLowerCase() !== input.analysisId.toLowerCase()) {
+      return { status: "stale_analysis" };
+    }
+  }
+  const resultJson = parseJsonObject(analysis.resultJson);
+  const sourceRevision = analysisSourceRevision(contractId, resultJson);
+  if (!sourceRevision) return { status: "no_revision" };
+  const item = clarifyItemKeyStatus(contractId, resultJson, input.itemKey);
+  if (item !== "ok") {
+    return { status: item === "unknown" ? "unknown_item" : "ambiguous_item" };
+  }
+
+  const { rows } =
+    expectedUpdatedAt === null
+      ? await client.query<ClarifyDecisionRecord>(
+          `INSERT INTO clarify_decisions(contract_id, user_id, item_key, source_revision,
+             analysis_id, state, reason, item_label)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (contract_id, item_key, source_revision) DO NOTHING
+           RETURNING ${CLARIFY_DECISION_COLUMNS}`,
+          [
+            contractId,
+            userId,
+            input.itemKey,
+            sourceRevision,
+            input.analysisId,
+            input.state,
+            input.reason,
+            input.itemLabel,
+          ],
+        )
+      : await client.query<ClarifyDecisionRecord>(
+          `UPDATE clarify_decisions
+           SET analysis_id = $5, state = $6, reason = $7, item_label = $8,
+             updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
+           WHERE contract_id = $1 AND user_id = $2 AND item_key = $3 AND source_revision = $4
+             AND updated_at = $9::timestamptz
+           RETURNING ${CLARIFY_DECISION_COLUMNS}`,
+          [
+            contractId,
+            userId,
+            input.itemKey,
+            sourceRevision,
+            input.analysisId,
+            input.state,
+            input.reason,
+            input.itemLabel,
+            expectedUpdatedAt,
+          ],
+        );
+  const saved = rows[0];
+  if (saved) return { status: "saved", decision: saved };
+  const current =
+    (
+      await client.query<ClarifyDecisionRecord>(
+        `SELECT ${CLARIFY_DECISION_COLUMNS} FROM clarify_decisions
+         WHERE contract_id = $1 AND user_id = $2 AND item_key = $3 AND source_revision = $4`,
+        [contractId, userId, input.itemKey, sourceRevision],
+      )
+    ).rows[0] ?? null;
+  return { status: "conflict", decision: current };
 }
 
 /**
@@ -3044,6 +3190,9 @@ async function deleteOwnedAndScrubChatReplay(
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
+    // Match task writers' owner -> thread -> run -> contract order. Once this
+    // exclusive lock is held no worker can begin or commit another mutation.
+    await client.query("SELECT id FROM application_users WHERE id=$1 FOR UPDATE",[userId]);
     // null: nothing of the owner's was found. Otherwise, the contract ids that went with it.
     const contractIds = await deleteOwned(client);
     if (!contractIds) {
@@ -3051,6 +3200,28 @@ async function deleteOwnedAndScrubChatReplay(
       return { deleted: false };
     }
     if (contractIds.length) {
+      // Drop private reads, approvals and unfinished drafts, including queued
+      // work. Existing visible replies and their downloads follow the saved
+      // chat policy. The file triggers reclaim unreferenced objects.
+      const affected = await client.query<{id:string}>(
+        `SELECT t.id FROM chat_threads t WHERE t.user_id=$1 AND EXISTS (
+          SELECT 1 FROM chat_runs r WHERE r.thread_id=t.id
+            AND r.focus_json->>'contractId'=ANY($2::text[])
+        ) ORDER BY t.id FOR UPDATE`,[userId,contractIds]);
+      if (affected.rowCount) {
+        const threads=affected.rows.map(t=>t.id);
+        await client.query(
+          `DELETE FROM chat_admissions WHERE slot_kind='task' AND token IN (
+             SELECT slot_token FROM chat_runs WHERE thread_id=ANY($1::uuid[])
+               AND focus_json->>'contractId'=ANY($2::text[]) AND slot_token IS NOT NULL)`,[threads,contractIds]);
+        await client.query(
+          `DELETE FROM chat_runs WHERE thread_id=ANY($1::uuid[]) AND focus_json->>'contractId'=ANY($2::text[])`,[threads,contractIds]);
+        await client.query(
+          `UPDATE chat_threads t SET plan_json=NULL,plan_updated_at=NULL,
+            focus_contract_id=CASE WHEN EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id=t.id)
+              THEN t.focus_contract_id ELSE NULL END
+           WHERE t.id=ANY($1::uuid[]) AND t.user_id=$2`,[threads,userId]);
+      }
       await client.query(SCRUB_DELETED_CONTRACT_REPLAY, [userId, contractIds]);
     }
     await client.query("COMMIT");
@@ -3645,7 +3816,7 @@ export type AccountExportData = {
   }>;
   /** The task's progress updates, as the chat showed them. */
   chatRunProgress: Array<{ runId: string; status: string; message: string; createdAt: string }>;
-  /** Changes that needed the owner's decision, once approved or declined, without inputs or results. */
+  /** What the owner was shown and decided, without signatures, raw tool results or authorization material. */
   chatRunActions: Array<{
     runId: string;
     id: string;
@@ -3653,6 +3824,9 @@ export type AccountExportData = {
     effect: string;
     state: string;
     receiptSummary: string | null;
+    proposal: TaskApproval | null;
+    approved: boolean | null;
+    decidedAt: string | null;
     createdAt: string;
     updatedAt: string;
   }>;
@@ -3869,12 +4043,13 @@ const ACCOUNT_EXPORT_QUERIES = {
     WHERE t.user_id = $1 ORDER BY r.created_at, r.id, e.seq`,
   // Reads and private drafts need no decision. A receipt contributes only its public summary.
   chatRunActions: `SELECT a.run_id AS "runId", a.id, a.tool, a.effect, a.state,
+      a.approval_json->'preview' AS proposal, a.approved, a.decided_at AS "decidedAt",
       CASE WHEN jsonb_typeof(a.receipt_json->'summary') = 'string'
         THEN left(a.receipt_json->>'summary', 2000) END AS "receiptSummary",
       a.created_at AS "createdAt", a.updated_at AS "updatedAt"
     FROM chat_run_actions a JOIN chat_runs r ON r.id = a.run_id JOIN chat_threads t ON t.id = r.thread_id
     WHERE t.user_id = $1 AND a.effect IN ('local', 'external')
-      AND a.state IN ('succeeded', 'failed', 'unknown', 'denied')
+      AND (a.approval_json IS NOT NULL OR a.state IN ('succeeded', 'failed', 'unknown', 'denied'))
     ORDER BY r.created_at, r.id, a.batch, a.ordinal`,
   // Only public result fields and references to the owner's archived file versions.
   chatRunJobs: `SELECT a.run_id AS "runId", a.id, a.tool, a.goal_version AS "goalVersion",

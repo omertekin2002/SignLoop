@@ -1,3 +1,7 @@
+import type { TaskApproval, TaskEffect } from "@/lib/chat-approval";
+import type { ChatQuoteChecks } from "@/lib/chat-quote-checks";
+import type { StoredApproval } from "./approvals";
+import type { ContractTarget } from "./focus";
 import type { ModelMessage } from "ai";
 import type { ChatDecisionProposal } from "@repo/chat-engine/chat-decision";
 import type { ChatFileInfo } from "@/lib/chat-files-constants";
@@ -57,6 +61,7 @@ export type RunInput = {
 };
 export type RunCommand =
   | { type: "pause" | "resume" | "stop" }
+  | { type: "approval"; operationId: string; approved: boolean }
   | { type: "cancel_job"; jobId: string }
   | { type: "steer" | "queue_next"; text: string };
 export type RunEvent = {
@@ -114,6 +119,8 @@ export type RunSnapshot = {
   assumptions: string[];
   files: Pick<FileRef, "name" | "size" | "id" | "revision">[];
   sources: SourceRef[];
+  approvals?: TaskApproval[];
+  effects?: TaskEffect[];
   queued: string | null;
   jobs?: {
     id: string;
@@ -137,6 +144,8 @@ export type Proposal = {
   tool: string;
   input: unknown;
   effect: "read" | "draft" | "local" | "external";
+  approval?: StoredApproval;
+  approved?: boolean | null;
 };
 export type RunAction = Proposal & {
   id: string;
@@ -185,6 +194,8 @@ export type RunWork = {
   candidate?: RunCandidate;
   verifiedDigest?: string;
   evidenceDigest?: string;
+  effectDigest?: string;
+  quoteChecks?: ChatQuoteChecks;
   computeProof?: {
     digest: string;
     script: Pick<FileRef, "id" | "digest">;
@@ -234,6 +245,7 @@ export type RunRow = {
   asOf: Date;
   expiresAt: Date | null;
   runtimeVersion: number;
+  focus?: ContractTarget | null;
 };
 export type Dispatch = { id: string; dispatchKey: string };
 export type WorkerIdentity = Dispatch & { workflowId: string };

@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
 import { admissionLimits } from "../inference-policy";
 import { readChatApiResponse } from "../chat-api-response";
-import { getInferenceQuota, saveChatFileForUser } from "../server-db";
+import {
+  getInferenceQuota,
+  saveChatFileForUser,
+  createContractForUser,
+} from "../server-db";
 import { POST as chat } from "@/app/api/chat/route";
 import { GET as usage } from "@/app/api/usage/route";
 import { GET as detail } from "@/app/api/chat/threads/[id]/route";
@@ -82,6 +86,7 @@ database("saved task HTTP boundary", () => {
     vi.stubEnv("CHAT_TASK_AUTO", "1");
     vi.stubEnv("CHAT_TASK_FILES", "0");
     vi.stubEnv("CHAT_TASK_COMPUTE", "0");
+    vi.stubEnv("CHAT_TASK_CONTRACTS", "0");
     vi.clearAllMocks();
     dispatchTask.mockResolvedValue(false); // the outbox survives an unavailable scheduler
     wakeTask.mockResolvedValue("pending");
@@ -195,6 +200,64 @@ database("saved task HTTP boundary", () => {
     expect((await t.send()).status).toBe(404);
     expect(await t.quota()).toBe(0);
     expect(dispatchTask).not.toHaveBeenCalled();
+  });
+
+  it("binds the selected contract to a timed turn, rejects foreign ids, and accepts only decisions with no replacement arguments", async () => {
+    const t = await session();
+    const other = await taskOwner();
+    const contract = await createContractForUser({
+      userId: t.owner.userId,
+      title: "My agreement",
+    });
+    const foreign = await createContractForUser({
+      userId: other.userId,
+      title: "Other agreement",
+    });
+    const focusContractId = contract.id;
+    expect((await t.send({ focusContractId })).status).toBe(400);
+    vi.stubEnv("CHAT_TASK_CONTRACTS", "1");
+    expect((await t.send({ focusContractId: foreign.id })).status).toBe(404);
+    expect((await t.send({ focusContractId, taskCompute: true })).status).toBe(
+      400,
+    );
+    expect(await t.quota()).toBe(0);
+    expect((await (await usage()).json()).tasks).toEqual({
+      automatic: true,
+      contracts: true,
+    });
+    const response = await t.send({
+      focusContractId: focusContractId.toUpperCase(),
+    });
+    expect(response.status).toBe(202);
+    const {
+      run: { id },
+    } = await response.json();
+    expect((await (await t.send({ focusContractId })).json()).run.id).toBe(id);
+    expect((await t.send({ focusContractId: foreign.id })).status).toBe(409);
+    const restored = await detail(new Request(url), params(t.owner.threadId));
+    expect((await restored.json()).data.focus).toEqual({
+      contractId: focusContractId,
+      title: "My agreement",
+    });
+    expect(await t.quota()).toBe(1);
+    expect((await (await get(id)).json()).data.input.focusContractId).toBe(
+      focusContractId,
+    );
+    const action = {
+      type: "approval",
+      operationId: randomUUID(),
+      approved: true,
+    };
+    expect(
+      (
+        await command(id, {
+          ...action,
+          input: { acceptanceReasons: "different" },
+        })
+      ).status,
+    ).toBe(400);
+    expect((await command(id, action)).status).toBe(409);
+    expect(wakeTask).not.toHaveBeenCalled();
   });
 
   it("requires explicit consent on an enrolled saved timed turn and never infers it on a follow-up", async () => {

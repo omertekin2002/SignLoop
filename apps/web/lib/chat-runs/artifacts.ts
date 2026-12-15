@@ -1,3 +1,4 @@
+import { ACTION_COLUMNS } from "./approvals";
 import { randomUUID } from "node:crypto";
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import {
@@ -26,8 +27,7 @@ const args = (run: Scope) => [run.userId, run.threadId, run.id];
 export async function getActions(run: Scope, batch?: number) {
   await ensureSchema();
   const result = await sql.query<RunAction>(
-    `SELECT a.id,a.goal_version AS "goalVersion",a.batch,a.ordinal,a.call_id AS "callId",a.tool,
-      a.input_json AS input,a.digest,a.effect,a.state,a.result_json AS result,a.receipt_json AS receipt
+    `SELECT ${ACTION_COLUMNS}
      FROM chat_run_actions a ${selector} AND ($4::integer IS NULL OR a.batch=$4)
      ORDER BY a.batch,a.ordinal`,
     [...args(run), batch ?? null],
@@ -126,10 +126,15 @@ export async function saveProposals(
   if (
     !proposals.length ||
     proposals.length > 16 ||
+    proposals.some(
+      (a) => (a.effect === "local" || a.effect === "external") !== !!a.approval,
+    ) ||
     new Set(proposals.map((a) => a.callId)).size !== proposals.length
   )
     throw new RunError("invalid");
   const values = proposals.map((action, i) => ({
+    id: action.approval?.preview.operationId ?? randomUUID(),
+    approval_json: action.approval,
     ordinal: i,
     call_id: action.callId,
     tool: action.tool,
@@ -142,8 +147,8 @@ export async function saveProposals(
         : "pending",
   }));
   await db.query(
-    `INSERT INTO chat_run_actions(run_id,goal_version,batch,ordinal,call_id,tool,input_json,digest,effect,state)
-    SELECT $1,$2,$3,p.* FROM jsonb_to_recordset($4) AS p(ordinal integer,call_id text,tool text,input_json jsonb,digest text,effect text,state text)`,
+    `INSERT INTO chat_run_actions(run_id,goal_version,batch,id,approval_json,ordinal,call_id,tool,input_json,digest,effect,state)
+    SELECT $1,$2,$3,p.* FROM jsonb_to_recordset($4) AS p(id uuid,approval_json jsonb,ordinal integer,call_id text,tool text,input_json jsonb,digest text,effect text,state text)`,
     [run.id, run.goalVersion, run.generation, JSON.stringify(values)],
   );
 }

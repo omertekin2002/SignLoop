@@ -330,6 +330,8 @@ export function createContractTools(deps: {
   userId: string;
   signal: AbortSignal;
   focus?: ChatFocusContract | null;
+  /** Durable tasks cannot load checklist labels outside the single selected contract. */
+  restrictToFocus?: boolean;
   /** Offer approval-gated write tools (saved, signed-in chats only). */
   enableWrites?: boolean;
   /** Consume the signed step before its first side effect, including on parallel calls. */
@@ -360,6 +362,7 @@ export function createContractTools(deps: {
     Promise<{ analysisId: string; labels: Map<string, string> } | null>
   >();
   const loadDecisionLabels = async (contractId: string) => {
+    if (deps.restrictToFocus && contractId !== focusId) return null;
     const [contract, receipt] = await Promise.all([
       getContractByIdForUser(deps.userId, contractId),
       getContractRevisionForUser(deps.userId, contractId),

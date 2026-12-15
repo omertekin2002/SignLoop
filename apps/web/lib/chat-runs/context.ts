@@ -30,6 +30,7 @@ import {
   savedVersions,
 } from "./artifacts";
 import { clip } from "./text";
+import { verifiedFocus } from "./focus";
 import { RunError } from "./store";
 import type { RunRow, RunAction, RunWork } from "./types";
 
@@ -44,7 +45,7 @@ const PUBLIC = new Set([
 /** Re-read live history and re-seed privacy from every private tool, including ones
  * absent from the current step. Compaction need not preserve raw results for this. */
 export async function taskContext(run: RunRow) {
-  const [messages, uploads, files, sources, actions, selected] =
+  const [messages, uploads, files, sources, actions, selected, focus] =
     await Promise.all([
       getRecentChatMessagesForThreadForUser(run.userId, run.threadId, 12),
       getChatDocumentsForUser(
@@ -60,6 +61,7 @@ export async function taskContext(run: RunRow) {
         run.threadId,
         run.input.files.map((f) => f.id),
       ),
+      verifiedFocus(run),
     ]);
   if (!messages) throw new RunError("gone");
   const documents = uploads.filter(
@@ -133,6 +135,7 @@ export async function taskContext(run: RunRow) {
   return {
     guard,
     selected,
+    focus,
     allDrafts: files,
     documents,
     files: files.filter((f) => !run.work.discardedDrafts?.includes(f.id)),
@@ -176,6 +179,13 @@ export function evidenceContext(ctx: TaskContext, review = false) {
     (a) =>
       a.state === "succeeded" &&
       (a.tool === "read_file" ||
+        [
+          "read_contract",
+          "get_notes",
+          "get_analysis",
+          "list_decisions",
+          "check_quotes",
+        ].includes(a.tool) ||
         a.tool === "read_file_range" ||
         a.tool === "inspect_file" ||
         a.tool === "job_output" ||

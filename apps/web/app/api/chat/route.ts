@@ -73,6 +73,7 @@ import {
   type ChatQuoteChecks,
   type QuoteCheck,
 } from "@/lib/chat-quote-checks";
+import { checkReplyQuotations } from "@/lib/check-reply-quotations";
 import { isContractToolName } from "@/lib/contract-evidence";
 import type { ChatPlan } from "@/lib/chat-plan";
 import {
@@ -94,7 +95,7 @@ import {
 } from "@/lib/inference-policy";
 import { generateChatTitle } from "@/lib/chat-title";
 import { suggestedBudget, validChoice } from "@/lib/chat-runs/choice";
-import { taskAccess } from "@/lib/chat-runs/policy";
+import { taskAccess, taskContractsEnabled } from "@/lib/chat-runs/policy";
 import { GenerationTimings } from "@/lib/generation-timings";
 
 const CHAT_SYSTEM_PROMPT = `
@@ -572,38 +573,6 @@ async function verifyFocusedReplyQuotations(input: {
     return formatUnverifiedQuotesFeedback(missing, input.focusContract.id);
   } catch (error) {
     console.error("Chat quotation verification failed:", error);
-    return null;
-  }
-}
-
-/**
- * Check each quotation in a finished reply about one contract against that contract's current
- * text, as the analysis checks its quotations, but over the whole text. It makes no model call and
- * spends no quota. The text is loaded, owner-scoped and under the turn's lease, only when the turn
- * was focused and the reply quotes something. Any failure, such as the contract being deleted
- * mid-turn, gives null: the reply is then saved without checks, never failed or lost.
- */
-async function checkReplyQuotations(input: {
-  userId: string | null;
-  focusContract: ChatFocusContractRecord | null;
-  reply: string;
-}): Promise<ChatQuoteChecks | null> {
-  if (!input.userId || !input.focusContract) return null;
-  try {
-    const quotations = extractQuotations(input.reply);
-    if (!quotations.length) return null;
-    const contract = await getContractTextForUser(
-      input.userId,
-      input.focusContract.id,
-    );
-    if (!contract?.text) return null;
-    return {
-      contractId: input.focusContract.id,
-      revision: contract.revision,
-      checks: checkQuotations(quotations, contract.text),
-    };
-  } catch (error) {
-    console.error("Chat quotation check failed:", error);
     return null;
   }
 }
@@ -1097,7 +1066,7 @@ export async function POST(req: Request) {
           ? suggestedBudget(latestUserMessage.content)
           : null;
       if (budget) {
-        if (requestedFocusId) return NextResponse.json({ error: "Use a quick reply in a contract chat." }, { status: 400 });
+        if (requestedFocusId && (compute || !taskContractsEnabled(userId))) return NextResponse.json({ error: "Use a quick reply in this contract chat." }, { status: 400 });
         const { acceptRun, getRunSnapshot } = await import("@/lib/chat-runs/store");
         const { taskFailure, taskReceipt, missingRun, eventHeaders } = await import("@/lib/chat-runs/http");
         try {
@@ -1106,6 +1075,7 @@ export async function POST(req: Request) {
               text: latestUserMessage.content,
               files: (latestUserMessage.fileIds ?? []).map((id) => ({ id })),
               budgetMinutes: budget,
+              ...(requestedFocusId ? { focusContractId: requestedFocusId } : {}),
               ...(compute === true ? { compute: true } : {}),
             }, operationSignal,
           );

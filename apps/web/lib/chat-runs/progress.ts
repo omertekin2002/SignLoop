@@ -133,9 +133,30 @@ export function batchProgress(
         (old) => old.tool === a.tool && identity(old) === identity(a),
       ),
   );
+  const newEvidence = batch.some(
+    (a) =>
+      a.state === "succeeded" &&
+      (((a.effect === "local" || a.effect === "external") && !!a.receipt) ||
+        ([
+          "read_contract",
+          "get_notes",
+          "get_analysis",
+          "list_decisions",
+          "check_quotes",
+        ].includes(a.tool) &&
+          !previous.some(
+            (old) =>
+              old.digest === a.digest &&
+              canonicalDigest(old.result) === canonicalDigest(a.result),
+          ))),
+  );
   return {
     key: batch.map((a) => [a.tool, identity(a), a.state]).sort(),
-    progress: newSource || changedFile || addsDocumentEvidence(batch, previous),
+    progress:
+      newEvidence ||
+      newSource ||
+      changedFile ||
+      addsDocumentEvidence(batch, previous),
   };
 }
 
@@ -203,6 +224,8 @@ export function repair(
       exceptions: undefined,
       reviewBytes: undefined,
       evidenceDigest: undefined,
+      effectDigest: undefined,
+      quoteChecks: undefined,
       computeProof: undefined,
     },
     [

@@ -18,6 +18,13 @@ export function taskComputeEnabled(userId: string) {
   return process.env.CHAT_TASK_COMPUTE === "1" && taskFilesEnabled(userId);
 }
 
+export function taskContractsEnabled(userId: string) {
+  return process.env.CHAT_TASK_CONTRACTS === "1" && canWork(userId);
+}
+export function taskApprovalsEnabled(userId: string) {
+  return process.env.CHAT_TASK_APPROVALS === "1" && canWork(userId);
+}
+
 export function taskBrowserEnabled(userId: string) {
   return process.env.CHAT_TASK_BROWSER === "1" && canWork(userId);
 }
@@ -26,6 +33,7 @@ export function taskAccess(userId: string) {
   return canStartTask(userId)
     ? {
         automatic: process.env.CHAT_TASK_AUTO === "1",
+        ...(taskContractsEnabled(userId) ? { contracts: true } : {}),
         ...(taskFilesEnabled(userId) ? { files: true } : {}),
         ...(taskComputeEnabled(userId) ? { compute: true } : {}),
       }

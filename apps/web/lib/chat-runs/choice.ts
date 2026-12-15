@@ -3,6 +3,7 @@ import type { TaskBudgetMinutes } from "./budget";
 export type TaskChoice = "short" | "auto" | TaskBudgetMinutes;
 export type TaskAccess = {
   automatic: boolean;
+  contracts?: boolean;
   files?: boolean;
   compute?: boolean;
 };

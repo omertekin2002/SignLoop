@@ -22,6 +22,11 @@ import {
   type SourceRef,
 } from "@/lib/chat-runs/types";
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
+import {
+  TaskApprovals,
+  TaskEffects,
+  type ApprovalChoice,
+} from "./chat-task-approvals";
 import { useChatTask } from "./use-chat-task";
 
 const labels: Record<RunStatus, string> = {
@@ -381,6 +386,25 @@ function TaskDetails({ task }: { task: RunSnapshot }) {
 
 type Editor = "steer" | "queue_next";
 
+/** Recovers only the focus an answer's buttons took with them, never moving it elsewhere:
+ * to the named request's heading, or to the progress line once no request waits. */
+function refocus(
+  card: HTMLElement | null,
+  progress: HTMLElement | null,
+  operationId: string | undefined,
+) {
+  const active = document.activeElement;
+  if (active && active !== document.body) return;
+  const heading = operationId
+    ? Array.from(
+        card?.querySelectorAll<HTMLElement>("[data-operation-id]") ?? [],
+      )
+        .find((item) => item.dataset.operationId === operationId)
+        ?.querySelector<HTMLElement>("h3")
+    : undefined;
+  (heading ?? progress)?.focus();
+}
+
 export function ChatTaskCard({
   threadId,
   id,
@@ -405,11 +429,50 @@ export function ChatTaskCard({
   const [editor, setEditor] = useState<Editor>();
   const [draft, setDraft] = useState({ steer: "", queue_next: "" });
   const details = useId();
+  const steerNote = useId();
   const input = useRef<HTMLTextAreaElement>(null);
   const direction = useRef<HTMLButtonElement>(null);
   const queue = useRef<HTMLButtonElement>(null);
-  const question = task?.status === "needs_input";
+  const card = useRef<HTMLElement>(null);
+  const progress = useRef<HTMLParagraphElement>(null);
+  // A pending approval is not a question: it is answered on its own card, never in the editor.
+  const approvals =
+    task?.status === "needs_input" ? (task.approvals ?? []) : [];
+  const approving = approvals.length > 0;
+  const question = task?.status === "needs_input" && !approving;
   const paused = task?.status === "paused";
+  const statusLabel = task
+    ? approving
+      ? "Needs your approval"
+      : labels[task.status]
+    : undefined;
+  const [deciding, setDeciding] = useState<ApprovalChoice>();
+  // The request just answered. Once the snapshot shows its answer, focus moves on.
+  const answered = useRef<string | null>(null);
+  useEffect(() => {
+    const operationId = answered.current;
+    if (!operationId || !task) return;
+    const waiting = task.status === "needs_input" ? (task.approvals ?? []) : [];
+    if (waiting.some((a) => a.operationId === operationId && !a.decision))
+      return;
+    answered.current = null;
+    refocus(
+      card.current,
+      progress.current,
+      waiting.find((a) => !a.decision)?.operationId,
+    );
+  }, [task]);
+  async function decide(choice: ApprovalChoice) {
+    if (pending || deciding) return;
+    setDeciding(choice);
+    answered.current = choice.operationId;
+    const ok = await submit({ type: "approval", ...choice });
+    setDeciding(undefined);
+    if (ok || answered.current !== choice.operationId) return;
+    // A refused answer leaves its request waiting; return to it if disabling dropped focus.
+    answered.current = null;
+    refocus(card.current, progress.current, choice.operationId);
+  }
   const controls = task
     ? !isFinished(task.status) && task.status !== "stopping"
     : !!connection;
@@ -430,6 +493,7 @@ export function ChatTaskCard({
   const actionClass = "min-h-9 px-2.5 [@media(pointer:coarse)]:min-h-11";
   return (
     <section
+      ref={card}
       aria-label="Background task"
       className="mx-auto flex max-h-[min(74dvh,100%)] w-full max-w-3xl flex-col overflow-auto rounded-card border bg-card text-card-foreground"
     >
@@ -445,7 +509,7 @@ export function ChatTaskCard({
           <span className="min-w-0 flex-1">
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="text-sm font-semibold text-primary-text">
-                {task ? labels[task.status] : "Loading task"}
+                {statusLabel ?? "Loading task"}
               </span>
               {state && <BudgetClock {...state} />}
               {task && task.requirements.length > 0 && (
@@ -467,8 +531,16 @@ export function ChatTaskCard({
           />
         </button>
         <div className="space-y-1 px-4 pb-3 text-sm [overflow-wrap:anywhere]">
-          <p role="status" aria-live="polite" aria-atomic="true">
-            {task && <span className="sr-only">{labels[task.status]}. </span>}
+          <p
+            ref={progress}
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            // Focus returns here once the last pending approval is answered.
+            tabIndex={-1}
+            className="rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {statusLabel && <span className="sr-only">{statusLabel}. </span>}
             {task?.message ?? "Reading progress…"}
           </p>
           {task?.expiresAt && (
@@ -496,6 +568,23 @@ export function ChatTaskCard({
             </p>
           )}
         </div>
+        {task && approving && (
+          <div className="px-4 pb-3 text-sm [overflow-wrap:anywhere]">
+            <TaskApprovals
+              approvals={approvals}
+              goalVersion={task.goalVersion}
+              busy={deciding}
+              disabled={!!pending || !!deciding}
+              onDecide={(choice) => void decide(choice)}
+              actionClassName={actionClass}
+            />
+          </div>
+        )}
+        {!!task?.effects?.length && (
+          <div className="px-4 pb-3 text-sm [overflow-wrap:anywhere]">
+            <TaskEffects effects={task.effects} />
+          </div>
+        )}
         <div id={details} hidden={!open}>
           {open && task && <TaskDetails task={task} />}
         </div>
@@ -522,6 +611,9 @@ export function ChatTaskCard({
                     : "Update the current task"}
                 <textarea
                   ref={input}
+                  aria-describedby={
+                    approving && editor === "steer" ? steerNote : undefined
+                  }
                   value={draft[editor]}
                   maxLength={MAX_CHAT_MESSAGE_LENGTH}
                   required
@@ -535,6 +627,12 @@ export function ChatTaskCard({
                   }}
                 />
               </label>
+              {approving && editor === "steer" && (
+                <p id={steerNote} className="text-xs text-muted-foreground">
+                  Approvals apply only to the current direction. After a change,
+                  SignLoop asks again before saving anything.
+                </p>
+              )}
               <div className="flex flex-wrap justify-end gap-1">
                 <Button
                   type="button"
@@ -565,7 +663,8 @@ export function ChatTaskCard({
           <div className="flex flex-wrap items-center gap-1">
             {task && !editor && (
               <>
-                {!question && (
+                {/* Time already waits for the owner, so a wait offers no Pause. */}
+                {task.status !== "needs_input" && (
                   <Button
                     type="button"
                     size="sm"

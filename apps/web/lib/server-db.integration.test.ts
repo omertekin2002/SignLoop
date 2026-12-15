@@ -195,7 +195,7 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
     `INSERT INTO chat_run_actions(run_id, goal_version, batch, ordinal, call_id, tool, input_json, digest, effect,
        state, result_json, receipt_json)
      VALUES ($1, 1, 1, 1, 'call-read', 'read_page', $2, 'digest-read', 'read', 'succeeded', $3, NULL),
-       ($1, 2, 2, 1, 'call-save', 'save_note', $2, 'digest-save', 'local', 'succeeded', $3, $4),
+       ($1, 2, 2, 1, 'call-save', 'save_notes', $2, 'digest-save', 'local', 'succeeded', $3, $4),
        ($1, 2, 2, 2, 'call-send', 'send_email', $2, 'digest-send', 'external', 'denied', NULL, NULL)
      RETURNING id, effect`,
     [
@@ -206,6 +206,16 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
     ],
   )).rows;
   const actionId = (effect: string) => actions.find((action) => action.effect === effect)!.id;
+  await db.query(
+    `UPDATE chat_run_actions SET approval_json=$3, approved=true, decided_at=now()
+     WHERE run_id=$1 AND id=$2`,
+    [completedRunId,actionId("local"),{
+      approvalId: secret("sdk-id"), binding: secret("binding"), signature:secret("sdk-signature"),
+      preview: {operationId:actionId("local"),goalVersion:2,kind:"contract",cost:0,
+        tool:"save_notes",contractTitle:"Agreement "+tag,expiresAt:"2027-01-01T00:00:00Z",
+        input:{contractId:crypto.randomUUID(),acceptanceReasons:"Reviewed "+tag,openQuestions:"",expectedUpdatedAt:null}},
+    }],
+  );
   await db.query(
     `INSERT INTO chat_run_commands(run_id, command_id, seq, digest, body, applied_version)
      SELECT $1, gen_random_uuid(), seq, 'digest-command', body, seq + 1
@@ -5615,9 +5625,14 @@ describe.skipIf(!connectionString)("database integration", () => {
         [owner.runs.activeRunId, "working", `Working ${owner.tag}`],
       ]);
       expect(data.chatRunActions.map((row) => [row.id, row.tool, row.effect, row.state, row.receiptSummary])).toEqual([
-        [owner.runs.localActionId, "save_note", "local", "succeeded", `Saved note ${owner.tag}`],
+        [owner.runs.localActionId, "save_notes", "local", "succeeded", `Saved note ${owner.tag}`],
         [owner.runs.deniedActionId, "send_email", "external", "denied", null],
       ]);
+      expect(data.chatRunActions[0]).toMatchObject({
+        proposal:{kind:"contract",contractTitle:"Agreement "+owner.tag,operationId:owner.runs.localActionId,
+          input:{acceptanceReasons:"Reviewed "+owner.tag}}, approved:true, decidedAt:expect.any(Date),
+      });
+      expect(data.chatRunActions[1]).toMatchObject({proposal:null,approved:null,decidedAt:null});
       // A browser capture adds what the page showed and its screenshot's size and digest, never the bytes.
       const { capture, captureId } = owner.runs;
       const screenshotDigest = createHash("sha256").update(capture.screenshot).digest("hex");

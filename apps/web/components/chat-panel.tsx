@@ -323,6 +323,8 @@ function threadHydrationSignature(
   return `${threadId}:${messages.length}:${last?.id ?? "none"}:${pending}:${last?.paused ?? ""}:${last?.content ?? ""}`;
 }
 
+const focusedTaskAccess = { automatic: false, contracts: true, files: false, compute: false } as const;
+
 type ChatApprovalContextValue = {
   /** Whether the newest paused reply can be answered or continued from this panel. */
   canResolve: boolean;
@@ -1142,10 +1144,12 @@ export const ChatPanel = memo(function ChatPanel({
   const scopeFocus = threadFocus ?? pendingFocus;
   const activeRun = !temporary && activeThreadId && activeThreadQuery.data?.id === activeThreadId
     ? activeThreadQuery.data.activeRun : undefined;
-  const taskAccess = !scopeFocus && !temporary ? usageQuery.data?.tasks : undefined;
+  const availableTasks = temporary ? undefined : usageQuery.data?.tasks;
+  const taskAccess = !scopeFocus ? availableTasks
+    : scopeFocus.title !== null && availableTasks?.contracts ? focusedTaskAccess : undefined;
   const filePicker = useRef<HTMLInputElement>(null);
   const attachmentAdapter = useMemo(() => chatAttachmentAdapter(!!taskAccess?.compute), [taskAccess?.compute]);
-  const taskChoice: TaskChoice = mode ?? (taskAccess?.automatic ? "auto" : "short");
+  const taskChoice: TaskChoice = mode === "auto" && !taskAccess?.automatic ? "short" : mode ?? (taskAccess?.automatic ? "auto" : "short");
   const refetchThread = activeThreadQuery.refetch;
   const taskSettled = useCallback(async () => {
     if (!activeThreadId || activeThreadIdRef.current !== activeThreadId) return false;
@@ -2267,6 +2271,7 @@ export const ChatPanel = memo(function ChatPanel({
 
             {activeRun && activeThreadId ? (
               <div className={cn("flex min-h-0 shrink-0 flex-col px-4 pb-4 sm:px-6", !activeThreadQuery.data?.messages.length && "mb-[min(20dvh,10rem)]")}>
+                {scopeFocus && <ChatScopeLine focus={scopeFocus} started />}
                 <ChatTaskCard key={activeRun.id} id={activeRun.id} threadId={activeThreadId}
                   onEnd={taskSettled} onQuotaChange={() => void syncUsage(queryClient)}
                   canQueue={!!taskAccess && !quotaExhausted} />

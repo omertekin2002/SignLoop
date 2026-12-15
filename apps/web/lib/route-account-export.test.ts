@@ -119,7 +119,7 @@ const workspace: AccountExportData = {
   ],
   chatRunJobs: [],
   chatRunActions: [
-    { runId: "r1", id: "act1", tool: "save_note", effect: "local", state: "succeeded", receiptSummary: "Saved a note", createdAt: at, updatedAt: at },
+    { runId: "r1", id: "act1", tool: "save_note", effect: "local", state: "succeeded", receiptSummary: "Saved a note", proposal: null, approved: null, decidedAt: null, createdAt: at, updatedAt: at },
   ],
   chatRunSources: [
     { runId: "r1", id: "s1", url: "https://vendor.test/pricing", title: "Pricing", httpStatus: 200, passage: "$9 per user", digest: "d".repeat(64), capturedAt: at },
@@ -264,7 +264,7 @@ describe("GET /api/account/export", () => {
               { status: "working", message: "Read 3 sources", createdAt: at },
               { status: "completed", message: "Verified 8 of 8 prices", createdAt: at },
             ],
-            actions: [{ id: "act1", tool: "save_note", effect: "local", state: "succeeded", receiptSummary: "Saved a note", createdAt: at, updatedAt: at }],
+            actions: [{ id: "act1", tool: "save_note", effect: "local", state: "succeeded", receiptSummary: "Saved a note", proposal: null, approved: null, decidedAt: null, createdAt: at, updatedAt: at }],
             sources: [{ id: "s1", url: "https://vendor.test/pricing", title: "Pricing", httpStatus: 200, passage: "$9 per user", digest: "d".repeat(64), capturedAt: at }],
             files: [
               { id: "v1", fileId: "file1", revision: 1, filename: "table.txt", mediaType: "text/plain", sizeBytes: draftOne.length, digest: "1".repeat(64), published: false, createdAt: at, path: "files/chats/t1/tasks/r1/table.txt" },

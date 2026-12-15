@@ -64,6 +64,14 @@ export type StepResult = {
   };
 };
 
+/** Only local effects may supply code to run alongside the atomic checkpoint.
+ * This callback can use the open database transaction and must never do I/O
+ * outside it. A crash rolls back the claim, mutation, receipt and progress. */
+export type StepCommit = (
+  db: VercelPoolClient,
+  run: RunRow,
+) => Promise<StepResult>;
+
 export function assertSameRun(
   row: RunRow,
   ref: {
@@ -81,7 +89,7 @@ export function assertSameRun(
     row.dispatchKey !== ref.dispatchKey ||
     row.version !== ref.version ||
     row.goalVersion !== ref.goalVersion ||
-    row.runtimeVersion !== 1
+    ![1, 2].includes(row.runtimeVersion)
   )
     throw new RunError("stale");
 }
@@ -155,7 +163,16 @@ export async function claimOperation(
     const reservation = finalizing ? {} : { ...op.amount, attempts: 1 };
     const usage = reserveUsage(row.usage, reservation);
     if (!usage) throw new RunError("budget");
-    if (op.actionId) {
+    if (op.kind === "effect") {
+      // Reserve a worker, without claiming the operation or authorizing I/O.
+      const pending = await db.query(
+        `SELECT 1 FROM chat_run_actions WHERE run_id=$1 AND id=$2 AND goal_version=$3
+          AND effect IN ('local','external') AND state='pending' AND approved=true
+          AND approval_json IS NOT NULL AND batch=$4`,
+        [row.id, op.actionId, row.goalVersion, row.work.batch],
+      );
+      if (!pending.rowCount) throw new RunError("unverified");
+    } else if (op.actionId) {
       const { rowCount } = await db.query(
         `UPDATE chat_run_actions SET state='executing',updated_at=clock_timestamp()
         WHERE run_id=$1 AND id=$2 AND goal_version=$3 AND state='pending' AND effect=$4
@@ -315,9 +332,13 @@ export async function completeAttempt(
 }
 
 /** Persist all results, budget reconciliation, checkpoint and visible progress in one commit. */
-export async function saveStep(lease: Lease, result: StepResult) {
-  await runTransaction(async (db) => {
+export async function saveStep(lease: Lease, step: StepResult | StepCommit) {
+  return runTransaction(async (db) => {
     const run = await lockedAttempt(db, lease);
+    const local = typeof step === "function";
+    if (local && (lease.operation !== "effect" || !lease.actionId))
+      throw new RunError("invalid");
+    const result = local ? await step(db, run) : step;
     if (
       lease.operation === "finish" ||
       Boolean(result.action) !== Boolean(lease.actionId)
@@ -362,10 +383,12 @@ export async function saveStep(lease: Lease, result: StepResult) {
         receipt &&
         typeof receipt === "object" &&
         "kind" in receipt &&
-        receipt.kind === "compute-v1"
+        (receipt.kind === "compute-v1" || receipt.kind === "contract-v1")
       ) {
         bytes += Buffer.byteLength(JSON.stringify(receipt));
       }
+      if (run.focus && lease.operation === "read")
+        bytes += Buffer.byteLength(JSON.stringify(output ?? null));
       for (const source of sources) {
         await saveCapture(db, run, lease.actionId, source);
         bytes +=
@@ -437,7 +460,11 @@ export async function saveStep(lease: Lease, result: StepResult) {
       next_wake_at=clock_timestamp()+$6::integer*interval '1 millisecond',
       recover_at=clock_timestamp()+$6::integer*interval '1 millisecond'+interval '3 minutes'
       WHERE id=$1 AND lease_generation=$7 AND state_version=$8 AND lease_until>clock_timestamp() AND goal_version=$9
-        AND ($2<>'needs_input' OR deadline_at>clock_timestamp())`,
+        AND ($2<>'needs_input' OR deadline_at>clock_timestamp())
+        AND ($10::uuid IS NULL OR (deadline_at>clock_timestamp() AND EXISTS (
+          SELECT 1 FROM chat_run_actions a WHERE a.run_id=chat_runs.id AND a.id=$10
+            AND a.effect='local' AND a.approved AND a.state IN ('succeeded','failed')
+            AND (a.approval_json#>>'{preview,expiresAt}')::timestamptz>clock_timestamp())))`,
       [
         run.id,
         status,
@@ -453,9 +480,11 @@ export async function saveStep(lease: Lease, result: StepResult) {
         lease.generation,
         lease.version,
         lease.goalVersion,
+        local ? lease.actionId : null,
       ],
     );
     if (!rowCount) throw new RunError("stale");
     await milestone(db, run.id);
+    return result.delayMs;
   });
 }

@@ -46,6 +46,7 @@ export async function task(
     files?: RunInput["files"];
     document?: string;
     compute?: true;
+    focusContractId?: string;
     fallback?: boolean;
   } = {},
 ) {
@@ -73,6 +74,9 @@ export async function task(
     files,
     budgetMinutes: 30,
     ...(options.compute ? { compute: true } : {}),
+    ...(options.focusContractId
+      ? { focusContractId: options.focusContractId }
+      : {}),
   };
   const result = options.accepted ?? (await acceptRun(owner, turnId, input));
   if (!("id" in result)) throw Error("unexpected replay");
