@@ -25,6 +25,7 @@ const api = vi.hoisted(() => ({
   getHookByToken: vi.fn(),
 }));
 vi.mock("workflow/api", () => api);
+vi.mock("./compute/cleanup", () => ({ reclaimSandboxes: vi.fn() }));
 const db = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock("@vercel/postgres", () => ({ sql: db }));
 vi.mock("@/lib/server-db", () => ({ ensureSchema: vi.fn() }));

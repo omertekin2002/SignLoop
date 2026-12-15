@@ -8,7 +8,8 @@ import { appendWebSourcesToMessage } from "@repo/chat-engine/web-citations";
 import { parseWebSources } from "@repo/chat-engine/chat-history-shared";
 import { clip } from "./text";
 import { reserveUsage } from "./budget";
-import { canWork, taskFilesEnabled } from "./policy";
+import { proofDigest, checkedJob, type JobRef } from "./compute/jobs";
+import { canWork, taskComputeEnabled, taskFilesEnabled } from "./policy";
 import { promoteFiles } from "./artifacts";
 import { coversRequest } from "./goal";
 import { assertSameRun, completeAttempt } from "./operations";
@@ -48,7 +49,9 @@ export function evidenceDigest(
       status,
       digest,
     })),
-    documents: [...documents].sort((a, b) => a.id.localeCompare(b.id)),
+    documents: documents
+      .map(({ id, name, digest }) => ({ id, name, digest }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
   });
 }
 
@@ -58,6 +61,7 @@ export function candidateDigest(work: RunWork) {
     requirements: work.requirements,
     amendments: work.amendments,
     evidenceDigest: work.evidenceDigest,
+    ...(work.computeProof ? { computeProof: work.computeProof } : {}),
     exceptions: work.exceptions ?? [],
   });
 }
@@ -114,6 +118,50 @@ export function allChecked(work: RunWork, goalVersion: number) {
   return true;
 }
 
+async function authorizeComputation(
+  db: VercelPoolClient,
+  row: RunRow,
+  originals: readonly { id: string; byteDigest: string }[],
+) {
+  if (!taskComputeEnabled(row.userId)) throw new RunError("unverified");
+  const { rows: actions } = await db.query<JobRef>(
+    `SELECT id, state, tool, goal_version AS "goalVersion", receipt_json AS receipt FROM chat_run_actions
+       WHERE run_id=$1 AND tool IN ('run_code','run_tests') ORDER BY batch,ordinal FOR SHARE`,
+    [row.id],
+  );
+  const checked = row.work.computeProof;
+  if (!checked || proofDigest(actions) !== checked.digest)
+    throw new RunError("unverified");
+  let proof: ReturnType<typeof checkedJob>;
+  try {
+    proof = checkedJob(actions, row.goalVersion, row.work.candidate!.files);
+  } catch {
+    throw new RunError("unverified");
+  }
+  // Private scripts are normally omitted from the delivery list, so the
+  // promotion checks alone cannot establish that the tested version remains
+  // available. Lock its head under the same thread and run transaction.
+  const { script, inputs } = proof.build.record;
+  if (
+    checked.script.id !== script.id ||
+    checked.script.digest !== script.digest
+  )
+    throw new RunError("unverified");
+  const {
+    rows: [draft],
+  } = await db.query<{ id: string; digest: string }>(
+    `SELECT id, digest FROM chat_run_files WHERE run_id=$1 AND file_id=$2
+       ORDER BY revision DESC LIMIT 1 FOR SHARE`,
+    [row.id, script.fileId],
+  );
+  if (draft && (draft.id !== script.id || draft.digest !== script.digest))
+    throw new RunError("unverified");
+  for (const ref of draft ? inputs : [script, ...inputs]) {
+    if (!originals.some((f) => f.id === ref.id && f.byteDigest === ref.digest))
+      throw new RunError("unverified");
+  }
+}
+
 async function authorizePublication(
   db: VercelPoolClient,
   row: RunRow,
@@ -138,8 +186,8 @@ async function authorizePublication(
   }
   const documents = row.input.files.length
     ? (
-        await db.query<CheckedDocument>(
-          `SELECT id,filename AS name,encode(sha256(convert_to(text_content,'UTF8')),'hex') AS digest
+        await db.query<CheckedDocument & { byteDigest: string }>(
+          `SELECT id,filename AS name,digest AS "byteDigest",encode(sha256(convert_to(text_content,'UTF8')),'hex') AS digest
      FROM chat_files a WHERE thread_id=$1 AND id=ANY($2::uuid[]) AND ${ELIGIBLE_TASK_FILE} FOR SHARE`,
           [row.threadId, row.input.files.map((f) => f.id)],
         )
@@ -150,6 +198,8 @@ async function authorizePublication(
     evidenceDigest(pages, documents) !== row.work.evidenceDigest
   )
     throw new RunError("unverified");
+
+  if (row.input.compute) await authorizeComputation(db, row, documents);
 
   const { rows } = await db.query<{ missing: boolean }>(
     `SELECT
@@ -246,13 +296,17 @@ export async function settleRun(lease: Lease, finish: Finish) {
           content: answer,
           metadata: {
             runId: row.id,
+            ...(row.input.compute ? { computation: true } : {}),
             taskStatus: status,
             model: work.model,
             provider: work.provider,
             webSources:
               status === "completed" ? parseWebSources(sources) : undefined,
             contractEvidence: [],
-            agentMessages: status === "completed" ? work.history : [],
+            // Compute transcripts include script bodies, test data and job
+            // output. Keep them on the owner-scoped run, out of later turns.
+            agentMessages:
+              status === "completed" && !row.input.compute ? work.history : [],
             files: files.map((f) => savedChatFile(f, row.threadId)),
           },
         },

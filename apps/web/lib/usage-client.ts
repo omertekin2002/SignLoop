@@ -60,9 +60,19 @@ export function parseUsageResponse(value: unknown): UsageResponse | null {
           item === "chat" || item === "analysis",
       )
     : [];
-  const tasks = isRecord(value.tasks) && typeof value.tasks.automatic === "boolean"
-    ? { automatic: value.tasks.automatic, ...(value.tasks.files === true ? { files: true } : {}) } : undefined;
-  return account && service ? { account, shared, service, ...(tasks ? { tasks } : {}) } : null;
+  const tasks =
+    isRecord(value.tasks) && typeof value.tasks.automatic === "boolean"
+      ? {
+          automatic: value.tasks.automatic,
+          ...(value.tasks.files === true ? { files: true } : {}),
+          ...(value.tasks.files === true && value.tasks.compute === true
+            ? { compute: true }
+            : {}),
+        }
+      : undefined;
+  return account && service
+    ? { account, shared, service, ...(tasks ? { tasks } : {}) }
+    : null;
 }
 
 export type AdmissionRejectionDetails = {

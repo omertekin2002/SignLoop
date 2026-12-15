@@ -14,11 +14,16 @@ export function taskFilesEnabled(userId: string) {
   return process.env.CHAT_TASK_FILES === "1" && canWork(userId);
 }
 
+export function taskComputeEnabled(userId: string) {
+  return process.env.CHAT_TASK_COMPUTE === "1" && taskFilesEnabled(userId);
+}
+
 export function taskAccess(userId: string) {
   return canStartTask(userId)
     ? {
         automatic: process.env.CHAT_TASK_AUTO === "1",
         ...(taskFilesEnabled(userId) ? { files: true } : {}),
+        ...(taskComputeEnabled(userId) ? { compute: true } : {}),
       }
     : undefined;
 }

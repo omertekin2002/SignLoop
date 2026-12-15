@@ -109,8 +109,13 @@ export function needsSources(request: string) {
     )
   )
     return false;
+  // A local source file or source code is an input, not a request to browse.
+  const wording = request.replace(
+    /\bsource[- ](?:code|scripts?|files?|rows?|tables?|workbooks?|spreadsheets?|data|csv|xlsx)\b/gi,
+    "",
+  );
   return /\b(?:research|look (?:it |them )?up|cite|sources?|on (?:the )?web|websites?|latest|current prices?|pricing pages?|check (?:their|the|each|all) (?:monthly )?prices?)\b|https?:\/\//i.test(
-    request,
+    wording,
   );
 }
 export function coversRequest(

@@ -16,6 +16,7 @@ import type { SourceCapture } from "./types";
 import {
   FILE_FORMAT_GUIDANCE,
   requestedFiles,
+  requireRequestedReport,
   verifyTaskFiles,
 } from "./verify-files";
 
@@ -54,7 +55,7 @@ function captures(ids?: readonly string[]): SourceCapture[] {
 }
 
 async function draft(
-  format: ChatFileFormat,
+  format: Exclude<ChatFileFormat, "xlsx" | "csv">,
   content: string,
   name = `deliverable-${format}`,
 ): Promise<Draft> {
@@ -668,6 +669,57 @@ describe("verifyTaskFiles: formats and general requests", () => {
         opened: [],
       });
     }
+  });
+
+  it("distinguishes requested workbooks and script downloads from input files and implementation choices", () => {
+    for (const [request, expected] of [
+      ["Use a Python script to make a workbook.", { xlsx: 1 }],
+      ["Use a CSV to create an Excel spreadsheet.", { xlsx: 1 }],
+      ["Export the attached workbook as a CSV.", { csv: 1 }],
+      [
+        "Use the input workbook and give me a downloadable Python script.",
+        { py: 1 },
+      ],
+      ["Return a JavaScript file and an XLSX workbook.", { js: 1, xlsx: 1 }],
+      ["Save the script as output.js.", { js: 1 }],
+      ["Run the attached JavaScript file and tell me the result.", {}],
+      ["Use Python to check my workbook.", {}],
+      [
+        "Create a workbook.\n\nOwner amendment\nGive me a CSV instead.",
+        { csv: 1 },
+      ],
+    ] as const)
+      expect(requestedFiles(request).counts, request).toEqual(expected);
+  });
+
+  it("keeps the requested total through unrelated steering and honors an explicit reversal", () => {
+    const report = { name: "summary.xlsx" };
+    expect(() =>
+      requireRequestedReport("Create an XLSX with line totals.", report),
+    ).not.toThrow();
+    const request =
+      "Create a workbook with a grand total.\n\nOwner amendment\nName it Summary.";
+    expect(() => requireRequestedReport(request)).toThrow("XLSX");
+    expect(() =>
+      requireRequestedReport(request, { ...report, name: "data.csv" }),
+    ).toThrow("XLSX");
+    expect(() => requireRequestedReport(request, report)).toThrow(
+      "Include and verify",
+    );
+    expect(() =>
+      requireRequestedReport(request + "\nRemove the line totals.", report),
+    ).toThrow("Include and verify");
+    const noTotal = request + "\nRemove the total row.";
+    expect(() => requireRequestedReport(noTotal, report)).not.toThrow();
+    expect(() =>
+      requireRequestedReport(noTotal, { ...report, totalColumn: 2 }),
+    ).toThrow("Remove the total");
+    expect(() =>
+      requireRequestedReport(
+        noTotal + "\nInclude the total after all.",
+        report,
+      ),
+    ).toThrow("Include and verify");
   });
 
   it("requires files only when the request asks to receive them", () => {

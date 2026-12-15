@@ -7,6 +7,8 @@ import {
   MAX_CHAT_FILE_TEXT,
   type ChatFileFormat,
 } from "@/lib/chat-files-constants";
+import { readTable } from "./compute/workbook";
+import { requireTable, tableText, type Report } from "./compute/table";
 import type { Draft } from "./artifacts";
 import {
   checkComparison,
@@ -55,6 +57,10 @@ const FORMAT_LABEL: Record<ChatFileFormat, string> = {
   txt: "TXT",
   md: "Markdown",
   docx: "DOCX",
+  js: "JavaScript",
+  py: "Python",
+  xlsx: "XLSX",
+  csv: "CSV",
 };
 
 type Opened = {
@@ -179,7 +185,14 @@ async function openFile(file: Draft): Promise<Opened> {
       throw new Error(
         `it is saved as ${FORMAT_LABEL[opened.format]} but named .${extension ?? "(none)"}`,
       );
-    if (opened.format === "txt" || opened.format === "md") {
+    if (opened.format === "csv" || opened.format === "xlsx") {
+      opened.text = tableText(readTable(data, opened.format));
+    } else if (
+      opened.format === "txt" ||
+      opened.format === "md" ||
+      opened.format === "py" ||
+      opened.format === "js"
+    ) {
       if (startsWith(data, PDF_MAGIC) || startsWith(data, ZIP_MAGIC))
         throw new Error("it holds binary data, not text");
       const text = new TextDecoder("utf-8", { fatal: true }).decode(data);
@@ -224,7 +237,7 @@ export type RequestedFiles = {
 };
 
 const FILE_MENTION =
-  /(?<![\w.-])(?:[\w-]{1,80}\.)?(pdf|txt|docx|md|markdown(?= (?:files?|documents?|downloads?)\b))s?\b|\b(?:plain[- ]text|text) (?:files?|documents?)\b|\bword (?:documents?|docs?|files?)\b/gi;
+  /(?<![\w.-])(?:[\w-]{1,80}\.)?(pdf|txt|docx|csv|xlsx|md|markdown(?= (?:files?|documents?|downloads?)\b))s?\b|\b(?:plain[- ]text|text) (?:files?|documents?)\b|\bword (?:documents?|docs?|files?)\b|\b(?:excel (?:workbooks?|spreadsheets?)|workbooks?)\b|\b(?:python|javascript|js) (?:files?|scripts?)\b|(?<![\w.-])(?:[\w-]{1,80})?\.(py|js)\b/gi;
 const PRODUCE =
   /\b(?:give|create|make|produce|export|generate|save|saved|put|write|prepare|deliver|send|return|provide|output|turn|convert|draft|attach|build|compile|want|need|like|include|render|format|share|email|summari[sz]e|use|add|keep|redo|regenerate)\b/i;
 const DETERMINERS = new Set([
@@ -287,6 +300,11 @@ const PAGE_WORDS: Record<string, number> = {
 
 function formatOf(match: RegExpMatchArray): ChatFileFormat {
   const word = (match[1] ?? match[0]).toLowerCase();
+  if (match[2]) return match[2].toLowerCase() === "js" ? "js" : "py";
+  if (word.startsWith("python")) return "py";
+  if (word.startsWith("javascript") || word.startsWith("js ")) return "js";
+  if (word.startsWith("excel") || word.startsWith("workbook")) return "xlsx";
+  if (word === "csv" || word === "xlsx") return word;
   if (word === "md" || word === "markdown") return "md";
   return word === "pdf"
     ? "pdf"
@@ -348,12 +366,31 @@ function deliverables(request: string) {
         excluded.add(format);
         continue;
       }
+      // Using a workbook or a script to produce another file is not a
+      // request for a second download. A program normally stays private.
+      if (
+        ["csv", "xlsx", "js", "py"].includes(format) &&
+        /\b(?:use|using|read|parse|process|from|take|load|import|analy[sz]e|start with)\s+(?:(?:an?|one|the|my|input|source|original|uploaded|attached|existing|sample)\s+){0,4}$/i.test(
+          before.slice(-100),
+        )
+      )
+        continue;
+      if (
+        (format === "py" || format === "js") &&
+        !/\b(?:downloadable|give|send|deliver|provide|share|return|include|attach|export|save|output)\b/i.test(
+          before,
+        ) &&
+        !/^\s+for download\b/i.test(
+          sentence.slice(match.index + match[0].length),
+        )
+      )
+        continue;
       const direct =
         !before.trim() &&
         /^\s*please[.!]?$/i.test(sentence.slice(match.index + match[0].length));
       const count = direct
         ? 1
-        : producing &&
+        : (producing || /\bdownloadable\b/i.test(before)) &&
             !/\b(?:do not|don['’]t|never|skip|without|no)\b[^.,;]{0,60}$/i.test(
               before,
             )
@@ -407,6 +444,51 @@ function deliverables(request: string) {
   return { counts, pdfMaxPages, excluded };
 }
 
+/** A calculated line total is independent of a final sum row. */
+export function isItemTotal(before: string) {
+  return /\b(?:line|row|sub|unit|running|item|order|product|category|group|partial)[- ]+$/i.test(
+    before,
+  );
+}
+
+/** An unrelated amendment does not withdraw an earlier total. Only an
+ * explicit instruction about the total changes that part of the report. */
+function requestedTotal(request: string) {
+  let total: boolean | undefined;
+  for (const match of request.matchAll(
+    /\b(?:grand totals?|total rows?|sum of|totals?)\b/gi,
+  )) {
+    const before = request.slice(Math.max(0, match.index - 64), match.index);
+    if (isItemTotal(before)) continue;
+    total =
+      !/\b(?:no|without|omit|remove|drop|skip|exclude|do not (?:add|include)|don['’]t (?:add|include))\s+(?:(?:the|a|any|that|final)\s+){0,2}$/i.test(
+        before,
+      );
+  }
+  return total;
+}
+
+/** Testing fixes the report specification for subsequent attempts. Detect
+ * a missing or mismatched deliverable while the worker can still change it. */
+export function requireRequestedReport(request: string, report?: Report) {
+  const { counts } = requestedFiles(request);
+  for (const format of ["xlsx", "csv"] as const) {
+    requireTable(
+      !counts[format] || report?.name.endsWith("." + format),
+      `Use run_code to generate the requested ${FORMAT_LABEL[format]} report before testing.`,
+    );
+  }
+  if (!report) return;
+  const total = requestedTotal(request);
+  if (total !== undefined)
+    requireTable(
+      !!report.totalColumn === total,
+      total
+        ? "Include and verify the requested total."
+        : "Remove the total row as requested.",
+    );
+}
+
 export function requestedFiles(request: string): RequestedFiles {
   const { counts, pdfMaxPages } = deliverables(request);
   return { counts, pdfMaxPages };
@@ -419,6 +501,10 @@ const ARTICLE: Record<ChatFileFormat, string> = {
   txt: "a TXT file",
   md: "a Markdown file",
   docx: "a DOCX file",
+  js: "a JavaScript file",
+  py: "a Python file",
+  xlsx: "an XLSX file",
+  csv: "a CSV file",
 };
 
 export async function verifyTaskFiles(input: {

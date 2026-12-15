@@ -30,7 +30,14 @@ import {
   type Page,
 } from "@playwright/test";
 import { expectNoA11yViolations } from "@/e2e/axe";
-import { savedVersions } from "@/lib/chat-runs/artifacts";
+import {
+  savedVersions,
+  getActions,
+  latestDrafts,
+} from "@/lib/chat-runs/artifacts";
+import { jobs } from "@/lib/chat-runs/compute/jobs";
+import type { executeSandbox } from "@/lib/chat-runs/compute/sandbox";
+import { POST as upload } from "@/app/api/chat/files/route";
 import { getInferenceQuota } from "@/lib/server-db";
 import { GET as usage } from "@/app/api/usage/route";
 import { POST as send } from "@/app/api/chat/route";
@@ -48,6 +55,11 @@ import comparison from "@/evals/agent/cases/vendor-comparison-04.json";
 import oracle from "@/evals/agent/oracle/vendor-comparison-04.json";
 
 const auth = vi.hoisted(() => vi.fn());
+const sandbox = vi.hoisted(() => vi.fn<typeof executeSandbox>());
+vi.mock("@/lib/chat-runs/compute/sandbox", async (original) => ({
+  ...(await original<typeof import("@/lib/chat-runs/compute/sandbox")>()),
+  executeSandbox: sandbox,
+}));
 vi.mock("@/lib/auth", () => ({ auth }));
 vi.mock("@/lib/telemetry", () => ({
   isTelemetryEnabled: false,
@@ -103,6 +115,7 @@ async function bridge(request: Request, theme: string, faults: Faults) {
   const [, , , , id, sub, fileId] = path.split("/");
   let response: Response;
   if (path === "/api/usage") response = await usage();
+  else if (path === "/api/chat/files") response = await upload(request);
   else if (path === "/api/chat") {
     requests.push("send");
     response = await send(request);
@@ -274,6 +287,8 @@ database("saved tasks on independent devices", () => {
     auth.mockResolvedValue(owner);
     vi.stubEnv("CHAT_TASK_AUTO", "1");
     vi.stubEnv("CHAT_TASK_FILES", "1");
+    vi.stubEnv("CHAT_TASK_COMPUTE", "0");
+    sandbox.mockReset();
     for (const key of [
       "BRAVE_SEARCH_API_KEY",
       "FIRECRAWL_API_KEY",
@@ -480,6 +495,146 @@ database("saved tasks on independent devices", () => {
       new Set([original, original.replace("Thirty", "Sixty")]),
     );
   }, 30000);
+
+  it("selects just one input, cancels a running job by keyboard and reopens the verified output from the reply", async () => {
+    vi.stubEnv("CHAT_TASK_COMPUTE", "1");
+    const phone = await device(375, "light");
+    const consent = phone.getByRole("checkbox", {
+      name: /Run and test Python or JavaScript/,
+    });
+    await mode(phone).selectOption("30");
+    expect(await consent.isChecked()).toBe(false);
+    await consent.press("Space");
+    await mode(phone).selectOption("short");
+    expect(await consent.count()).toBe(0);
+    await mode(phone).selectOption("30");
+    expect(await consent.isChecked()).toBe(false);
+    await consent.press("Space");
+    const selecting = phone.waitForEvent("filechooser");
+    await button(phone, "Attach files").click();
+    const picker = await selecting;
+    expect(await picker.element().getAttribute("accept")).toContain(".csv");
+    const csv = Buffer.from("Item,Cost\nBook,7\nPen,3");
+    await picker.setFiles({
+      name: "Cost.csv",
+      mimeType: "text/csv",
+      buffer: csv,
+    });
+    await phone.getByText("Cost.csv", { exact: true }).first().waitFor();
+    const text =
+      "Run and test the sum of the Cost column in the attached CSV using Python.";
+    await input(phone).fill(text);
+    await expectNoA11yViolations(phone, { theme: "light" });
+    await button(phone, "Send message").press("Enter");
+    await button(phone, "Pause").waitFor();
+    const result = "Total is 10";
+    const t = await task(
+      text,
+      async (i, run) => {
+        if (!i)
+          return [
+            {
+              name: "create_file",
+              input: {
+                name: "total",
+                format: "py",
+                content:
+                  'import csv\nrows = list(csv.reader(open("input-1.csv")))\nprint("Total is", sum(int(r[1]) for r in rows[1:]))',
+              },
+            },
+          ];
+        if (i <= 2)
+          return [
+            {
+              name: "run_code",
+              input: {
+                scriptId: (await latestDrafts(run))[0]!.id,
+                inputIds: [run.input.files[0]!.id],
+              },
+            },
+          ];
+        if (i === 3)
+          return [
+            {
+              name: "run_tests",
+              input: {
+                jobId: jobs(await getActions(run)).at(-1)!.id,
+                assertions: [{ stdout: result }],
+              },
+            },
+          ];
+        return "The sum is 10.";
+      },
+      { accepted: await accepted() },
+    );
+    expect((await t.load()).input).toMatchObject({
+      compute: true,
+      files: [{ name: "Cost.csv" }],
+    });
+    sandbox
+      .mockImplementationOnce(async (_name, _program, signal) => {
+        await new Promise<void>((resolve) =>
+          signal.addEventListener("abort", () => resolve(), { once: true }),
+        );
+        return { result: null, removed: true, seconds: 45 };
+      })
+      .mockResolvedValue({
+        result: {
+          exitCode: 0,
+          stdout: result + "\n",
+          stderr: "",
+          oversized: false,
+        },
+        removed: true,
+        seconds: 3,
+      });
+    await t.advanceMany(4);
+    const active = t.advance();
+    try {
+      const cancel = button(phone, "Cancel job and pause");
+      await cancel.waitFor();
+      expect(sandbox.mock.calls[0]![1].inputs.map((i) => i.data)).toEqual([
+        csv,
+      ]);
+      await button(phone, /Task details/).press("Enter");
+      await card(phone).getByText("Recent code runs").waitFor();
+      await visibleControls(phone);
+      await expectNoA11yViolations(phone, { theme: "light" });
+      await cancel.press("Enter");
+      await button(phone, "Resume").waitFor();
+    } finally {
+      if ((await t.snapshot())?.status !== "paused")
+        await t.command({ type: "stop" });
+      await active;
+    }
+    expect((await t.snapshot())?.jobs?.[0]?.status).toBe("interrupted");
+    await phone.reload();
+    await button(phone, "Resume").press("Enter");
+    await button(phone, "Pause").waitFor();
+    await t.advanceMany(3);
+    await button(phone, /Task details/).press("Enter");
+    await card(phone).getByText("Output preview").first().press("Enter");
+    await card(phone).getByText(result, { exact: true }).first().waitFor();
+    await t.drain();
+    expect((await t.snapshot())?.status).toBe("completed");
+    expect(sandbox).toHaveBeenCalledTimes(3);
+    await phone.getByText("The sum is 10.", { exact: true }).first().waitFor();
+    await mode(phone).selectOption("30");
+    expect(await consent.isChecked()).toBe(false);
+    vi.stubEnv("CHAT_TASK_COMPUTE", "0");
+    const desktop = await device(1280, "dark");
+    await desktop.getByText("Recent code runs", { exact: true }).press("Enter");
+    await desktop.getByText("Output preview").first().press("Enter");
+    await desktop.getByText(result, { exact: true }).first().waitFor();
+    await desktop
+      .getByText(/total.py · v1 · Tests · passed · exit 0/)
+      .waitFor();
+    await expectNoA11yViolations(desktop, { theme: "dark" });
+    await mode(desktop).selectOption("30");
+    expect(
+      await desktop.getByRole("checkbox", { name: /Run and test/ }).count(),
+    ).toBe(0);
+  }, 40_000);
 
   it("recovers lost acceptance, command and final responses, keeping the same turn and command identities", async () => {
     const faults = { loseAcceptance: true, loseControl: true, loseFinal: true };

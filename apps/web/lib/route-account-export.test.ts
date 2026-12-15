@@ -36,6 +36,7 @@ const empty: AccountExportData = {
   chatRunInstructions: [],
   chatRunProgress: [],
   chatRunActions: [],
+  chatRunJobs: [],
   chatRunSources: [],
   chatRunFiles: [],
   settings: null,
@@ -116,6 +117,7 @@ const workspace: AccountExportData = {
     { runId: "r1", status: "working", message: "Read 3 sources", createdAt: at },
     { runId: "r1", status: "completed", message: "Verified 8 of 8 prices", createdAt: at },
   ],
+  chatRunJobs: [],
   chatRunActions: [
     { runId: "r1", id: "act1", tool: "save_note", effect: "local", state: "succeeded", receiptSummary: "Saved a note", createdAt: at, updatedAt: at },
   ],

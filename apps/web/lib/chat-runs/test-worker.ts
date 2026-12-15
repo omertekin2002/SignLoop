@@ -45,6 +45,7 @@ export async function task(
     owner?: Owner;
     files?: RunInput["files"];
     document?: string;
+    compute?: true;
     fallback?: boolean;
   } = {},
 ) {
@@ -67,7 +68,12 @@ export async function task(
     });
     files.push(file!);
   }
-  const input: RunInput = { text, files, budgetMinutes: 30 };
+  const input: RunInput = {
+    text,
+    files,
+    budgetMinutes: 30,
+    ...(options.compute ? { compute: true } : {}),
+  };
   const result = options.accepted ?? (await acceptRun(owner, turnId, input));
   if (!("id" in result)) throw Error("unexpected replay");
   const { id } = result;

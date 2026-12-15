@@ -107,7 +107,10 @@ async function retireAttempt(
     [run.id, run.generation],
   );
   await db.query(
-    `UPDATE chat_run_actions SET state=CASE WHEN effect IN ('local','external') THEN 'unknown' ELSE 'pending' END
+    `UPDATE chat_run_actions SET state=CASE WHEN effect IN ('local','external') THEN 'unknown' ELSE 'pending' END,
+       receipt_json=CASE WHEN tool IN ('run_code','run_tests') AND receipt_json->>'status'='running'
+         THEN receipt_json || '{"status":"interrupted","summary":"The previous job did not return a verified result."}'::jsonb
+         ELSE receipt_json END
     WHERE run_id=$1 AND state='executing'`,
     [run.id],
   );
@@ -355,6 +358,14 @@ export async function saveStep(lease: Lease, result: StepResult) {
         (sources.length && lease.operation !== "read")
       )
         throw new RunError("invalid");
+      if (
+        receipt &&
+        typeof receipt === "object" &&
+        "kind" in receipt &&
+        receipt.kind === "compute-v1"
+      ) {
+        bytes += Buffer.byteLength(JSON.stringify(receipt));
+      }
       for (const source of sources) {
         await saveCapture(db, run, lease.actionId, source);
         bytes += Buffer.byteLength(source.passage);
@@ -364,7 +375,12 @@ export async function saveStep(lease: Lease, result: StepResult) {
         bytes += ref.size;
       }
       const { rowCount } = await db.query(
-        `UPDATE chat_run_actions SET result_json=$3,receipt_json=$4,state=$5,updated_at=clock_timestamp()
+        // Cancellation and lease retirement already preserve the original
+        // job and its test cases. Reconciliation must not erase or rebill it.
+        `UPDATE chat_run_actions SET result_json=$3,
+          receipt_json=CASE WHEN tool IN ('run_code','run_tests') AND receipt_json->>'status'='interrupted'
+            THEN receipt_json ELSE $4::jsonb END,
+          state=$5,updated_at=clock_timestamp()
         WHERE run_id=$1 AND id=$2 AND state='executing' AND goal_version=$6`,
         [
           run.id,

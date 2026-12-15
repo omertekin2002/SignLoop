@@ -225,6 +225,9 @@ type UploadFormatOptions = {
   allowedExtensions: readonly string[];
   allowedMimeTypes?: readonly string[];
   unsupportedTypeError?: string;
+  // A chat-only validator may claim one of its additional formats. All other
+  // paths, including direct contract uploads, keep the normal signature checks.
+  validateExtra?: (name: string, declared: string, buffer: Buffer) => string | undefined;
 };
 
 /** The validation both upload paths share: size, MIME type and signature checks. */
@@ -256,6 +259,8 @@ function validateUploadedFile(input: {
   const rawMimeType = input.declaredMimeType || "application/octet-stream";
   let mimeType: string;
   try {
+    const extra = options?.validateExtra?.(fileName, rawMimeType, buffer);
+    if (extra && options?.allowedMimeTypes?.includes(extra)) return { ok: true, mimeType: extra };
     mimeType = validateMimeType(rawMimeType, fileName);
   } catch (error: unknown) {
     return {

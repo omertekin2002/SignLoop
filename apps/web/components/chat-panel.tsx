@@ -20,9 +20,9 @@ import {
 import { MessageQuoteChecks } from "@/components/chat-quote-checks";
 import { ChatApprovalCard } from "@/components/chat-approval-card";
 import { SavedFiles } from "@/components/chat-saved-files";
-import { TaskChoiceSelect, TemporaryTaskOffer, type SavedDraft } from "@/components/chat-task-choice";
+import { ComputeChoice, TaskChoiceSelect, TemporaryTaskOffer, type SavedDraft } from "@/components/chat-task-choice";
 import type { TaskChoice } from "@/lib/chat-runs/choice";
-import { ChatTaskCard } from "@/components/chat-task-card";
+import { ChatTaskCard, MessageCodeRuns } from "@/components/chat-task-card";
 import { ChatPlanCard } from "@/components/chat-plan-card";
 import type { ChatPlan } from "@/lib/chat-plan";
 import {
@@ -220,6 +220,7 @@ function toRuntimeMessage(message: ChatThreadMessage): ThreadMessageLike {
       message.files?.length ||
       message.interrupted ||
       message.quoteChecks ||
+      message.computation ||
       message.pendingApprovals?.length ||
       message.paused)
       ? {
@@ -232,6 +233,7 @@ function toRuntimeMessage(message: ChatThreadMessage): ThreadMessageLike {
               ...(message.interrupted
                 ? { interrupted: message.interrupted }
                 : {}),
+              ...(message.computation ? { computation: message.computation } : {}),
               ...(message.quoteChecks
                 ? { quoteChecks: message.quoteChecks }
                 : {}),
@@ -726,6 +728,7 @@ const ChatMessage = () => {
             />
             <MessageFileDownloads />
             <MessageQuoteChecks />
+            <MessageCodeRuns />
             <MessagePendingApprovals />
             <PausedReplyNotice />
             <InterruptedReplyNotice />
@@ -1051,12 +1054,15 @@ export const ChatPanel = memo(function ChatPanel({
   // The thread on screen, read after an awaited approval to drop a result for a thread left since.
   const activeThreadIdRef = useRef<string | null>(null);
   const pendingTask = useRef<{threadId: string; turnId: string; until: number} | null>(null);
-  const [attachmentAdapter] = useState(chatAttachmentAdapter);
+  const [compute, setCompute] = useState(false);
+  const computeByTurn = useRef(new Map<string, 30 | 60>());
   const [selection, setSelection] = useState<{ thread: string; ids: string[] } | null>(null);
   const selectedByTurn = useRef(new Map<string,string[]>());
   useEffect(() => {
     setSelection(null);
+    setCompute(false);
     selectedByTurn.current.clear();
+    computeByTurn.current.clear();
   }, [activeThreadId, temporary, user?.id]);
   // Object URLs for streamed generated images, revoked once no message in this panel shows them.
   const [imageUrls] = useState(createChatImageUrls);
@@ -1135,6 +1141,8 @@ export const ChatPanel = memo(function ChatPanel({
   const activeRun = !temporary && activeThreadId && activeThreadQuery.data?.id === activeThreadId
     ? activeThreadQuery.data.activeRun : undefined;
   const taskAccess = !scopeFocus && !temporary ? usageQuery.data?.tasks : undefined;
+  const filePicker = useRef<HTMLInputElement>(null);
+  const attachmentAdapter = useMemo(() => chatAttachmentAdapter(!!taskAccess?.compute), [taskAccess?.compute]);
   const taskChoice: TaskChoice = mode ?? (taskAccess?.automatic ? "auto" : "short");
   const refetchThread = activeThreadQuery.refetch;
   const taskSettled = useCallback(async () => {
@@ -1359,9 +1367,14 @@ export const ChatPanel = memo(function ChatPanel({
           message.fileIds = [...(message.fileIds ?? []), ...chosen];
           selectedByTurn.current.set(turnId, chosen);
         }
-        const task = taskAccess && turnId
+        const choice = taskAccess && turnId
           ? attachments.some((file) => file.type === "image") ? "short" : taskChoice
           : undefined;
+        const savedChoice = turnId && taskAccess?.compute ? computeByTurn.current.get(turnId) : undefined;
+        const task = savedChoice ?? choice;
+        const taskCompute = !!taskAccess?.compute && !!turnId && typeof task === "number" && (compute || !!savedChoice);
+        if (taskCompute && turnId && typeof task === "number") computeByTurn.current.set(turnId, task);
+        setCompute(false);
         let completedSnapshot: ChatApiStreamSnapshot | null = null;
         let recovered = false;
         let streamStarted = false;
@@ -1382,6 +1395,7 @@ export const ChatPanel = memo(function ChatPanel({
               // returns that turn if it was already saved instead of answering and saving it twice.
               turnId,
               task,
+              ...(taskCompute ? { taskCompute: true } : {}),
               ...(!temporary && focusContractIdToSend
                 ? { focusContractId: focusContractIdToSend }
                 : {}),
@@ -1599,6 +1613,7 @@ export const ChatPanel = memo(function ChatPanel({
     [
       activeThreadId,
       taskChoice,
+      compute,
       taskAccess,
       selection,
       focusContractIdToSend,
@@ -2293,6 +2308,9 @@ export const ChatPanel = memo(function ChatPanel({
               ) : null}
               <div className="mx-auto w-full max-w-3xl rounded-card border border-input bg-card p-2.5 transition-colors focus-within:border-ring sm:p-3">
                 <div className="min-w-0 flex-1">
+                  {taskAccess?.compute && typeof taskChoice === "number" && (
+                    <ComputeChoice checked={compute} change={setCompute} disabled={composerDisabled} />
+                  )}
                   {taskAccess?.files && activeThreadId && activeThreadQuery.data?.id === activeThreadId && (
                     <SavedFiles
                       files={activeThreadQuery.data.savedFiles ?? []}
@@ -2338,19 +2356,39 @@ export const ChatPanel = memo(function ChatPanel({
 
                 <div className="mt-2 flex items-center gap-2">
                   {user ? (
-                    <ComposerPrimitive.AddAttachment asChild>
+                    <>
+                      {/* The runtime caches its initial accept list. The owner’s task
+                          capabilities can arrive later or change between threads. */}
+                      <input
+                        ref={filePicker}
+                        type="file"
+                        hidden
+                        multiple
+                        disabled={composerDisabled}
+                        accept={attachmentAdapter.accept}
+                        onChange={(event) => {
+                          const files = Array.from(event.currentTarget.files ?? []);
+                          event.currentTarget.value = "";
+                          void Promise.allSettled(files.map(async (file) =>
+                            runtime.thread.composer.addAttachment(file)
+                          ));
+                        }}
+                      />
                       <Button
+                        onClick={() => filePicker.current?.click()}
                         type="button"
                         variant="ghost"
                         size="sm"
                         className="h-9 px-2 text-subtle-foreground"
                         disabled={composerDisabled}
-                        title="Attach PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP (4 MB each)"
+                        title={taskAccess?.compute
+                          ? "Attach CSV, XLSX, Python or JavaScript (1 MB), or a document or image (4 MB)"
+                          : "Attach PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP (4 MB each)"}
                       >
                         <Paperclip />
                         Attach files
                       </Button>
-                    </ComposerPrimitive.AddAttachment>
+                    </>
                   ) : (
                     <a
                       href="/sign-in"
@@ -2360,7 +2398,16 @@ export const ChatPanel = memo(function ChatPanel({
                       Sign in to attach files
                     </a>
                   )}
-                  {taskAccess && <TaskChoiceSelect access={taskAccess} value={taskChoice} change={setMode} />}
+                  {taskAccess && (
+                    <TaskChoiceSelect
+                      access={taskAccess}
+                      value={taskChoice}
+                      change={(value) => {
+                        setCompute(false);
+                        setMode(value);
+                      }}
+                    />
+                  )}
                   {temporary && (
                     <span className="hidden items-center gap-1.5 border-l pl-4 text-xs text-muted-foreground sm:inline-flex">
                       <Clock className="size-3.5" aria-hidden="true" /> Temporary chat

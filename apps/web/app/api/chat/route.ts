@@ -1081,6 +1081,9 @@ export async function POST(req: Request) {
     // The task option is also the client's declaration that it understands
     // the web-only acknowledgement event. Legacy requests stay request-scoped.
     const choice = isRecord(body) ? body.task : undefined;
+    const compute = isRecord(body) ? body.taskCompute : undefined;
+    if (compute !== undefined && (compute !== true || (choice !== 30 && choice !== 60)))
+      return NextResponse.json({ error: "Choose a timed task to run code." }, { status: 400 });
     if (choice !== undefined && req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
       return NextResponse.json({ error: "Send a JSON task request." }, { status: 415 });
     if (choice !== undefined &&
@@ -1103,6 +1106,7 @@ export async function POST(req: Request) {
               text: latestUserMessage.content,
               files: (latestUserMessage.fileIds ?? []).map((id) => ({ id })),
               budgetMinutes: budget,
+              ...(compute === true ? { compute: true } : {}),
             }, operationSignal,
           );
           if ("replay" in accepted) {

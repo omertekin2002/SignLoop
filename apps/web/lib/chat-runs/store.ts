@@ -14,7 +14,7 @@ import {
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
 import type { AccountQuota, AdmissionRejection } from "@/lib/inference-policy";
 import { chargeTaskRequest } from "./admission";
-import { canStartTask } from "./policy";
+import { canStartTask, taskComputeEnabled } from "./policy";
 import { storableText } from "./text";
 import { EMPTY_USAGE } from "./budget";
 import {
@@ -165,6 +165,7 @@ export function inputDigest(input: RunSubmission) {
     files: input.files.map((f) => f.id.toLowerCase()).sort(),
     budgetMinutes: input.budgetMinutes,
     focusContractId: input.focusContractId?.toLowerCase(),
+    ...(input.compute ? { compute: true } : {}),
   });
 }
 
@@ -285,6 +286,7 @@ export async function acceptRun(
     );
     if (replay) {
       if (
+        input.compute ||
         replay[0]?.content !== input.text.trim() ||
         canonicalDigest(
           (replay[0]?.files ?? []).map((f) => f.id.toLowerCase()).sort(),
@@ -304,7 +306,12 @@ export async function acceptRun(
       [owner.userId, owner.threadId],
     );
     if (lease.rowCount) throw new RunError("conflict");
-    if (!canStartTask(owner.userId)) throw new RunError("gone");
+    if (
+      !canStartTask(owner.userId) ||
+      (input.compute !== undefined &&
+        (input.compute !== true || !taskComputeEnabled(owner.userId)))
+    )
+      throw new RunError("gone");
     const id = await insertRun(db, owner.threadId, turnId, input);
     // The global quota lock is held only until COMMIT. A refusal rolls back the outbox too.
     return { id, duplicate: false, quota: await charge(db, owner.userId) };
@@ -344,7 +351,7 @@ export async function getRunSnapshot(
 ): Promise<RunSnapshot | null> {
   await ensureSchema();
   const { rows } = await sql.query<
-    RunRow & Pick<RunSnapshot, "sources" | "files" | "queued">
+    RunRow & Pick<RunSnapshot, "sources" | "files" | "queued" | "jobs">
   >(
     `SELECT ${RUN_COLUMNS},
      coalesce((SELECT jsonb_agg(s) FROM (
@@ -353,12 +360,24 @@ export async function getRunSnapshot(
      coalesce((SELECT jsonb_agg(f) FROM (
        SELECT DISTINCT ON(file_id) id, filename AS name, revision, size_bytes AS size
        FROM chat_run_files WHERE run_id=r.id ORDER BY file_id,revision DESC) f),'[]') AS files,
+     coalesce((SELECT jsonb_agg(j) FROM (
+       SELECT id,tool,receipt_json#>>'{script,name}' AS name,receipt_json->>'status' AS status,
+         receipt_json#>'{script,revision}' AS revision,goal_version AS "goalVersion",
+         receipt_json->>'summary' AS summary,receipt_json->'exitCode' AS "exitCode",
+         left(coalesce(receipt_json->>'stdout',''),1024) AS stdout,
+         left(coalesce(receipt_json->>'stderr',''),1024) AS stderr
+       FROM chat_run_actions WHERE run_id=r.id AND tool IN ('run_code','run_tests')
+         AND receipt_json->>'kind'='compute-v1' ORDER BY batch DESC, ordinal DESC LIMIT 4) j),'[]') AS jobs,
      (SELECT input_json->>'text' FROM chat_runs q WHERE q.thread_id=t.id AND q.status='queued') AS queued
      FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id WHERE t.user_id=$1 AND r.id=$2`,
     [userId, id],
   );
   const run = rows[0];
   if (!run) return null;
+  // The next lease holder will reconcile the receipt. Until then a dead
+  // worker cannot produce an accepted result or handle a job cancellation.
+  const interrupted =
+    !run.leaseLive && run.jobs?.some((job) => job.status === "running");
   return {
     id: run.id,
     threadId: run.threadId,
@@ -367,7 +386,9 @@ export async function getRunSnapshot(
     goalVersion: run.goalVersion,
     status: run.status,
     lastSeq: run.lastSeq,
-    message: run.message,
+    message: interrupted
+      ? "The job was interrupted. Waiting for the task to recover."
+      : run.message,
     input: run.input,
     amendments: run.work.amendments,
     requirements: run.work.requirements.map(({ id, criterion }) => ({
@@ -386,6 +407,19 @@ export async function getRunSnapshot(
     files: run.files.filter((f) => !run.work.discardedDrafts?.includes(f.id)),
     sources: run.sources,
     queued: run.queued,
+    ...(run.input.compute
+      ? {
+          jobs: run.jobs?.map((job) =>
+            interrupted && job.status === "running"
+              ? {
+                  ...job,
+                  status: "interrupted" as const,
+                  summary: "The worker stopped before verifying this result.",
+                }
+              : job,
+          ),
+        }
+      : {}),
     remainingMs: run.remainingMs,
     asOf: new Date(run.asOf).toISOString(),
     expiresAt: run.expiresAt ? new Date(run.expiresAt).toISOString() : null,

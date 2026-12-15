@@ -101,19 +101,19 @@ async function createPdf(content: string, title: string): Promise<Uint8Array> {
 /** Render bounded model-supplied text into a real download, retaining text for later turns. */
 export async function generateChatFile(input: {
   name: string;
-  format: ChatFileFormat;
+  format: Exclude<ChatFileFormat, "xlsx" | "csv">;
   content: string;
   workspaceText?: boolean;
 }): Promise<GeneratedChatFile> {
   const stem =
     chatFileName(input.name)
-      .replace(/\.(pdf|txt|md|markdown|docx)$/i, "")
+      .replace(/\.(pdf|txt|md|markdown|docx|py|js)$/i, "")
       .slice(0, 170) || "document";
   const name = `${stem}.${input.format}`;
   const content = input.content.replace(/\p{Cc}/gu, (character) =>
     "\r\n\t".includes(character) ? character : "",
   );
-  const plain = input.format === "txt" || input.format === "md";
+  const plain = input.format !== "pdf" && input.format !== "docx";
   const limit = plain && input.workspaceText ? MAX_CHAT_FILE_TEXT : 60_000;
   if (!content.trim() || content.length > limit)
     throw new Error(`Files must contain between 1 and ${limit.toLocaleString("en-US")} characters.`);

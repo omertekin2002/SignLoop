@@ -2,6 +2,8 @@ import { z } from "zod";
 
 import {
   CHAT_FILE_TYPES,
+  CHAT_DOCUMENT_TYPES,
+  computeFormat,
   validDownloadAddress,
   CHAT_IMAGE_TYPES,
   MAX_CHAT_FILE_TEXT,
@@ -55,9 +57,15 @@ const fileInfoSchema = z.object({
     .optional(),
   warning: z.string().max(2000).optional(),
 });
-export const chatDocumentSchema = fileInfoSchema.omit({ url: true }).extend({
+// Only the server can resolve computation files from immutable saved versions.
+export const savedDocumentSchema = fileInfoSchema.omit({ url: true }).extend({
   mediaType: z.enum(Object.values(CHAT_FILE_TYPES) as [string, ...string[]]),
   text: z.string().min(1).max(MAX_CHAT_FILE_TEXT),
+});
+export const chatDocumentSchema = savedDocumentSchema.extend({
+  mediaType: z.enum(
+    Object.values(CHAT_DOCUMENT_TYPES) as [string, ...string[]],
+  ),
 });
 export const chatImageSchema = fileInfoSchema.omit({ url: true }).extend({
   mediaType: z.enum(CHAT_IMAGE_TYPES),
@@ -109,7 +117,12 @@ export function parseChatDownloads(value: unknown): ChatDownloadFile[] {
             .regex(/^[A-Za-z0-9+/]+={0,2}$/)
             .optional(),
         })
-        .refine(validDownloadAddress),
+        .refine(validDownloadAddress)
+        .refine(
+          (file) =>
+            !computeFormat(file.mediaType) ||
+            (!!file.url && file.data === undefined),
+        ),
     )
     .max(4)
     .safeParse(value);

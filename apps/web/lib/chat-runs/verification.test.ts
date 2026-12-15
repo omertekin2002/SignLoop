@@ -3,6 +3,10 @@ import { describe, expect, it } from "vitest";
 import { validateChatDecisionHistory } from "@repo/chat-engine/chat-decision";
 import { MAX_AGENT_STATE_CHARACTERS } from "@repo/chat-engine/chat-history-shared";
 import { completeExchange } from "./context";
+import { runAssertions } from "./compute/jobs";
+import { workbookBytes } from "./compute/test-workbook";
+import { checkReportClaims } from "./compute/verify";
+import { readTable } from "./compute/workbook";
 import {
   compileGoal,
   coversRequest,
@@ -98,6 +102,60 @@ describe("authenticated instructions and evidence", () => {
   ])("respects an explicit network restriction for %s", (text) => {
     expect(webAllowed(text)).toBe(false);
     expect(needsSources("Research prices. " + text)).toBe(false);
+  });
+  it("distinguishes local source files and source code from requests for web sources", () => {
+    expect(needsSources("Return the source code for the source CSV.")).toBe(
+      false,
+    );
+    expect(
+      needsSources("Use my source workbook and check the source data."),
+    ).toBe(false);
+    expect(
+      needsSources("Research the source code and cite your sources."),
+    ).toBe(true);
+    expect(
+      needsSources("Compare the source file with https://example.org."),
+    ).toBe(true);
+  });
+  it("distinguishes text identifiers from numeric XLSX cells in saved tests", () => {
+    const data = workbookBytes((files) => {
+      const sheet = "xl/worksheets/sheet1.xml";
+      files[sheet] = files[sheet]!.replace("Board", "1E5");
+    });
+    const xlsx = readTable(data, "xlsx");
+    const numeric = [{ cell: "A2", equals: 100000 }];
+    expect(runAssertions(numeric, "", xlsx)).toContain("Check A2");
+    expect(
+      runAssertions([{ cell: "A2", equals: "1E5" }], "", xlsx),
+    ).toBeUndefined();
+    expect(
+      runAssertions([{ cell: "D4", equals: 26 }], "", xlsx),
+    ).toBeUndefined();
+    const csv = readTable(Buffer.from("Value\n100000.00"), "csv");
+    expect(runAssertions(numeric, "", csv)).toBeUndefined();
+  });
+  it("compares report-wide figures without treating a line amount or edits as totals", () => {
+    const stats = { rows: 2, formulas: 3, total: "26" };
+    const check = (answer: string) => checkReportClaims(answer, stats);
+    expect(() =>
+      check(
+        "Board has a line total of 6. A total of 2 orders. Added 2 formulas. The grand total is 26.",
+      ),
+    ).not.toThrow();
+    expect(() =>
+      check(
+        "I changed 1 data row and 2 formulas. It now has 2 data rows and 3 formulas. There is 1 formula per row.",
+      ),
+    ).not.toThrow();
+    expect(() => check("The row total is 6. The grand total is 28.")).toThrow(
+      "Correct the total",
+    );
+    for (const answer of [
+      "3 data rows.",
+      "It has 2 data rows and 5 formulas.",
+      "I produced 4 data rows.",
+    ])
+      expect(() => check(answer)).toThrow("Correct the reported count");
   });
   it("recognizes terse deliverable requests without confusing a selected input for an output", () => {
     expect(

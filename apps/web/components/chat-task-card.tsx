@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { useMessage } from "@assistant-ui/react";
+import { readTask } from "@/lib/chat-runs/client";
 import {
   ArrowRight,
   ChevronDown,
@@ -87,6 +89,87 @@ function sourceLink(url: string) {
   return undefined;
 }
 
+function JobResults({
+  jobs,
+  goalVersion,
+}: {
+  jobs: NonNullable<RunSnapshot["jobs"]>;
+  goalVersion: number;
+}) {
+  if (!jobs.length) return <p>No code ran during this task.</p>;
+  return jobs.map((job) => (
+    <div key={job.id} className="mt-2 text-sm [overflow-wrap:anywhere]">
+      <p>
+        {job.name} · v{job.revision} ·{" "}
+        {job.tool === "run_tests" ? "Tests" : "Run"} · {job.status}
+        {job.exitCode != null && " · exit " + job.exitCode}
+        {job.goalVersion !== goalVersion && " · before your update"}
+      </p>
+      <p className="text-muted-foreground">{job.summary}</p>
+      {(job.stdout || job.stderr) && (
+        <details>
+          <summary className="cursor-pointer text-primary-text">
+            Output preview
+          </summary>
+          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-button bg-muted p-2 text-xs">
+            {[job.stdout, job.stderr].filter(Boolean).join("\n")}
+          </pre>
+        </details>
+      )}
+    </div>
+  ));
+}
+
+// Keep potentially private output out of thread history, browser replay and
+// future prompts. Fetch the same bounded owner snapshot only when opened.
+function SavedJobs({ id, threadId }: { id: string; threadId: string }) {
+  const [run, setRun] = useState<Pick<
+    RunSnapshot,
+    "jobs" | "goalVersion"
+  > | null>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([
+      controller.signal,
+      AbortSignal.timeout(15_000),
+    ]);
+    void readTask(threadId, id, signal)
+      .then(({ jobs, goalVersion }) => {
+        if (!controller.signal.aborted) setRun({ jobs, goalVersion });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setRun(null);
+      });
+    return () => controller.abort();
+  }, [threadId, id]);
+  if (run === null)
+    return (
+      <p role="status">
+        Code results are unavailable. Close and reopen to retry.
+      </p>
+    );
+  if (!run) return <p role="status">Loading results…</p>;
+  return <JobResults jobs={run.jobs ?? []} goalVersion={run.goalVersion} />;
+}
+
+export function MessageCodeRuns() {
+  const ref = useMessage((state) => state.metadata.custom?.computation) as
+    { id: string; threadId: string } | undefined;
+  const [open, setOpen] = useState(false);
+  if (!ref) return null;
+  return (
+    <details
+      className="my-1 text-sm"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer text-primary-text">
+        Recent code runs
+      </summary>
+      {open && <SavedJobs key={ref.id} id={ref.id} threadId={ref.threadId} />}
+    </details>
+  );
+}
+
 function TaskDetails({ task }: { task: RunSnapshot }) {
   return (
     <div className="space-y-3 border-t px-4 py-3 text-sm [overflow-wrap:anywhere]">
@@ -170,6 +253,12 @@ function TaskDetails({ task }: { task: RunSnapshot }) {
               );
             })}
           </ul>
+        </div>
+      )}
+      {!!task.jobs?.length && (
+        <div>
+          <h2 className="font-medium">Recent code runs</h2>
+          <JobResults jobs={task.jobs} goalVersion={task.goalVersion} />
         </div>
       )}
       {task.files.length > 0 && (
@@ -390,6 +479,23 @@ export function ChatTaskCard({
                     {paused ? "Resume" : "Pause"}
                   </Button>
                 )}
+                {task.jobs
+                  ?.filter((job) => job.status === "running")
+                  .map((job) => (
+                    <Button
+                      key={job.id}
+                      type="button"
+                      size="sm"
+                      className={actionClass}
+                      variant="outline"
+                      disabled={!!pending}
+                      onClick={() =>
+                        void submit({ type: "cancel_job", jobId: job.id })
+                      }
+                    >
+                      Cancel job and pause
+                    </Button>
+                  ))}
                 <Button
                   type="button"
                   ref={direction}

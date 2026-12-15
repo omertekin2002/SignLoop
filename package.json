@@ -18,7 +18,7 @@
     "typescript": "5.9.2"
   },
   "engines": {
-    "node": ">=22.11.0"
+    "node": ">=22.19.0"
   },
   "packageManager": "bun@1.4.4",
   "workspaces": [
@@ -32,7 +32,6 @@
     "form-data": "4.0.6",
     "postcss": "8.5.31",
     "postcss-selector-parser": "6.1.6",
-    "undici": "6.29.1",
     "ws": "8.23.0",
     "zod": "4.6.7"
   }

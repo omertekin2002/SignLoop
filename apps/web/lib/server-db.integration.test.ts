@@ -125,7 +125,7 @@ if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
 
 const TEST_OWNERS = [
   "analysis-search-intruder", "analysis-search-owner", "approval-intruder", "approval-owner", "analysis-search-paging-owner",
-  "plan-intruder", "plan-owner", "object-owner-a", "object-owner-b",
+  "plan-intruder", "plan-owner", "object-owner-a", "object-owner-b", "job-owner-a", "job-owner-b",
   "analysis-search-scale-owner", "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
   "chat-message-search-intruder", "chat-message-search-owner", "chat-message-search-scale-owner",
   "chat-search-intruder", "chat-search-owner", "chat-search-paging-owner",
@@ -293,6 +293,98 @@ async function chatRunRows(runIds: string[]) {
 }
 
 describe.skipIf(!connectionString)("database integration", () => {
+  it("archives only the owner's job data, scrubs operational fields and detaches only their VM on deletion", async () => {
+    const db = pool.current!;
+    async function seed(userId: string) {
+      const { id: threadId } = await createChatThreadForUser({ userId });
+      const id = crypto.randomUUID();
+      const script = crypto.randomUUID();
+      const job = crypto.randomUUID();
+      const vm = "sl-c-" + crypto.randomUUID();
+      const data = Buffer.from("print(" + JSON.stringify(userId) + ")");
+      await db.query(
+        "INSERT INTO chat_runs(id,thread_id,turn_id,input_json,input_digest,budget_minutes,status,started_at,deadline_at) VALUES($1,$2,gen_random_uuid(),$3,$4,30,'working',now(),now()+interval '30 min')",
+        [id, threadId, { text: "Test saved code", compute: true }, "d".repeat(64)],
+      );
+      await db.query(
+        `INSERT INTO chat_run_files(id,run_id,file_id,revision,filename,media_type,file_data,text_content)
+           VALUES($1,$2,gen_random_uuid(),1,'check.py','text/x-python',$3,$4)`,
+        [script, id, data, data.toString()],
+      );
+      await db.query(
+        `INSERT INTO chat_run_actions(run_id,id,goal_version,batch,ordinal,call_id,tool,input_json,digest,effect,state,receipt_json)
+           VALUES($1,$2,1,1,0,'private-call','run_tests',$3,'digest','draft','succeeded',$4)`,
+        [
+          id,
+          job,
+          { key: "do-not-export" },
+          {
+            kind: "compute-v1",
+            status: "passed",
+            summary: "Verified the result",
+            script: { id: script, secret: "do-not-export" },
+            inputs: [],
+            checks: [{ stdout: userId }],
+            exitCode: 0,
+            stdout: userId,
+            stderr: "",
+            unrelated: "do-not-export",
+          },
+        ],
+      );
+      await db.query("INSERT INTO chat_sandbox_cleanup(name,run_id) VALUES($1,$2)", [vm, id]);
+      const bucket = "sandbox:" + admissionLimits(userId).principal;
+      await db.query(
+        "INSERT INTO chat_request_budgets(bucket,window_start,requests) VALUES($1,now(),1)",
+        [bucket],
+      );
+      return { userId, id, script, threadId, job, vm, data, bucket };
+    }
+    const a = await seed("job-owner-a"),
+      b = await seed("job-owner-b");
+    const data = await getAccountExportForUser(a.userId);
+    expect(data.chatRunJobs).toMatchObject([
+      { runId: a.id, id: a.job, exitCode: 0, stdout: a.userId, checks: 1, scriptVersion: a.script },
+    ]);
+    const archive = await unzip(
+      createAccountExport({ userId: a.userId, data, exportedAt: new Date() }),
+    );
+    const jsonText = archive.get("signloop-export/chats.json")!.toString();
+    expect(jsonText).toContain(a.job);
+    for (const privateValue of [b.job, b.id, b.userId, a.vm, b.vm, "do-not-export", "private-call"])
+      expect(jsonText).not.toContain(privateValue);
+    expect(
+      archive.get("signloop-export/files/chats/" + a.threadId + "/tasks/" + a.id + "/check.py"),
+    ).toEqual(a.data);
+    await deleteAccountForUser(a.userId);
+    expect(
+      (await db.query("SELECT id FROM chat_run_actions WHERE id=ANY($1::uuid[])", [[a.job, b.job]]))
+        .rows,
+    ).toEqual([{ id: b.job }]);
+    expect(
+      (
+        await db.query("SELECT bucket FROM chat_request_budgets WHERE bucket=ANY($1::text[])", [
+          [a.bucket, b.bucket],
+        ])
+      ).rows,
+    ).toEqual([{ bucket: b.bucket }]);
+    expect(
+      (
+        await db.query(
+          "SELECT run_id,due_at<=clock_timestamp() AS due FROM chat_sandbox_cleanup WHERE name=$1",
+          [a.vm],
+        )
+      ).rows,
+    ).toEqual([{ run_id: null, due: true }]);
+    expect(
+      (await db.query("SELECT run_id FROM chat_sandbox_cleanup WHERE name=$1", [b.vm])).rows,
+    ).toEqual([{ run_id: b.id }]);
+    expect((await getAccountExportForUser(b.userId)).chatRunJobs).toMatchObject([{ id: b.job }]);
+    await deleteChatThreadForUser(b);
+    await db.query("DELETE FROM chat_sandbox_cleanup WHERE name=ANY($1::text[])", [[a.vm, b.vm]]);
+    await db.query("DELETE FROM chat_request_budgets WHERE bucket=$1", [b.bucket]);
+  });
+
   it("exports private document versions for one owner and queues only that owner's objects on deletion", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "signloop-objects-"));
     vi.stubEnv("LOCAL_STORAGE_PATH", root);
@@ -5620,7 +5712,7 @@ describe.skipIf(!connectionString)("database integration", () => {
       expect(empty).toEqual({
         contracts: [], contractFiles: [], contractNotes: [], clarifyDecisions: [], analyses: [], projects: [], contextDocuments: [],
         chatThreads: [], chatMessages: [], chatFiles: [], chatImages: [],
-        chatRuns: [], chatRunInstructions: [], chatRunProgress: [], chatRunActions: [], chatRunSources: [], chatRunFiles: [],
+        chatRuns: [], chatRunInstructions: [], chatRunProgress: [], chatRunActions: [], chatRunJobs: [], chatRunSources: [], chatRunFiles: [],
         settings: null,
       });
     } finally {

@@ -31,6 +31,7 @@ export const commandSchema = z.strictObject({
     z.strictObject({ type: z.literal("pause") }),
     z.strictObject({ type: z.literal("resume") }),
     z.strictObject({ type: z.literal("stop") }),
+    z.strictObject({ type: z.literal("cancel_job"), jobId: z.uuid() }),
     z.strictObject({ type: z.literal("steer"), text: change }),
     z.strictObject({ type: z.literal("queue_next"), text: change }),
   ]),
@@ -112,6 +113,18 @@ export async function submitCommand(
     let goalVersion = run.goalVersion;
     const isQueue = action.type === "queue_next";
     switch (action.type) {
+      case "cancel_job": {
+        const live = await db.query(
+          `SELECT 1 FROM chat_run_actions WHERE run_id=$1 AND id=$2 AND state='executing'
+           AND goal_version=$3 AND tool IN ('run_code','run_tests') AND receipt_json->>'status'='running'`,
+          [id, action.jobId, run.goalVersion],
+        );
+        if (!live.rowCount || !run.leaseLive || run.expiresAt)
+          throw new RunError("stale");
+        status = "paused";
+        message = "Cancelling the job. Task paused for up to 24 hours.";
+        break;
+      }
       case "pause":
         if (run.status === "paused" || run.status === "needs_input")
           throw new RunError("conflict");
@@ -168,6 +181,19 @@ export async function submitCommand(
     const seq = run.commandSeq + 1;
     // Queueing a separate question must not invalidate work in flight on this one.
     const version = run.version + (isQueue ? 0 : 1);
+    if (!isQueue && run.input.compute && action.type !== "resume") {
+      await db.query(
+        "UPDATE chat_sandbox_cleanup SET due_at=clock_timestamp() WHERE run_id=$1",
+        [id],
+      );
+      await db.query(
+        `UPDATE chat_run_actions SET receipt_json=receipt_json ||
+          '{"status":"interrupted","summary":"Job interrupted. Its result was discarded."}'::jsonb
+          WHERE run_id=$1 AND state='executing' AND tool IN ('run_code','run_tests')
+          AND receipt_json->>'status'='running'`,
+        [id],
+      );
+    }
     if (action.type === "stop" || action.type === "steer") {
       await db.query(
         `UPDATE chat_run_actions SET state=CASE WHEN effect IN ('local','external') AND state='executing'

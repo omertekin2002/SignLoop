@@ -80,6 +80,7 @@ export interface ProjectDetail {
 }
 
 export type ChatThreadMessage = {
+  computation?: { id: string; threadId: string };
   files?: import("@/lib/chat-files-shared").ChatFileInfo[];
   toolActivity?: ChatToolActivity[];
   id: string;

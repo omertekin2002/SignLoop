@@ -80,6 +80,8 @@ database("saved task HTTP boundary", () => {
     vi.stubEnv("CHAT_TASK_STARTS", "1");
     vi.stubEnv("CHAT_TASK_WORKERS", "1");
     vi.stubEnv("CHAT_TASK_AUTO", "1");
+    vi.stubEnv("CHAT_TASK_FILES", "0");
+    vi.stubEnv("CHAT_TASK_COMPUTE", "0");
     vi.clearAllMocks();
     dispatchTask.mockResolvedValue(false); // the outbox survives an unavailable scheduler
     wakeTask.mockResolvedValue("pending");
@@ -193,6 +195,67 @@ database("saved task HTTP boundary", () => {
     expect((await t.send()).status).toBe(404);
     expect(await t.quota()).toBe(0);
     expect(dispatchTask).not.toHaveBeenCalled();
+  });
+
+  it("requires explicit consent on an enrolled saved timed turn and never infers it on a follow-up", async () => {
+    const t = await session();
+    const consent = { taskCompute: true };
+    for (const fields of [
+      { task: "auto" },
+      { task: "short" },
+      { task: undefined },
+      { taskCompute: "true" },
+      { taskCompute: false },
+      { temporary: true },
+      { focusContractId: randomUUID() },
+    ])
+      expect((await t.send({ ...consent, ...fields })).status).toBe(400);
+    for (const [files, compute, owner] of [
+      ["1", "0", t.owner.userId],
+      ["0", "1", t.owner.userId],
+      ["1", "1", "other"],
+    ] as const) {
+      vi.stubEnv("CHAT_TASK_FILES", files);
+      vi.stubEnv("CHAT_TASK_COMPUTE", compute);
+      vi.stubEnv("CHAT_TASK_OWNER_IDS", owner);
+      expect((await t.send(consent)).status).toBe(404);
+      expect((await (await usage()).json()).tasks?.compute).toBeUndefined();
+    }
+    expect(await t.quota()).toBe(0);
+    vi.stubEnv("CHAT_TASK_OWNER_IDS", t.owner.userId);
+    expect((await (await usage()).json()).tasks).toMatchObject({
+      files: true,
+      compute: true,
+    });
+    const accepted = await t.send(consent);
+    expect(accepted.status).toBe(202);
+    const { id } = (await accepted.json()).run;
+    expect((await (await get(id)).json()).data.input.compute).toBe(true);
+    expect((await t.send()).status).toBe(409);
+    expect((await (await t.send(consent)).json()).run.id).toBe(id);
+    expect(await t.quota()).toBe(1);
+    expect(
+      (
+        await command(id, {
+          type: "queue_next",
+          text: "Another calculation",
+          compute: true,
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (await command(id, { type: "queue_next", text: "Another question" }))
+        .status,
+    ).toBe(200);
+    const queued = await db().query(
+      "SELECT input_json FROM chat_runs WHERE thread_id=$1 AND status='queued'",
+      [t.owner.threadId],
+    );
+    expect(queued.rows[0].input_json).not.toHaveProperty("compute");
+    vi.stubEnv("CHAT_TASK_COMPUTE", "0");
+    expect((await get(id)).status).toBe(200);
+    expect((await command(id, { type: "stop" })).status).toBe(200);
+    expect(await t.quota()).toBe(2);
   });
 
   it("returns the shared 429 without leaving a task, thread title or dispatch", async () => {

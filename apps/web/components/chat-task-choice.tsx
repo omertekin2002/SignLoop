@@ -56,6 +56,40 @@ export function TaskChoiceSelect({
   );
 }
 
+export function ComputeChoice({
+  checked,
+  change,
+  disabled,
+}: {
+  checked: boolean;
+  change: (checked: boolean) => void;
+  disabled: boolean;
+}) {
+  const images = useAuiState((s) =>
+    s.composer.attachments.some((file) => file.type === "image"),
+  );
+  const running = useAuiState((s) => s.thread.isRunning);
+  if (images) return null;
+  return (
+    <label className="flex min-h-11 cursor-pointer items-start gap-2 px-2 pb-2 text-sm">
+      <input
+        type="checkbox"
+        className="mt-1 size-4 shrink-0 accent-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        checked={checked}
+        disabled={running || disabled}
+        onChange={(event) => change(event.target.checked)}
+      />
+      <span>
+        Run and test Python or JavaScript for this task
+        <span className="block text-xs text-muted-foreground">
+          Code runs offline in a temporary Vercel Sandbox with copies of the
+          files you select. Web research is off.
+        </span>
+      </span>
+    </label>
+  );
+}
+
 export function TemporaryTaskOffer({
   onCopy,
 }: {

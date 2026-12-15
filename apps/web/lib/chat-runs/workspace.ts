@@ -7,7 +7,6 @@ import {
   CHAT_FILE_TYPES,
   MAX_CHAT_FILE_TEXT,
   MAX_CHAT_GENERATED_FILE_BYTES,
-  type ChatFileFormat,
 } from "@/lib/chat-files-constants";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
 import { getChatFileForUser } from "@/lib/server-db";
@@ -20,7 +19,7 @@ import { clip, storableText } from "./text";
 import type { FileRef, RunRow } from "./types";
 
 export const FILE_TOOL_NOTE =
-  "Use selectedVersions and drafts for file work. fileId stays the same after an edit. expectedVersion is the exact id of the version you read. Inspect first, then read_file_range at the relevant offsets. Use edit_file for a follow-up change. Preserve all unrelated text. PDF and Word exports render the extracted text with simple headings and lists and do not preserve the original layout. Use export_file for a new copy. deliver_file selects private versions for verification and delivery. If omitted, all current drafts are proposed for delivery. Never put IDs in a reply.";
+  "Use selectedVersions and drafts for file work. fileId stays the same after an edit. expectedVersion is the exact id of the version you read. Inspect first, then read_file_range at the relevant offsets. Use edit_file for a follow-up change. Preserve all unrelated text. PDF and Word exports render the extracted text with simple headings and lists and do not preserve the original layout. Use export_file for a new copy. deliver_file selects private versions for verification and delivery. If omitted, all current drafts except scripts are proposed for delivery. Select scripts only when requested. Never put IDs in a reply.";
 const target = z.strictObject({ fileId: z.uuid(), expectedVersion: z.uuid() });
 const range = target.extend({
   offset: z.number().int().min(0).max(MAX_CHAT_FILE_TEXT),
@@ -95,7 +94,9 @@ function outline(text: string) {
   return items;
 }
 
-function formatFor(ref: FileRef): ChatFileFormat | undefined {
+function formatFor(ref: FileRef, compute: boolean) {
+  if (compute && ref.mediaType === CHAT_FILE_TYPES.py) return "py";
+  if (compute && ref.mediaType === CHAT_FILE_TYPES.js) return "js";
   if (ref.mediaType === "text/plain" && /\.(?:md|markdown)$/i.test(ref.name))
     return "md";
   return formats.find((format) => CHAT_FILE_TYPES[format] === ref.mediaType);
@@ -205,6 +206,7 @@ export function composeFileTools(
           digest,
           size,
           editable:
+            !!formatFor(version.file, !!run.input.compute) &&
             version.editable &&
             (!("latest" in version.file) ||
               (version.file.latest &&
@@ -278,7 +280,7 @@ export function composeFileTools(
       const args = edit.parse(input);
       const version = await resolveVersion(run, ctx, args, true);
       if (!version) return stale();
-      const format = formatFor(version.file);
+      const format = formatFor(version.file, !!run.input.compute);
       if (!format || !version.editable)
         return refused(
           "This original cannot be edited in place. Export the extracted text to a new document first.",

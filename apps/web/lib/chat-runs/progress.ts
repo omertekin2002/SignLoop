@@ -121,6 +121,8 @@ export function batchProgress(
         "edit_file",
         "export_file",
         "inspect_file",
+        "run_code",
+        "run_tests",
       ].includes(a.tool) &&
       !previous.some(
         (old) => old.tool === a.tool && identity(old) === identity(a),
@@ -196,6 +198,7 @@ export function repair(
       exceptions: undefined,
       reviewBytes: undefined,
       evidenceDigest: undefined,
+      computeProof: undefined,
     },
     [
       "repair",

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { requireUserId } from "@/lib/api-auth";
-import { prepareExtractedUpload } from "@/lib/chat-upload";
+import { taskAccess } from "@/lib/chat-runs/policy";
+import { COMPUTE_FILE_TYPES } from "@/lib/chat-files-constants";
+import { prepareExtractedUpload, validateComputeFile } from "@/lib/chat-upload";
 import {
   CHAT_FILE_TYPES,
   CHAT_IMAGE_TYPES,
@@ -34,8 +36,10 @@ export async function POST(req: Request) {
       { status: 404 },
     );
   try {
+    const compute = threadId && taskAccess(authed.userId)?.compute;
     const upload = await prepareExtractedUpload(req, {
-      allowedExtensions: ["pdf", "txt", "md", "markdown", "docx", "png", "jpg", "jpeg", "webp"],
+      allowedExtensions: ["pdf", "txt", "md", "markdown", "docx", "png", "jpg", "jpeg", "webp", ...(compute ? Object.keys(COMPUTE_FILE_TYPES) : [])],
+      ...(compute ? { validateExtra: validateComputeFile } : {}),
       allowedMimeTypes: [
         ...Object.values(CHAT_FILE_TYPES),
         ...CHAT_IMAGE_TYPES,

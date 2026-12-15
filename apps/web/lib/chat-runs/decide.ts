@@ -10,6 +10,7 @@ import { batchProgress, recordProgress, retryDecision } from "./progress";
 import type { Lease, RunRow, Proposal, RunAction, RunWork } from "./types";
 import type { StepResult } from "./operations";
 import { reserveUsage, taskTimePhase } from "./budget";
+import { jobs, outputFor, isProgram } from "./compute/jobs";
 import { taskMenu } from "./task-tools";
 import { RunError } from "./store";
 import { parseComparisonRequest } from "./pricing-checks";
@@ -59,6 +60,9 @@ function taskPrompt(run: RunRow, ctx: TaskContext): ModelMessage[] {
       ),
       delivery: run.work.deliveryIds,
       drafts: ctx.files,
+      ...(run.input.compute
+        ? { jobs: jobs(ctx.actions).slice(-5).map(outputFor) }
+        : {}),
       actions,
       workingPlan: run.work.plan,
       assumptions: run.work.assumptions,
@@ -134,9 +138,10 @@ export function prepareDecision(
             candidate: {
               text: normalizeCitationMarkers(decision.text),
               goalVersion: run.goalVersion,
-              files: ctx.files.filter(
-                (file) =>
-                  !work.deliveryIds || work.deliveryIds.includes(file.id),
+              files: ctx.files.filter((file) =>
+                work.deliveryIds
+                  ? work.deliveryIds.includes(file.id)
+                  : !isProgram(file),
               ),
             },
           },
@@ -230,8 +235,8 @@ export function prepareAction(
   const operation = menu.operation(action);
   return {
     operation,
-    async execute(): Promise<StepResult> {
-      const result = await menu.execute(action);
+    async execute(lease: Lease): Promise<StepResult> {
+      const result = await menu.execute(action, lease);
       const { output, failed, change, receipt, sources, drafts } = result;
       const retries = run.work.readRetries ?? 0;
       if (
@@ -279,6 +284,14 @@ export function prepareAction(
         message: result.message,
         usage: result.usage,
       };
+      if (work.next === "finish") {
+        // A terminal refusal invalidates the rest of this batch. Settlement
+        // marks those actions obsolete without replaying an incomplete call.
+        work.pending = undefined;
+        work.pendingCalls = undefined;
+        work.batch = undefined;
+        return outcome;
+      }
       if (updated.some((a) => a.state === "pending" || a.state === "executing"))
         return outcome;
       let history: ModelMessage[];

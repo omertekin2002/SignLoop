@@ -9,12 +9,13 @@ import {
   MAX_PLAN_ITEM_CHARACTERS,
 } from "@/lib/chat-plan";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
-import { taskFilesEnabled } from "./policy";
+import { composeComputeTools, jobAmount, COMPUTE_NOTE } from "./compute/tools";
+import { taskComputeEnabled, taskFilesEnabled } from "./policy";
 import { composeFileTools, draftOutcome, FILE_TOOL_NOTE } from "./workspace";
 import { stageChatObject } from "@/lib/chat-file-storage";
 import { createTaskResearch, researchReservation } from "./research";
 import type { TaskContext } from "./context";
-import type { RunRow, RunAction, RunWork, Proposal } from "./types";
+import type { RunRow, RunAction, RunWork, Proposal, Lease } from "./types";
 import type { StepResult, Operation } from "./operations";
 import { requestFor, webAllowed } from "./goal";
 import { canonicalDigest } from "./store";
@@ -43,7 +44,6 @@ const discardSchema = z.strictObject({ id: z.uuid() });
 // Small, standalone pilot exports must fit one bounded model response.
 const createSchema = z.strictObject({
   name: z.string().trim().min(1).max(180),
-  format: z.enum(["pdf", "txt", "docx"]),
   content: z.string().min(1).max(16_000),
 });
 
@@ -59,7 +59,7 @@ export type Capability = {
   schema: ToolSet[string];
   effect: Proposal["effect"];
   amount?: Partial<TaskUsage>;
-  run: (input: unknown) => Promise<ToolOutcome>;
+  run: (input: unknown, lease?: Lease) => Promise<ToolOutcome>;
 };
 const denied = (message: string): ToolOutcome => ({
   output: { error: message },
@@ -77,7 +77,8 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
     signal,
     usage: run.usage,
   });
-  const web = webAllowed(request);
+  const compute = !!run.input.compute && taskComputeEnabled(run.userId);
+  const web = !run.input.compute && webAllowed(request);
   for (const [name, schema] of Object.entries(research.tools)) {
     if (!schema || (!web && name !== "read_file")) continue;
     capabilities.set(name, {
@@ -183,13 +184,17 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
     });
   if (
     run.usage.draftRevisions < TASK_LIMITS.draftRevisions &&
-    /\b(?:files?|documents?|pdfs?|docx|txt|text|md|markdown|reports?|download\w*|briefs?|table|export|workbooks?|spreadsheets?|csv|xlsx)\b/i.test(
-      request,
-    )
+    (compute ||
+      /\b(?:files?|documents?|pdfs?|docx|txt|text|md|markdown|reports?|download\w*|briefs?|table|export|workbooks?|spreadsheets?|csv|xlsx)\b/i.test(
+        request,
+      ))
   ) {
-    const schema = workspace
-      ? createSchema.extend({ format: z.enum(["pdf", "txt", "docx", "md"]) })
-      : createSchema;
+    const formats = compute
+      ? (["pdf", "txt", "docx", "md", "py", "js"] as const)
+      : workspace
+        ? (["pdf", "txt", "docx", "md"] as const)
+        : (["pdf", "txt", "docx"] as const);
+    const schema = createSchema.extend({ format: z.enum(formats) });
     capabilities.set("create_file", {
       effect: "draft",
       amount: { draftRevisions: 1, storedBytes: MAX_CHAT_GENERATED_FILE_BYTES },
@@ -201,6 +206,25 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
       async run(input) {
         const draft = schema.parse(input);
         const files: GeneratedChatFile[] = [];
+        if (draft.format === "py" || draft.format === "js") {
+          if (!compute) return denied("This task cannot run code.");
+          const { generateChatFile } =
+            await import("@/lib/chat-file-generation");
+          const file = await generateChatFile(draft);
+          if (
+            file.text !== draft.content ||
+            ctx.selected.some((f) => f.name === file.name)
+          )
+            return denied(
+              "Choose a distinct name for valid script text or use edit_file on the selected script.",
+            );
+          const prior = ctx.files.find((f) => f.name === file.name);
+          if (prior || ctx.files.length >= 2)
+            return denied(
+              "Apply edit_file to the current script. Exclude any extra draft before creating another.",
+            );
+          return draftOutcome(file, undefined, "Saved the private script");
+        }
         const extension = chatDocumentExtension([], (file) => files.push(file));
         const creator = extension.createTools!({
           signal,
@@ -233,6 +257,7 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
     });
   }
   if (workspace) composeFileTools(run, ctx, signal, capabilities);
+  if (compute) composeComputeTools(run, ctx, signal, capabilities);
   return {
     tools: Object.fromEntries(
       [...capabilities].map(([name, c]) => [name, c.schema]),
@@ -240,6 +265,7 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
     note: [
       web ? research.note : "Only local sources are available.",
       workspace ? FILE_TOOL_NOTE : "",
+      compute ? COMPUTE_NOTE : "",
     ]
       .filter(Boolean)
       .join(" "),
@@ -250,12 +276,25 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
       const c = capabilities.get(action.tool);
       return {
         kind: action.effect === "draft" ? "draft" : "read",
-        amount: c?.amount,
+        amount: action.receipt
+          ? undefined
+          : action.tool === "run_code" && c?.amount
+            ? jobAmount(c.amount, action.input)
+            : c?.amount,
         actionId: action.id,
       };
     },
-    async execute(action: RunAction): Promise<ToolOutcome> {
+    async execute(action: RunAction, lease?: Lease): Promise<ToolOutcome> {
       signal.throwIfAborted();
+      // An earlier attempt already reserved the cost and started this job.
+      // Reconcile even when there is no capacity to offer another machine.
+      if (
+        action.receipt &&
+        (action.tool === "run_code" || action.tool === "run_tests")
+      )
+        return denied(
+          "A previous job was interrupted. Its output is unverified. Use a new run_code action if still needed.",
+        );
       const capability = capabilities.get(action.tool);
       if (
         !capability ||
@@ -264,7 +303,9 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
       )
         return denied("This action is unavailable for the current task.");
       try {
-        const outcome = await capability.run(action.input);
+        if (lease && lease.actionId !== action.id)
+          return denied("Invalid job identity.");
+        const outcome = await capability.run(action.input, lease);
         if (workspace && !taskFilesEnabled(run.userId))
           return denied("File work is no longer available.");
         signal.throwIfAborted();
@@ -279,8 +320,10 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
         }
         signal.throwIfAborted();
         return outcome;
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
+        if (action.tool === "run_code" || action.tool === "run_tests")
+          throw error;
         return denied(
           "This action failed. Check its inputs or try a different approach.",
         );

@@ -17,11 +17,14 @@ import {
   type Operation,
   type StepResult,
 } from "./operations";
-import { canWork } from "./policy";
+import { canWork, taskComputeEnabled } from "./policy";
 import { settleRun, type Finish } from "./settlement";
 import { RunError, loadWorkerRun, confirmDispatch } from "./store";
-import type { Dispatch, Lease, RunRow, WorkerIdentity } from "./types";
+import type { Dispatch, FileRef, Lease, RunRow, WorkerIdentity } from "./types";
 import { prepareReview, verifyCandidate } from "./verify";
+
+const authorized = (run: RunRow) =>
+  run.input.compute ? taskComputeEnabled(run.userId) : canWork(run.userId);
 
 export type AdvanceResult =
   | { state: "advance" }
@@ -160,8 +163,20 @@ async function finishRun(run: RunRow, finish: Finish): Promise<AdvanceResult> {
               throw new RunError("unverified");
           }),
       );
+      const required: Pick<FileRef, "id" | "digest">[] = [
+        ...(run.work.candidate?.files ?? []),
+      ];
+      // A tested script can be an undelivered edited draft. Its database
+      // reference alone does not prove that its private object still exists.
+      const script = run.work.computeProof?.script;
+      if (
+        script &&
+        !inputs.some((file) => file.id === script.id) &&
+        !required.some((file) => file.id === script.id)
+      )
+        required.push(script);
       await Promise.all(
-        (run.work.candidate?.files ?? []).map(async (f) => {
+        required.map(async (f) => {
           if ((await openDraft(run, f.id))?.digest !== f.digest)
             throw new RunError("unverified");
         }),
@@ -236,7 +251,7 @@ async function runStep(
       await gaps(run, "The 24-hour wait for your response ended."),
     );
   }
-  if (!canWork(run.userId))
+  if (!authorized(run))
     return finishRun(run, {
       status: "blocked",
       reason: "Background work is no longer enabled for this account.",
@@ -282,7 +297,7 @@ async function runStep(
       if (checking || signal.aborted) return;
       checking = true;
       try {
-        if (!canWork(run.userId) || !(await isAttemptCurrent(current)))
+        if (!authorized(run) || !(await isAttemptCurrent(current)))
           cancelled.abort();
       } catch {
         cancelled.abort();
@@ -295,7 +310,7 @@ async function runStep(
     watcher = setInterval(() => void revalidate(), 2000);
     const result = await step.execute(current);
     signal.throwIfAborted();
-    if (!canWork(run.userId)) return advance;
+    if (!authorized(run)) return advance;
     await saveStep(lease, result);
     committed = true;
     return result.delayMs ? wait(result.delayMs) : advance;

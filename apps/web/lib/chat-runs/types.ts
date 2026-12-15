@@ -53,9 +53,11 @@ export type RunInput = {
   files: ChatFileInfo[];
   budgetMinutes: TaskBudgetMinutes;
   focusContractId?: string;
+  compute?: true;
 };
 export type RunCommand =
   | { type: "pause" | "resume" | "stop" }
+  | { type: "cancel_job"; jobId: string }
   | { type: "steer" | "queue_next"; text: string };
 export type RunEvent = {
   seq: number;
@@ -112,6 +114,18 @@ export type RunSnapshot = {
   files: Pick<FileRef, "name" | "size" | "id" | "revision">[];
   sources: SourceRef[];
   queued: string | null;
+  jobs?: {
+    id: string;
+    tool: "run_code" | "run_tests";
+    revision: number;
+    goalVersion: number;
+    name: string;
+    status: "running" | "passed" | "failed" | "interrupted";
+    summary: string;
+    exitCode: number | null;
+    stdout: string;
+    stderr: string;
+  }[];
   remainingMs: number;
   asOf: string;
   expiresAt: string | null;
@@ -169,6 +183,10 @@ export type RunWork = {
   candidate?: RunCandidate;
   verifiedDigest?: string;
   evidenceDigest?: string;
+  computeProof?: {
+    digest: string;
+    script: Pick<FileRef, "id" | "digest">;
+  };
   reviewBytes?: number;
   discardedDrafts?: string[];
   deliveryIds?: string[];

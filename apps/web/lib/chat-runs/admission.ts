@@ -54,6 +54,25 @@ export async function reserveDailyOperation(
 const BUSY_RETRY_SECONDS = 30;
 const RETRY_JITTER_SECONDS = 15;
 
+// Worst case for the small pilot is twelve 45-second VMs per UTC day.
+export const DAILY_SANDBOXES = { owner: 10, service: 12 } as const;
+
+export async function reserveDailySandbox(
+  client: TaskAdmissionClient,
+  ownerId: string,
+) {
+  const { principal } = principalLimits(ownerId);
+  const result = await client.query(
+    `WITH period AS (SELECT date_trunc('day', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start)
+     INSERT INTO chat_request_budgets AS b (bucket,window_start,requests)
+     SELECT name, period.start, 1 FROM period CROSS JOIN (VALUES ('sandbox'),('sandbox:'||$1)) AS buckets(name)
+     ON CONFLICT (bucket,window_start) DO UPDATE SET requests=b.requests+1
+     WHERE b.requests < CASE WHEN b.bucket='sandbox' THEN $2::integer ELSE $3::integer END`,
+    [principal, DAILY_SANDBOXES.service, DAILY_SANDBOXES.owner],
+  );
+  return result.rowCount === 2;
+}
+
 export type TaskSlotLimits = {
   /** Task slots one principal may hold at once. */
   taskConcurrency: number;

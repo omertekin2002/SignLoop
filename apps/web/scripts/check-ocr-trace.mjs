@@ -11,6 +11,7 @@ import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { harmlessBuildPath } from "./build-paths.mjs";
 import {
   ENGLISH_MODEL_DIRECTORY,
   ENGLISH_MODEL_FILE,
@@ -131,13 +132,6 @@ for (const route of PARSE_CALLER_ROUTES) {
   );
 }
 
-// Known harmless build paths: Next.js's precompiled dependencies record an asset base they never
-// read, and ws probes for an optional native addon inside a try/catch that falls back to
-// JavaScript. Anything else under /ROOT/node_modules is a build-machine path in runtime code.
-const harmlessBuildPaths = [
-  /\.ab="\/ROOT\/node_modules\/(?:\.bun\/[^/"]+\/node_modules\/)?next\/dist\/compiled\//,
-  /\("\/ROOT\/node_modules\/(?:\.bun\/[^/"]+\/node_modules\/)?(?:bufferutil|utf-8-validate)"\)/,
-];
 function* serverChunks(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const entryPath = path.join(directory, entry.name);
@@ -153,7 +147,7 @@ for (const chunk of serverChunks(serverDir)) {
       Math.max(0, match.index - 30),
       match.index + 160,
     );
-    if (harmlessBuildPaths.some((pattern) => pattern.test(context))) {
+    if (harmlessBuildPath(source, match.index)) {
       harmless += 1;
       continue;
     }

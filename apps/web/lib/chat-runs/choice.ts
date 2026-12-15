@@ -1,7 +1,11 @@
 import type { TaskBudgetMinutes } from "./budget";
 
 export type TaskChoice = "short" | "auto" | TaskBudgetMinutes;
-export type TaskAccess = { automatic: boolean; files?: boolean };
+export type TaskAccess = {
+  automatic: boolean;
+  files?: boolean;
+  compute?: boolean;
+};
 
 export function validChoice(value: unknown): value is TaskChoice {
   return value === 30 || value === 60 || value === "auto" || value === "short";

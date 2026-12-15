@@ -26,7 +26,7 @@ import {
   webSearchConfig,
 } from "@/lib/chat-engine-config";
 import {
-  chatDocumentSchema,
+  savedDocumentSchema,
   MAX_CHAT_FILE_TEXT,
   type ChatDocument,
 } from "@/lib/chat-files-shared";
@@ -310,7 +310,7 @@ export type TaskResearch = {
 function readDocuments(value: unknown): ChatDocument[] {
   if (!Array.isArray(value)) throw new TypeError("Task documents are invalid.");
   const documents = value.map((entry) => {
-    const parsed = chatDocumentSchema.safeParse(entry);
+    const parsed = savedDocumentSchema.safeParse(entry);
     if (!parsed.success) throw new TypeError("Task documents are invalid.");
     return parsed.data;
   });

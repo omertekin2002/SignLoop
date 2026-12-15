@@ -171,6 +171,7 @@ export function evidenceContext(ctx: TaskContext, review = false) {
       (a.tool === "read_file" ||
         a.tool === "read_file_range" ||
         a.tool === "inspect_file" ||
+        a.tool === "job_output" ||
         a.tool === "read_source" ||
         (!review && a.tool === "search_web")),
   );

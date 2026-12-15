@@ -17,7 +17,7 @@ export default function PrivacyPage() {
         <div className="mx-auto max-w-3xl space-y-3 px-4 pb-6 sm:px-6 lg:px-8">
           <PageNav home />
           <h1 className="app-title">Privacy Policy</h1>
-          <p className="app-lede">Last updated December 14, 2026</p>
+          <p className="app-lede">Last updated December 15, 2026</p>
         </div>
       </header>
 
@@ -42,6 +42,8 @@ export default function PrivacyPage() {
               <strong>Content you provide.</strong> Contracts and documents you upload, the text
               extracted from them, analyses, notes, decisions, projects and your settings.
               Saved chats can include images, task plans, proposed changes and your responses.
+              Background tasks also save instructions, progress, source excerpts, file versions,
+              scripts, test results and limited program output with the chat.
             </li>
             <li>
               <strong>Temporary chats.</strong> Temporary chats are not saved to SignLoop’s
@@ -92,7 +94,11 @@ export default function PrivacyPage() {
               <strong>Google</strong>: only if you choose Sign in with Google.
             </li>
             <li>
-              <strong>Vercel</strong>: hosting, and private storage of uploaded files.
+              <strong>Vercel</strong> hosts SignLoop, stores private files and schedules
+              background tasks. If you enable code execution for a task, SignLoop sends
+              the script and copies of selected inputs to a temporary Vercel Sandbox.
+              The program runs without network access. SignLoop requests removal of the
+              sandbox after each run.
             </li>
             <li>
               <strong>Neon</strong>: the database that stores your workspace.
@@ -102,7 +108,9 @@ export default function PrivacyPage() {
               document text, and images are sent to AI models. When you’re signed in, both
               temporary and saved chats can also send stored analyses, draft comparisons,
               notes, decisions, party and jurisdiction details to AI providers. Saved chats can
-              reuse their task plans and prior tool results in later replies. Chat asks you to
+              reuse their task plans and prior tool results in later replies. For tasks that
+              run code, models can also receive the script, results and program output to
+              check the work. Chat asks you to
               approve each proposed change to a contract record before applying it.
               Requests go through a model gateway
               run by SignLoop’s developer, reached through ngrok’s tunneling service, and
@@ -149,9 +157,9 @@ export default function PrivacyPage() {
             <strong>Download my data</strong> in <Link href="/settings" prefetch={false}>Settings</Link>.
             You get one ZIP file with your contracts and their extracted text, analyses, projects,
             reference documents, contract notes and decisions, saved chats with their messages,
-            pending approvals and task plans, and settings as JSON, plus the
-            original files you uploaded and the files and images in your saved chats, exactly as
-            they were stored. Temporary chats are not included, because SignLoop never stores them.
+            pending approvals, task plans, progress and code runs, and settings as JSON, plus the
+            original files you uploaded, the files and images in your saved chats, and all
+            saved draft versions. Temporary chats are not included, because SignLoop never stores them.
           </p>
 
           <h2>Retention and deletion</h2>

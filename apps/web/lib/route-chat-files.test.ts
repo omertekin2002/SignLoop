@@ -22,6 +22,9 @@ import { POST as parse } from "@/app/api/internal/parse/route";
 import { GET } from "@/app/api/chat/threads/[id]/files/[fileId]/route";
 import { generateChatFile } from "./chat-file-generation";
 import { savedChatFile } from "./chat-files-shared";
+import * as shared from "./chat-files-shared";
+import * as browser from "./chat-files-constants";
+import { CSV, workbookBytes } from "./chat-runs/compute/test-workbook";
 import { chatImageFormats } from "./fixtures/chat-image";
 
 const threadId = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
@@ -179,6 +182,110 @@ describe("chat file upload", () => {
   });
 });
 
+describe("saved computation inputs", () => {
+  beforeEach(() => {
+    auth.mockResolvedValue({ userId: "owner" });
+    isChatThreadOwnedByUser.mockResolvedValue(true);
+    saveChatFileForUser.mockImplementation(async ({ file }) => savedChatFile(file, threadId));
+    vi.stubEnv("CHAT_TASK_STARTS", "1");
+    vi.stubEnv("CHAT_TASK_OWNER_IDS", "owner");
+    vi.stubEnv("CHAT_TASK_WORKERS", "1");
+    vi.stubEnv("CHAT_TASK_FILES", "1");
+    vi.stubEnv("CHAT_TASK_COMPUTE", "1");
+  });
+
+  it.each([
+    ["csv", CSV, "text/csv", "Board,2,3"],
+    ["xlsx", workbookBytes(), "application/octet-stream", "Board,2,3,6"],
+    ["py", Buffer.from("print(4)"), "text/plain", "print(4)"],
+    ["js", Buffer.from("console.log(4)"), "application/javascript", "console.log(4)"],
+  ] as const)(
+    "allows %s only in saved chats and returns a private descriptor",
+    async (format, data, type, expected) => {
+      const name = "Test." + format;
+      const file = new File([new Uint8Array(data)], name, { type });
+      expect((await POST(request(file))).status).toBe(400);
+      expect(saveChatFileForUser).not.toHaveBeenCalled();
+      const response = await POST(request(file, true));
+      expect(response.status).toBe(200);
+      const descriptor = (await response.json()).file;
+      expect(descriptor).toMatchObject({
+        name,
+        mediaType: browser.COMPUTE_FILE_TYPES[format],
+        size: data.length,
+      });
+      expect(descriptor).not.toHaveProperty("text");
+      expect(saveChatFileForUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: "owner",
+          threadId,
+          data,
+          file: expect.objectContaining({ text: expect.stringContaining(expected) }),
+        }),
+      );
+      expect(parseCall).not.toHaveBeenCalled();
+      for (const parser of [shared, browser]) {
+        expect(parser.parseChatDownloads([descriptor])).toEqual([descriptor]);
+        expect(
+          parser.parseChatDownloads([{ ...descriptor, data: data.toString("base64") }]),
+        ).toEqual([]);
+        expect(parser.parseChatDownloads([{ ...descriptor, url: undefined }])).toEqual([]);
+        expect(parser.parseChatDocuments([{ ...descriptor, text: expected }])).toEqual([]);
+        expect(parser.parseChatFileInfos([descriptor])).toEqual([descriptor]);
+      }
+      expect(browser.parseChatUpload({ ...descriptor, text: expected })).toBeNull();
+      expect(shared.chatUploadSchema.safeParse({ ...descriptor, text: expected }).success).toBe(
+        false,
+      );
+      expect(shared.savedDocumentSchema.safeParse({ ...descriptor, text: expected }).success).toBe(
+        true,
+      );
+    },
+  );
+
+  it.each([
+    "CHAT_TASK_STARTS",
+    "CHAT_TASK_WORKERS",
+    "CHAT_TASK_FILES",
+    "CHAT_TASK_COMPUTE",
+    "CHAT_TASK_OWNER_IDS",
+  ])("checks %s before accepting extra formats", async (key) => {
+    vi.stubEnv(key, "0");
+    const response = await POST(request(new File([CSV], "data.csv", { type: "text/csv" }), true));
+    expect(response.status).toBe(400);
+    expect(saveChatFileForUser).not.toHaveBeenCalled();
+    expect(parseCall).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    new File([new Uint8Array([0xff])], "code.js"),
+    new File(["a\u0000b"], "code.py"),
+    new File(["a".repeat(200_001)], "long.py"),
+    new File(["a,b\n1,2"], "wrong.xlsx"),
+    new File([new Uint8Array(workbookBytes())], "wrong.csv"),
+    new File(
+      [
+        new Uint8Array(
+          workbookBytes((files) => {
+            files["xl/vbaProject.bin"] = "invalid";
+          }),
+        ),
+      ],
+      "macro.xlsx",
+    ),
+    new File(["%PDF-1.4"], "wrong.py"),
+    new File(["x"], "wrong.py", { type: "application/javascript" }),
+    new File(["quantity\n=2+2"], "formula.csv"),
+    new File([new Uint8Array(1_048_577)], "big.xlsx"),
+  ])("rejects invalid or over-limit $name before saving", async (file) => {
+    const response = await POST(request(file, true));
+    expect(response.status).toBeGreaterThanOrEqual(400);
+    expect(response.status).toBeLessThan(500);
+    expect(saveChatFileForUser).not.toHaveBeenCalled();
+    expect(parseCall).not.toHaveBeenCalled();
+  });
+});
+
 describe("chat file extraction in the parse function", () => {
   it("keeps the no-readable-text message for a file without text", async () => {
     auth.mockResolvedValue({ userId: "owner" });
@@ -212,6 +319,25 @@ describe("private chat downloads", () => {
     GET(new Request("http://localhost"), {
       params: Promise.resolve({ id: threadId, fileId }),
     });
+  it.each(["py", "js"] as const)(
+    "forces an opaque %s download even with computation turned off",
+    async (format) => {
+      vi.stubEnv("CHAT_TASK_COMPUTE", "0");
+      auth.mockResolvedValue({ userId: "owner" });
+      getChatFileForUser.mockResolvedValue({
+        name: "script." + format,
+        mediaType: browser.COMPUTE_FILE_TYPES[format],
+        data: Buffer.from("script"),
+      });
+      const response = await call();
+      expect(await response.text()).toBe("script");
+      expect(response.headers.get("Content-Type")).toBe("application/octet-stream");
+      expect(response.headers.get("Content-Disposition")).toContain("attachment");
+      expect(response.headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(response.headers.get("Content-Security-Policy")).toContain("sandbox");
+      expect(response.headers.get("Cache-Control")).toContain("no-store");
+    },
+  );
   it("returns bytes with a safe Unicode download name and private headers", async () => {
     auth.mockResolvedValue({ userId: "owner" });
     getChatFileForUser.mockResolvedValue({

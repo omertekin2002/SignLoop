@@ -224,10 +224,19 @@ export async function recoverTasks(limit = 8) {
     report("recovery claim");
     return { claimed: 0, started: 0, failed: true };
   }
-  const started = await Promise.all(claims.map((claim) => launch(claim, 0)));
+  const [started, cleaned] = await Promise.all([
+    Promise.all(claims.map((claim) => launch(claim, 0))),
+    import("./compute/cleanup")
+      .then(({ reclaimSandboxes }) => reclaimSandboxes())
+      .then(() => true)
+      .catch(() => {
+        report("sandbox cleanup");
+        return false;
+      }),
+  ]);
   return {
     claimed: claims.length,
     started: started.filter(Boolean).length,
-    failed: false,
+    failed: !cleaned,
   };
 }

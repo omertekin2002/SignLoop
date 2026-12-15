@@ -35,6 +35,8 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[]): string
     "                 delivered to the chat. The others are provisional drafts.",
     '                 Matching "fileId" values link revisions across tasks. Each "id" identifies',
     '                 a single immutable version. Its "digest" is the SHA-256 of the download.',
+    '                 "jobs" lists isolated runs, test results and capped logs when present.',
+    "                 Inspect scripts before running any downloaded code.",
     "settings.json    Your model and personality settings (null if you never changed them).",
     "",
     "files/contracts/<contract id>/   Original contract uploads.",
@@ -140,6 +142,7 @@ export function createAccountExport(input: {
   const instructions = groupBy(data.chatRunInstructions, "runId");
   const progress = groupBy(data.chatRunProgress, "runId");
   const actions = groupBy(data.chatRunActions, "runId");
+  const jobs = groupBy(data.chatRunJobs, "runId");
   const sources = groupBy(data.chatRunSources, "runId");
   const runFiles = groupBy(data.chatRunFiles, "runId");
   const chats = data.chatThreads.map((thread) => ({
@@ -164,6 +167,7 @@ export function createAccountExport(input: {
       instructions: instructions.get(run.id) ?? [],
       progress: progress.get(run.id) ?? [],
       actions: actions.get(run.id) ?? [],
+      ...(jobs.has(run.id) ? { jobs: jobs.get(run.id) } : {}),
       sources: sources.get(run.id) ?? [],
       files: (runFiles.get(run.id) ?? []).map((file) => ({
         ...file,

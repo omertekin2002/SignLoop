@@ -627,6 +627,8 @@ export type ChatMessageRole = "system" | "user" | "assistant";
 export type ChatTurnInterruption = "stopped" | "error";
 
 export type ChatMessageRecord = {
+  /** Fetch job evidence on demand from a saved assistant reply. */
+  computation?: { id: string; threadId: string };
   files?: ChatFileInfo[];
   agentMessages?: import("ai").ModelMessage[];
   contractEvidence?: ContractEvidence[];
@@ -3528,7 +3530,7 @@ export async function deleteAccountForUser(
     }
     // Admission rows are keyed by the one-way hash of the owner ID.
     await client.query("DELETE FROM chat_admissions WHERE principal = $1", [principal]);
-    await client.query("DELETE FROM chat_request_budgets WHERE bucket IN ($1, 'tasks:' || $1)", [principal]);
+    await client.query("DELETE FROM chat_request_budgets WHERE bucket IN ($1, 'tasks:' || $1, 'sandbox:' || $1)", [principal]);
     if (!options.keepLogin) {
       await client.query(
         `INSERT INTO revoked_auth_identities(provider, subject_hash)
@@ -3652,6 +3654,22 @@ export type AccountExportData = {
     createdAt: string;
     updatedAt: string;
   }>;
+  chatRunJobs: Array<{
+    runId: string;
+    id: string;
+    tool: string;
+    goalVersion: number;
+    status: string;
+    summary: string;
+    scriptVersion: string;
+    inputVersions: string[];
+    outputVersion: string | null;
+    exitCode: number | null;
+    stdout: string;
+    stderr: string;
+    checks: number;
+    createdAt: string;
+  }>;
   chatRunSources: Array<{
     runId: string;
     id: string;
@@ -3735,7 +3753,7 @@ function exportRunChecks(value: unknown): AccountExportRunCheck[] {
 }
 
 // Owner command kinds. Any other command body is internal and stays out of the export.
-const CHAT_RUN_INSTRUCTION_KINDS = ["pause", "resume", "stop", "steer", "queue_next", "approval"] as const;
+const CHAT_RUN_INSTRUCTION_KINDS = ["cancel_job", "pause", "resume", "stop", "steer", "queue_next", "approval"] as const;
 export type ChatRunInstructionKind = (typeof CHAT_RUN_INSTRUCTION_KINDS)[number];
 
 /**
@@ -3852,6 +3870,17 @@ const ACCOUNT_EXPORT_QUERIES = {
     WHERE t.user_id = $1 AND a.effect IN ('local', 'external')
       AND a.state IN ('succeeded', 'failed', 'unknown', 'denied')
     ORDER BY r.created_at, r.id, a.batch, a.ordinal`,
+  // Only public result fields and references to the owner's archived file versions.
+  chatRunJobs: `SELECT a.run_id AS "runId", a.id, a.tool, a.goal_version AS "goalVersion",
+      a.receipt_json->>'status' AS status, left(a.receipt_json->>'summary',500) AS summary,
+      a.receipt_json#>>'{script,id}' AS "scriptVersion",
+      ARRAY(SELECT v->>'id' FROM jsonb_array_elements(a.receipt_json->'inputs') AS v) AS "inputVersions",
+      a.receipt_json#>>'{output,id}' AS "outputVersion", a.receipt_json->'exitCode' AS "exitCode",
+      left(a.receipt_json->>'stdout',8192) AS stdout, left(a.receipt_json->>'stderr',8192) AS stderr,
+      jsonb_array_length(a.receipt_json->'checks') AS checks, a.created_at AS "createdAt"
+    FROM chat_run_actions a JOIN chat_runs r ON r.id = a.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 AND a.tool IN ('run_code','run_tests') AND a.receipt_json->>'kind'='compute-v1'
+    ORDER BY r.created_at, r.id, a.batch, a.ordinal`,
   chatRunSources: `SELECT s.run_id AS "runId", s.id, s.source_url AS url, s.title, s.status AS "httpStatus",
       s.passage, s.digest, s.captured_at AS "capturedAt"
     FROM chat_run_sources s JOIN chat_runs r ON r.id = s.run_id JOIN chat_threads t ON t.id = r.thread_id
@@ -3940,6 +3969,7 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
       chatRunInstructions: await read(ACCOUNT_EXPORT_QUERIES.chatRunInstructions),
       chatRunProgress: await read(ACCOUNT_EXPORT_QUERIES.chatRunProgress),
       chatRunActions: await read(ACCOUNT_EXPORT_QUERIES.chatRunActions),
+      chatRunJobs: await read(ACCOUNT_EXPORT_QUERIES.chatRunJobs),
       chatRunSources: await read(ACCOUNT_EXPORT_QUERIES.chatRunSources),
       chatRunFiles: await read(ACCOUNT_EXPORT_QUERIES.chatRunFiles),
       settings: (await read<Omit<UserSettingsRecord, "userId">>(ACCOUNT_EXPORT_QUERIES.settings))[0] ?? null,
@@ -4074,6 +4104,8 @@ function mapChatMessageRow(
     provider,
     ...(typeof metadata.turnId === "string" ? { turnId: metadata.turnId } : {}),
     ...(interrupted ? { interrupted } : {}),
+    ...(role === "assistant" && metadata.computation === true && isUuid(metadata.runId)
+      ? { computation: { id: metadata.runId, threadId: row.threadId } } : {}),
     ...(role === "assistant" && quoteChecks ? { quoteChecks } : {}),
     ...(pendingApprovals ? { pendingApprovals } : {}),
     ...(paused ? { paused: "out_of_time" as const } : {}),
