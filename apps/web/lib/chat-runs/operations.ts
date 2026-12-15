@@ -368,7 +368,10 @@ export async function saveStep(lease: Lease, result: StepResult) {
       }
       for (const source of sources) {
         await saveCapture(db, run, lease.actionId, source);
-        bytes += Buffer.byteLength(source.passage);
+        bytes +=
+          Buffer.byteLength(source.passage) +
+          (source.screenshot?.length ?? 0) +
+          Buffer.byteLength(source.browserState ?? "");
       }
       for (const draft of drafts) {
         const ref = await saveDraft(db, run, draft);

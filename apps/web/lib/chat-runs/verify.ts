@@ -25,6 +25,7 @@ import { clip, storableText } from "./text";
 import { canonicalDigest, digest, RunError } from "./store";
 import type { Lease, RunRow, SourceCapture, Verdict } from "./types";
 import { checkComputation } from "./compute/verify";
+import { verifyBrowser } from "./browser/verify";
 import { isProgram, proofDigest } from "./compute/jobs";
 import { verifyTaskFiles } from "./verify-files";
 
@@ -248,6 +249,7 @@ async function inspect(run: RunRow, ctx: TaskContext) {
   });
   const { failures, exceptions, opened } = checked;
   const computation = await checkComputation(run, ctx, files, failures);
+  verifyBrowser(request, candidate.text, ctx.sources, ctx.actions, failures);
   if (run.work.deliveryIds?.some((id) => !files.some((f) => f.id === id)))
     failures.push(
       "A selected version has changed. Use deliver_file again with the current versions.",

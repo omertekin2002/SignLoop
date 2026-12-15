@@ -33,7 +33,13 @@ import { clip } from "./text";
 import { RunError } from "./store";
 import type { RunRow, RunAction, RunWork } from "./types";
 
-const PUBLIC = new Set(["search_web", "read_url", "http_get", "read_source"]);
+const PUBLIC = new Set([
+  "search_web",
+  "read_url",
+  "http_get",
+  "read_source",
+  "browse_page",
+]);
 
 /** Re-read live history and re-seed privacy from every private tool, including ones
  * absent from the current step. Compaction need not preserve raw results for this. */
@@ -152,7 +158,7 @@ export function evidenceContext(ctx: TaskContext, review = false) {
     Math.floor(max / Math.max(ctx.sources.length, 1)),
   );
   const pages = ctx.sources.map(
-    ({ id, url, title, status, passage, actionId }, index) => {
+    ({ id, url, title, status, passage, actionId, browserState }, index) => {
       const size = fresh.has(actionId) ? 12_000 : perPage;
       return {
         id,
@@ -160,6 +166,7 @@ export function evidenceContext(ctx: TaskContext, review = false) {
         url,
         title,
         status,
+        browserState,
         passage: clip(passage, size),
         truncated: passage.length > size,
       };

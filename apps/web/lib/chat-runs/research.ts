@@ -180,7 +180,7 @@ function cleanText(text: string): string {
 }
 
 /** Readable, bounded text that PostgreSQL can store and digest exactly as the model sees it. */
-function cleanPassage(text: string): { passage: string; cut: boolean } {
+export function cleanPassage(text: string): { passage: string; cut: boolean } {
   const cleaned = cleanText(text)
     .replace(/[ \t]+$/gm, "")
     .replace(/\n{3,}/g, "\n\n")
@@ -195,7 +195,7 @@ function cleanLine(value: unknown, max: number): string {
 }
 
 /** Brackets and backslashes are removed so a title cannot imitate a citation marker. */
-function cleanTitle(value: unknown, fallback: string): string {
+export function cleanTitle(value: unknown, fallback: string): string {
   return (
     cleanLine(value, MAX_SOURCE_TITLE_CHARACTERS).replace(/[[\]\\]/g, "") ||
     fallback

@@ -59,6 +59,8 @@ import {
   deleteProjectForUser,
   getChatImageForUser,
   getChatRunFileForUser,
+  getChatRunScreenshotForUser,
+  isVerifiedChatRunScreenshot,
   saveChatFileForUser,
   getChatFileForUser,
   getChatDocumentsForUser,
@@ -112,6 +114,7 @@ import { admissionLimits, type AdmissionResult } from "./inference-policy";
 import { createAccountExport } from "./account-export";
 import { json, unzip } from "./test-unzip";
 import { createHash } from "node:crypto";
+import { screenshotPng } from "./chat-runs/browser/fixtures";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -144,9 +147,9 @@ const TEST_OWNERS = [
 
 /**
  * Seed every migration-030 table for one chat: a finished task with commands, events, read and
- * decided actions, an attempt, a source capture and two draft versions (the second published as
- * the chat download with its id), and a leased task still working. Every value an export must
- * leave out contains "-secret-".
+ * decided actions, an attempt, a passage source and a browser capture with its screenshot
+ * (migration 033), two draft versions (the second published as the chat download with its id),
+ * and a leased task still working. Every value an export must leave out contains "-secret-".
  */
 async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: string; assistant: string }) {
   const db = pool.current!;
@@ -230,6 +233,20 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
      RETURNING id`,
     [completedRunId, actionId("read"), `https://vendor.test/${tag}`, `Pricing ${tag}`, passage],
   )).rows[0]!.id;
+  const capture = {
+    passage: `Annual plan $90 ${tag}`,
+    browserState: `Annual billing selected ${tag}`,
+    screenshot: screenshotPng(4, 3, tag),
+  };
+  const captureId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_sources(run_id, action_id, source_url, title, passage, status, digest, browser_state, screenshot)
+     VALUES ($1, $2, $3, $4, $5, 200, encode(sha256(convert_to($5, 'UTF8')), 'hex'), $6, $7)
+     RETURNING id`,
+    [
+      completedRunId, actionId("read"), `https://vendor.test/${tag}/annual`, `Annual pricing ${tag}`,
+      capture.passage, capture.browserState, capture.screenshot,
+    ],
+  )).rows[0]!.id;
   const drafts = [Buffer.from(`Draft ${tag}`), Buffer.from(`Checked ${tag}`)];
   const fileId = crypto.randomUUID();
   const versionIds = (await db.query<{ id: string }>(
@@ -270,7 +287,7 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
   return {
     completedRunId, activeRunId, runIds: [completedRunId, activeRunId], requestFile, requirements, checks, assumptions,
     localActionId: actionId("local"), deniedActionId: actionId("external"), sourceId, passage, fileId,
-    versionIds, drafts,
+    versionIds, drafts, captureId, capture,
   };
 }
 
@@ -5601,11 +5618,38 @@ describe.skipIf(!connectionString)("database integration", () => {
         [owner.runs.localActionId, "save_note", "local", "succeeded", `Saved note ${owner.tag}`],
         [owner.runs.deniedActionId, "send_email", "external", "denied", null],
       ]);
-      expect(data.chatRunSources).toEqual([{
-        runId: owner.runs.completedRunId, id: owner.runs.sourceId, url: `https://vendor.test/${owner.tag}`,
-        title: `Pricing ${owner.tag}`, httpStatus: 200, passage: owner.runs.passage,
-        digest: createHash("sha256").update(owner.runs.passage).digest("hex"), capturedAt: expect.any(Date),
-      }]);
+      // A browser capture adds what the page showed and its screenshot's size and digest, never the bytes.
+      const { capture, captureId } = owner.runs;
+      const screenshotDigest = createHash("sha256").update(capture.screenshot).digest("hex");
+      expect(data.chatRunSources).toEqual([
+        {
+          runId: owner.runs.completedRunId, id: owner.runs.sourceId, url: `https://vendor.test/${owner.tag}`,
+          title: `Pricing ${owner.tag}`, httpStatus: 200, passage: owner.runs.passage,
+          digest: createHash("sha256").update(owner.runs.passage).digest("hex"), capturedAt: expect.any(Date),
+        },
+        {
+          runId: owner.runs.completedRunId, id: captureId, url: `https://vendor.test/${owner.tag}/annual`,
+          title: `Annual pricing ${owner.tag}`, httpStatus: 200, passage: capture.passage,
+          digest: createHash("sha256").update(capture.passage).digest("hex"), capturedAt: expect.any(Date),
+          browserState: capture.browserState,
+          screenshot: { sizeBytes: capture.screenshot.length, digest: screenshotDigest },
+        },
+      ]);
+      // Screenshot bytes are read only through the owner's task, and only for a browser capture.
+      const shot = await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, captureId);
+      expect(shot).toEqual({ data: capture.screenshot, digest: screenshotDigest });
+      expect(isVerifiedChatRunScreenshot(shot!.data, shot!.digest)).toBe(true);
+      expect(await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, captureId, owner.thread.id))
+        .toEqual(shot);
+      expect(await getChatRunScreenshotForUser(other.userId, owner.runs.completedRunId, captureId)).toBeNull();
+      expect(await getChatRunScreenshotForUser(other.userId, other.runs.completedRunId, captureId)).toBeNull();
+      expect(await getChatRunScreenshotForUser(owner.userId, owner.runs.activeRunId, captureId)).toBeNull();
+      expect(await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, owner.runs.sourceId)).toBeNull();
+      expect(await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, captureId, other.thread.id))
+        .toBeNull();
+      expect(await getChatRunScreenshotForUser(owner.userId, other.runs.completedRunId, other.runs.captureId)).toBeNull();
+      expect((await getChatRunScreenshotForUser(other.userId, other.runs.completedRunId, other.runs.captureId))?.data)
+        .toEqual(other.runs.capture.screenshot);
       expect(data.chatRunFiles.map((row) => [row.id, row.fileId, row.revision, row.filename, row.sizeBytes, row.digest, row.published])).toEqual(
         owner.runs.drafts.map((bytes, index) => [
           owner.runs.versionIds[index], owner.runs.fileId, index + 1, "draft.txt", bytes.length,
@@ -5622,10 +5666,13 @@ describe.skipIf(!connectionString)("database integration", () => {
       const exportedText = JSON.stringify(data);
       for (const id of [
         other.userId, other.tag, other.project.id, other.contract.id, other.unnoted.id, other.thread.id, other.chatFile.id,
-        ...other.runs.runIds, ...other.runs.versionIds, other.runs.sourceId,
+        ...other.runs.runIds, ...other.runs.versionIds, other.runs.sourceId, other.runs.captureId,
+        createHash("sha256").update(other.runs.capture.screenshot).digest("hex"),
       ]) {
         expect(exportedText).not.toContain(id);
       }
+      expect(exportedText).not.toContain(capture.screenshot.toString("base64"));
+      expect(exportedText).not.toContain(capture.screenshot.toString("hex"));
       // Leases, admissions and the login mapping are never read.
       expect(exportedText).not.toContain(owner.principal);
       expect(exportedText).not.toContain(owner.userId);
@@ -5682,7 +5729,12 @@ describe.skipIf(!connectionString)("database integration", () => {
           instructions: unknown[];
           progress: unknown[];
           actions: unknown[];
-          sources: Array<{ id: string; passage: string }>;
+          sources: Array<{
+            id: string;
+            passage: string;
+            browserState?: string;
+            screenshot?: { path: string; sizeBytes: number; digest: string };
+          }>;
           files: Array<{ id: string; path: string; published: boolean }>;
         }>;
       }).tasks;
@@ -5690,8 +5742,28 @@ describe.skipIf(!connectionString)("database integration", () => {
         [owner.runs.completedRunId, `Compare ${owner.tag}`, 2, 2, 2],
         [owner.runs.activeRunId, `Follow up ${owner.tag}`, 0, 1, 0],
       ]);
-      expect(tasksJson[0]!.sources.map((source) => [source.id, source.passage])).toEqual([[owner.runs.sourceId, owner.runs.passage]]);
       const taskFolder = `files/chats/${owner.thread.id}/tasks/${owner.runs.completedRunId}`;
+      expect(tasksJson[0]!.sources).toEqual([
+        expect.objectContaining({ id: owner.runs.sourceId }),
+        expect.objectContaining({
+          id: captureId,
+          browserState: capture.browserState,
+          screenshot: {
+            path: `${taskFolder}/screenshots/${captureId}.png`,
+            sizeBytes: capture.screenshot.length,
+            digest: screenshotDigest,
+          },
+        }),
+      ]);
+      expect(tasksJson[0]!.sources.map((source) => [source.id, source.passage])).toEqual([
+        [owner.runs.sourceId, owner.runs.passage],
+        [captureId, capture.passage],
+      ]);
+      expect(tasksJson[0]!.sources[0]).not.toHaveProperty("browserState");
+      expect(tasksJson[0]!.sources[0]).not.toHaveProperty("screenshot");
+      expect(entries.get(`${root}/${taskFolder}/screenshots/${captureId}.png`)).toEqual(capture.screenshot);
+      expect(entries.get(`${root}/files/chats/${other.thread.id}/tasks/${other.runs.completedRunId}/screenshots/${other.runs.captureId}.png`))
+        .toBeUndefined();
       expect(tasksJson[0]!.files.map((file) => [file.id, file.path, file.published])).toEqual([
         [owner.runs.versionIds[0], `${taskFolder}/draft.txt`, false],
         [owner.runs.versionIds[1], `${taskFolder}/draft (2).txt`, true],

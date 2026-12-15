@@ -1,11 +1,13 @@
 import { randomInt } from "node:crypto";
 import { getChatFileForUser } from "@/lib/server-db";
-import { openDraft, readSources, savedVersions } from "./artifacts";
+import { getActions, openDraft, readSources, savedVersions } from "./artifacts";
+import { browserBarrier } from "./browser/messages";
+import { browserRequested } from "./browser/pages";
 import { taskTimePhase } from "./budget";
 import { taskContext } from "./context";
 import { prepareAction, prepareDecision } from "./decide";
 import { clip } from "./text";
-import { compileGoal, instructionsFor, planTask } from "./goal";
+import { compileGoal, instructionsFor, planTask, requestFor } from "./goal";
 import { taskProviders, type TaskProviders } from "./model";
 import {
   claimOperation,
@@ -123,6 +125,12 @@ async function gaps(run: RunRow, reason: string): Promise<Finish> {
   ].slice(0, 4);
   const portions = [
     reason,
+    browserRequested(requestFor(run))
+      ? (browserBarrier(await getActions(run), run.goalVersion) ??
+        (!sources.some((s) => s.browserState)
+          ? "No permitted browser view could be verified. Check the exact public page address and browser access."
+          : ""))
+      : "",
     checked.size
       ? `I retrieved ${checked.size} ${checked.size === 1 ? "page" : "pages"}. The final result is unverified.`
       : "",

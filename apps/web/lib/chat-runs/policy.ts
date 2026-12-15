@@ -18,6 +18,10 @@ export function taskComputeEnabled(userId: string) {
   return process.env.CHAT_TASK_COMPUTE === "1" && taskFilesEnabled(userId);
 }
 
+export function taskBrowserEnabled(userId: string) {
+  return process.env.CHAT_TASK_BROWSER === "1" && canWork(userId);
+}
+
 export function taskAccess(userId: string) {
   return canStartTask(userId)
     ? {

@@ -35,14 +35,19 @@ export async function getActions(run: Scope, batch?: number) {
   return result.rows;
 }
 
-export async function readSources(run: Scope) {
+export async function readSources(run: Scope): Promise<SourceCapture[]> {
   await ensureSchema();
   const result = await sql.query<SourceCapture>(
-    `SELECT a.id, a.action_id AS "actionId",a.source_url AS url,a.title,a.status,a.passage,a.digest
+    `SELECT a.id, a.action_id AS "actionId",a.source_url AS url,a.title,a.status,a.passage,a.digest,
+      a.browser_state AS "browserState",a.screenshot_digest AS "screenshotDigest"
       FROM chat_run_sources a ${selector} ORDER BY a.captured_at,a.id`,
     args(run),
   );
-  return result.rows;
+  return result.rows.map(({ browserState, screenshotDigest, ...source }) =>
+    browserState && screenshotDigest
+      ? { ...source, browserState, screenshotDigest }
+      : source,
+  );
 }
 
 const FILE_COLUMNS = `a.id,a.file_id AS "fileId",a.revision,a.digest,a.filename AS name,
@@ -108,7 +113,10 @@ export type NewDraft = {
   expectedVersion?: string;
   object?: StagedChatObject;
 };
-export type NewCapture = Omit<SourceCapture, "actionId" | "digest">;
+export type NewCapture = Omit<
+  SourceCapture,
+  "actionId" | "digest" | "screenshotDigest"
+> & { screenshot?: Buffer };
 
 export async function saveProposals(
   db: VercelPoolClient,
@@ -147,8 +155,8 @@ export async function saveCapture(
   source: NewCapture,
 ) {
   await db.query(
-    `INSERT INTO chat_run_sources(run_id,action_id,id,source_url,title,passage,status,digest)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
+    `INSERT INTO chat_run_sources(run_id,action_id,id,source_url,title,passage,status,digest,browser_state,screenshot)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,decode($10,'base64'))`,
     [
       run.id,
       actionId,
@@ -158,6 +166,8 @@ export async function saveCapture(
       source.passage,
       source.status,
       digest(source.passage),
+      source.browserState ?? null,
+      source.screenshot?.toString("base64") ?? null,
     ],
   );
 }

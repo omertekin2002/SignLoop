@@ -97,6 +97,7 @@ export type SourceRef = {
   url: string;
   title: string;
   status: number;
+  browserState?: string;
 };
 export type RunSnapshot = {
   id: string;
@@ -156,6 +157,7 @@ export type RunAction = Proposal & {
   digest: string;
 };
 export type SourceCapture = SourceRef & {
+  screenshotDigest?: string;
   passage: string;
   digest: string;
   actionId: string;

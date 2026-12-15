@@ -354,9 +354,9 @@ export async function getRunSnapshot(
     RunRow & Pick<RunSnapshot, "sources" | "files" | "queued" | "jobs">
   >(
     `SELECT ${RUN_COLUMNS},
-     coalesce((SELECT jsonb_agg(s) FROM (
-       SELECT id,title,source_url AS url,status FROM chat_run_sources WHERE run_id=r.id
-       ORDER BY captured_at DESC,id LIMIT 8) s),'[]') AS sources,
+     coalesce((SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(s))) FROM (
+       SELECT id,title,source_url AS url,status,browser_state AS "browserState" FROM chat_run_sources WHERE run_id=r.id
+       ORDER BY captured_at DESC,id LIMIT 40) s),'[]') AS sources,
      coalesce((SELECT jsonb_agg(f) FROM (
        SELECT DISTINCT ON(file_id) id, filename AS name, revision, size_bytes AS size
        FROM chat_run_files WHERE run_id=r.id ORDER BY file_id,revision DESC) f),'[]') AS files,

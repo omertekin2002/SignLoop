@@ -181,7 +181,7 @@ export async function submitCommand(
     const seq = run.commandSeq + 1;
     // Queueing a separate question must not invalidate work in flight on this one.
     const version = run.version + (isQueue ? 0 : 1);
-    if (!isQueue && run.input.compute && action.type !== "resume") {
+    if (!isQueue && action.type !== "resume") {
       await db.query(
         "UPDATE chat_sandbox_cleanup SET due_at=clock_timestamp() WHERE run_id=$1",
         [id],

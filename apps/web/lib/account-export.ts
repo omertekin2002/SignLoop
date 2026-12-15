@@ -4,6 +4,8 @@ import {
   getChatFileForUser,
   getChatImageForUser,
   getChatRunFileForUser,
+  getChatRunScreenshotForUser,
+  isVerifiedChatRunScreenshot,
   type AccountExportData,
 } from "@/lib/server-db";
 
@@ -37,12 +39,15 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[]): string
     '                 a single immutable version. Its "digest" is the SHA-256 of the download.',
     '                 "jobs" lists isolated runs, test results and capped logs when present.',
     "                 Inspect scripts before running any downloaded code.",
+    '                 A source the task read in a browser also has "browserState", what the',
+    '                 page showed, and "screenshot", a PNG whose "digest" is its SHA-256.',
     "settings.json    Your model and personality settings (null if you never changed them).",
     "",
     "files/contracts/<contract id>/   Original contract uploads.",
     "files/projects/<project id>/     Original project reference documents.",
     "files/chats/<chat id>/           Files and generated images from saved chats.",
     "files/chats/<chat id>/tasks/<task id>/   Every file version a background task saved.",
+    "files/chats/<chat id>/tasks/<task id>/screenshots/   Its browser screenshots, by source id.",
     "",
     'Each "path" in the JSON files points to the file in this archive. Files are exactly as',
     "they were stored. File names were made safe for every system, and repeated names were",
@@ -168,7 +173,27 @@ export function createAccountExport(input: {
       progress: progress.get(run.id) ?? [],
       actions: actions.get(run.id) ?? [],
       ...(jobs.has(run.id) ? { jobs: jobs.get(run.id) } : {}),
-      sources: sources.get(run.id) ?? [],
+      sources: (sources.get(run.id) ?? []).map(({ screenshot, ...source }) =>
+        screenshot
+          ? {
+              ...source,
+              screenshot: {
+                ...screenshot,
+                // Archived only when the bytes still match the digest listed beside them.
+                path: archive.addFile(
+                  ["files", "chats", thread.id, "tasks", run.id, "screenshots"],
+                  `${source.id}.png`,
+                  async () => {
+                    const shot = await getChatRunScreenshotForUser(userId, run.id, source.id, thread.id);
+                    return shot?.digest === screenshot.digest && isVerifiedChatRunScreenshot(shot.data, shot.digest)
+                      ? shot.data
+                      : null;
+                  },
+                ),
+              },
+            }
+          : source,
+      ),
       files: (runFiles.get(run.id) ?? []).map((file) => ({
         ...file,
         path: archive.addFile(["files", "chats", thread.id, "tasks", run.id], file.filename, () =>

@@ -9,9 +9,15 @@ import { parseWebSources } from "@repo/chat-engine/chat-history-shared";
 import { clip } from "./text";
 import { reserveUsage } from "./budget";
 import { proofDigest, checkedJob, type JobRef } from "./compute/jobs";
-import { canWork, taskComputeEnabled, taskFilesEnabled } from "./policy";
+import {
+  canWork,
+  taskComputeEnabled,
+  taskFilesEnabled,
+  taskBrowserEnabled,
+} from "./policy";
 import { promoteFiles } from "./artifacts";
-import { coversRequest } from "./goal";
+import { browserDestinations } from "./browser/pages";
+import { coversRequest, requestFor } from "./goal";
 import { assertSameRun, completeAttempt } from "./operations";
 import {
   canonicalDigest,
@@ -33,7 +39,13 @@ import {
 export const CHECK_VERSION = "files-v1+review-v1";
 type CheckedPage = Pick<
   SourceCapture,
-  "id" | "url" | "title" | "status" | "digest"
+  | "id"
+  | "url"
+  | "title"
+  | "status"
+  | "digest"
+  | "browserState"
+  | "screenshotDigest"
 >;
 type CheckedDocument = { id: string; name: string; digest: string };
 /** A different page, capture order or selected document invalidates both checks. */
@@ -42,13 +54,18 @@ export function evidenceDigest(
   documents: readonly CheckedDocument[],
 ) {
   return canonicalDigest({
-    pages: pages.map(({ id, url, title, status, digest }) => ({
-      id,
-      url,
-      title,
-      status,
-      digest,
-    })),
+    pages: pages.map(
+      ({ id, url, title, status, digest, browserState, screenshotDigest }) => ({
+        ...(browserState || screenshotDigest
+          ? { browserState, screenshotDigest }
+          : {}),
+        id,
+        url,
+        title,
+        status,
+        digest,
+      }),
+    ),
     documents: documents
       .map(({ id, name, digest }) => ({ id, name, digest }))
       .sort((a, b) => a.id.localeCompare(b.id)),
@@ -199,6 +216,17 @@ async function authorizePublication(
   )
     throw new RunError("unverified");
 
+  const captures = pages.filter((p) => p.browserState || p.screenshotDigest);
+  if (captures.length) {
+    const permitted = new Set(
+      browserDestinations(requestFor(row)).map((p) => p.url),
+    );
+    if (
+      !taskBrowserEnabled(row.userId) ||
+      captures.some((p) => !permitted.has(p.url))
+    )
+      throw new RunError("unverified");
+  }
   if (row.input.compute) await authorizeComputation(db, row, documents);
 
   const { rows } = await db.query<{ missing: boolean }>(
@@ -243,21 +271,22 @@ export async function settleRun(lease: Lease, finish: Finish) {
       finish.status === "completed" ? null : clip(finish.reason.trim(), 4000);
     if (status !== "completed" && !reason) throw new RunError("invalid");
     // A rejected candidate is not even included as a partial answer.
-    const pages =
-      status === "completed"
-        ? (
-            await db.query<CheckedPage>(
-              `SELECT id,source_url AS url,title,status,digest
+    const pages = (
+      await db.query<CheckedPage>(
+        `SELECT id,source_url AS url,title,status,digest,browser_state AS "browserState",screenshot_digest AS "screenshotDigest"
        FROM chat_run_sources WHERE run_id=$1 ORDER BY captured_at,id FOR SHARE`,
-              [row.id],
-            )
-          ).rows
-        : [];
+        [row.id],
+      )
+    ).rows;
     if (status === "completed") await authorizePublication(db, row, pages);
     const sources = pages
       .map((p, i) => ({ ...p, number: i + 1 }))
       .filter((p) => p.status >= 200 && p.status < 300)
-      .map(({ title, url, number }) => ({ title, url, number }));
+      .map(({ title, url, number, browserState }) => ({
+        title: browserState ? title + " · " + browserState : title,
+        url,
+        number,
+      }));
     const answer =
       finish.status === "completed"
         ? appendWebSourcesToMessage(work.candidate!.text, sources, {
@@ -297,6 +326,9 @@ export async function settleRun(lease: Lease, finish: Finish) {
           metadata: {
             runId: row.id,
             ...(row.input.compute ? { computation: true } : {}),
+            ...(pages.some((p) => p.browserState)
+              ? { taskDetails: "browser" }
+              : {}),
             taskStatus: status,
             model: work.model,
             provider: work.provider,

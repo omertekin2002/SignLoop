@@ -73,7 +73,12 @@ export function batchProgress(
     ...current.filter(readable),
   ].some(
     (s) =>
-      !earlier.some((old) => old.url === s.url && old.passage === s.passage),
+      !earlier.some(
+        (old) =>
+          old.url === s.url &&
+          old.passage === s.passage &&
+          old.browserState === s.browserState,
+      ),
   );
 
   // Normalize a discard to the original name, format and content digest. A

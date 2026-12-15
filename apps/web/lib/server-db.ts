@@ -1,3 +1,4 @@
+import { MAX_SCREENSHOT, validScreenshot } from "./chat-runs/browser/png";
 import {
   analysisCoverageOf,
   CONTRACT_ANALYSIS_LIMIT,
@@ -629,6 +630,7 @@ export type ChatTurnInterruption = "stopped" | "error";
 export type ChatMessageRecord = {
   /** Fetch job evidence on demand from a saved assistant reply. */
   computation?: { id: string; threadId: string };
+  taskDetails?: { id: string; threadId: string; kind: "browser" };
   files?: ChatFileInfo[];
   agentMessages?: import("ai").ModelMessage[];
   contractEvidence?: ContractEvidence[];
@@ -3681,6 +3683,10 @@ export type AccountExportData = {
     /** SHA-256 of the passage, in hex. */
     digest: string;
     capturedAt: string;
+    /** What the browser showed when it captured the page. Only browser captures have it. */
+    browserState?: string;
+    /** The capture's PNG, whose bytes are read with getChatRunScreenshotForUser. */
+    screenshot?: { sizeBytes: number; digest: string };
   }>;
   /** Every draft file version; bytes are read one at a time with getChatRunFileForUser. */
   chatRunFiles: Array<{
@@ -3787,9 +3793,9 @@ export type AccountExportChatRun = {
 // Every query is scoped to the owner, directly or through an owned parent, with the same reach as
 // DELETE_ACCOUNT_STATEMENTS. Operational rows (leases, admissions, budgets, the storage outbox and
 // the login mapping) are never read, nor are a task's leases, dispatch state, attempts, usage,
-// private checkpoint, tool inputs and results. Chat file, image and task draft bytes stay in the
-// database; the archive loads them one at a time with getChatFileForUser, getChatImageForUser
-// and getChatRunFileForUser.
+// private checkpoint, tool inputs and results. Chat file, image, task draft and screenshot bytes
+// stay in the database; the archive loads them one at a time with getChatFileForUser,
+// getChatImageForUser, getChatRunFileForUser and getChatRunScreenshotForUser.
 const ACCOUNT_EXPORT_QUERIES = {
   contracts: `SELECT id, project_id AS "projectId", title, status, text_content AS "textContent",
       extraction_warning AS "extractionWarning", confirmed_jurisdiction AS "confirmedJurisdiction",
@@ -3881,8 +3887,11 @@ const ACCOUNT_EXPORT_QUERIES = {
     FROM chat_run_actions a JOIN chat_runs r ON r.id = a.run_id JOIN chat_threads t ON t.id = r.thread_id
     WHERE t.user_id = $1 AND a.tool IN ('run_code','run_tests') AND a.receipt_json->>'kind'='compute-v1'
     ORDER BY r.created_at, r.id, a.batch, a.ordinal`,
+  // A screenshot contributes its size and digest. octet_length reads the stored size, not the bytes.
   chatRunSources: `SELECT s.run_id AS "runId", s.id, s.source_url AS url, s.title, s.status AS "httpStatus",
-      s.passage, s.digest, s.captured_at AS "capturedAt"
+      s.passage, s.digest, s.captured_at AS "capturedAt", s.browser_state AS "browserState",
+      CASE WHEN s.screenshot IS NOT NULL THEN jsonb_build_object(
+        'sizeBytes', octet_length(s.screenshot), 'digest', s.screenshot_digest) END AS screenshot
     FROM chat_run_sources s JOIN chat_runs r ON r.id = s.run_id JOIN chat_threads t ON t.id = r.thread_id
     WHERE t.user_id = $1 ORDER BY r.created_at, r.id, s.captured_at, s.id`,
   // Publishing keeps a version's id as its chat download's id (migration 030).
@@ -3970,7 +3979,18 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
       chatRunProgress: await read(ACCOUNT_EXPORT_QUERIES.chatRunProgress),
       chatRunActions: await read(ACCOUNT_EXPORT_QUERIES.chatRunActions),
       chatRunJobs: await read(ACCOUNT_EXPORT_QUERIES.chatRunJobs),
-      chatRunSources: await read(ACCOUNT_EXPORT_QUERIES.chatRunSources),
+      chatRunSources: (
+        await read<
+          Omit<AccountExportData["chatRunSources"][number], "browserState" | "screenshot"> & {
+            browserState: string | null;
+            screenshot: { sizeBytes: number; digest: string } | null;
+          }
+        >(ACCOUNT_EXPORT_QUERIES.chatRunSources)
+      ).map(({ browserState, screenshot, ...source }) => ({
+        ...source,
+        ...(browserState === null ? {} : { browserState }),
+        ...(screenshot ? { screenshot } : {}),
+      })),
       chatRunFiles: await read(ACCOUNT_EXPORT_QUERIES.chatRunFiles),
       settings: (await read<Omit<UserSettingsRecord, "userId">>(ACCOUNT_EXPORT_QUERIES.settings))[0] ?? null,
     };
@@ -4002,6 +4022,37 @@ export async function getChatRunFileForUser(
     [userId, threadId, runId, versionId],
   );
   return rows[0] ? loadChatBytes(rows[0]) : null;
+}
+
+/** Recheck the actual bytes before serving or archiving a stored capture. */
+export function isVerifiedChatRunScreenshot(data: Uint8Array, digest: string): boolean {
+  const bytes = Buffer.from(data.buffer, data.byteOffset, data.length);
+  return validScreenshot(bytes) && createHash("sha256").update(bytes).digest("hex") === digest;
+}
+
+/**
+ * One browser capture's screenshot and its stored digest, only through the owner's task (and the
+ * owner's chat, when given). Passage-only sources have none. The caller verifies the bytes with
+ * isVerifiedChatRunScreenshot.
+ */
+export async function getChatRunScreenshotForUser(
+  userId: string,
+  runId: string,
+  sourceId: string,
+  threadId?: string,
+): Promise<{ data: Buffer; digest: string } | null> {
+  await ensureSchema();
+  const { rows } = await sql.query<{ data: Buffer; digest: string }>(
+    `SELECT s.screenshot AS data, s.screenshot_digest AS digest
+     FROM chat_run_sources s
+     JOIN chat_runs r ON r.id = s.run_id
+     JOIN chat_threads t ON t.id = r.thread_id
+     WHERE t.user_id = $1 AND r.id = $2 AND s.id = $3 AND ($4::uuid IS NULL OR t.id = $4)
+       AND s.browser_state IS NOT NULL AND s.screenshot IS NOT NULL
+       AND octet_length(s.screenshot) <= ${MAX_SCREENSHOT}`,
+    [userId, runId, sourceId, threadId ?? null],
+  );
+  return rows[0] ?? null;
 }
 
 export async function getUserSettingsByUserId(
@@ -4104,6 +4155,8 @@ function mapChatMessageRow(
     provider,
     ...(typeof metadata.turnId === "string" ? { turnId: metadata.turnId } : {}),
     ...(interrupted ? { interrupted } : {}),
+    ...(role === "assistant" && metadata.taskDetails === "browser" && isUuid(metadata.runId)
+      ? { taskDetails: { id: metadata.runId, threadId: row.threadId, kind: "browser" as const } } : {}),
     ...(role === "assistant" && metadata.computation === true && isUuid(metadata.runId)
       ? { computation: { id: metadata.runId, threadId: row.threadId } } : {}),
     ...(role === "assistant" && quoteChecks ? { quoteChecks } : {}),

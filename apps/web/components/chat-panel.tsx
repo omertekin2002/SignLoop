@@ -221,6 +221,7 @@ function toRuntimeMessage(message: ChatThreadMessage): ThreadMessageLike {
       message.interrupted ||
       message.quoteChecks ||
       message.computation ||
+      message.taskDetails ||
       message.pendingApprovals?.length ||
       message.paused)
       ? {
@@ -234,6 +235,7 @@ function toRuntimeMessage(message: ChatThreadMessage): ThreadMessageLike {
                 ? { interrupted: message.interrupted }
                 : {}),
               ...(message.computation ? { computation: message.computation } : {}),
+              ...(message.taskDetails ? { taskDetails: message.taskDetails } : {}),
               ...(message.quoteChecks
                 ? { quoteChecks: message.quoteChecks }
                 : {}),

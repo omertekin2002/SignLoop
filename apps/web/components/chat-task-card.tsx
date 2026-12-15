@@ -14,11 +14,12 @@ import {
   Square,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { formatFileSize, cn } from "@/lib/utils";
+import { formatFileSize, cn, isUuid } from "@/lib/utils";
 import {
   isFinished,
   type RunSnapshot,
   type RunStatus,
+  type SourceRef,
 } from "@/lib/chat-runs/types";
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
 import { useChatTask } from "./use-chat-task";
@@ -89,6 +90,74 @@ function sourceLink(url: string) {
   return undefined;
 }
 
+// The owner-only route rechecks the PNG against its digest and sends it as an attachment.
+function screenshotLink(runId: string, sourceId: string) {
+  return isUuid(runId) && isUuid(sourceId)
+    ? `/api/chat/runs/${runId}/sources/${sourceId}/screenshot`
+    : undefined;
+}
+
+/** What a browser capture showed, and its screenshot. Passage-only sources have neither. */
+function BrowserCapture({
+  runId,
+  source,
+}: {
+  runId: string;
+  source: SourceRef;
+}) {
+  if (typeof source.browserState !== "string") return null;
+  const href = screenshotLink(runId, source.id);
+  return (
+    <span className="mt-0.5 block pl-3 text-muted-foreground">
+      <span className="block whitespace-pre-wrap">
+        Observed · {source.browserState}
+      </span>
+      {href && (
+        <a
+          href={href}
+          download
+          className="text-primary-text underline underline-offset-2"
+        >
+          Download screenshot{" "}
+          <span className="sr-only">of {source.title || source.url}</span>
+        </a>
+      )}
+    </span>
+  );
+}
+
+function SavedCaptures({
+  runId,
+  sources,
+  only,
+}: {
+  runId: string;
+  sources: SourceRef[];
+  /** The disclosure already says "Browser captures", and nothing else shares it. */
+  only: boolean;
+}) {
+  const captures = sources.filter(
+    (source) => typeof source.browserState === "string",
+  );
+  if (!captures.length)
+    return only ? (
+      <p>No browser captures are available for this task.</p>
+    ) : null;
+  return (
+    <div className={cn(!only && "mt-3")}>
+      {!only && <p className="font-medium">Browser captures</p>}
+      <ul>
+        {captures.map((source) => (
+          <li key={source.id} className="mt-1 [overflow-wrap:anywhere]">
+            {source.title || source.url}
+            <BrowserCapture runId={runId} source={source} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function JobResults({
   jobs,
   goalVersion,
@@ -120,12 +189,21 @@ function JobResults({
   ));
 }
 
+type SavedRun = { id: string; threadId: string };
+
 // Keep potentially private output out of thread history, browser replay and
 // future prompts. Fetch the same bounded owner snapshot only when opened.
-function SavedJobs({ id, threadId }: { id: string; threadId: string }) {
+function SavedJobs({
+  id,
+  threadId,
+  jobs,
+}: SavedRun & {
+  /** False for a task that ran no code: show only its browser captures. */
+  jobs: boolean;
+}) {
   const [run, setRun] = useState<Pick<
     RunSnapshot,
-    "jobs" | "goalVersion"
+    "jobs" | "goalVersion" | "sources"
   > | null>();
   useEffect(() => {
     const controller = new AbortController();
@@ -134,8 +212,8 @@ function SavedJobs({ id, threadId }: { id: string; threadId: string }) {
       AbortSignal.timeout(15_000),
     ]);
     void readTask(threadId, id, signal)
-      .then(({ jobs, goalVersion }) => {
-        if (!controller.signal.aborted) setRun({ jobs, goalVersion });
+      .then(({ jobs, goalVersion, sources }) => {
+        if (!controller.signal.aborted) setRun({ jobs, goalVersion, sources });
       })
       .catch(() => {
         if (!controller.signal.aborted) setRun(null);
@@ -145,17 +223,31 @@ function SavedJobs({ id, threadId }: { id: string; threadId: string }) {
   if (run === null)
     return (
       <p role="status">
-        Code results are unavailable. Close and reopen to retry.
+        {jobs ? "Code results are" : "Browser captures are"} unavailable. Close
+        and reopen to retry.
       </p>
     );
   if (!run) return <p role="status">Loading results…</p>;
-  return <JobResults jobs={run.jobs ?? []} goalVersion={run.goalVersion} />;
+  return (
+    <>
+      {jobs && (
+        <JobResults jobs={run.jobs ?? []} goalVersion={run.goalVersion} />
+      )}
+      <SavedCaptures runId={id} sources={run.sources} only={!jobs} />
+    </>
+  );
 }
 
+/** A finished task's code runs and browser captures, from its saved reply. */
 export function MessageCodeRuns() {
-  const ref = useMessage((state) => state.metadata.custom?.computation) as
-    { id: string; threadId: string } | undefined;
+  const computation = useMessage(
+    (state) => state.metadata.custom?.computation,
+  ) as SavedRun | undefined;
+  const details = useMessage((state) => state.metadata.custom?.taskDetails) as
+    (SavedRun & { kind?: unknown }) | undefined;
   const [open, setOpen] = useState(false);
+  const ref =
+    computation ?? (details?.kind === "browser" ? details : undefined);
   if (!ref) return null;
   return (
     <details
@@ -163,9 +255,16 @@ export function MessageCodeRuns() {
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary className="cursor-pointer text-primary-text">
-        Recent code runs
+        {computation ? "Recent code runs" : "Browser captures"}
       </summary>
-      {open && <SavedJobs key={ref.id} id={ref.id} threadId={ref.threadId} />}
+      {open && (
+        <SavedJobs
+          key={ref.id}
+          id={ref.id}
+          threadId={ref.threadId}
+          jobs={!!computation}
+        />
+      )}
     </details>
   );
 }
@@ -229,7 +328,8 @@ function TaskDetails({ task }: { task: RunSnapshot }) {
         <div>
           <h2 className="font-medium">Recent sources</h2>
           <ul>
-            {task.sources.map(({ id, url, title, status }) => {
+            {task.sources.slice(0, 8).map((source) => {
+              const { id, url, title, status } = source;
               const href = sourceLink(url);
               return (
                 <li key={id} className="mt-1">
@@ -249,6 +349,7 @@ function TaskDetails({ task }: { task: RunSnapshot }) {
                   ) : (
                     title || url
                   )}
+                  <BrowserCapture runId={task.id} source={source} />
                 </li>
               );
             })}

@@ -44,6 +44,12 @@ import { POST as send } from "@/app/api/chat/route";
 import { GET as list } from "@/app/api/chat/threads/route";
 import { GET as thread } from "@/app/api/chat/threads/[id]/route";
 import { GET as file } from "@/app/api/chat/threads/[id]/files/[fileId]/route";
+import { GET as screenshot } from "@/app/api/chat/runs/[id]/sources/[sourceId]/screenshot/route";
+import {
+  PUBLIC_PAGE,
+  PUBLIC_HTML,
+  screenshotPng,
+} from "@/lib/chat-runs/browser/fixtures";
 import { GET as snapshot } from "@/app/api/chat/runs/[id]/route";
 import { GET as events } from "@/app/api/chat/runs/[id]/events/route";
 import { POST as command } from "@/app/api/chat/runs/[id]/commands/route";
@@ -55,6 +61,15 @@ import comparison from "@/evals/agent/cases/vendor-comparison-04.json";
 import oracle from "@/evals/agent/oracle/vendor-comparison-04.json";
 
 const auth = vi.hoisted(() => vi.fn());
+const pageAdapter = vi.hoisted(() => ({ visit: vi.fn(), get: vi.fn() }));
+vi.mock("@/lib/chat-runs/browser/sandbox", async (original) => ({
+  ...(await original<typeof import("@/lib/chat-runs/browser/sandbox")>()),
+  visitPage: pageAdapter.visit,
+}));
+vi.mock("@repo/chat-engine/public-http-request", async (original) => ({
+  ...(await original<typeof import("@repo/chat-engine/public-http-request")>()),
+  requestPublicHttp: pageAdapter.get,
+}));
 const sandbox = vi.hoisted(() => vi.fn<typeof executeSandbox>());
 vi.mock("@/lib/chat-runs/compute/sandbox", async (original) => ({
   ...(await original<typeof import("@/lib/chat-runs/compute/sandbox")>()),
@@ -147,6 +162,10 @@ async function bridge(request: Request, theme: string, faults: Faults) {
         faults.loseControl = false;
         return null;
       }
+    } else if (sub === "sources" && fileId && path.endsWith("/screenshot")) {
+      response = await screenshot(request, {
+        params: Promise.resolve({ id, sourceId: fileId }),
+      });
     } else if (sub === "events") {
       response = await events(request, params(id));
       if (response.ok) {
@@ -317,6 +336,73 @@ database("saved tasks on independent devices", () => {
   });
   afterAll(async () => {
     await browser?.close();
+  });
+
+  it("opens observed billing evidence on a phone and downloads it after completion on a second device", async () => {
+    const url = PUBLIC_PAGE;
+    const bytes = screenshotPng();
+    const text = "Use the browser to switch from annual to monthly at " + url;
+    vi.stubEnv("CHAT_TASK_BROWSER", "1");
+    vi.stubEnv("CHAT_TASK_BROWSER_PAGES", JSON.stringify({ [url]: [] }));
+    pageAdapter.get
+      .mockReset()
+      .mockResolvedValue(
+        new Response(PUBLIC_HTML, { headers: { "content-type": "text/html" } }),
+      );
+    pageAdapter.visit.mockReset().mockResolvedValue({
+      removed: true,
+      seconds: 5,
+      result: {
+        url,
+        title: "Example plans",
+        view: "monthly",
+        text: "USD 9 per person",
+        screenshot: bytes,
+      },
+    });
+    const phone = await device(320, "light");
+    await mode(phone).selectOption("30");
+    await input(phone).fill(text);
+    await button(phone, "Send message").click();
+    await button(phone, "Pause").waitFor();
+    const t = await task(
+      text,
+      (i) =>
+        i === 0
+          ? [{ name: "browse_page", input: { url, view: "monthly" } }]
+          : "It costs USD 9 per person [1].",
+      { accepted: await accepted() },
+    );
+    await t.advanceMany(3);
+    await button(phone, /Task details/).press("Enter");
+    await card(phone)
+      .getByText("Observed · Monthly billing selected")
+      .waitFor();
+    await visibleControls(phone);
+    await expectNoA11yViolations(phone, { theme: "light" });
+    const download = async (page: Page) => {
+      const pending = page.waitForEvent("download");
+      await page
+        .getByRole("link", { name: /Download screenshot of Example plans/ })
+        .press("Enter");
+      const file = await pending;
+      expect(file.suggestedFilename()).toMatch(
+        /^screenshot-[a-f0-9-]{36}\.png$/,
+      );
+      expect(await readFile(await file.path())).toEqual(bytes);
+    };
+    await download(phone);
+    await phone.context().close();
+    await t.restart();
+    await t.drain();
+    expect((await t.snapshot())?.status).toBe("completed");
+    vi.stubEnv("CHAT_TASK_BROWSER", "0");
+    const desktop = await device(1200, "dark");
+    await desktop.getByText("Browser captures", { exact: true }).press("Enter");
+    await desktop.getByText("Observed · Monthly billing selected").waitFor();
+    await download(desktop);
+    await expectNoA11yViolations(desktop, { theme: "dark" });
+    expect(pageAdapter.visit).toHaveBeenCalledOnce();
   });
 
   it("closes the phone after three reads, replaces the worker, steers on desktop and reopens both repaired downloads", async () => {

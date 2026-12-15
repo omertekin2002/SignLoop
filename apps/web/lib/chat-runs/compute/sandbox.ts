@@ -8,7 +8,7 @@ export const SANDBOX_SECONDS = 45;
 export const LOG_BYTES = 16_384;
 export const RUNTIME_IMAGE =
   "vercel/sandbox/universal@sha256:bb88c61f27c6f63dacaafe1443ecd793b004d410493a0d9317a54ef24b91b0c1";
-const session = /^sl-c-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
+export const sandboxName = /^sl-c-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
 export type Program = {
   language: "py" | "js";
   script: Buffer;
@@ -84,7 +84,7 @@ export async function removeSandbox(
   existing?: Sandbox,
   acceptAbsent = false,
 ) {
-  if (!session.test(name)) return false;
+  if (!sandboxName.test(name)) return false;
   try {
     const { Sandbox, APIError } = await import("@vercel/sandbox");
     let machine: Sandbox;
@@ -119,7 +119,7 @@ export async function removeSandbox(
   }
 }
 
-async function read(
+export async function readSandboxFile(
   machine: Sandbox,
   path: string,
   limit: number,
@@ -151,7 +151,7 @@ export async function executeSandbox(
   abort: AbortSignal,
 ): Promise<SandboxResult> {
   abort.throwIfAborted();
-  if (!session.test(name)) throw Error("Invalid sandbox name");
+  if (!sandboxName.test(name)) throw Error("Invalid sandbox name");
   const files = bundle(program);
   const signal = AbortSignal.any([abort, AbortSignal.timeout(55_000)]);
   const start = Date.now();
@@ -203,14 +203,24 @@ export async function executeSandbox(
       signal,
     });
     if (command.exitCode !== 0) throw Error("Sandbox launcher failed");
-    const bytes = await read(machine, "receipt.json", 112_000, signal);
+    const bytes = await readSandboxFile(
+      machine,
+      "receipt.json",
+      112_000,
+      signal,
+    );
     if (!bytes) throw Error("No sandbox receipt");
     const recorded = receipt.parse(
       JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
     );
     const file =
       program.report && recorded.exitCode === 0 && !recorded.oversized
-        ? await read(machine, "report", MAX_CHAT_GENERATED_FILE_BYTES, signal)
+        ? await readSandboxFile(
+            machine,
+            "report",
+            MAX_CHAT_GENERATED_FILE_BYTES,
+            signal,
+          )
         : undefined;
     result = { ...recorded, file };
   } catch {
