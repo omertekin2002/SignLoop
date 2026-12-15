@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { CalendarConnection } from "@/components/calendar-connection";
 import { ChatPanel } from "@/components/chat-panel";
 import { acknowledgePrivacyConsent } from "@/lib/privacy-consent";
 
@@ -33,7 +34,12 @@ function FocusedChat() {
 
 createRoot(document.getElementById("workspace")!).render(
   <QueryClientProvider client={client}>
-    {focusContract ? (
+    {hash.has("calendar-settings") ? (
+      <div className="mx-auto max-w-3xl p-3">
+        <h1>Settings</h1>
+        <CalendarConnection enabled result={null} />
+      </div>
+    ) : focusContract ? (
       <FocusedChat />
     ) : (
       <ChatPanel selectedThreadId={location.search.slice(1)} />

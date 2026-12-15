@@ -20,8 +20,10 @@ import {
 import { MessageQuoteChecks } from "@/components/chat-quote-checks";
 import { ChatApprovalCard } from "@/components/chat-approval-card";
 import { SavedFiles } from "@/components/chat-saved-files";
-import { ComputeChoice, TaskChoiceSelect, TemporaryTaskOffer, type SavedDraft } from "@/components/chat-task-choice";
-import type { TaskChoice } from "@/lib/chat-runs/choice";
+import { CalendarChoice, ComputeChoice, TaskChoiceSelect, TemporaryTaskOffer, calendarField, type CalendarRefusal, type SavedDraft } from "@/components/chat-task-choice";
+import type { TaskAccess, TaskChoice } from "@/lib/chat-runs/choice";
+import type { CalendarSelection } from "@/lib/chat-runs/calendar/types";
+import { resolveCalendar } from "@/lib/chat-runs/calendar/slot";
 import { ChatTaskCard, MessageCodeRuns } from "@/components/chat-task-card";
 import { ChatPlanCard } from "@/components/chat-plan-card";
 import type { ChatPlan } from "@/lib/chat-plan";
@@ -323,7 +325,7 @@ function threadHydrationSignature(
   return `${threadId}:${messages.length}:${last?.id ?? "none"}:${pending}:${last?.paused ?? ""}:${last?.content ?? ""}`;
 }
 
-const focusedTaskAccess = { automatic: false, contracts: true, files: false, compute: false } as const;
+const focusedTaskAccess: TaskAccess = { automatic: false, contracts: true, files: false, compute: false } as const;
 
 type ChatApprovalContextValue = {
   /** Whether the newest paused reply can be answered or continued from this panel. */
@@ -1058,12 +1060,23 @@ export const ChatPanel = memo(function ChatPanel({
   // The thread on screen, read after an awaited approval to drop a result for a thread left since.
   const activeThreadIdRef = useRef<string | null>(null);
   const pendingTask = useRef<{threadId: string; turnId: string; until: number} | null>(null);
+  const [calendar, setCalendar] = useState<CalendarSelection>();
+  const calendarByTurn = useRef(new Map<string, { task: 30 | 60; selection: CalendarSelection }>());
+  useEffect(() => {
+    calendarByTurn.current.clear();
+  }, [temporary, user?.id]);
+  // Why a send's calendar slot or guests were refused. The composer shows it on the field at fault
+  // and moves focus there.
+  const [calendarRefused, setCalendarRefused] = useState<CalendarRefusal>();
+  const calendarRefusalShown = useCallback(() => setCalendarRefused(undefined), []);
   const [compute, setCompute] = useState(false);
   const computeByTurn = useRef(new Map<string, 30 | 60>());
   const [selection, setSelection] = useState<{ thread: string; ids: string[] } | null>(null);
   const selectedByTurn = useRef(new Map<string,string[]>());
   useEffect(() => {
     setSelection(null);
+    setCalendar(undefined);
+    setCalendarRefused(undefined);
     setCompute(false);
     selectedByTurn.current.clear();
     computeByTurn.current.clear();
@@ -1222,6 +1235,23 @@ export const ChatPanel = memo(function ChatPanel({
             "Accept the privacy notice before sending chat messages.",
           );
         }
+        // Check the composer's calendar slot and guests before a thread is created for them. A
+        // resent turn keeps the choice it was first sent with (see below) and isn't checked again:
+        // the server may already have accepted it, and it checks every new task itself.
+        const sending = messages.at(-1);
+        if (calendar && !temporary && sending?.role === "user" &&
+            calendar.accountId === taskAccess?.calendar?.id) {
+          const turn = turnIdFor(sending.id);
+          const resent = [...calendarByTurn.current.keys()].some((key) => key.endsWith(":" + turn));
+          const checked = resent ? undefined : resolveCalendar(calendar.mode, calendar.slot, calendar.guests, {
+            now: new Date(),
+            ownEmail: taskAccess.calendar.email,
+          });
+          if (checked && !checked.ok) {
+            setCalendarRefused({ field: checked.field, problem: checked.problem });
+            throw new Error(checked.problem);
+          }
+        }
 
         if (!temporary) {
           setPersistenceWarning(false);
@@ -1320,6 +1350,15 @@ export const ChatPanel = memo(function ChatPanel({
         const chosen = taskAccess?.files && threadId && turnId
           ? selectedByTurn.current.get(turnId) ?? (selection?.thread === threadId ? selection.ids : [])
           : [];
+        // Preserve only the original account revision and scope on a retry. A
+        // disconnected account must never fall back to an ordinary chat.
+        const calendarKey = turnId ? scope + ":" + turnId : undefined;
+        const retryCalendar = calendarKey ? calendarByTurn.current.get(calendarKey) : undefined;
+        const taskCalendar = retryCalendar?.selection ?? calendar;
+        if (taskCalendar && (!calendarKey || chosen.length || attachments.length || compute || scopeFocus ||
+          (!retryCalendar && (typeof taskChoice !== "number" || taskCalendar.accountId !== taskAccess?.calendar?.id ||
+            (taskCalendar.mode === "invite" && !taskAccess?.calendar?.send)))))
+          throw new Error("Review your calendar selection. Calendar tasks use a saved chat without files or code.");
         if (chosen.length && attachments.some((file) => file.type === "image"))
           throw new Error("Send images separately from saved files.");
         if (attachments.length + chosen.length > MAX_CHAT_FILES_PER_MESSAGE)
@@ -1377,7 +1416,11 @@ export const ChatPanel = memo(function ChatPanel({
           ? attachments.some((file) => file.type === "image") ? "short" : taskChoice
           : undefined;
         const savedChoice = turnId && taskAccess?.compute ? computeByTurn.current.get(turnId) : undefined;
-        const task = savedChoice ?? choice;
+        const task = retryCalendar?.task ?? savedChoice ?? choice;
+        if (calendarKey && taskCalendar && typeof task === "number") {
+          calendarByTurn.current.set(calendarKey, { task, selection: taskCalendar });
+        }
+        setCalendar(undefined);
         const taskCompute = !!taskAccess?.compute && !!turnId && typeof task === "number" && (compute || !!savedChoice);
         if (taskCompute && turnId && typeof task === "number") computeByTurn.current.set(turnId, task);
         setCompute(false);
@@ -1402,6 +1445,7 @@ export const ChatPanel = memo(function ChatPanel({
               turnId,
               task,
               ...(taskCompute ? { taskCompute: true } : {}),
+              ...(taskCalendar ? { taskCalendar } : {}),
               ...(!temporary && focusContractIdToSend
                 ? { focusContractId: focusContractIdToSend }
                 : {}),
@@ -1415,12 +1459,29 @@ export const ChatPanel = memo(function ChatPanel({
 
           if (!response.ok) {
             httpRejected = true;
+            const payload: unknown = await response.json().catch(() => null);
             const failure = chatRequestFailure(
-              await response.json().catch(() => null),
+              payload,
               response.status,
               response.headers.get("Retry-After"),
             );
             assertCurrent();
+            // A 400, 409 or 429 means the server accepted nothing: the slot or guests were
+            // refused, the connection changed, or the quota ran out. Put the choice back in the
+            // composer, on a resend too, so the owner can correct it and Retry sends what the
+            // fields then say. Any other failure keeps the first choice, which may be accepted.
+            if (
+              [400, 409, 429].includes(response.status) &&
+              taskCalendar &&
+              calendarKey
+            ) {
+              calendarByTurn.current.delete(calendarKey);
+              setCalendar(taskCalendar);
+              const refusedField = response.status === 400 && isRecord(payload)
+                ? calendarField(payload.field) : undefined;
+              if (refusedField)
+                setCalendarRefused({ field: refusedField, problem: failure.message });
+            }
             // Any failure may follow admission (e.g. a provider error before streaming), so refresh
             // usage for all of them; 429s also carry the current quota.
             void syncUsage(queryClient, failure.quota);
@@ -1619,6 +1680,8 @@ export const ChatPanel = memo(function ChatPanel({
     [
       activeThreadId,
       taskChoice,
+      calendar,
+      scopeFocus,
       compute,
       taskAccess,
       selection,
@@ -2202,7 +2265,10 @@ export const ChatPanel = memo(function ChatPanel({
               {isLoadingOlder ? "Loading…" : "Load older messages"}
             </Button>
           )}
-          <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col overflow-hidden has-[[data-chat-intro]]:overflow-y-auto has-[[data-chat-intro]]:before:my-auto has-[[data-chat-intro]]:after:my-auto has-[[data-chat-intro]]:after:pb-8">
+          {/* Only the messages scroll, except that the whole column scrolls while the intro shows
+              or while the calendar fields are open: those fields can make the composer taller than
+              a phone's screen, and touch can't scroll a column that hides its overflow. */}
+          <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col overflow-hidden has-[[data-calendar-fields]]:overflow-y-auto has-[[data-chat-intro]]:overflow-y-auto has-[[data-chat-intro]]:before:my-auto has-[[data-chat-intro]]:after:my-auto has-[[data-chat-intro]]:after:pb-8">
             <ReplyStatusAnnouncer />
             <ChatViewport>
               {isHydratingThread ? (
@@ -2315,10 +2381,14 @@ export const ChatPanel = memo(function ChatPanel({
               ) : null}
               <div className="mx-auto w-full max-w-3xl rounded-card border border-input bg-card p-2.5 transition-colors focus-within:border-ring sm:p-3">
                 <div className="min-w-0 flex-1">
-                  {taskAccess?.compute && typeof taskChoice === "number" && (
+                  {(calendar || (taskAccess?.calendar && typeof taskChoice === "number" && !compute && !selection?.ids.length)) && (
+                    <CalendarChoice account={taskAccess?.calendar} value={calendar} change={setCalendar} disabled={composerDisabled}
+                      refused={calendarRefused} onRefusedShown={calendarRefusalShown} />
+                  )}
+                  {!calendar && taskAccess?.compute && typeof taskChoice === "number" && (
                     <ComputeChoice checked={compute} change={setCompute} disabled={composerDisabled} />
                   )}
-                  {taskAccess?.files && activeThreadId && activeThreadQuery.data?.id === activeThreadId && (
+                  {!calendar && taskAccess?.files && activeThreadId && activeThreadQuery.data?.id === activeThreadId && (
                     <SavedFiles
                       files={activeThreadQuery.data.savedFiles ?? []}
                       selected={selection?.thread === activeThreadId ? selection.ids : []}
@@ -2346,7 +2416,7 @@ export const ChatPanel = memo(function ChatPanel({
                     onPaste={(event) => pasteChatFiles(
                       event,
                       (file) => runtime.thread.composer.addAttachment(file),
-                      Boolean(user) && !composerDisabled,
+                      Boolean(user) && !composerDisabled && !calendar,
                     )}
                     disabled={composerDisabled}
                     placeholder={
@@ -2371,7 +2441,7 @@ export const ChatPanel = memo(function ChatPanel({
                         type="file"
                         hidden
                         multiple
-                        disabled={composerDisabled}
+                        disabled={composerDisabled || !!calendar}
                         accept={attachmentAdapter.accept}
                         onChange={(event) => {
                           const files = Array.from(event.currentTarget.files ?? []);
@@ -2387,8 +2457,8 @@ export const ChatPanel = memo(function ChatPanel({
                         variant="ghost"
                         size="sm"
                         className="h-9 px-2 text-subtle-foreground"
-                        disabled={composerDisabled}
-                        title={taskAccess?.compute
+                        disabled={composerDisabled || !!calendar}
+                        title={calendar ? "Calendar tasks use no files" : taskAccess?.compute
                           ? "Attach CSV, XLSX, Python or JavaScript (1 MB), or a document or image (4 MB)"
                           : "Attach PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP (4 MB each)"}
                       >
@@ -2411,6 +2481,7 @@ export const ChatPanel = memo(function ChatPanel({
                       value={taskChoice}
                       change={(value) => {
                         setCompute(false);
+                        if (typeof value !== "number") setCalendar(undefined);
                         setMode(value);
                       }}
                     />

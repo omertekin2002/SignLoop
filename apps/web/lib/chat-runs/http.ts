@@ -43,6 +43,26 @@ export function taskFailure(error: unknown) {
         "The request limit has been reached.",
       );
     switch (error.code) {
+      case "calendar":
+        return taskJson({error:"Check your Google Calendar connection and the permission selected for this task."},409);
+      case "unsettled":
+        return taskJson(
+          {
+            error:
+              "An invitation is being sent or checked. Wait for its result, check Google Calendar, or stop the task.",
+            code: "unsettled",
+          },
+          409,
+        );
+      case "decided":
+        return taskJson(
+          {
+            error:
+              "This task's invitation was already sent, declined or refused. Start a new task for a different invitation.",
+            code: "decided",
+          },
+          409,
+        );
       case "gone":
         return missingRun();
       case "invalid":

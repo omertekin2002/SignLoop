@@ -1,3 +1,4 @@
+import type { CalendarAccount, CalendarInvitation } from "./chat-runs/calendar/types";
 import { isRecord } from "@/lib/utils";
 
 // Browser-safe (no `ai` or `zod` runtime imports) so chat UI components, client stream parsing,
@@ -111,12 +112,20 @@ export type ContractTaskApproval = TaskApprovalBase & {
   contractTitle: string;
   input: Record<string, unknown>;
 };
-export type TaskApproval = ContractTaskApproval;
+export type CalendarTaskApproval = TaskApprovalBase & {
+  kind: "calendar";
+  tool: "send_invitation";
+  account: CalendarAccount;
+  input: CalendarInvitation;
+  draftId: string;
+};
+export type TaskApproval = ContractTaskApproval | CalendarTaskApproval;
 
 export type TaskEffect = {
   operationId: string;
   tool: string;
-  state: "succeeded" | "failed" | "denied" | "unknown" | "obsolete";
+  /** "executing": a calendar send was claimed and may be in flight. Only read-back resolves it. */
+  state: "succeeded" | "failed" | "denied" | "unknown" | "obsolete" | "executing";
   summary: string;
 };
 
@@ -133,6 +142,16 @@ export function describeTaskEffect(
   state: string,
   summary: string,
 ) {
+  if (tool === "send_invitation") {
+    if (state === "denied")
+      return "Calendar invitation — you declined it. Nothing was sent.";
+    if (state === "obsolete")
+      return "Calendar invitation — you approved it, but it was not sent.";
+    if (state === "executing")
+      return "Calendar invitation — sending now. SignLoop checks Google Calendar before doing anything else.";
+    if (state === "unknown")
+      return "Outcome unknown. Check Google Calendar before trying again.";
+  }
   const label = isContractWriteToolName(tool) ? changeNames[tool] : "Change";
   if (state === "denied")
     return label + " — you declined this change. It was not made.";

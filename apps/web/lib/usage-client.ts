@@ -6,7 +6,7 @@ import type {
   ServiceStatus,
   UsageResponse,
 } from "@/lib/inference-policy";
-import { formatDate, isRecord } from "@/lib/utils";
+import { formatDate, isRecord, isUuid } from "@/lib/utils";
 
 // Client side of GET /api/usage and the quota that chat and analysis responses carry.
 
@@ -64,6 +64,14 @@ export function parseUsageResponse(value: unknown): UsageResponse | null {
     isRecord(value.tasks) && typeof value.tasks.automatic === "boolean"
       ? {
           automatic: value.tasks.automatic,
+          ...(isRecord(value.tasks.calendar) &&
+            typeof value.tasks.calendar.id === "string" &&
+            isUuid(value.tasks.calendar.id) &&
+            typeof value.tasks.calendar.email === "string" &&
+            value.tasks.calendar.email.length <= 254 &&
+            typeof value.tasks.calendar.send === "boolean"
+              ? { calendar: { id:value.tasks.calendar.id,email:value.tasks.calendar.email,send:value.tasks.calendar.send } }
+              : {}),
           ...(value.tasks.contracts === true ? { contracts: true } : {}),
           ...(value.tasks.files === true ? { files: true } : {}),
           ...(value.tasks.files === true && value.tasks.compute === true

@@ -3,6 +3,7 @@ import { getChatFileForUser } from "@/lib/server-db";
 import { getActions, openDraft, readSources, savedVersions } from "./artifacts";
 import { browserBarrier } from "./browser/messages";
 import { browserRequested } from "./browser/pages";
+import { prepareReadback } from "./calendar/delivery";
 import { taskTimePhase } from "./budget";
 import { taskContext } from "./context";
 import { prepareAction, prepareDecision } from "./decide";
@@ -126,7 +127,7 @@ async function gaps(run: RunRow, reason: string): Promise<Finish> {
   ].slice(0, 4);
   const portions = [
     reason,
-    browserRequested(requestFor(run))
+    !run.input.calendar && browserRequested(requestFor(run))
       ? (browserBarrier(await getActions(run), run.goalVersion) ??
         (!sources.some((s) => s.browserState)
           ? "No permitted browser view could be verified. Check the exact public page address and browser access."
@@ -198,7 +199,7 @@ async function finishRun(run: RunRow, finish: Finish): Promise<AdvanceResult> {
     if (
       finish.status === "completed" &&
       error instanceof RunError &&
-      (error.code === "unverified" || error.code === "capacity")
+      (error.code === "unverified" || error.code === "capacity" || error.code === "calendar")
     ) {
       // Rejected publication rolls the entire message pair and attachments back.
       // The lease still belongs to this generation until settlement commits.
@@ -221,12 +222,20 @@ async function finishRun(run: RunRow, finish: Finish): Promise<AdvanceResult> {
 export async function settleAbandonedTask({ id, dispatchKey }: Dispatch) {
   const worker = { id, dispatchKey, workflowId: "recovery:" + dispatchKey };
   if (!(await confirmDispatch(worker))) return;
-  const run = await loadWorkerRun(worker);
+  let run = await loadWorkerRun(worker);
   if (!run || run.leaseLive) return;
   const expired = run.expiresAt
     ? new Date(run.expiresAt) <= new Date(run.asOf)
     : run.remainingMs <= 0;
   if (!expired && run.status !== "stopping") return;
+  if (!run.expiresAt) {
+    const reconciled = await reconcileDelivery(run);
+    if (reconciled === "stale") return;
+    if (reconciled === "checked") {
+      run = await loadWorkerRun(worker);
+      if (!run || run.leaseLive) return;
+    }
+  }
   const result = await finishRun(
     run,
     run.status === "stopping"
@@ -241,11 +250,68 @@ export async function settleAbandonedTask({ id, dispatchKey }: Dispatch) {
   if (result.state === "done") return result;
 }
 
+/** What happened to a calendar send that may already have reached Google.
+ * "none": nothing to check. "checked": the read-back ran and its result is saved.
+ * "capacity" and "stale": try again later. "unavailable": no further read-back
+ * can run (its allowance is used up, or the action is no longer checkable). */
+type Reconciled = "none" | "checked" | "capacity" | "stale" | "unavailable";
+
+/** A reclaimed write is never returned to the model as a pending tool.
+ * Check the original calendar operation by id, even after its goal changed.
+ * Stopped or expired tasks get a single best-effort read before settlement. */
+async function reconcileDelivery(run:RunRow): Promise<Reconciled> {
+  if (!run.input.calendar || run.runtimeVersion!==3) return "none";
+  const actions = await getActions(run);
+  const action = actions.find(a=>a.effect==="external" && (a.state==="unknown" || a.state==="executing"));
+  if (!action) return "none";
+  const step=prepareReadback(run,actions,action,AbortSignal.timeout(45_000));
+  let lease: Lease | undefined;
+  try {
+    lease=await claimOperation(run,step.operation);
+    const result=await step.execute(lease);
+    await saveStep(lease,result);
+    return "checked";
+  } catch (error) {
+    if (lease) await surrenderAttempt(lease).catch(()=>{});
+    if (error instanceof RunError) {
+      if (error.code === "capacity" || error.code === "stale") return error.code;
+      if (["budget", "unverified", "invalid"].includes(error.code)) return "unavailable";
+    }
+    throw error;
+  }
+}
+
 async function runStep(
   run: RunRow,
   services: TaskServices,
 ): Promise<AdvanceResult> {
   if (run.leaseLive) return wait(3000);
+  if (!run.expiresAt) {
+    const reconciled = await reconcileDelivery(run);
+    // A stopped or expired task settles below whatever the read-back did,
+    // reporting the send's outcome as it stands.
+    const settling = run.status === "stopping" || run.remainingMs <= 0;
+    if (reconciled === "stale") return wait(1000);
+    if (reconciled === "checked") {
+      if (!settling) return advance;
+      const current = await loadWorkerRun({...run,workflowId:run.workflowId!});
+      if (!current) return done;
+      run = current;
+    } else if (reconciled === "capacity" && !settling) {
+      const delayMs = randomInt(8_000, 15_001);
+      await deferCapacity(run, delayMs);
+      return wait(delayMs);
+    } else if (reconciled === "unavailable" && !settling) {
+      // Never let the model or the action path take over an unresolved send.
+      return finishRun(
+        run,
+        await gaps(
+          run,
+          "Google Calendar couldn't be checked again, so the invitation's outcome is unknown. Check Google Calendar before trying again.",
+        ),
+      );
+    }
+  }
   if (run.status === "stopping")
     return finishRun(run, {
       status: "cancelled",
@@ -324,12 +390,22 @@ async function runStep(
     committed = true;
     return delay ? wait(delay) : advance;
   } catch (error) {
+    const operation = lease?.operation;
     if (lease) {
       await surrenderAttempt(lease);
       run = { ...run, generation: lease.generation };
       lease = undefined;
     }
     if (cancelled.signal.aborted) return advance;
+    // A calendar send may already have reached Google. Surrender turned a
+    // claimed send into "unknown", and the next wake reads it back by id first.
+    // Never settle on a timeout with that outcome unchecked.
+    if (
+      signal.aborted &&
+      run.input.calendar &&
+      (operation === "effect" || operation === "reconcile")
+    )
+      return advance;
     if (error instanceof RunError) {
       switch (error.code) {
         case "stale":
@@ -341,6 +417,8 @@ async function runStep(
           await deferCapacity(run, delayMs);
           return wait(delayMs);
         }
+        case "calendar":
+          return finishRun(run,{status:"blocked",reason:"Google Calendar access changed or could not be verified. Check the connection in Settings."});
         case "budget":
           return finishRun(
             run,

@@ -120,6 +120,9 @@ export function needsSources(request: string) {
 }
 function taskRequirements(run: Pick<RunRow, "input" | "work">) {
   const required = compileGoal(instructionsFor(run));
+  if (run.input.calendar) {
+    for (const item of required) item.evidence = "The selected primary calendar, a private draft or a verified event for the exact approved invitation";
+  }
   if (run.input.focusContractId)
     for (const item of required) {
       item.evidence =

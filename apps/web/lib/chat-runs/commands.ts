@@ -13,10 +13,12 @@ import {
   RunError,
   runTransaction,
 } from "./store";
+import type { VercelPoolClient } from "@vercel/postgres";
 import {
   initialWork,
   isFinished,
   type RunCommand,
+  type RunRow,
   type RunStatus,
 } from "./types";
 
@@ -37,6 +39,7 @@ export const commandSchema = z.strictObject({
       operationId: z.uuid().toLowerCase(),
       approved: z.boolean(),
     }),
+    z.strictObject({ type:z.literal("reconcile"),operationId:z.uuid().toLowerCase() }),
     z.strictObject({ type: z.literal("cancel_job"), jobId: z.uuid() }),
     z.strictObject({ type: z.literal("steer"), text: change }),
     z.strictObject({ type: z.literal("queue_next"), text: change }),
@@ -47,6 +50,26 @@ export type CommandSubmission = {
   expectedVersion: number;
   action: RunCommand;
 };
+
+/** Where this calendar task's one invitation stands. "unsettled": claimed and
+ * possibly in flight, or its outcome is unknown; only read-back or Stop can
+ * resolve it. "decided": sent, declined or refused; a task never sends a second
+ * invitation, so a new direction could never act. Callers hold the run lock,
+ * which serializes this with the send's claim. */
+async function sendState(
+  db: VercelPoolClient,
+  run: Pick<RunRow, "id" | "input">,
+): Promise<"unsettled" | "decided" | null> {
+  if (!run.input.calendar) return null;
+  const { rows } = await db.query<{ state: string }>(
+    `SELECT state FROM chat_run_actions WHERE run_id=$1 AND effect='external'
+      AND state IN ('unknown','executing','succeeded','denied','failed')`,
+    [run.id],
+  );
+  if (rows.some((row) => row.state === "unknown" || row.state === "executing"))
+    return "unsettled";
+  return rows.length ? "decided" : null;
+}
 
 export async function submitCommand(
   userId: string,
@@ -132,6 +155,16 @@ export async function submitCommand(
           : "Decisions saved. Continuing your task.";
         break;
       }
+      case "reconcile": {
+        if (run.runtimeVersion!==3 || run.status!=="needs_input" || run.leaseLive || !(
+          await db.query(`SELECT 1 FROM chat_run_actions WHERE run_id=$1 AND id=$2 AND tool='send_invitation'
+            AND effect='external' AND approved AND state='unknown' AND receipt_json->>'kind'='calendar-v1'`,
+            [id,action.operationId])
+        ).rowCount) throw new RunError("stale");
+        status="working";
+        message="Checking the original event in Google Calendar. Nothing will be resent.";
+        break;
+      }
       case "cancel_job": {
         const live = await db.query(
           `SELECT 1 FROM chat_run_actions WHERE run_id=$1 AND id=$2 AND state='executing'
@@ -147,6 +180,17 @@ export async function submitCommand(
       case "pause":
         if (run.status === "paused" || run.status === "needs_input")
           throw new RunError("conflict");
+        // Pausing would abort a send in flight and leave its outcome unknown, or,
+        // between approval and the claim, abort its checks and spend its reservation.
+        if (
+          (await sendState(db, run)) === "unsettled" ||
+          (run.input.calendar &&
+            (await db.query(
+              "SELECT 1 FROM chat_run_actions WHERE run_id=$1 AND effect='external' AND state='pending' AND approved",
+              [run.id],
+            )).rowCount)
+        )
+          throw new RunError("unsettled");
         status = "paused";
         message = "Paused. Resume within 24 hours.";
         break;
@@ -160,6 +204,13 @@ export async function submitCommand(
         message = "Stopping your task";
         break;
       case "steer":
+        // An uncertain dispatch cannot be superseded by instructions to
+        // prepare or send another version. Only read-back or Stop can resolve it.
+        // Once the invitation is decided, a new direction needs a new task.
+        {
+          const send = await sendState(db, run);
+          if (send) throw new RunError(send);
+        }
         if (run.work.amendments.length >= 12) throw new RunError("capacity");
         goalVersion++;
         // Invalidate every verdict and proposal. Preserve the source and draft ledgers and

@@ -30,6 +30,7 @@ import {
   savedVersions,
 } from "./artifacts";
 import { clip } from "./text";
+import { currentCalendar } from "./calendar/access";
 import { verifiedFocus } from "./focus";
 import { RunError } from "./store";
 import type { RunRow, RunAction, RunWork } from "./types";
@@ -45,6 +46,7 @@ const PUBLIC = new Set([
 /** Re-read live history and re-seed privacy from every private tool, including ones
  * absent from the current step. Compaction need not preserve raw results for this. */
 export async function taskContext(run: RunRow) {
+  if (run.runtimeVersion === 3 || run.input.calendar) await currentCalendar(run);
   const [messages, uploads, files, sources, actions, selected, focus] =
     await Promise.all([
       getRecentChatMessagesForThreadForUser(run.userId, run.threadId, 12),
@@ -121,7 +123,8 @@ export async function taskContext(run: RunRow) {
   for (const file of files) guard.addPrivatePhrase(file.name);
   // Assistant text based on account data can only be used in a turn that carries
   // its revisions. General tasks get plain conversation context and selected files.
-  const previous = messages
+  // Only the current owner instruction may supply invitation content.
+  const previous = run.input.calendar ? [] : messages
     .filter(
       (m) =>
         !m.contractEvidence?.length &&
@@ -180,6 +183,8 @@ export function evidenceContext(ctx: TaskContext, review = false) {
       a.state === "succeeded" &&
       (a.tool === "read_file" ||
         [
+          "calendar_free_busy",
+          "draft_invitation",
           "read_contract",
           "get_notes",
           "get_analysis",

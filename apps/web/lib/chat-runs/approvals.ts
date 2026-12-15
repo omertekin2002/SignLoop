@@ -11,6 +11,10 @@ import {
   type TaskApproval,
 } from "@/lib/chat-approval";
 import { isRecord } from "@/lib/utils";
+import { currentCalendar, allowsInvitations } from "./calendar/access";
+import { sameAccount } from "./calendar/types";
+import { availableDraft, readCalendarActions } from "./calendar/evidence";
+import { sendRequested, validInvitation } from "./calendar/intent";
 import { canonicalDigest, RunError } from "./store";
 import { taskApprovalsEnabled, taskContractsEnabled } from "./policy";
 import type { RunRow, RunAction } from "./types";
@@ -57,6 +61,7 @@ function binding(
 export async function requestApproval(
   run: RunRow,
   p: Request,
+  actions:RunAction[] = [],
 ): Promise<StoredApproval | null> {
   const secret = approvalSecret(run);
   if (
@@ -86,6 +91,15 @@ export async function requestApproval(
       contractTitle: run.focus.title,
       input: p.input,
     };
+  } else if (
+    p.toolName==="send_invitation" && run.runtimeVersion===3 && run.input.calendar?.account.send &&
+    allowsInvitations(run.userId) && typeof p.input.draftId==="string" &&
+    !actions.some((a)=>a.effect==="external" && a.state!=="obsolete")
+  ) {
+    const input = availableDraft(run,actions,p.input.draftId);
+    if(!input) return null;
+    preview = {...base, kind:"calendar", tool:p.toolName, account:run.input.calendar.account, draftId:p.input.draftId,
+      expiresAt: new Date(Math.min(Date.parse(input.start),Date.parse(base.expiresAt))).toISOString(), input};
   } else return null;
   const approval = {
     approvalId: p.approvalId,
@@ -135,6 +149,11 @@ export async function checkApproval(run: RunRow, a: RunAction) {
       canonicalDigest(preview.input) !== canonicalDigest(a.input)
     )
       return false;
+  } else if (preview.kind==="calendar") {
+    if (a.effect!=="external" || a.tool!=="send_invitation" || !isRecord(a.input) ||
+      a.input.draftId!==preview.draftId || !run.input.calendar?.account.send ||
+      run.runtimeVersion!==3 || !sameAccount(run.input.calendar.account,preview.account) ||
+      !allowsInvitations(run.userId) || !sendRequested(run) || !validInvitation(run,preview.input)) return false;
   } else return false;
   return verifyChatDecisionApproval(secret, call);
 }
@@ -164,6 +183,12 @@ export async function answerApproval(
     (approved && !(await checkApproval(run, action)))
   )
     throw new RunError("stale");
+  const preview = action.approval.preview;
+  if(approved && preview.kind==="calendar"){
+    await currentCalendar(run,db);
+    const invitation = availableDraft(run,await readCalendarActions(db,run),preview.draftId);
+    if (!invitation || canonicalDigest(invitation)!==canonicalDigest(preview.input)) throw new RunError("stale");
+  }
   const result = await db.query(
     `UPDATE chat_run_actions SET approved=$3, decided_at=clock_timestamp(),updated_at=clock_timestamp(),
        state=CASE WHEN $3 THEN 'pending' ELSE 'denied' END,

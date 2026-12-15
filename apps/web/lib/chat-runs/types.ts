@@ -1,3 +1,4 @@
+import type { CalendarTask } from "./calendar/types";
 import type { TaskApproval, TaskEffect } from "@/lib/chat-approval";
 import type { ChatQuoteChecks } from "@/lib/chat-quote-checks";
 import type { StoredApproval } from "./approvals";
@@ -58,10 +59,12 @@ export type RunInput = {
   budgetMinutes: TaskBudgetMinutes;
   focusContractId?: string;
   compute?: true;
+  calendar?: CalendarTask;
 };
 export type RunCommand =
   | { type: "pause" | "resume" | "stop" }
   | { type: "approval"; operationId: string; approved: boolean }
+  | { type: "reconcile"; operationId: string }
   | { type: "cancel_job"; jobId: string }
   | { type: "steer" | "queue_next"; text: string };
 export type RunEvent = {
@@ -195,6 +198,7 @@ export type RunWork = {
   verifiedDigest?: string;
   evidenceDigest?: string;
   effectDigest?: string;
+  calendarDigest?: string;
   quoteChecks?: ChatQuoteChecks;
   computeProof?: {
     digest: string;
@@ -257,4 +261,6 @@ export type Lease = WorkerIdentity & {
   goalVersion: number;
   operation: string;
   actionId?: string;
+  /** A calendar read-back that uses the last of its send's allowance. */
+  lastReadback?: boolean;
 };

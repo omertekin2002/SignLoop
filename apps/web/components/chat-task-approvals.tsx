@@ -1,11 +1,21 @@
 "use client";
 
 import { useId } from "react";
-import { Ban, CircleAlert, CircleCheck, CircleX } from "lucide-react";
+import {
+  Ban,
+  CircleAlert,
+  CircleCheck,
+  CircleDashed,
+  CircleX,
+} from "lucide-react";
 import {
   ChatApprovalCard,
   type ChatApprovalRow,
 } from "@/components/chat-approval-card";
+import {
+  CalendarApprovalCard,
+  readCalendarApproval,
+} from "@/components/chat-calendar-approval";
 import { Button } from "@/components/ui/button";
 import {
   isContractWriteToolName,
@@ -147,8 +157,36 @@ function UnsupportedApproval({
   );
 }
 
-function TaskApprovalCard(props: CardProps & { goalVersion: number }) {
+type SnapshotClock = {
+  /** When the server read the task's snapshot, by its clock. */
+  asOf: string;
+  /** When this device received that snapshot, by its own clock. */
+  received: number;
+};
+
+function TaskApprovalCard(
+  props: CardProps & SnapshotClock & { goalVersion: number },
+) {
   const { approval, position, busy, disabled, othersWaiting, onDecide } = props;
+  if (approval.kind === "calendar") {
+    // An invitation is always the only request of its step; anything else is shown as unknown.
+    const invitation =
+      position.total === 1 ? readCalendarApproval(approval) : null;
+    return invitation ? (
+      <CalendarApprovalCard
+        approval={invitation}
+        goalVersion={props.goalVersion}
+        asOf={props.asOf}
+        received={props.received}
+        busy={busy}
+        disabled={disabled}
+        onDecide={onDecide}
+        actionClassName={props.actionClassName}
+      />
+    ) : (
+      <UnsupportedApproval {...props} />
+    );
+  }
   if (!describable(approval)) return <UnsupportedApproval {...props} />;
   const { operationId, decision } = approval;
   return (
@@ -183,15 +221,18 @@ function TaskApprovalCard(props: CardProps & { goalVersion: number }) {
 /**
  * The exact changes a paused task asks the owner to approve, answered ones included while
  * their siblings wait. Each card's container carries `data-operation-id` for focus handling.
+ * `asOf` and `received` let an expiry be measured by the server's clock, not this device's.
  */
 export function TaskApprovals({
   approvals,
   goalVersion,
+  asOf,
+  received,
   busy,
   disabled,
   onDecide,
   actionClassName,
-}: {
+}: SnapshotClock & {
   approvals: readonly TaskApproval[];
   goalVersion: number;
   busy: ApprovalChoice | undefined;
@@ -205,17 +246,28 @@ export function TaskApprovals({
   const contractOnly = approvals.every(
     (approval) => approval.kind === "contract",
   );
+  const [first] = approvals;
+  const invitation =
+    total === 1 && first?.kind === "calendar"
+      ? readCalendarApproval(first)
+      : null;
   return (
     <div role="group" aria-labelledby={headingId} className="space-y-2">
       <h2 id={headingId} className="font-medium">
-        {total === 1
-          ? "A change needs your approval"
-          : `${total} changes need your approval`}
+        {invitation
+          ? "An invitation needs your approval"
+          : total === 1
+            ? "A change needs your approval"
+            : `${total} changes need your approval`}
       </h2>
+      {/* An approved invitation is sent only if the send's own recheck of free/busy, the
+          connection and the expiry passes. Google, not SignLoop, may add a Meet link. */}
       <p className="text-subtle-foreground">
         {contractOnly
           ? "SignLoop saves only the changes you approve, exactly as shown. Approving doesn't sign the contract or send anything to anyone."
-          : "SignLoop makes only the changes you approve, exactly as shown."}
+          : invitation
+            ? "SignLoop checks your primary calendar again just before sending. If the slot is still free and the connection hasn't changed, approving adds this event and asks Google to email each guest. Otherwise nothing is sent. Google may add a Meet link if your Google Calendar settings add one automatically."
+            : "SignLoop makes only the changes you approve, exactly as shown."}
       </p>
       {total > 1 && (
         <p
@@ -237,6 +289,8 @@ export function TaskApprovals({
             <TaskApprovalCard
               approval={approval}
               goalVersion={goalVersion}
+              asOf={asOf}
+              received={received}
               position={{ index: index + 1, total }}
               busy={busy}
               disabled={disabled}
@@ -260,6 +314,8 @@ const outcomes: Record<
   obsolete: { icon: Ban, tone: "text-muted-foreground" },
   failed: { icon: CircleX, tone: "text-destructive" },
   unknown: { icon: CircleAlert, tone: "text-highlight" },
+  // A calendar send that may be in flight: neither made nor failed until it is read back.
+  executing: { icon: CircleDashed, tone: "text-subtle-foreground" },
 };
 
 function outcomeLabel(effect: TaskEffect) {
@@ -274,6 +330,8 @@ function outcomeLabel(effect: TaskEffect) {
       return "Failed · not made";
     case "unknown":
       return "Outcome unknown · check it before trying again";
+    case "executing":
+      return "Sending · checking the result";
   }
 }
 

@@ -44,6 +44,7 @@ import { toast } from "sonner";
 import { useIsClient } from "@/components/theme-toggle";
 import { DeleteAccountCard } from "@/components/delete-account-card";
 import { ExportDataCard } from "@/components/export-data-card";
+import { CalendarConnectionCard } from "@/components/calendar-connection";
 
 const PERSONALITY_LABELS: Record<string, string> = {
   "bare-llm": "Bare LLM",
@@ -519,6 +520,7 @@ export default function SettingsPage() {
             </CardContent>
           </Card>
         </div>
+        <CalendarConnectionCard enabled={isLoaded && isSignedIn} />
         <div className="settings-group">
           <ExportDataCard />
           <DeleteAccountCard />

@@ -1,8 +1,25 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
-import type { TaskApproval, TaskEffect } from "@/lib/chat-approval";
-import type { RunSnapshot } from "@/lib/chat-runs/types";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+} from "vitest";
+import type {
+  CalendarTaskApproval,
+  TaskApproval,
+  TaskEffect,
+} from "@/lib/chat-approval";
+import { calendarMode } from "@/lib/chat-runs/calendar/intent";
+import type {
+  CalendarMode,
+  CalendarTask,
+} from "@/lib/chat-runs/calendar/types";
+import { initialWork, type RunSnapshot } from "@/lib/chat-runs/types";
 
 const { readTask, useChatTask, message } = vi.hoisted(() => ({
   readTask: vi.fn(),
@@ -605,5 +622,1148 @@ describe("approvals in a task", () => {
       "Failed · not made · Contract notes were not saved",
       "Outcome unknown · check it before trying again · Invitation to the Client",
     ]);
+  });
+});
+
+const invitation: CalendarTaskApproval = {
+  kind: "calendar",
+  operationId: "5c7e9a1b-3d5f-4a7c-9e1b-4d6f8a0c2e5b",
+  goalVersion: 2,
+  expiresAt,
+  cost: 0,
+  tool: "send_invitation",
+  draftId: "0f2b4d6e-8a1c-4e3f-9b5d-7c9e1a3b5d8f",
+  account: {
+    id: "2b4d6f8a-0c2e-4b5d-8f1a-3c5e7a9b1d4f",
+    email: "owner@studio.test",
+    send: true,
+  },
+  input: {
+    title: "Contract review call",
+    description: "Agenda:\n1. Liability cap\n\n2. Payment terms",
+    attendees: ["client@example.test", "Counsel.Name+review@firm.example"],
+    start: "2026-12-18T14:00:00+03:00",
+    end: "2026-12-18T14:30:00+03:00",
+    timeZone: "Europe/Istanbul",
+  },
+};
+/** A calendar task's access, with the window and guests the composer's fields bound. */
+const calendarInput = (
+  mode: CalendarMode,
+  patch: Partial<CalendarTask> = {},
+): CalendarTask => ({
+  account: invitation.account,
+  mode,
+  window: {
+    start: invitation.input.start,
+    end: invitation.input.end,
+    timeZone: invitation.input.timeZone,
+  },
+  guests:
+    mode === "availability"
+      ? []
+      : ["client@example.test", "counsel.name+review@firm.example"],
+  ...patch,
+});
+const inviting: RunSnapshot = {
+  ...waiting,
+  input: {
+    ...task.input,
+    calendar: calendarInput("invite"),
+  },
+  message: "Waiting for your approval to send the invitation",
+  approvals: [invitation],
+};
+const malformed = (patch: Record<string, unknown>) =>
+  ({ ...invitation, ...patch }) as unknown as TaskApproval;
+const withInput = (patch: Record<string, unknown>) =>
+  malformed({ input: { ...invitation.input, ...patch } });
+const expiredNote =
+  "The approval window has ended. Refresh to see this task's latest state, then stop it or change its direction.";
+const invitationIntro =
+  "SignLoop checks your primary calendar again just before sending. If the slot is still free and the connection hasn't changed, approving adds this event and asks Google to email each guest. Otherwise nothing is sent. Google may add a Meet link if your Google Calendar settings add one automatically.";
+
+describe("calendar invitation approvals", () => {
+  // The card compares its expiry with the clock, so the clock stands a day before it.
+  beforeEach(() => {
+    vi.setSystemTime(new Date("2026-12-15T10:00:00.000Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("shows the exact invitation, sender, calendar, times, guest access, expiry and cost", () => {
+    showTask(inviting);
+    render(taskCard());
+
+    const group = screen.getByRole("group", {
+      name: "An invitation needs your approval",
+    });
+    // Approving never adds the event by itself: the send rechecks the calendar first, and the
+    // owner's own Google settings may add a Meet link the card doesn't show.
+    expect(group).toHaveTextContent(invitationIntro);
+    expect(group).not.toHaveTextContent("exactly as shown");
+    // Contract copy would be false here, and a lone request carries no count.
+    expect(group).not.toHaveTextContent("doesn't sign the contract");
+    expect(group).not.toHaveTextContent("answered");
+
+    const card = within(group).getByRole("region", {
+      name: "Send calendar invitation",
+    });
+    expect(card).toHaveTextContent("Approval required");
+    expect(value(card, "Title")!.textContent).toBe("Contract review call");
+    // Plain text with its line breaks kept, never Markdown.
+    const description = value(card, "Description")!;
+    expect(description.textContent).toBe(invitation.input.description);
+    expect(description).toHaveClass("whitespace-pre-wrap");
+    expect(
+      within(value(card, "Guests") as HTMLElement)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(invitation.input.attendees);
+    expect(within(card).queryByRole("link")).not.toBeInTheDocument();
+    expect(value(card, "When")!.textContent).not.toBe("");
+    expect(value(card, "Start")!.textContent).toBe("2026-12-18T14:00:00+03:00");
+    expect(value(card, "End")!.textContent).toBe("2026-12-18T14:30:00+03:00");
+    expect(value(card, "Time zone")!.textContent).toBe("Europe/Istanbul");
+    expect(value(card, "Google account")!.textContent).toBe(
+      "owner@studio.test",
+    );
+    expect(value(card, "Calendar")).toHaveTextContent("Primary calendar");
+    expect(value(card, "Guest access")).toHaveTextContent(
+      "SignLoop asks Google to email this invitation to each guest. Guests can't invite others, change the event or see the guest list.",
+    );
+    expect(value(card, "Expires")).toHaveTextContent(
+      `${new Date(expiresAt).toLocaleString()}. If you don't answer by then, nothing is sent.`,
+    );
+    expect(value(card, "Cost")).toHaveTextContent("No charge");
+    expect(
+      within(card).queryByText("Proposed", { selector: "dt" }),
+    ).not.toBeInTheDocument();
+    expect(card).not.toHaveTextContent(invitation.draftId);
+    expect(card).not.toHaveTextContent(invitation.account.id);
+
+    const send = within(card).getByRole("button", { name: "Send invitation" });
+    expect(send).toBeEnabled();
+    expect(send).toHaveAccessibleDescription(
+      "Once sent, SignLoop can't take it back. To call the meeting off, cancel it in Google Calendar.",
+    );
+    expect(within(card).getByRole("button", { name: "Deny" })).toBeEnabled();
+    expect(
+      within(card).queryByRole("button", { name: /Approve/ }),
+    ).not.toBeInTheDocument();
+    // The wait is answered on the card; Stop and Change direction stay available.
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Change direction" }),
+    ).toBeEnabled();
+  });
+
+  it("says when the invitation was proposed before the owner's latest update", () => {
+    showTask({ ...inviting, approvals: [{ ...invitation, goalVersion: 1 }] });
+    render(taskCard());
+    const card = screen.getByRole("region", {
+      name: "Send calendar invitation",
+    });
+    expect(value(card, "Proposed")).toHaveTextContent(
+      "Before your latest update",
+    );
+  });
+
+  it("sends only the operation and the answer, disables both buttons while sending, then moves focus to progress", async () => {
+    let settle!: (ok: boolean) => void;
+    const submit = vi.fn(
+      () => new Promise<boolean>((resolve) => (settle = resolve)),
+    );
+    showTask(inviting, submit);
+    const view = render(taskCard());
+
+    await userEvent.click(
+      screen.getByRole("button", { name: "Send invitation" }),
+    );
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledWith({
+      type: "approval",
+      operationId: invitation.operationId,
+      approved: true,
+    });
+    expect(screen.getByRole("button", { name: "Approving…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+    await act(async () => settle(true));
+
+    // The approval command's own progress, before the send is claimed.
+    showTask(
+      {
+        ...inviting,
+        version: 4,
+        status: "working",
+        message: "Decisions saved. Continuing your task.",
+        expiresAt: null,
+        approvals: undefined,
+      },
+      submit,
+    );
+    view.rerender(taskCard());
+    expect(
+      screen.queryByRole("group", { name: /needs your approval/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Decisions saved. Continuing your task."),
+    ).toHaveFocus();
+  });
+
+  it("says an approved invitation is checked again before it is sent", () => {
+    // An invitation is always the only request of its step, so the server moves on as soon as it
+    // is answered; the answered card is shown only if a snapshot ever carries it.
+    showTask({ ...inviting, approvals: [{ ...invitation, decision: { approved: true } }] });
+    render(taskCard());
+    const card = screen.getByRole("region", {
+      name: "Send calendar invitation",
+    });
+    expect(card).toHaveTextContent("Answer recorded");
+    expect(card).toHaveTextContent(
+      "Approved. SignLoop checks your calendar again before sending.",
+    );
+    expect(card).not.toHaveTextContent("sends this invitation next");
+    expect(within(card).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("denies with the operation alone", async () => {
+    const submit = showTask(
+      inviting,
+      vi.fn(() => new Promise<boolean>(() => {})),
+    );
+    render(taskCard());
+    await userEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(submit).toHaveBeenCalledWith({
+      type: "approval",
+      operationId: invitation.operationId,
+      approved: false,
+    });
+    expect(screen.getByRole("button", { name: "Denying…" })).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Send invitation" }),
+    ).toBeDisabled();
+  });
+
+  it("keeps focus and both buttons when an answer is refused", async () => {
+    const submit = showTask(inviting, vi.fn().mockResolvedValue(false));
+    const view = render(taskCard());
+    const send = screen.getByRole("button", { name: "Send invitation" });
+    await userEvent.click(send);
+    expect(submit).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(send).toBeEnabled());
+    showTask({ ...inviting, version: 4 }, submit);
+    view.rerender(taskCard());
+    expect(send).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled();
+  });
+
+  it.each<[string, TaskApproval]>([
+    [
+      "the account lacks invitation permission",
+      malformed({ account: { ...invitation.account, send: false } }),
+    ],
+    [
+      "the account email is missing",
+      malformed({ account: { ...invitation.account, email: "" } }),
+    ],
+    ["the draft is missing", malformed({ draftId: "" })],
+    ["the tool is unknown", malformed({ tool: "update_event" })],
+    ["it has a cost", malformed({ cost: 1 })],
+    ["the expiry is unreadable", malformed({ expiresAt: "tomorrow" })],
+    ["the title is empty", withInput({ title: " " })],
+    [
+      "the title reads differently from what is sent",
+      withInput({ title: "Review ‮fdp.exe" }),
+    ],
+    ["the description is missing", withInput({ description: undefined })],
+    ["the start has no offset", withInput({ start: "2026-12-18T14:00:00" })],
+    [
+      "the start has no seconds",
+      withInput({ start: "2026-12-18T14:00+03:00" }),
+    ],
+    [
+      "the end is not after the start",
+      withInput({ end: "2026-12-18T14:00:00+03:00" }),
+    ],
+    ["the time zone is unknown", withInput({ timeZone: "Mars/Olympus" })],
+    ["there are no guests", withInput({ attendees: [] })],
+    [
+      "a guest address isn't literal",
+      withInput({ attendees: ["Client <client@example.test>"] }),
+    ],
+    [
+      "a guest address hides a character",
+      withInput({ attendees: ["client​@example.test"] }),
+    ],
+    [
+      "a guest is listed twice",
+      withInput({
+        attendees: ["client@example.test", "Client@Example.test"],
+      }),
+    ],
+  ])("offers only Deny when %s", async (_, approval) => {
+    const submit = showTask({ ...inviting, approvals: [approval] });
+    render(taskCard());
+    const group = screen.getByRole("group", {
+      name: "A change needs your approval",
+    });
+    expect(group).toHaveTextContent(
+      "SignLoop makes only the changes you approve, exactly as shown.",
+    );
+    const unknown = within(group).getByRole("region", {
+      name: "A change this page can't show",
+    });
+    expect(
+      within(group).queryByRole("button", { name: /Send invitation|Approve/ }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(
+      within(unknown).getByRole("button", { name: "Deny" }),
+    );
+    expect(submit).toHaveBeenCalledWith({
+      type: "approval",
+      operationId: invitation.operationId,
+      approved: false,
+    });
+  });
+
+  it("offers only Deny for an invitation that shares its step with another request", () => {
+    showTask({ ...waiting, approvals: [partyApproval, invitation] });
+    render(taskCard());
+    const group = screen.getByRole("group", {
+      name: "2 changes need your approval",
+    });
+    expect(
+      within(group).getByRole("region", {
+        name: "A change this page can't show, change 2 of 2",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(group).queryByRole("button", { name: /Send invitation/ }),
+    ).not.toBeInTheDocument();
+    // The contract change beside it is still shown in full.
+    expect(
+      within(group).getByRole("button", { name: "Approve change 1 of 2" }),
+    ).toBeEnabled();
+  });
+
+  it("offers only Deny for an unknown kind of request on its own", async () => {
+    const operationId = "3e5a7c9b-1d3f-4b5c-8e7a-9c1b3d5f7a2e";
+    const submit = showTask({
+      ...inviting,
+      approvals: [
+        {
+          kind: "browser_submit",
+          operationId,
+          goalVersion: 2,
+          expiresAt,
+          cost: 0,
+        } as unknown as TaskApproval,
+      ],
+    });
+    render(taskCard());
+    const group = screen.getByRole("group", {
+      name: "A change needs your approval",
+    });
+    expect(group).not.toHaveTextContent("doesn't sign the contract");
+    expect(group).not.toHaveTextContent("checks your primary calendar");
+    const unknown = within(group).getByRole("region", {
+      name: "A change this page can't show",
+    });
+    expect(within(unknown).getAllByRole("button")).toHaveLength(1);
+    await userEvent.click(
+      within(unknown).getByRole("button", { name: "Deny" }),
+    );
+    expect(submit).toHaveBeenCalledWith({
+      type: "approval",
+      operationId,
+      approved: false,
+    });
+  });
+
+  it("disables both answers and says nothing was sent once the approval has expired", () => {
+    vi.setSystemTime(new Date(expiresAt));
+    // The server read the task at the expiry.
+    showTask({ ...inviting, asOf: expiresAt });
+    render(taskCard());
+    const card = screen.getByRole("region", {
+      name: "Send calendar invitation",
+    });
+    const send = within(card).getByRole("button", { name: "Send invitation" });
+    expect(send).toBeDisabled();
+    // The card offers no answer, so it names the way on.
+    expect(send).toHaveAccessibleDescription(expiredNote);
+    expect(within(card).getByRole("button", { name: "Deny" })).toBeDisabled();
+    expect(card).not.toHaveTextContent("can't take it back");
+    // Focus moves only when it was on an answer.
+    expect(
+      within(card).getByRole("heading", { name: "Send calendar invitation" }),
+    ).not.toHaveFocus();
+    // The task itself can still be redirected or stopped.
+    expect(
+      screen.getByRole("button", { name: "Change direction" }),
+    ).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+  });
+
+  it("disables both answers when the approval expires while shown, however far off it was", () => {
+    const day = 86_400_000;
+    vi.useFakeTimers();
+    // Thirty days is longer than one setTimeout can wait (2^31 - 1 ms, about 24.9 days).
+    const now = new Date(Date.parse(expiresAt) - 30 * day);
+    vi.setSystemTime(now);
+    showTask({ ...inviting, asOf: now.toISOString() });
+    render(taskCard());
+    const send = screen.getByRole("button", { name: "Send invitation" });
+    const deny = screen.getByRole("button", { name: "Deny" });
+    deny.focus();
+
+    act(() => {
+      vi.advanceTimersByTime(30 * day - 1);
+    });
+    expect(send).toBeEnabled();
+    expect(deny).toBeEnabled();
+    expect(deny).toHaveFocus();
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(send).toBeDisabled();
+    expect(deny).toBeDisabled();
+    // Focus on a disabled answer would drop to the page, so it moves to the request's heading.
+    expect(
+      screen.getByRole("heading", { name: "Send calendar invitation" }),
+    ).toHaveFocus();
+    // Announced politely, as the description Send invitation already points to.
+    expect(send).toHaveAccessibleDescription(expiredNote);
+    expect(screen.getByText(expiredNote)).toHaveAttribute(
+      "aria-live",
+      "polite",
+    );
+  });
+
+  it("keeps the answers while the server's clock leaves time, though this device's clock runs ahead", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-15T10:00:00.000Z"));
+    // The server read the task an hour behind this device's clock, 30 minutes before the expiry.
+    showTask({
+      ...inviting,
+      asOf: "2026-12-15T09:00:00.000Z",
+      approvals: [{ ...invitation, expiresAt: "2026-12-15T09:30:00.000Z" }],
+    });
+    render(taskCard());
+    const send = screen.getByRole("button", { name: "Send invitation" });
+    const deny = screen.getByRole("button", { name: "Deny" });
+    expect(send).toBeEnabled();
+    expect(deny).toBeEnabled();
+    expect(send).not.toHaveAccessibleDescription(expiredNote);
+
+    act(() => {
+      vi.advanceTimersByTime(30 * 60_000 - 1);
+    });
+    expect(send).toBeEnabled();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(send).toBeDisabled();
+    expect(deny).toBeDisabled();
+  });
+
+  it("stops offering answers once the server's clock passed the expiry, though this device's clock runs behind", () => {
+    // The server read the task an hour ahead of this device's clock, 30 minutes after the expiry.
+    showTask({
+      ...inviting,
+      asOf: "2026-12-15T11:00:00.000Z",
+      approvals: [{ ...invitation, expiresAt: "2026-12-15T10:30:00.000Z" }],
+    });
+    render(taskCard());
+    const send = screen.getByRole("button", { name: "Send invitation" });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAccessibleDescription(expiredNote);
+    expect(screen.getByRole("button", { name: "Deny" })).toBeDisabled();
+  });
+});
+
+const sendEffect = (
+  state: TaskEffect["state"],
+  summary: string,
+): TaskEffect => ({
+  operationId: invitation.operationId,
+  tool: "send_invitation",
+  state,
+  summary,
+});
+const inFlight = sendEffect(
+  "executing",
+  "Calendar invitation — sending now. SignLoop checks Google Calendar before doing anything else.",
+);
+const unknownSend = sendEffect(
+  "unknown",
+  "Outcome unknown. Check Google Calendar before trying again.",
+);
+/** The task once the owner approves, before the worker claims the send. */
+const approved: RunSnapshot = {
+  ...inviting,
+  status: "working",
+  message: "Decisions saved. Continuing your task.",
+  expiresAt: null,
+  approvals: undefined,
+};
+/** The claim's progress event, as the server records it. */
+const sending: RunSnapshot = {
+  ...approved,
+  lastSeq: 5,
+  message:
+    "Sending the approved invitation. SignLoop checks Google Calendar before anything else.",
+  effects: [inFlight],
+};
+const changes = () =>
+  within(
+    screen.getByRole("heading", { name: "Changes" }).parentElement!,
+  ).getAllByRole("listitem");
+/** Why a task whose invitation is decided takes no new direction, and no answer while it waits. */
+const noDirection = (outcome: string) =>
+  `${outcome}, so this task can’t take a new direction. Start a new task for a different invitation.`;
+const noAnswer = (outcome: string) =>
+  `${outcome}, so this task can’t take an answer or a new direction. Stop it, then start a new task for a different invitation.`;
+const sentNote = noDirection("The invitation was sent");
+
+describe("an approved invitation being sent", () => {
+  it("withdraws Pause and Change direction from the claim's progress event until the outcome is read back", () => {
+    const submit = showTask(approved);
+    const view = render(taskCard());
+    // Nothing is in flight yet, so the task can still be paused or redirected.
+    expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Change direction" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("heading", { name: "Changes" }),
+    ).not.toBeInTheDocument();
+
+    showTask(sending, submit);
+    view.rerender(taskCard());
+    expect(
+      screen.getByText(sending.message).closest("[role=status]"),
+    ).toHaveTextContent(`Working. ${sending.message}`);
+    expect(changes().map((item) => item.textContent)).toEqual([
+      "Sending · checking the result · Calendar invitation — sending now. SignLoop checks Google Calendar before doing anything else.",
+    ]);
+    // The server refuses both while the send may be in flight.
+    expect(
+      screen.queryByRole("button", { name: "Pause" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Change direction|Answer question/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Queue next" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+
+    // An interrupted send's progress event: its outcome stays unknown until it is read back,
+    // which the worker tries first. Until the task waits, the owner has nothing to check.
+    showTask({ ...sending, lastSeq: 6, effects: [unknownSend] }, submit);
+    view.rerender(taskCard());
+    expect(
+      screen.getByRole("button", { name: /^Working/ }),
+    ).toBeInTheDocument();
+    expect(changes().map((item) => item.textContent)).toEqual([
+      "Outcome unknown · check it before trying again · Outcome unknown. Check Google Calendar before trying again.",
+    ]);
+    expect(
+      screen.queryByRole("button", {
+        name: /^Pause$|Change direction|Answer question|Check Google Calendar/,
+      }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+
+    // The read-back found nothing, so the task waits for the owner to check Google Calendar.
+    showTask(
+      {
+        ...sending,
+        version: 4,
+        lastSeq: 7,
+        status: "needs_input",
+        message: "Outcome unknown. Check Google Calendar before trying again.",
+        expiresAt,
+        effects: [unknownSend],
+      },
+      submit,
+    );
+    view.rerender(taskCard());
+    expect(
+      screen.getByRole("button", { name: /^Outcome unknown/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Check Google Calendar" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("button", {
+        name: /^Pause$|Change direction|Answer question/,
+      }),
+    ).not.toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  // A snapshot sequence the server doesn't produce today, kept safe anyway: Resume leaves one
+  // commit after the resumed task's send turns out unsettled, so focus it held isn't dropped.
+  it("moves focus from Resume to progress when a resumed task's send is unsettled", () => {
+    const submit = showTask({ ...sending, status: "paused", expiresAt, effects: [unknownSend] });
+    const view = render(taskCard());
+    screen.getByRole("button", { name: "Resume" }).focus();
+    showTask({ ...sending, lastSeq: 9, effects: [unknownSend] }, submit);
+    view.rerender(taskCard());
+    expect(screen.queryByRole("button", { name: /^(Pause|Resume)$/ })).not.toBeInTheDocument();
+    expect(screen.getByText(sending.message)).toHaveFocus();
+  });
+
+  it("returns focus to progress after queuing a follow-up while Change direction is withheld", async () => {
+    const view: { current?: ReturnType<typeof render> } = {};
+    const submit = vi.fn(async () => {
+      // The snapshot that shows the queued follow-up arrives before the field closes.
+      showTask({ ...sending, lastSeq: 9, queued: "Send the notes afterwards." }, submit);
+      view.current!.rerender(taskCard());
+      return true;
+    });
+    showTask(sending, submit);
+    view.current = render(taskCard());
+    await userEvent.click(screen.getByRole("button", { name: "Queue next" }));
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Next task · uses one request and the same time limit" }),
+      "Send the notes afterwards.",
+    );
+    await userEvent.click(screen.getByRole("button", { name: /Add to queue/ }));
+    expect(submit).toHaveBeenCalledWith({ type: "queue_next", text: "Send the notes afterwards." });
+    expect(screen.queryByRole("button", { name: /Queue next|Change direction/ })).not.toBeInTheDocument();
+    expect(screen.getByText(sending.message)).toHaveFocus();
+  });
+
+  it("shows the send as in progress and offers no change of direction from then on", async () => {
+    const submit = showTask(approved);
+    const view = render(taskCard());
+    await userEvent.click(
+      screen.getByRole("button", { name: "Change direction" }),
+    );
+    const update = screen.getByRole("textbox", {
+      name: "Update the current task",
+    });
+    await userEvent.type(update, "Move it to Thursday");
+    expect(update).toHaveFocus();
+
+    showTask(sending, submit);
+    view.rerender(taskCard());
+    // The server refuses a change of direction while the send may be in flight.
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    // The focus the update held moves to progress rather than to the page.
+    const progress = screen.getByText(sending.message);
+    expect(progress).toHaveFocus();
+    expect(
+      screen.queryByRole("button", {
+        name: /Change direction|Answer question/,
+      }),
+    ).not.toBeInTheDocument();
+    // Only an unknown outcome, once the task waits, is checked by the owner.
+    expect(
+      screen.queryByRole("button", { name: "Check Google Calendar" }),
+    ).not.toBeInTheDocument();
+    // Pausing would abort the send and leave its outcome unknown, so the server refuses it too.
+    expect(
+      screen.queryByRole("button", { name: "Pause" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Queue next" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+
+    const [item, ...rest] = within(
+      screen.getByRole("heading", { name: "Changes" }).parentElement!,
+    ).getAllByRole("listitem");
+    expect(rest).toHaveLength(0);
+    expect(item!.textContent).toBe(
+      "Sending · checking the result · Calendar invitation — sending now. SignLoop checks Google Calendar before doing anything else.",
+    );
+    // A neutral tone: neither a failure nor an unknown outcome yet.
+    expect(
+      within(item!).getByText("Sending · checking the result"),
+    ).toHaveClass("text-subtle-foreground");
+
+    // Once the invitation is sent, the closed update stays closed and focus stays put. The server
+    // accepts Pause again, but never a new direction: a task sends only one invitation.
+    showTask(
+      { ...sending, effects: [sendEffect("succeeded", "Calendar invitation sent")] },
+      submit,
+    );
+    view.rerender(taskCard());
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(progress).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
+    expect(
+      screen.queryByRole("button", {
+        name: /Change direction|Answer question/,
+      }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(sentNote)).toBeInTheDocument();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("closes an open update when the send starts without moving focus held elsewhere", async () => {
+    const submit = showTask(approved);
+    const view = render(taskCard());
+    await userEvent.click(
+      screen.getByRole("button", { name: "Change direction" }),
+    );
+    const stop = screen.getByRole("button", { name: "Stop" });
+    stop.focus();
+
+    showTask(sending, submit);
+    view.rerender(taskCard());
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(stop).toHaveFocus();
+  });
+
+  it.each(["Pause", "Change direction"])(
+    "moves the focus %s held to progress as the send's start withdraws it",
+    (name) => {
+      const submit = showTask(approved);
+      const view = render(taskCard());
+      const control = screen.getByRole("button", { name });
+      control.focus();
+
+      showTask(sending, submit);
+      view.rerender(taskCard());
+      expect(control).not.toBeInTheDocument();
+      // Not dropped to the page: progress now says the invitation is being sent.
+      expect(screen.getByText(sending.message)).toHaveFocus();
+    },
+  );
+
+  it("keeps focus on Queue next when the send's start withdraws Pause and Change direction", () => {
+    const submit = showTask(approved);
+    const view = render(taskCard());
+    const queue = screen.getByRole("button", { name: "Queue next" });
+    queue.focus();
+
+    showTask(sending, submit);
+    view.rerender(taskCard());
+    expect(
+      screen.queryByRole("button", { name: "Pause" }),
+    ).not.toBeInTheDocument();
+    expect(queue).toHaveFocus();
+  });
+
+  it.each<[string, RunSnapshot["status"], TaskEffect, string, number]>([
+    ["an unknown outcome the task waits on", "needs_input", unknownSend, "Outcome unknown", 1],
+    ["an unknown outcome before the task waits", "working", unknownSend, "Working", 0],
+    ["a send in flight while the task waits", "needs_input", inFlight, "Needs your input", 0],
+  ])(
+    "offers no pause or change of direction for %s, and the check only when it can be made",
+    (_, status, effect, label, checks) => {
+      showTask({ ...sending, status, effects: [effect] });
+      render(taskCard());
+      expect(
+        screen.getByRole("button", { name: new RegExp(`^${label}`) }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", {
+          name: /^Pause$|Change direction|Answer question/,
+        }),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryAllByRole("button", { name: "Check Google Calendar" }),
+      ).toHaveLength(checks);
+      expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+    },
+  );
+
+  it("keeps Resume for a task paused while its send's outcome is unknown", async () => {
+    // Pausing an unsettled send is refused now, but a task paused before that rule may still
+    // wait. Resuming reads the event back before anything else.
+    const submit = showTask({
+      ...sending,
+      status: "paused",
+      message: "Paused. Resume within 24 hours.",
+      expiresAt,
+      effects: [unknownSend],
+    });
+    render(taskCard());
+    expect(
+      screen.queryByRole("button", {
+        name: /Change direction|Answer question|Check Google Calendar/,
+      }),
+    ).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(submit).toHaveBeenCalledWith({ type: "resume" });
+  });
+
+  it("checks Google Calendar for an unknown outcome with the operation alone", async () => {
+    const submit = showTask({
+      ...sending,
+      status: "needs_input",
+      effects: [unknownSend],
+    });
+    render(taskCard());
+    await userEvent.click(
+      screen.getByRole("button", { name: "Check Google Calendar" }),
+    );
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledWith({
+      type: "reconcile",
+      operationId: invitation.operationId,
+    });
+  });
+});
+
+describe("a task whose invitation was sent, declined or refused", () => {
+  const sent = sendEffect(
+    "succeeded",
+    "Google Calendar confirmed the event and was asked to notify the approved guests.",
+  );
+  const declined = sendEffect(
+    "denied",
+    "Calendar invitation — you declined it. Nothing was sent.",
+  );
+  const refused = sendEffect(
+    "failed",
+    "Your calendar was no longer free. The invitation was not sent.",
+  );
+  const outcomes: [string, TaskEffect, string][] = [
+    ["sent", sent, "The invitation was sent"],
+    ["declined", declined, "You declined the invitation"],
+    ["refused", refused, "The invitation couldn’t be sent"],
+  ];
+
+  it.each(outcomes)(
+    "keeps Pause but offers no change of direction once the invitation was %s",
+    (_, effect, outcome) => {
+      showTask({ ...approved, effects: [effect] });
+      render(taskCard());
+      // The server refuses every new direction once the task's one invitation is decided.
+      expect(
+        screen.queryByRole("button", {
+          name: /Change direction|Answer question/,
+        }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText(noDirection(outcome))).toBeInTheDocument();
+      // It still accepts Pause, and the task can queue its next one or stop.
+      expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Queue next" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+    },
+  );
+
+  it.each(outcomes)(
+    "offers no answer to a question once the invitation was %s, and names Stop as the way on",
+    (_, effect, outcome) => {
+      const submit = showTask({
+        ...approved,
+        status: "needs_input",
+        message: "Should I find another time?",
+        expiresAt,
+        effects: [effect],
+      });
+      render(taskCard());
+      expect(
+        screen.getByRole("button", { name: /^Needs your input/ }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", {
+          name: /Answer question|Change direction|^Pause$|Check Google Calendar/,
+        }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+      expect(screen.getByText(noAnswer(outcome))).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Stop" })).toBeEnabled();
+      expect(submit).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps Resume, but no change of direction, for a paused task whose invitation was sent", async () => {
+    const submit = showTask({
+      ...approved,
+      status: "paused",
+      message: "Paused. Resume within 24 hours.",
+      expiresAt,
+      effects: [sent],
+    });
+    render(taskCard());
+    expect(
+      screen.queryByRole("button", { name: /Change direction/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(sentNote)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(submit).toHaveBeenCalledWith({ type: "resume" });
+  });
+
+  it("says nothing about a new direction once the task is stopping", () => {
+    showTask({
+      ...approved,
+      status: "stopping",
+      message: "Stopping your task",
+      effects: [sent],
+    });
+    render(taskCard());
+    expect(screen.queryByText(sentNote)).not.toBeInTheDocument();
+  });
+
+  it("moves the focus Change direction held to progress when the invitation is refused before it is sent", () => {
+    const submit = showTask(approved);
+    const view = render(taskCard());
+    const change = screen.getByRole("button", { name: "Change direction" });
+    change.focus();
+
+    // The send's recheck found the calendar busy, so nothing was ever claimed.
+    const busy: RunSnapshot = {
+      ...approved,
+      lastSeq: 5,
+      message: refused.summary,
+      effects: [refused],
+    };
+    showTask(busy, submit);
+    view.rerender(taskCard());
+    expect(change).not.toBeInTheDocument();
+    expect(screen.getByText(busy.message)).toHaveFocus();
+    expect(
+      screen.getByText(noDirection("The invitation couldn’t be sent")),
+    ).toBeInTheDocument();
+  });
+
+  it("leaves the focus Pause holds in place when the invitation is sent", () => {
+    const submit = showTask(approved);
+    const view = render(taskCard());
+    const pause = screen.getByRole("button", { name: "Pause" });
+    pause.focus();
+
+    showTask({ ...approved, lastSeq: 5, effects: [sent] }, submit);
+    view.rerender(taskCard());
+    expect(pause).toHaveFocus();
+    expect(
+      screen.queryByRole("button", { name: "Change direction" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("closes an update left open when the owner declines the invitation, and moves its focus to progress", async () => {
+    const submit = showTask(inviting);
+    const view = render(taskCard());
+    await userEvent.click(
+      screen.getByRole("button", { name: "Change direction" }),
+    );
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Update the current task" }),
+      "Move it to Thursday",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(submit).toHaveBeenCalledWith({
+      type: "approval",
+      operationId: invitation.operationId,
+      approved: false,
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Deny" })).toBeEnabled(),
+    );
+
+    showTask({ ...approved, version: 4, effects: [declined] }, submit);
+    view.rerender(taskCard());
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.getByText(approved.message)).toHaveFocus();
+    expect(
+      screen.queryByRole("button", { name: "Change direction" }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(noDirection("You declined the invitation")),
+    ).toBeInTheDocument();
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a calendar task's slot and guests", () => {
+  const calendarTask = (calendar: CalendarTask): RunSnapshot => ({
+    ...task,
+    input: { ...task.input, text: "Contract review call.", calendar },
+  });
+  const openDetails = async () => {
+    await userEvent.click(screen.getByRole("button", { name: /Task details/ }));
+    return screen.getByRole("heading", { name: "Calendar" }).parentElement!;
+  };
+
+  it("shows the fixed slot on the meeting's own clock with its zone named, and the guests", async () => {
+    showTask(
+      calendarTask(
+        calendarInput("invite", {
+          // Late evening in Istanbul, where this test machine may be, but 10:00 in New York.
+          window: {
+            start: "2026-12-29T10:00:00-05:00",
+            end: "2026-12-29T10:30:00-05:00",
+            timeZone: "America/New_York",
+          },
+        }),
+      ),
+    );
+    render(taskCard());
+    const details = await openDetails();
+    const [mode, when, guests] = within(details).getAllByRole("paragraph");
+    expect(mode).toHaveTextContent("Invite after approval · owner@studio.test");
+    expect(when).toHaveTextContent(/^When · .*10:00.*10:30.* \(America\/New_York\)$/);
+    expect(when).not.toHaveTextContent("18:00");
+    expect(when).not.toHaveTextContent("T10:00:00");
+    // In the viewer's own locale. The text matcher collapses the range's thin spaces.
+    const range = new Intl.DateTimeFormat(undefined, {
+      weekday: "short",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone: "America/New_York",
+    }).formatRange(
+      new Date("2026-12-29T15:00:00Z"),
+      new Date("2026-12-29T15:30:00Z"),
+    );
+    expect(when).toHaveTextContent(
+      `When · ${range} (America/New_York)`.replace(/\s+/g, " "),
+    );
+    expect(guests).toHaveTextContent(
+      "Guests · client@example.test, counsel.name+review@firm.example",
+    );
+  });
+
+  it.each<[CalendarMode, string[]]>([
+    ["draft", ["Private draft · owner@studio.test", "When ·", "Guest · client@example.test"]],
+    ["availability", ["Check availability · owner@studio.test", "Checking ·"]],
+  ])("names the %s mode, and only the guests a mode takes", async (mode, lines) => {
+    showTask(
+      calendarTask(
+        calendarInput(mode, mode === "draft" ? { guests: ["client@example.test"] } : {}),
+      ),
+    );
+    render(taskCard());
+    const details = await openDetails();
+    const paragraphs = within(details).getAllByRole("paragraph");
+    expect(
+      paragraphs.map((paragraph, index) =>
+        paragraph.textContent!.slice(0, lines[index]?.length),
+      ),
+    ).toEqual(lines);
+    expect(paragraphs[1]).toHaveTextContent("(Europe/Istanbul)");
+  });
+
+  it("adds no calendar details to a task without calendar access", async () => {
+    showTask(task);
+    render(taskCard());
+    await userEvent.click(screen.getByRole("button", { name: /Task details/ }));
+    expect(screen.getByRole("heading", { name: "Your request" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: "Calendar" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("updating a calendar task", () => {
+  const fixed =
+    "The date, time, time zone and guests are fixed for this task. To change them, stop it and start a new one.";
+  const text =
+    " A message can change only the invitation’s title or description.";
+  const veto =
+    " “Draft only” or “don’t send” keeps it a private draft for good.";
+  const calendarTask = (
+    mode: CalendarMode,
+    patch: Partial<RunSnapshot> = {},
+  ): RunSnapshot => ({
+    ...task,
+    input: { ...task.input, calendar: calendarInput(mode) },
+    ...patch,
+  });
+  const question = {
+    status: "needs_input",
+    message: "What should the invitation's title be?",
+    expiresAt,
+  } as const;
+  const update = "Update the current task";
+
+  it.each<[string, RunSnapshot, string, string, string]>([
+    ["a working invite task", calendarTask("invite"), "Change direction", update, fixed + text + veto],
+    [
+      "a paused invite task",
+      calendarTask("invite", { status: "paused", message: "Paused. Resume within 24 hours.", expiresAt }),
+      "Change direction",
+      update,
+      fixed + text + veto,
+    ],
+    ["an invite task's question", calendarTask("invite", question), "Answer question", "Your answer", fixed + text + veto],
+    [
+      "an invite task waiting on its invitation",
+      inviting,
+      "Change direction",
+      update,
+      fixed + text + veto + " Sending requires a new approval.",
+    ],
+    ["a draft task", calendarTask("draft"), "Change direction", update, fixed + text],
+    ["a draft task's question", calendarTask("draft", question), "Answer question", "Your answer", fixed + text],
+    [
+      "an availability task",
+      calendarTask("availability"),
+      "Change direction",
+      update,
+      "The date, time and time zone are fixed for this task. To change them, stop it and start a new one.",
+    ],
+    [
+      "an availability task's question",
+      calendarTask("availability", question),
+      "Answer question",
+      "Your answer",
+      "The date, time and time zone are fixed for this task. To change them, stop it and start a new one.",
+    ],
+  ])(
+    "says what a message can still change when updating %s",
+    async (_, snapshot, trigger, field, note) => {
+      showTask(snapshot);
+      render(taskCard());
+      await userEvent.click(screen.getByRole("button", { name: trigger }));
+      expect(
+        screen.getByRole("textbox", { name: field }),
+      ).toHaveAccessibleDescription(note);
+    },
+  );
+
+  it("promises only what the request rules do: “draft only” or “don’t send” keeps a private draft for good", () => {
+    const run = (text: string, amendments: string[] = []) => ({
+      input: { ...calendarTask("invite").input, text },
+      work: { ...initialWork(), amendments },
+      asOf: new Date(task.asOf),
+    });
+    const request = "Contract review call. Walk the client through the liability cap.";
+    expect(calendarMode(run(request))).toBe("invite");
+    expect(calendarMode(run(`Draft only. ${request}`))).toBe("draft");
+    expect(calendarMode(run(request, ["Don’t send it."]))).toBe("draft");
+    // Nothing lifts the veto, not even a later message that says to send it.
+    expect(calendarMode(run(`Draft only. ${request}`, ["Send it."]))).toBe("draft");
+    expect(calendarMode(run(request, ["Don’t send it.", "Send it now."]))).toBe("draft");
+  });
+});
+
+describe("queuing the next task", () => {
+  const nextTask = "Next task · uses one request and the same time limit";
+
+  it("describes the field of a calendar task's next task as starting without calendar access", async () => {
+    showTask({
+      ...task,
+      input: {
+        ...task.input,
+        calendar: calendarInput("invite"),
+      },
+    });
+    render(taskCard());
+    await userEvent.click(screen.getByRole("button", { name: "Queue next" }));
+    expect(
+      screen.getByRole("textbox", { name: nextTask }),
+    ).toHaveAccessibleDescription("A queued task starts without calendar access.");
+  });
+
+  it("adds no calendar note to the next task of a task without calendar access", async () => {
+    showTask(task);
+    render(taskCard());
+    await userEvent.click(screen.getByRole("button", { name: "Queue next" }));
+    expect(
+      screen.getByRole("textbox", { name: nextTask }),
+    ).not.toHaveAccessibleDescription();
+    expect(screen.queryByText(/calendar access/)).not.toBeInTheDocument();
   });
 });

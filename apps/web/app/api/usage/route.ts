@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUserId } from "@/lib/api-auth";
-import { taskAccess } from "@/lib/chat-runs/policy";
+import { taskAccess, taskCalendarEnabled } from "@/lib/chat-runs/policy";
 import { getInferenceQuota } from "@/lib/server-db";
 import {
   INFERENCE_POLICY,
@@ -19,10 +19,21 @@ export async function GET() {
   }
   try {
     const { account, service } = await getInferenceQuota(authed.userId);
+    let tasks: UsageResponse["tasks"] = taskAccess(authed.userId);
+    if (tasks && taskCalendarEnabled(authed.userId)) {
+      const { calendarConfigured, calendarAccount } = await import("@/lib/chat-runs/calendar/connection");
+      if (calendarConfigured()) {
+        const calendar = await calendarAccount(authed.userId);
+        if (calendar) {
+          const { allowsInvitations } = await import("@/lib/chat-runs/calendar/access");
+          tasks = {...tasks,calendar:{...calendar,send:calendar.send && allowsInvitations(authed.userId)}};
+        }
+      }
+    }
     const body: UsageResponse = {
       account,
       shared: INFERENCE_POLICY.shared,
-      tasks: taskAccess(authed.userId),
+      tasks,
       service,
     };
     return NextResponse.json(body, {

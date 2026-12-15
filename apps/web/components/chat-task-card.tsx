@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useMessage } from "@assistant-ui/react";
 import { readTask } from "@/lib/chat-runs/client";
 import {
@@ -22,6 +22,12 @@ import {
   type SourceRef,
 } from "@/lib/chat-runs/types";
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
+import type { TaskEffect } from "@/lib/chat-approval";
+import type {
+  CalendarMode,
+  CalendarTask,
+  CalendarWindow,
+} from "@/lib/chat-runs/calendar/types";
 import {
   TaskApprovals,
   TaskEffects,
@@ -274,6 +280,59 @@ export function MessageCodeRuns() {
   );
 }
 
+const calendarModes: Record<CalendarMode, string> = {
+  availability: "Check availability",
+  draft: "Private draft",
+  invite: "Invite after approval",
+};
+
+/** The slot as the meeting's own clock reads it, in the viewer's locale, with its zone named. */
+function describeSlot({ start, end, timeZone }: CalendarWindow) {
+  try {
+    const range = new Intl.DateTimeFormat(undefined, {
+      weekday: "short",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone,
+    }).formatRange(new Date(start), new Date(end));
+    return `${range} (${timeZone})`;
+  } catch {
+    return `${start} to ${end} (${timeZone})`;
+  }
+}
+
+/** The calendar access, slot and guests the task was started with. None of them change. */
+function CalendarDetails({ calendar }: { calendar: CalendarTask }) {
+  const { account, mode, window: slot, guests } = calendar;
+  return (
+    <div>
+      <h2 className="font-medium">Calendar</h2>
+      <p className="text-subtle-foreground">
+        {calendarModes[mode] ?? mode} · <bdi>{account.email}</bdi>
+      </p>
+      {slot && (
+        <p>
+          <span className="text-muted-foreground">
+            {mode === "availability" ? "Checking" : "When"} ·{" "}
+          </span>
+          {describeSlot(slot)}
+        </p>
+      )}
+      {mode !== "availability" && guests?.length > 0 && (
+        <p>
+          <span className="text-muted-foreground">
+            {guests.length === 1 ? "Guest" : "Guests"} ·{" "}
+          </span>
+          {guests.join(", ")}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function TaskDetails({ task }: { task: RunSnapshot }) {
   return (
     <div className="space-y-3 border-t px-4 py-3 text-sm [overflow-wrap:anywhere]">
@@ -293,6 +352,9 @@ function TaskDetails({ task }: { task: RunSnapshot }) {
           </p>
         ))}
       </div>
+      {task.input.calendar && (
+        <CalendarDetails calendar={task.input.calendar} />
+      )}
       {task.requirements.length > 0 && (
         <div>
           <h2 className="font-medium">Requirements</h2>
@@ -386,6 +448,54 @@ function TaskDetails({ task }: { task: RunSnapshot }) {
 
 type Editor = "steer" | "queue_next";
 
+/** What an editor's field says about how its text is read, if anything. A calendar task's slot
+ * and guests came from the composer's fields when it started, so no message changes them. */
+function editorNote(task: RunSnapshot, editor: Editor, approving: boolean) {
+  const calendar = task.input.calendar;
+  if (editor === "queue_next")
+    return calendar
+      ? "A queued task starts without calendar access."
+      : undefined;
+  if (!calendar)
+    return approving
+      ? "Approvals apply only to the current direction. After a change, SignLoop asks again before saving anything."
+      : undefined;
+  const availability = calendar.mode === "availability";
+  return [
+    `The date, time${availability ? " and time zone are" : ", time zone and guests are"} fixed for this task. To change them, stop it and start a new one.`,
+    !availability &&
+      "A message can change only the invitation’s title or description.",
+    // Only invite mode can send, and a veto lasts for the rest of the task.
+    calendar.mode === "invite" &&
+      "“Draft only” or “don’t send” keeps it a private draft for good.",
+    approving && "Sending requires a new approval.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/** How a calendar task's one invitation was decided, if it was: sent, declined or refused. */
+function decision(state: TaskEffect["state"]) {
+  switch (state) {
+    case "succeeded":
+      return "The invitation was sent";
+    case "denied":
+      return "You declined the invitation";
+    case "failed":
+      return "The invitation couldn’t be sent";
+    default:
+      return undefined;
+  }
+}
+
+/** Why a task whose invitation is decided offers no answer or change of direction. The server
+ * refuses both, since a task never sends a second invitation. */
+function decidedNote(outcome: string, waiting: boolean) {
+  return waiting
+    ? `${outcome}, so this task can’t take an answer or a new direction. Stop it, then start a new task for a different invitation.`
+    : `${outcome}, so this task can’t take a new direction. Start a new task for a different invitation.`;
+}
+
 /** Recovers only the focus an answer's buttons took with them, never moving it elsewhere:
  * to the named request's heading, or to the progress line once no request waits. */
 function refocus(
@@ -429,8 +539,10 @@ export function ChatTaskCard({
   const [editor, setEditor] = useState<Editor>();
   const [draft, setDraft] = useState({ steer: "", queue_next: "" });
   const details = useId();
-  const steerNote = useId();
+  const noteId = useId();
+  const form = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const pause = useRef<HTMLButtonElement>(null);
   const direction = useRef<HTMLButtonElement>(null);
   const queue = useRef<HTMLButtonElement>(null);
   const card = useRef<HTMLElement>(null);
@@ -439,12 +551,24 @@ export function ChatTaskCard({
   const approvals =
     task?.status === "needs_input" ? (task.approvals ?? []) : [];
   const approving = approvals.length > 0;
-  const question = task?.status === "needs_input" && !approving;
+  const sends = task?.effects?.filter((effect) => effect.tool === "send_invitation") ?? [];
+  const unknown = sends.find((effect) => effect.state === "unknown");
+  // The server refuses Pause and a change of direction while a send may be in flight or its
+  // outcome is unknown. Only an unknown one, once the task waits, can be checked in Google Calendar.
+  const unsettled = !!(unknown ?? sends.find((effect) => effect.state === "executing"));
+  // Once the invitation is sent, declined or refused, the server takes no new direction or answer
+  // for good. Pause, Resume and Stop stay: the server accepts them.
+  const decided = unsettled
+    ? undefined
+    : sends.map((effect) => decision(effect.state)).find(Boolean);
+  const recheck = task?.status === "needs_input" && unknown;
+  const waits = task?.status === "needs_input" && !approving;
+  const question = waits && !unsettled && !decided;
   const paused = task?.status === "paused";
   const statusLabel = task
     ? approving
       ? "Needs your approval"
-      : labels[task.status]
+      : recheck ? "Outcome unknown" : labels[task.status]
     : undefined;
   const [deciding, setDeciding] = useState<ApprovalChoice>();
   // The request just answered. Once the snapshot shows its answer, focus moves on.
@@ -481,7 +605,8 @@ export function ChatTaskCard({
     if (editor) input.current?.focus();
     else if (dismissed.current) {
       const trigger = dismissed.current === "steer" ? direction : queue;
-      (trigger.current ?? direction.current)?.focus();
+      // Change direction may be withheld and Queue next gone once a follow-up is queued.
+      (trigger.current ?? direction.current ?? progress.current)?.focus();
       dismissed.current = null;
     }
   }, [editor]);
@@ -489,6 +614,46 @@ export function ChatTaskCard({
     dismissed.current = mode;
     setEditor(undefined);
   }
+  // The server refuses a change of direction while a send is unsettled and once it is decided, and
+  // Pause only while it is unsettled. Those controls are withdrawn and an open update closes,
+  // keeping its draft. They leave one commit after the snapshot that refuses them, so focus they
+  // hold, or that the update already lost, moves to progress first.
+  const blocked = unsettled || !!decided;
+  const [withdrawn, setWithdrawn] = useState(false);
+  useLayoutEffect(() => {
+    if (!blocked) {
+      setWithdrawn(false);
+      return;
+    }
+    const steering = editor === "steer";
+    if (withdrawn && !steering) return;
+    const active = document.activeElement ?? document.body;
+    if (
+      active === direction.current ||
+      (steering &&
+        (active === document.body || !!form.current?.contains(active)))
+    )
+      progress.current?.focus();
+    if (steering) setEditor(undefined);
+    setWithdrawn(true);
+  }, [blocked, withdrawn, editor]);
+  const withhold = blocked && withdrawn;
+  // Pause is refused while a send is unsettled; Resume stays, since the server accepts it and
+  // reads an unknown send back first. The control leaves one commit after it is refused, also
+  // when a paused task resumes into that state, so focus it holds moves to progress first.
+  const [withholdPause, setWithholdPause] = useState(false);
+  useLayoutEffect(() => {
+    if (!unsettled || paused) {
+      setWithholdPause(false);
+      return;
+    }
+    if (withholdPause) return;
+    if (document.activeElement === pause.current) progress.current?.focus();
+    setWithholdPause(true);
+  }, [unsettled, paused, withholdPause]);
+  const decidedText =
+    decided && controls ? decidedNote(decided, waits) : undefined;
+  const note = task && editor ? editorNote(task, editor, approving) : undefined;
   const checked = task?.requirements.filter((item) => item.checked).length ?? 0;
   const actionClass = "min-h-9 px-2.5 [@media(pointer:coarse)]:min-h-11";
   return (
@@ -549,6 +714,9 @@ export function ChatTaskCard({
               {new Date(task.expiresAt).toLocaleString()}.
             </p>
           )}
+          {decidedText && (
+            <p className="text-subtle-foreground">{decidedText}</p>
+          )}
           {task?.queued && (
             <p className="text-subtle-foreground">
               Queued next · {task.queued}
@@ -568,11 +736,13 @@ export function ChatTaskCard({
             </p>
           )}
         </div>
-        {task && approving && (
+        {state && approving && (
           <div className="px-4 pb-3 text-sm [overflow-wrap:anywhere]">
             <TaskApprovals
               approvals={approvals}
-              goalVersion={task.goalVersion}
+              goalVersion={state.task.goalVersion}
+              asOf={state.task.asOf}
+              received={state.received}
               busy={deciding}
               disabled={!!pending || !!deciding}
               onDecide={(choice) => void decide(choice)}
@@ -593,6 +763,7 @@ export function ChatTaskCard({
         <div className="shrink-0 border-t p-2">
           {editor && (
             <form
+              ref={form}
               className="space-y-2 px-1 py-1"
               onSubmit={async (event) => {
                 event.preventDefault();
@@ -611,9 +782,7 @@ export function ChatTaskCard({
                     : "Update the current task"}
                 <textarea
                   ref={input}
-                  aria-describedby={
-                    approving && editor === "steer" ? steerNote : undefined
-                  }
+                  aria-describedby={note ? noteId : undefined}
                   value={draft[editor]}
                   maxLength={MAX_CHAT_MESSAGE_LENGTH}
                   required
@@ -627,10 +796,9 @@ export function ChatTaskCard({
                   }}
                 />
               </label>
-              {approving && editor === "steer" && (
-                <p id={steerNote} className="text-xs text-muted-foreground">
-                  Approvals apply only to the current direction. After a change,
-                  SignLoop asks again before saving anything.
+              {note && (
+                <p id={noteId} className="text-xs text-muted-foreground">
+                  {note}
                 </p>
               )}
               <div className="flex flex-wrap justify-end gap-1">
@@ -663,10 +831,12 @@ export function ChatTaskCard({
           <div className="flex flex-wrap items-center gap-1">
             {task && !editor && (
               <>
-                {/* Time already waits for the owner, so a wait offers no Pause. */}
-                {task.status !== "needs_input" && (
+                {/* Time already waits for the owner, so a wait offers no Pause. Nor does an
+                    unsettled send: pausing it would abort it and leave its outcome unknown. */}
+                {task.status !== "needs_input" && !withholdPause && (
                   <Button
                     type="button"
+                    ref={pause}
                     size="sm"
                     className={actionClass}
                     variant="outline"
@@ -696,17 +866,33 @@ export function ChatTaskCard({
                       Cancel job and pause
                     </Button>
                   ))}
-                <Button
-                  type="button"
-                  ref={direction}
-                  size="sm"
-                  className={actionClass}
-                  variant={question ? "default" : "ghost"}
-                  disabled={!!pending}
-                  onClick={() => setEditor("steer")}
-                >
-                  {question ? "Answer question" : "Change direction"}
-                </Button>
+                {recheck && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    className={actionClass}
+                    disabled={!!pending}
+                    onClick={() => {
+                      answered.current = recheck.operationId;
+                      void submit({ type: "reconcile", operationId: recheck.operationId });
+                    }}
+                  >
+                    {pending === "reconcile" ? "Checking…" : "Check Google Calendar"}
+                  </Button>
+                )}
+                {!withhold && (
+                  <Button
+                    type="button"
+                    ref={direction}
+                    size="sm"
+                    className={actionClass}
+                    variant={question ? "default" : "ghost"}
+                    disabled={!!pending}
+                    onClick={() => setEditor("steer")}
+                  >
+                    {question ? "Answer question" : "Change direction"}
+                  </Button>
+                )}
                 {!task.queued && canQueue && (
                   <Button
                     type="button"

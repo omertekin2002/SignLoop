@@ -1051,6 +1051,15 @@ export async function POST(req: Request) {
     // the web-only acknowledgement event. Legacy requests stay request-scoped.
     const choice = isRecord(body) ? body.task : undefined;
     const compute = isRecord(body) ? body.taskCompute : undefined;
+    const calendar = isRecord(body) ? body.taskCalendar : undefined;
+    let calendarSelection;
+    if (calendar !== undefined) {
+      const { calendarSelection: schema } = await import("@/lib/chat-runs/calendar/access");
+      const parsed = schema.safeParse(calendar);
+      if (!parsed.success || (choice !== 30 && choice !== 60) || compute || requestedFocusId || latestUserMessage?.fileIds?.length)
+        return NextResponse.json({error:"Choose a timed calendar task in a general saved chat without files or code."}, {status:400});
+      calendarSelection = parsed.data;
+    }
     if (compute !== undefined && (compute !== true || (choice !== 30 && choice !== 60)))
       return NextResponse.json({ error: "Choose a timed task to run code." }, { status: 400 });
     if (choice !== undefined && req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
@@ -1067,8 +1076,8 @@ export async function POST(req: Request) {
           : null;
       if (budget) {
         if (requestedFocusId && (compute || !taskContractsEnabled(userId))) return NextResponse.json({ error: "Use a quick reply in this contract chat." }, { status: 400 });
-        const { acceptRun, getRunSnapshot } = await import("@/lib/chat-runs/store");
-        const { taskFailure, taskReceipt, missingRun, eventHeaders } = await import("@/lib/chat-runs/http");
+        const { acceptRun, getRunSnapshot, RunError } = await import("@/lib/chat-runs/store");
+        const { taskFailure, taskJson, taskReceipt, missingRun, eventHeaders } = await import("@/lib/chat-runs/http");
         try {
           const accepted = await acceptRun(
             { userId, threadId }, turnId, {
@@ -1077,6 +1086,7 @@ export async function POST(req: Request) {
               budgetMinutes: budget,
               ...(requestedFocusId ? { focusContractId: requestedFocusId } : {}),
               ...(compute === true ? { compute: true } : {}),
+              ...(calendarSelection ? {calendar:calendarSelection}:{}),
             }, operationSignal,
           );
           if ("replay" in accepted) {
@@ -1095,6 +1105,15 @@ export async function POST(req: Request) {
             id: snapshot.id, threadId: snapshot.threadId, turnId, status: snapshot.status,
           }, accepted.quota);
         } catch (error) {
+          // The slot and guests come only from the composer's fields. When
+          // acceptance refuses them, name the first problem and its field so
+          // the composer can show it there. A retry of a turn already accepted
+          // replays above, even once its slot has started.
+          if (calendarSelection && error instanceof RunError && error.code === "calendar") {
+            const { calendarProblem } = await import("@/lib/chat-runs/calendar/access");
+            const problem = await calendarProblem(userId, calendarSelection).catch(() => null);
+            if (problem) return taskJson({ error: problem.problem, field: problem.field }, 400);
+          }
           return taskFailure(error);
         }
       }

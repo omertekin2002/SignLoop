@@ -113,7 +113,7 @@ import { boundCanonicalChatHistory } from "./chat-history-bounds";
 import { admissionLimits, type AdmissionResult } from "./inference-policy";
 import { createAccountExport } from "./account-export";
 import { json, unzip } from "./test-unzip";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { screenshotPng } from "./chat-runs/browser/fixtures";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -299,6 +299,28 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
     localActionId: actionId("local"), deniedActionId: actionId("external"), sourceId, passage, fileId,
     versionIds, drafts, captureId, capture,
   };
+}
+
+/**
+ * A Google Calendar connection and a pending consent (migration 035), with placeholder
+ * ciphertexts and digests. Without a usable encryption key, removing them asks Google nothing.
+ * Every text value an export must leave out contains "-secret-".
+ */
+async function seedCalendar(userId: string, tag: string) {
+  const db = pool.current!;
+  const email = `calendar-${tag}@example.test`;
+  const { rows: [connection] } = await db.query<{ id: string }>(
+    `INSERT INTO calendar_connections(user_id, id, email, can_send, subject_digest, scope, refresh_token,
+       access_token, access_expires_at)
+     VALUES ($1, gen_random_uuid(), $2, true, $3, $4, $5, $6, now() + interval '1 hour') RETURNING id`,
+    [userId, email, randomBytes(32), `scope-secret-${tag}`, randomBytes(64), randomBytes(64)],
+  );
+  await db.query(
+    `INSERT INTO calendar_oauth_states(user_id, state_digest, nonce_digest, verifier, can_send, expires_at)
+     VALUES ($1, $2, $3, $4, false, now() + interval '10 minutes')`,
+    [userId, randomBytes(32), randomBytes(32), randomBytes(64)],
+  );
+  return { email, connectionId: connection!.id };
 }
 
 /** Rows in each migration-030 table for these tasks, by run id so a missed cascade shows up. */
@@ -5318,6 +5340,7 @@ describe.skipIf(!connectionString)("database integration", () => {
         [thread.id, Buffer.from("png")],
       );
       await upsertUserSettings({ userId, personality: "bare-llm" });
+      await seedCalendar(userId, crypto.randomUUID());
       expect(await claimGenerationOperation(userId, "contract", contracts[0]!.id, 60)).toBeTypeOf("function");
       expect(await claimGenerationOperation(userId, "chat", thread.id, 60)).toBeTypeOf("function");
       // Acceptance holds this lease. A later short turn cannot start alongside a live task.
@@ -5359,6 +5382,8 @@ describe.skipIf(!connectionString)("database integration", () => {
       chatFiles: await count("chat_files", "thread_id = ANY($1::uuid[])", [account.threadIds]),
       ...(await chatRunRows(account.runs.runIds)),
       settings: await count("user_settings", "user_id = $1", [account.userId]),
+      calendarConnections: await count("calendar_connections", "user_id = $1", [account.userId]),
+      calendarConsents: await count("calendar_oauth_states", "user_id = $1", [account.userId]),
       leases: await count("generation_operations", "entity_key LIKE '%:' || $1 || ':%'", [account.userId]),
       admissions: await count("chat_admissions", "principal = $1", [account.principal]),
       budgets: await count("chat_request_budgets", "bucket = $1", [account.principal]),
@@ -5546,12 +5571,13 @@ describe.skipIf(!connectionString)("database integration", () => {
       await saveChatFileForUser({ userId, threadId: thread.id, file: chatFile, data: chatBytes });
       const runs = await seedChatRuns(thread.id, tag, { user: turn[0]!.id, assistant: turn[1]!.id });
       await upsertUserSettings({ userId, personality: "bare-llm" });
+      const calendar = await seedCalendar(userId, tag);
       expect(await claimGenerationOperation(userId, "contract", contract.id, 60)).toBeTypeOf("function");
       await pool.current!.query(
         "INSERT INTO chat_admissions(token, principal, expires_at) VALUES ($1, $2, now() + interval '1 minute')",
         [crypto.randomUUID(), principal],
       );
-      return { userId, principal, tag, project, contextDocument, contextBytes, contract, unnoted, notes, uploads, thread, chatFile, chatBytes, webSources, turn, runs };
+      return { userId, principal, tag, project, contextDocument, contextBytes, contract, unnoted, notes, uploads, thread, chatFile, chatBytes, webSources, turn, runs, calendar };
     }
 
     try {
@@ -5594,6 +5620,8 @@ describe.skipIf(!connectionString)("database integration", () => {
       ]);
       expect(data.chatImages).toHaveLength(1);
       expect(data.settings).toMatchObject({ personality: "bare-llm", primaryModel: null });
+      // The connected account and its permission only: no connection id, scope, tokens or consent.
+      expect(data.calendarConnection).toEqual({ email: owner.calendar.email, canSend: true, connectedAt: expect.any(Date) });
 
       // Tasks: the request, goal, owner instructions, progress, decided changes, captured sources
       // and every draft version, in task order.
@@ -5683,6 +5711,7 @@ describe.skipIf(!connectionString)("database integration", () => {
         other.userId, other.tag, other.project.id, other.contract.id, other.unnoted.id, other.thread.id, other.chatFile.id,
         ...other.runs.runIds, ...other.runs.versionIds, other.runs.sourceId, other.runs.captureId,
         createHash("sha256").update(other.runs.capture.screenshot).digest("hex"),
+        other.calendar.email, other.calendar.connectionId, owner.calendar.connectionId,
       ]) {
         expect(exportedText).not.toContain(id);
       }
@@ -5728,6 +5757,9 @@ describe.skipIf(!connectionString)("database integration", () => {
       expect(chatsJson.map((row) => [row.id, row.plan?.items])).toEqual([
         [owner.thread.id, [{ text: `Plan ${owner.tag}`, status: "in_progress" }]],
       ]);
+      expect(json(entries, `${root}/calendar.json`)).toEqual({
+        email: owner.calendar.email, canSend: true, connectedAt: expect.any(String),
+      });
       expect(contractsJson[0]!.files.map((file) => file.path)).toEqual([
         `files/contracts/${owner.contract.id}/lease.txt`,
         `files/contracts/${owner.contract.id}/lease (2).txt`,

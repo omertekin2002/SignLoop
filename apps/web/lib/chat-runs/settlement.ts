@@ -16,6 +16,9 @@ import {
   taskBrowserEnabled,
 } from "./policy";
 import { effectDigest, effectSummary, readEffects } from "./approvals";
+import { currentCalendar } from "./calendar/access";
+import { readCalendarActions,calendarDigest } from "./calendar/evidence";
+import { calendarAnswer } from "./calendar/result";
 import { confirmContractResults } from "./contract-results";
 import { contractTarget, verifiedFocus } from "./focus";
 import { promoteFiles } from "./artifacts";
@@ -82,6 +85,7 @@ export function candidateDigest(work: RunWork) {
     amendments: work.amendments,
     evidenceDigest: work.evidenceDigest,
     ...(work.effectDigest ? { effectDigest: work.effectDigest } : {}),
+    ...(work.calendarDigest ? {calendarDigest:work.calendarDigest} : {}),
     ...(work.quoteChecks ? { quoteChecks: work.quoteChecks } : {}),
     ...(work.computeProof ? { computeProof: work.computeProof } : {}),
     exceptions: work.exceptions ?? [],
@@ -210,6 +214,14 @@ async function authorizePublication(
   )
     throw new RunError("unverified");
   await confirmContractResults(db, row, effects);
+  if (row.input.calendar || row.runtimeVersion===3) {
+    await currentCalendar(row,db);
+    const actions = await readCalendarActions(db,row);
+    if (row.work.calendarDigest!==calendarDigest(actions) ||
+        row.work.candidate?.text!==calendarAnswer(row,actions) ||
+        row.work.candidate?.files.length || pages.length)
+      throw new RunError("unverified");
+  }
   if (!taskFilesEnabled(row.userId)) {
     const workspace = await db.query(
       `SELECT 1 FROM chat_run_actions WHERE run_id=$1 AND state='succeeded'
@@ -313,9 +325,14 @@ export async function settleRun(lease: Lease, finish: Finish) {
     const answer =
       finish.status === "completed"
         ? [
-            appendWebSourcesToMessage(work.candidate!.text, sources, {
-              readThisTurn: sources.map((s) => s.number),
-            }),
+            // A calendar answer is published exactly as verified: it has no web
+            // sources, and citation normalization would rewrite the owner's own
+            // title or description inside its fence.
+            row.input.calendar
+              ? work.candidate!.text
+              : appendWebSourcesToMessage(work.candidate!.text, sources, {
+                  readThisTurn: sources.map((s) => s.number),
+                }),
             ...effects
               .filter((a) => a.state === "obsolete" && a.approved)
               .map(effectSummary),
@@ -380,6 +397,7 @@ export async function settleRun(lease: Lease, finish: Finish) {
             agentMessages:
               status === "completed" &&
               !row.input.compute &&
+              !row.input.calendar &&
               !row.focus &&
               !effects.length
                 ? work.history

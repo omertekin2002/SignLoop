@@ -5,6 +5,8 @@ import { buildAuthoritativeUtcTimeContext } from "@repo/chat-engine/chat-time";
 import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
 import { extractQuotations, checkQuotations } from "@/lib/chat-quote-checks";
 import { checkTaskQuotations, quotationRule } from "./focus-quotes";
+import {calendarDigest} from "./calendar/evidence";
+import {calendarAnswer, chosenSlot} from "./calendar/result";
 import { checkContractResults, contractReceipt } from "./contract-results";
 import { requestedContractWrites } from "./contract-menu";
 import { effectDigest, isEffect } from "./approvals";
@@ -31,7 +33,7 @@ import type { Lease, RunRow, SourceCapture, Verdict } from "./types";
 import { checkComputation } from "./compute/verify";
 import { verifyBrowser } from "./browser/verify";
 import { isProgram, proofDigest } from "./compute/jobs";
-import { verifyTaskFiles } from "./verify-files";
+import { verifyTaskFiles, type VerifiedFiles } from "./verify-files";
 
 const reviewSchema = z.strictObject({
   items: z
@@ -245,15 +247,25 @@ async function inspect(run: RunRow, ctx: TaskContext) {
       return draft;
     }),
   );
-  const checked = await verifyTaskFiles({
-    request,
-    answer: candidate.text,
-    files,
-    sources: ctx.sources,
-  });
+  // A calendar task has no file, browser or computation tools, and its answer
+  // must equal the application-written calendarAnswer (checked below). These
+  // heuristics would only misread the owner's request or the fenced owner text,
+  // and no repair could change the answer. Its exceptions stay a stable [].
+  const calendar = !!run.input.calendar;
+  const checked: VerifiedFiles = calendar
+    ? { failures: [], exceptions: [], opened: [] }
+    : await verifyTaskFiles({
+        request,
+        answer: candidate.text,
+        files,
+        sources: ctx.sources,
+      });
   const { failures, exceptions, opened } = checked;
-  const computation = await checkComputation(run, ctx, files, failures);
-  verifyBrowser(request, candidate.text, ctx.sources, ctx.actions, failures);
+  const computation = calendar
+    ? undefined
+    : await checkComputation(run, ctx, files, failures);
+  if (!calendar)
+    verifyBrowser(request, candidate.text, ctx.sources, ctx.actions, failures);
   if (run.work.deliveryIds?.some((id) => !files.some((f) => f.id === id)))
     failures.push(
       "A selected version has changed. Use deliver_file again with the current versions.",
@@ -277,7 +289,9 @@ async function inspect(run: RunRow, ctx: TaskContext) {
     );
   const reads = ctx.sources.filter((s) => s.status >= 200 && s.status < 300);
   const written = [candidate.text, ...opened.map((f) => f.text)];
-  if (!run.focus && needsSources(request) && !reads.length)
+  // A calendar task has no research tools. Its application-written answer is
+  // checked against the saved calendar evidence below instead.
+  if (!run.focus && !run.input.calendar && needsSources(request) && !reads.length)
     failures.push("Read a public page that confirms the requested facts.");
   if (exceptions.length && !run.work.requirements.some((r) => r.exception))
     failures.push(
@@ -382,8 +396,9 @@ async function inspect(run: RunRow, ctx: TaskContext) {
         "Read the relevant text of the selected contract before answering.",
       );
   } else if (
-    /\b(?:quotations?|quotes?|verbatim|cite|citing)\b/i.test(request) ||
-    needsSources(request)
+    !run.input.calendar &&
+    (/\b(?:quotations?|quotes?|verbatim|cite|citing)\b/i.test(request) ||
+      needsSources(request))
   ) {
     const evidence = [
       ...reads.map((s) => s.passage),
@@ -406,30 +421,39 @@ async function inspect(run: RunRow, ctx: TaskContext) {
           );
     }
   }
-  checkContractResults(run, ctx.actions, candidate.text, failures);
+  if (run.input.calendar) {
+    const answer = calendarAnswer(run,ctx.actions);
+    if (!answer || answer!==candidate.text || files.length || ctx.sources.length)
+      failures.push("Complete the exact authorized calendar action and wait for evidence. Never describe an unverified invitation as sent.");
+  } else checkContractResults(run, ctx.actions, candidate.text, failures);
   const recorded = ctx.actions.some(
     (a) => a.tool === "record_decision" && contractReceipt(a),
   );
   const unsupported = recorded
     ? request.replace(/\brecord (?:a |the |my )?decision\b/gi, "")
     : request;
+  // A calendar answer must equal the application-written calendarAnswer (checked
+  // above). Its fenced title and description are the owner's own text, so the
+  // claim and file heuristics below would only misread them.
   if (
-    /\b(?:I|we)(?:['’]ve| have)? (?:just |already )?(?:sent|emailed|booked|ordered|purchased|paid|invited|published|submitted|signed)\b|\b(?:invite|invitation|e-?mail|message|order|payment|meeting|appointment) (?:was |is |has been )?(?:successfully )?(?:sent|issued|booked|scheduled|paid|placed|submitted)\b/i.test(
+    !run.input.calendar &&
+    (/\b(?:I|we)(?:['’]ve| have)? (?:just |already )?(?:sent|emailed|booked|ordered|purchased|paid|invited|published|submitted|signed)\b|\b(?:invite|invitation|e-?mail|message|order|payment|meeting|appointment) (?:was |is |has been )?(?:successfully )?(?:sent|issued|booked|scheduled|paid|placed|submitted)\b/i.test(
       candidate.text,
     ) ||
-    (!ctx.actions.some(contractReceipt) &&
-      /\b(?:I|we)(?:['’]ve| have)? (?:just |already )?changed your\b/i.test(
-        candidate.text,
-      ))
+      (!ctx.actions.some(contractReceipt) &&
+        /\b(?:I|we)(?:['’]ve| have)? (?:just |already )?changed your\b/i.test(
+          candidate.text,
+        )))
   )
     failures.push(
       "Remove the claim that an external or account action was completed. This task has no receipt.",
     );
-  if (requiresUnsupportedAction(unsupported))
+  if (!run.input.calendar && requiresUnsupportedAction(unsupported))
     failures.push(
       "This request requires an external or account change. Complete the independent work and ask the owner whether a private draft would suffice.",
     );
   if (
+    !run.input.calendar &&
     !files.length &&
     /\b(?:(?:file|pdf|docx|txt|xlsx|csv|workbook|spreadsheet|script|report|document|downloads?)s? (?:is |are |has been |have been )?(?:ready|attached|available for download)|(?:I |I['’]ve |I've |I have )attached (?:the |a |your )?(?:files?|pdf|docx|txt|xlsx|csv|workbooks?|spreadsheets?|scripts?|reports?|documents?))\b/i.test(
       candidate.text,
@@ -484,6 +508,7 @@ export async function verifyCandidate(
     reviewBytes,
     evidenceDigest: currentEvidence(ctx),
     effectDigest: effectDigest(ctx.actions),
+    calendarDigest: run.input.calendar ? calendarDigest(ctx.actions) : undefined,
     quoteChecks: inspection.quoteChecks,
     computeProof: script
       ? {
@@ -549,6 +574,7 @@ export function reviewVerdicts(
     if (
       verdict.status === "passed" &&
       !run.focus &&
+      !run.input.calendar &&
       needsSources(requirement.criterion) &&
       needsSources(requestFor(run)) &&
       !verdict.sourceIds.length
@@ -655,6 +681,7 @@ function reviewRequest(
   return {
     instructions: [
       reviewer,
+      run.input.calendar ? "This task is limited to one Google Calendar operation. The owner chose the slot and guests in SignLoop's own fields, and no request text can change them: " + chosenSlot(run.input.calendar) + ". Verify that the answer shows exactly this slot and these guests, and check its contents and scope against the request. A private draft creates no event. Only the owner's primary availability was checked, not any guest calendar. A confirmed event does not prove receipt of email. SignLoop writes this answer from saved calendar evidence. Its fenced text block is the invitation's title and description, written from the owner's request, not a claim by the assistant. This task has no web research, so do not require public sources." : "",
       run.focus
         ? "This task concerns one private contract. Check contract claims against the consulted text and saved records. Check requested changes against exact inputs and successful receipts. A denied, outdated or proposed change is not complete. Do not require public citations for the contract."
         : "",
@@ -683,6 +710,7 @@ export function prepareReview(
     (run.input.compute &&
       run.work.computeProof?.digest !== proofDigest(ctx.actions)) ||
     run.work.effectDigest !== effectDigest(ctx.actions) ||
+    (run.input.calendar && run.work.calendarDigest!==calendarDigest(ctx.actions)) ||
     run.work.evidenceDigest !== currentEvidence(ctx)
   )
     throw new RunError("unverified");

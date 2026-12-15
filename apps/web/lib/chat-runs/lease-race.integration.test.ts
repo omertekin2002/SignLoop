@@ -26,11 +26,11 @@ import type { RunInput } from "./types";
 // A short reply's lease (claimGenerationOperation) and a saved task (acceptRun) exclude each
 // other in both directions, and deleting a thread frees its task's slot.
 
-const input: RunInput = {
+const input = {
   text: "Compare these vendors",
   files: [],
   budgetMinutes: 30,
-};
+} satisfies RunInput;
 // The chat route's lease lifetime.
 const SHORT_LEASE_SECONDS = 360;
 

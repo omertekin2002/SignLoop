@@ -4,6 +4,7 @@ export type TaskChoice = "short" | "auto" | TaskBudgetMinutes;
 export type TaskAccess = {
   automatic: boolean;
   contracts?: boolean;
+  calendar?: import("./calendar/types").CalendarAccount;
   files?: boolean;
   compute?: boolean;
 };

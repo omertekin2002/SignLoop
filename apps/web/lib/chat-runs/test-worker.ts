@@ -46,6 +46,7 @@ export async function task(
     files?: RunInput["files"];
     document?: string;
     compute?: true;
+    calendar?: RunInput["calendar"];
     focusContractId?: string;
     fallback?: boolean;
   } = {},
@@ -74,6 +75,7 @@ export async function task(
     files,
     budgetMinutes: 30,
     ...(options.compute ? { compute: true } : {}),
+    ...(options.calendar ? { calendar: options.calendar } : {}),
     ...(options.focusContractId
       ? { focusContractId: options.focusContractId }
       : {}),

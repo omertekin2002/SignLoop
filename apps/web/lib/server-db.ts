@@ -3694,10 +3694,13 @@ export async function deleteAccountForUser(
 ): Promise<void> {
   await ensureSchema();
   const { principal } = admissionLimits(userId);
+  const { removeCalendarConnection } = await import("./chat-runs/calendar/connection");
+  let revoke: (() => Promise<boolean>) | undefined;
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
     await client.query("SELECT id FROM application_users WHERE id = $1 FOR UPDATE", [userId]);
+    revoke = await removeCalendarConnection(client, userId);
     for (const statement of DELETE_ACCOUNT_STATEMENTS) {
       await client.query(statement, [userId]);
     }
@@ -3722,6 +3725,9 @@ export async function deleteAccountForUser(
   } finally {
     client.release();
   }
+  // The local grant and in-flight consent are already gone. Never keep a
+  // credential or an owner lock while retrying a remote revocation.
+  await revoke?.().catch(() => false);
 }
 
 export type AccountExportContractFile = {
@@ -3755,6 +3761,8 @@ export type AccountExportContextDocument = {
 };
 
 export type AccountExportData = {
+  calendarConnection?: { email: string; canSend: boolean; connectedAt: string };
+  calendarDrafts?: Array<{ runId: string; id: string; invitation: import("./chat-runs/calendar/types").CalendarInvitation; createdAt:string }>;
   contracts: Array<{
     id: string;
     projectId: string | null;
@@ -3933,7 +3941,7 @@ function exportRunChecks(value: unknown): AccountExportRunCheck[] {
 }
 
 // Owner command kinds. Any other command body is internal and stays out of the export.
-const CHAT_RUN_INSTRUCTION_KINDS = ["cancel_job", "pause", "resume", "stop", "steer", "queue_next", "approval"] as const;
+const CHAT_RUN_INSTRUCTION_KINDS = ["cancel_job", "pause", "resume", "stop", "steer", "queue_next", "approval", "reconcile"] as const;
 export type ChatRunInstructionKind = (typeof CHAT_RUN_INSTRUCTION_KINDS)[number];
 
 /**
@@ -4092,7 +4100,21 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const read = async <T extends Record<string, unknown>>(query: string) =>
       (await client.query<T>(query, [userId])).rows;
+    const calendar = (await read<NonNullable<AccountExportData["calendarConnection"]>>(
+      'SELECT email, can_send AS "canSend", created_at AS "connectedAt" FROM calendar_connections WHERE user_id=$1',
+    ))[0];
+    const drafts = await read<NonNullable<AccountExportData["calendarDrafts"]>[number]>(
+      // The saved invitation is the one SignLoop composed: the task's slot and
+      // guests with the draft's title and description.
+      `SELECT r.id AS "runId", a.id, a.result_json->'invitation' AS invitation, a.created_at AS "createdAt"
+       FROM chat_run_actions a JOIN chat_runs r ON r.id=a.run_id JOIN chat_threads t ON t.id=r.thread_id
+       WHERE t.user_id=$1 AND r.runtime_version=3 AND a.tool='draft_invitation' AND a.effect='draft' AND a.state='succeeded'
+         AND jsonb_typeof(a.result_json->'invitation')='object'
+       ORDER BY r.created_at, r.id, a.batch, a.ordinal`,
+    );
     const data: AccountExportData = {
+      ...(calendar ? {calendarConnection:calendar} : {}),
+      ...(drafts.length ? {calendarDrafts:drafts} : {}),
       contracts: await read(ACCOUNT_EXPORT_QUERIES.contracts),
       contractFiles: await read(ACCOUNT_EXPORT_QUERIES.contractFiles),
       contractNotes: await read(ACCOUNT_EXPORT_QUERIES.contractNotes),

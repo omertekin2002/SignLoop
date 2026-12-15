@@ -25,6 +25,12 @@ export function taskApprovalsEnabled(userId: string) {
   return process.env.CHAT_TASK_APPROVALS === "1" && canWork(userId);
 }
 
+export function taskCalendarEnabled(userId: string) {
+  return process.env.CHAT_TASK_CALENDAR === "1" && canWork(userId);
+}
+export function taskCalendarSendEnabled(userId: string) {
+  return process.env.CHAT_TASK_CALENDAR_SEND === "1" && taskCalendarEnabled(userId) && taskApprovalsEnabled(userId);
+}
 export function taskBrowserEnabled(userId: string) {
   return process.env.CHAT_TASK_BROWSER === "1" && canWork(userId);
 }

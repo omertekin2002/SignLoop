@@ -43,6 +43,9 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[]): string
     "                 Inspect scripts before running any downloaded code.",
     '                 A source the task read in a browser also has "browserState", what the',
     '                 page showed, and "screenshot", a PNG whose "digest" is its SHA-256.',
+    "                 Calendar tasks can include private invitation drafts and decisions.",
+    "calendar.json    Your connected Google Calendar account and permission, if present.",
+    "                 Credentials and sign-in details are excluded.",
     "settings.json    Your model and personality settings (null if you never changed them).",
     "",
     "files/contracts/<contract id>/   Original contract uploads.",
@@ -150,6 +153,7 @@ export function createAccountExport(input: {
   const progress = groupBy(data.chatRunProgress, "runId");
   const actions = groupBy(data.chatRunActions, "runId");
   const jobs = groupBy(data.chatRunJobs, "runId");
+  const invitations = groupBy(data.calendarDrafts ?? [], "runId");
   const sources = groupBy(data.chatRunSources, "runId");
   const runFiles = groupBy(data.chatRunFiles, "runId");
   const chats = data.chatThreads.map((thread) => ({
@@ -174,6 +178,7 @@ export function createAccountExport(input: {
       instructions: instructions.get(run.id) ?? [],
       progress: progress.get(run.id) ?? [],
       actions: actions.get(run.id) ?? [],
+      ...(invitations.has(run.id) ? { invitations: invitations.get(run.id) } : {}),
       ...(jobs.has(run.id) ? { jobs: jobs.get(run.id) } : {}),
       sources: (sources.get(run.id) ?? []).map(({ screenshot, ...source }) =>
         screenshot
@@ -221,6 +226,7 @@ export function createAccountExport(input: {
         contextDocuments: documentsByProject.get(project.id) ?? [],
       })),
       "chats.json": chats,
+      ...(data.calendarConnection ? { "calendar.json": data.calendarConnection } : {}),
       "settings.json": data.settings,
     },
     readme: (missing) => readme(exportedAt, missing, unlinked),

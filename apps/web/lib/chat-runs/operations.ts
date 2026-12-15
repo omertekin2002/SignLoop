@@ -33,6 +33,8 @@ import {
 
 export const LEASE_SECONDS = 120;
 export const OPERATION_MS = 90_000;
+/** Google Calendar read-backs of one uncertain send: recovery, Stop and owner checks. */
+export const READBACKS_PER_SEND = 8;
 export type Operation = {
   kind:
     | "plan"
@@ -58,6 +60,8 @@ export type StepResult = {
   action?: {
     result: unknown;
     retry?: boolean;
+    /** The single dispatch intent is durable, but no matching event was observed. */
+    uncertain?: boolean;
     receipt?: unknown;
     sources?: NewCapture[];
     drafts?: NewDraft[];
@@ -89,7 +93,7 @@ export function assertSameRun(
     row.dispatchKey !== ref.dispatchKey ||
     row.version !== ref.version ||
     row.goalVersion !== ref.goalVersion ||
-    ![1, 2].includes(row.runtimeVersion)
+    ![1, 2, 3].includes(row.runtimeVersion)
   )
     throw new RunError("stale");
 }
@@ -114,14 +118,17 @@ async function retireAttempt(
     WHERE run_id=$1 AND generation=$2 AND outcome IS NULL`,
     [run.id, run.generation],
   );
-  await db.query(
+  const retired = await db.query<{ effect: string }>(
     `UPDATE chat_run_actions SET state=CASE WHEN effect IN ('local','external') THEN 'unknown' ELSE 'pending' END,
        receipt_json=CASE WHEN tool IN ('run_code','run_tests') AND receipt_json->>'status'='running'
          THEN receipt_json || '{"status":"interrupted","summary":"The previous job did not return a verified result."}'::jsonb
          ELSE receipt_json END
-    WHERE run_id=$1 AND state='executing'`,
+    WHERE run_id=$1 AND state='executing' RETURNING effect`,
     [run.id],
   );
+  // Observers see an interrupted external send become "Outcome unknown" at once.
+  if (retired.rows.some((row) => row.effect === "external"))
+    await milestone(db, run.id);
   // A replacement must take the global admission lock before touching the old
   // slot. Otherwise pruning in a concurrent short reply can deadlock with us.
   if (!replaceSlot) await releaseTaskSlot(db, run.slot);
@@ -160,6 +167,7 @@ export async function claimOperation(
     )
       throw new RunError("budget");
     await retireAttempt(db, row, !finalizing);
+    let lastReadback = false;
     const reservation = finalizing ? {} : { ...op.amount, attempts: 1 };
     const usage = reserveUsage(row.usage, reservation);
     if (!usage) throw new RunError("budget");
@@ -172,6 +180,20 @@ export async function claimOperation(
         [row.id, op.actionId, row.goalVersion, row.work.batch],
       );
       if (!pending.rowCount) throw new RunError("unverified");
+    } else if (op.kind === "reconcile" && op.actionId) {
+      // No change of state authorizes another insert. A crash while checking
+      // leaves the original uncertain outcome and stable event id intact.
+      // Read-backs sit outside the run's fetch budget, so each send gets a
+      // fixed number of them, counting interrupted ones.
+      const pending = await db.query<{ checks: number }>(
+        `SELECT (SELECT count(*)::integer FROM chat_run_attempts
+            WHERE run_id=$1 AND action_id=$2 AND operation='reconcile') AS checks
+          FROM chat_run_actions WHERE run_id=$1 AND id=$2 AND state='unknown'
+          AND approved AND effect='external' AND tool='send_invitation'
+          AND receipt_json->>'kind'='calendar-v1'`,[row.id,op.actionId]);
+      if (row.runtimeVersion!==3 || !pending.rowCount) throw new RunError("unverified");
+      if (pending.rows[0]!.checks >= READBACKS_PER_SEND) throw new RunError("budget");
+      lastReadback = pending.rows[0]!.checks + 1 >= READBACKS_PER_SEND;
     } else if (op.actionId) {
       const { rowCount } = await db.query(
         `UPDATE chat_run_actions SET state='executing',updated_at=clock_timestamp()
@@ -229,6 +251,7 @@ export async function claimOperation(
       dispatchKey: row.dispatchKey,
       operation: op.kind,
       actionId: op.actionId,
+      ...(lastReadback ? { lastReadback } : {}),
     };
   });
 }
@@ -366,6 +389,7 @@ export async function saveStep(lease: Lease, step: StepResult | StepCommit) {
         drafts = [],
       } = result.action;
       if (
+        (result.action.uncertain && (!result.failure || !run.input.calendar || !["effect","reconcile"].includes(lease.operation))) ||
         (result.action.retry &&
           (lease.operation !== "read" ||
             !result.failure ||
@@ -383,11 +407,11 @@ export async function saveStep(lease: Lease, step: StepResult | StepCommit) {
         receipt &&
         typeof receipt === "object" &&
         "kind" in receipt &&
-        (receipt.kind === "compute-v1" || receipt.kind === "contract-v1")
+        (receipt.kind === "compute-v1" || receipt.kind === "contract-v1" || receipt.kind === "calendar-v1")
       ) {
         bytes += Buffer.byteLength(JSON.stringify(receipt));
       }
-      if (run.focus && lease.operation === "read")
+      if ((run.focus && lease.operation === "read") || (run.input.calendar && ["draft","read"].includes(lease.operation)))
         bytes += Buffer.byteLength(JSON.stringify(output ?? null));
       for (const source of sources) {
         await saveCapture(db, run, lease.actionId, source);
@@ -407,18 +431,25 @@ export async function saveStep(lease: Lease, step: StepResult | StepCommit) {
           receipt_json=CASE WHEN tool IN ('run_code','run_tests') AND receipt_json->>'status'='interrupted'
             THEN receipt_json ELSE $4::jsonb END,
           state=$5,updated_at=clock_timestamp()
-        WHERE run_id=$1 AND id=$2 AND state='executing' AND goal_version=$6`,
+        WHERE run_id=$1 AND id=$2 AND (
+          (state='executing' AND goal_version=$6 AND $7<>'reconcile') OR
+          (tool='send_invitation' AND effect='external' AND approved AND (
+            (state='unknown' AND $7='reconcile') OR
+            (state='pending' AND goal_version=$6 AND $7='effect' AND $5='failed'
+              AND $4::jsonb->>'status' IN ('busy','unavailable') AND receipt_json IS NULL)
+          )))`,
         [
           run.id,
           lease.actionId,
           JSON.stringify(output),
           JSON.stringify(receipt ?? null),
-          result.action.retry
+          result.action.uncertain ? "unknown" : result.action.retry
             ? "pending"
             : result.failure
               ? "failed"
               : "succeeded",
           run.goalVersion,
+          lease.operation,
         ],
       );
       if (!rowCount) throw new RunError("stale");
@@ -443,7 +474,7 @@ export async function saveStep(lease: Lease, step: StepResult | StepCommit) {
       ...(result.action
         ? {
             storedBytes: bytes,
-            draftRevisions: result.action.drafts?.length ?? 0,
+            draftRevisions: result.usage?.draftRevisions ?? result.action.drafts?.length ?? 0,
           }
         : {}),
     };

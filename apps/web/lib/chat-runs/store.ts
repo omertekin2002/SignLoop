@@ -20,6 +20,9 @@ import {
   taskComputeEnabled,
   taskContractsEnabled,
 } from "./policy";
+import { selectCalendar } from "./calendar/access";
+import { selectionWindow, slotOf } from "./calendar/intent";
+import type { CalendarSelection, CalendarTask } from "./calendar/types";
 import { contractTarget, type ContractTarget } from "./focus";
 import { storableText } from "./text";
 import { EMPTY_USAGE } from "./budget";
@@ -36,6 +39,7 @@ import {
 export class RunError extends Error {
   constructor(
     readonly code:
+      | "calendar"
       | "gone"
       | "conflict"
       | "stale"
@@ -43,7 +47,11 @@ export class RunError extends Error {
       | "invalid"
       | "quota"
       | "capacity"
-      | "unverified",
+      | "unverified"
+      /** A calendar send is in flight or its outcome is unknown. */
+      | "unsettled"
+      /** This calendar task's one invitation was already sent, declined or refused. */
+      | "decided",
     readonly rejection?: AdmissionRejection,
   ) {
     super("Task " + code);
@@ -162,16 +170,46 @@ export const ELIGIBLE_TASK_FILE = `a.media_type NOT LIKE 'image/%' AND NOT EXIST
 
 /** At the HTTP boundary the client may select IDs only. Derive descriptors
  * from the locked thread, including the retry path. */
-export type RunSubmission = Omit<RunInput, "files"> & {
+export type RunSubmission = Omit<RunInput, "files" | "calendar"> & {
+  calendar?: CalendarSelection;
   files: Pick<ChatFileInfo, "id">[];
 };
-export function inputDigest(input: RunSubmission) {
+
+/** The composer fields a stored task was resolved from: its window's local
+ * date, start and end times and zone, and its guests. */
+function taskSelection(task: CalendarTask): CalendarSelection {
+  const { start, end, timeZone } = task.window;
+  return {
+    accountId: task.account.id,
+    mode: task.mode,
+    slot: { date: start.slice(0, 10), start: start.slice(11, 16), end: end.slice(11, 16), timeZone },
+    guests: [...task.guests],
+  };
+}
+
+/** What a calendar task is bound to: the connection, the permission, the
+ * exact window and the sorted guests. Composer fields count as the window and
+ * guests they bind at any time, so the same fields replay, any others
+ * conflict, and fields that bind nothing match no task. */
+function calendarKey(calendar: CalendarSelection | CalendarTask) {
+  if ("account" in calendar)
+    return { accountId: calendar.account.id, mode: calendar.mode, window: slotOf(calendar.window), guests: [...calendar.guests] };
+  const bound = selectionWindow(calendar);
+  return {
+    accountId: calendar.accountId.toLowerCase(),
+    mode: calendar.mode,
+    ...(bound ?? { unbound: { slot: calendar.slot, guests: calendar.guests } }),
+  };
+}
+
+export function inputDigest(input: RunSubmission | RunInput) {
   return canonicalDigest({
     text: input.text,
     files: input.files.map((f) => f.id.toLowerCase()).sort(),
     budgetMinutes: input.budgetMinutes,
     focusContractId: input.focusContractId?.toLowerCase(),
     ...(input.compute ? { compute: true } : {}),
+    ...(input.calendar ? { calendar: calendarKey(input.calendar) } : {}),
   });
 }
 
@@ -182,6 +220,7 @@ export async function insertRun(
   input: RunSubmission,
   queued = false,
   focus?: ContractTarget,
+  calendar?: CalendarTask,
 ) {
   // Derive every descriptor from the locked thread, including after a long upload.
   if (
@@ -192,7 +231,10 @@ export async function insertRun(
     ![30, 60].includes(input.budgetMinutes)
   )
     throw new RunError("invalid");
-  if (input.focusContractId !== focus?.contractId || (focus && input.compute))
+  // A calendar task stores exactly the window and guests its selection binds.
+  if (input.focusContractId !== focus?.contractId || (focus && input.compute) ||
+      !!input.calendar !== !!calendar || (calendar && input.calendar && (focus || input.compute || input.files.length ||
+      canonicalDigest(calendarKey(calendar)) !== canonicalDigest(calendarKey(input.calendar)))))
     throw new RunError("invalid");
   const ids = input.files.map((f) => f.id.toLowerCase());
   const docs = await db.query<ChatFileInfo & { characters: number }>(
@@ -207,8 +249,9 @@ export async function insertRun(
       MAX_CHAT_DOCUMENT_CONTEXT
   )
     throw new RunError("invalid");
-  const canonical = {
+  const canonical:RunInput = {
     ...input,
+    calendar,
     files: docs.rows.map(({ characters: _characters, ...f }) =>
       savedChatFile(f, threadId),
     ),
@@ -239,7 +282,7 @@ export async function insertRun(
       JSON.stringify(EMPTY_USAGE),
       queued,
       queued ? "Queued for the next turn" : "Starting your task",
-      focus ? 2 : 1,
+      calendar ? 3 : focus ? 2 : 1,
       focus ? JSON.stringify(focus) : null,
     ],
   );
@@ -276,9 +319,17 @@ export type AcceptedTask =
 export async function acceptRun(
   owner: Owner,
   turnId: string,
-  input: RunSubmission,
+  submission: RunSubmission | RunInput,
   signal?: AbortSignal,
 ): Promise<AcceptedTask> {
+  // A worker retry may carry the stored task. It counts as the composer fields
+  // it was resolved from; a new task resolves them again for the owner's
+  // current connection, permission and clock.
+  const { calendar: selected, ...rest } = submission;
+  const input: RunSubmission = {
+    ...rest,
+    calendar: selected && "account" in selected ? taskSelection(selected) : selected,
+  };
   return runTransaction(async (db) => {
     const thread = await lockThread(db, owner);
     const { rows } = await db.query<{
@@ -324,7 +375,7 @@ export async function acceptRun(
     );
     if (replay) {
       if (
-        input.compute ||
+        input.compute || input.calendar ||
         replay[0]?.content !== input.text.trim() ||
         canonicalDigest(
           (replay[0]?.files ?? []).map((f) => f.id.toLowerCase()).sort(),
@@ -360,6 +411,7 @@ export async function acceptRun(
         (input.compute !== true || !taskComputeEnabled(owner.userId)))
     )
       throw new RunError("gone");
+    const calendar = input.calendar ? await selectCalendar(db,owner.userId,input.calendar) : undefined;
     const id = await insertRun(
       db,
       owner.threadId,
@@ -367,6 +419,7 @@ export async function acceptRun(
       focus ? { ...input, focusContractId: focus.contractId } : input,
       false,
       focus,
+      calendar,
     );
     // The global quota lock is held only until COMMIT. A refusal rolls back the outbox too.
     return { id, duplicate: false, quota: await charge(db, owner.userId) };
@@ -383,7 +436,7 @@ export async function loadWorkerRun(
     `SELECT ${RUN_COLUMNS} FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
       JOIN application_users u ON u.id=t.user_id
       WHERE r.id=$1 AND r.dispatch_key=$2 AND r.workflow_id=$3 AND r.completed_at IS NULL
-        AND r.status<>'queued' AND r.runtime_version IN (1,2)`,
+        AND r.status<>'queued' AND r.runtime_version IN (1,2,3)`,
     [worker.id, worker.dispatchKey, worker.workflowId],
   );
   return rows[0] ?? null;
@@ -436,7 +489,8 @@ export async function getRunSnapshot(
      (SELECT jsonb_agg(jsonb_build_object('operationId',a.id,'tool',a.tool,'state',a.state,
         'summary',left(coalesce(a.receipt_json->>'summary',''),500)) ORDER BY a.batch,a.ordinal)
       FROM chat_run_actions a WHERE a.run_id=r.id AND a.effect IN ('local','external') AND a.approval_json IS NOT NULL
-        AND (a.state IN ('denied','succeeded','failed','unknown') OR (a.state='obsolete' AND a.approved))) AS effects,
+        AND (a.state IN ('denied','succeeded','failed','unknown') OR (a.state='obsolete' AND a.approved)
+          OR (a.state='executing' AND a.tool='send_invitation'))) AS effects,
      (SELECT input_json->>'text' FROM chat_runs q WHERE q.thread_id=t.id AND q.status='queued') AS queued
      FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id WHERE t.user_id=$1 AND r.id=$2`,
     [userId, id],
@@ -539,7 +593,7 @@ export async function claimDispatches(
   await ensureSchema();
   const { rows } = await sql.query<Dispatch & { terminal: boolean }>(
     `WITH due AS (SELECT id FROM chat_runs WHERE completed_at IS NULL AND status<>'queued'
-       AND runtime_version IN (1,2) AND ($1::uuid IS NULL OR id=$1)
+       AND runtime_version IN (1,2,3) AND ($1::uuid IS NULL OR id=$1)
        AND (frozen_at IS NULL OR frozen_at <= clock_timestamp() - interval '24 hours')
        AND recover_at<=clock_timestamp() AND (delivery_until IS NULL OR delivery_until<=clock_timestamp())
        AND (lease_until IS NULL OR lease_until<=clock_timestamp())

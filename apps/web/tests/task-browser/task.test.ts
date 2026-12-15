@@ -5,6 +5,8 @@ import {
   taskOwner,
 } from "@/lib/chat-runs/test-database";
 import { task } from "@/lib/chat-runs/test-worker";
+import { syntheticCalendar } from "@/lib/chat-runs/test-calendar";
+import { GET as calendarSettings, DELETE as disconnectCalendar } from "@/app/api/calendar/route";
 import {
   getActiveRunId,
   getRunSnapshot,
@@ -28,6 +30,7 @@ import {
   chromium,
   type Browser,
   type BrowserContext,
+  type Locator,
   type Page,
 } from "@playwright/test";
 import { expectNoA11yViolations } from "@/e2e/axe";
@@ -145,6 +148,8 @@ async function bridge(request: Request, theme: string, faults: Faults) {
   const [, , , , id, sub, fileId] = path.split("/");
   let response: Response;
   if (path === "/api/usage") response = await usage();
+  else if (path === "/api/calendar" && request.method === "GET") response = await calendarSettings();
+  else if (path === "/api/calendar" && request.method === "DELETE") response = await disconnectCalendar(request);
   else if (path === "/api/chat/files") response = await upload(request);
   else if (path === "/api/chat") {
     requests.push("send");
@@ -220,7 +225,10 @@ async function device(
       for await (const chunk of req) body.push(chunk);
       const request = new Request(base + req.url, {
         method: req.method,
-        headers: { "content-type": req.headers["content-type"] ?? "" },
+        headers: { "content-type": req.headers["content-type"] ?? "",
+          ...(req.headers.origin ? {origin:req.headers.origin} : {}),
+          ...(req.headers["sec-fetch-site"] ? {"sec-fetch-site":String(req.headers["sec-fetch-site"])} : {}),
+        },
         body: body.length ? Buffer.concat(body) : null,
       });
       const reply = await bridge(request, theme, faults);
@@ -413,6 +421,8 @@ database("saved tasks on independent devices", () => {
     vi.stubEnv("CHAT_TASK_FILES", "1");
     vi.stubEnv("CHAT_TASK_COMPUTE", "0");
     vi.stubEnv("CHAT_TASK_CONTRACTS", "0");
+    vi.stubEnv("CHAT_TASK_CALENDAR", "0");
+    vi.stubEnv("CHAT_TASK_CALENDAR_SEND", "0");
     vi.stubEnv("CHAT_TASK_APPROVALS", "0");
     vi.stubEnv("CHAT_TOOL_APPROVAL_SECRET", "");
     sandbox.mockReset();
@@ -908,6 +918,151 @@ database("saved tasks on independent devices", () => {
     await card(page).getByText("Write a poem.", { exact: true }).waitFor();
     expect((await accepted()).id).not.toBe(current.id);
     expect((await getInferenceQuota(owner.userId)).account.used).toBe(2);
+  });
+
+  it("refuses a missing date and a guest the server rejects on their own fields, approves the exact Calendar invitation by keyboard and checks an unknown outcome on a second device without resending", async()=>{
+    const g=await syntheticCalendar(owner.userId);
+    g.control.loseAck=true;
+    g.control.hideEvent=true;
+    vi.stubEnv("CHAT_TASK_COMPUTE","1");
+    const phone=await device(320,"light");
+    const picker=(page:Page)=>page.getByRole("combobox",{name:"Google Calendar"});
+    await mode(phone).waitFor();
+    expect(await picker(phone).count()).toBe(0);
+    await mode(phone).selectOption("30");
+    expect(await picker(phone).inputValue()).toBe("");
+    await picker(phone).selectOption("invite");
+    expect(await button(phone,"Attach files").isDisabled()).toBe(true);
+    expect(await phone.getByRole("checkbox",{name:/Run and test/}).count()).toBe(0);
+    await phone.getByText(g.account.email,{exact:true}).waitFor();
+    // The slot and the guests come from the composer's own fields; the message only describes the meeting.
+    const field=(page:Page,name:string)=>page.getByLabel(name,{exact:true});
+    const focused=(locator:Locator)=>locator.evaluate((node)=>node===document.activeElement);
+    /** What a field's aria-describedby reads, its problem first. */
+    const described=(locator:Locator)=>locator.evaluate((node)=>(node.getAttribute("aria-describedby")??"")
+      .split(" ").map((id)=>document.getElementById(id)?.textContent??"").join(" ").trim());
+    const sends=()=>requests.filter((r)=>r==="send").length;
+
+    // A send without a date is refused here, before any request, on the Date field.
+    await input(phone).fill(g.request("invite"));
+    await button(phone,"Send message").click();
+    await phone.getByRole("alert").getByText("Choose the meeting date.",{exact:true}).waitFor();
+    await expect.poll(()=>focused(field(phone,"Date"))).toBe(true);
+    expect(await field(phone,"Date").getAttribute("aria-invalid")).toBe("true");
+    expect(await described(field(phone,"Date"))).toBe("Choose the meeting date.");
+    expect(sends()).toBe(0);
+
+    // The thread holds a message now, so the column no longer scrolls for the intro, and the fields
+    // make the composer taller than this phone. From the column's top, as right after choosing a
+    // mode, the user's own scroll must reach the message box and Send. (Clicking Send scrolled the
+    // column by script, which works even on a column that hides its overflow.)
+    await input(phone).evaluate((node)=>{
+      for(let parent=node.parentElement;parent;parent=parent.parentElement) parent.scrollTop=0;
+    });
+    const outOfView=async(locator:Locator)=>{
+      const box=await locator.boundingBox();
+      return !box || box.y<0 || box.y+box.height>phone.viewportSize()!.height;
+    };
+    expect(await outOfView(button(phone,"Send message"))).toBe(true);
+    const help=(await phone.getByText(/^Describe the meeting in your message/).boundingBox())!;
+    await phone.mouse.move(help.x+help.width/2,help.y+help.height/2);
+    await phone.mouse.wheel(0,1000);
+    for(const control of [input(phone),button(phone,"Send message")])
+      await expect.poll(()=>outOfView(control)).toBe(false);
+
+    await field(phone,"Date").fill(g.date);
+    await field(phone,"Start").fill("10:00");
+    await field(phone,"End").fill("10:30");
+    await field(phone,"Time zone").selectOption("Europe/Istanbul");
+    // The composer reads this address as one guest; the server's stricter rule refuses it before
+    // accepting anything.
+    await field(phone,"Guests").fill("a..b@example.org");
+    await phone.getByText(/Read as 1 guest: a\.\.b@example\.org/).waitFor();
+    expect(await phone.locator("[aria-invalid=true]").count()).toBe(0);
+    await button(phone,"Retry").click();
+    const invalidGuest="a..b@example.org isn't a valid email address.";
+    await phone.getByRole("alert").getByText(invalidGuest,{exact:true}).waitFor();
+    await expect.poll(()=>focused(field(phone,"Guests"))).toBe(true);
+    expect(await field(phone,"Guests").getAttribute("aria-invalid")).toBe("true");
+    expect(await described(field(phone,"Guests"))).toMatch(/^a\.\.b@example\.org isn't a valid email address\. Up to 5/);
+    // The choice is back in the composer, so a Retry sends the corrected one.
+    expect(await picker(phone).inputValue()).toBe("invite");
+    expect(await field(phone,"Date").inputValue()).toBe(g.date);
+    expect(await field(phone,"Guests").inputValue()).toBe("a..b@example.org");
+    expect(sends()).toBe(1);
+    expect(await getActiveRunId(owner)).toBeNull();
+    // assistant-ui shows a refused send's error on its reply, then rethrows it, so each refusal is
+    // also an uncaught rejection in the page. Nothing else may be.
+    await expect.poll(()=>issues).toEqual(["Choose the meeting date.",invalidGuest]);
+    issues.length=0;
+
+    await field(phone,"Guests").fill("guest@example.org");
+    await phone.getByText(/Read as 1 guest: guest@example\.org/).waitFor();
+    expect(await phone.locator("[aria-invalid=true]").count()).toBe(0);
+    expect(await phone.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await expectNoA11yViolations(phone,{theme:"light"});
+    await button(phone,"Retry").press("Enter");
+    await button(phone,"Pause").waitFor();
+    expect(sends()).toBe(2);
+    const current=await accepted();
+    const t=await task(g.request("invite"),g.script("invite"),{accepted:current});
+    expect((await t.load()).input.calendar).toEqual(g.task("invite"));
+    await t.advanceMany(6);
+    const approval=phone.getByRole("region",{name:"Send calendar invitation"});
+    await approval.waitFor();
+    for(const text of [g.invitation.title,g.invitation.description,g.invitation.attendees[0]!,g.slot.start,g.slot.end,g.slot.timeZone,g.account.email]){
+      await approval.getByText(text,{exact:true}).waitFor();
+    }
+    expect(g.inserts).toHaveLength(0);
+    await fitsWidth(phone);
+    await expectNoA11yViolations(phone,{theme:"light"});
+    await button(phone,"Send invitation").press("Enter");
+    await approval.waitFor({state:"detached"});
+    await phone.context().close();
+    expect(g.inserts).toHaveLength(0);
+    await t.advanceMany(1);
+    expect(g.inserts).toHaveLength(1);
+
+    const desktop=await device(1280,"dark");
+    await button(desktop,"Check Google Calendar").waitFor();
+    await desktop.reload();
+    await button(desktop,/^Outcome unknown/).waitFor();
+    expect(await button(desktop,/Send invitation|Change direction|Answer question/).count()).toBe(0);
+    await expectNoA11yViolations(desktop,{theme:"dark"});
+    g.control.hideEvent=false;
+    await button(desktop,"Check Google Calendar").press("Enter");
+    await card(desktop).getByText(/Checking the original event in Google Calendar/).waitFor();
+    await t.drain();
+    await desktop.getByText("Event created.",{exact:true}).waitFor();
+    expect(g.reads).toEqual([g.inserts[0]!.id,g.inserts[0]!.id]);
+    expect(g.inserts).toHaveLength(1);
+    expect(g.unexpected).toEqual([]);
+    expect((await t.snapshot())!.status).toBe("completed");
+    await mode(desktop).selectOption("30");
+    expect(await picker(desktop).inputValue()).toBe("");
+  });
+
+  it("disconnects Google Calendar by keyboard and leaves sending opt-in", async()=>{
+    const g=await syntheticCalendar(owner.userId);
+    const phone=await device(320,"light",{},"/#calendar-settings");
+    await phone.getByText(g.account.email,{exact:true}).waitFor();
+    await button(phone,"Disconnect Google Calendar").press("Enter");
+    await phone.getByRole("alertdialog").waitFor();
+    await expectNoA11yViolations(phone,{theme:"light"});
+    await button(phone,"Disconnect").press("Enter");
+    const notice=phone.getByRole("status");
+    await notice.getByText(/Google Calendar disconnected/).waitFor();
+    await expect.poll(()=>notice.evaluate(el=>el===document.activeElement)).toBe(true);
+    expect(g.control.revocations).toBe(1);
+    expect(g.inserts).toHaveLength(0);
+    const desktop=await device(1280,"dark",{},"/#calendar-settings");
+    await button(desktop,"Connect Google Calendar").waitFor();
+    const opt=desktop.getByRole("checkbox",{name:/Also allow sending invitations/});
+    expect(await opt.isChecked()).toBe(false);
+    await opt.press("Space");
+    expect(await opt.isChecked()).toBe(true);
+    await expectNoA11yViolations(desktop,{theme:"dark"});
+    expect(g.unexpected).toEqual([]);
   });
 
   it("approves contract notes by keyboard on a phone, denies the jurisdiction after a desktop reload and saves only the approved change", async () => {

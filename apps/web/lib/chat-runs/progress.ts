@@ -138,6 +138,8 @@ export function batchProgress(
       a.state === "succeeded" &&
       (((a.effect === "local" || a.effect === "external") && !!a.receipt) ||
         ([
+          "calendar_free_busy",
+          "draft_invitation",
           "read_contract",
           "get_notes",
           "get_analysis",
@@ -225,6 +227,7 @@ export function repair(
       reviewBytes: undefined,
       evidenceDigest: undefined,
       effectDigest: undefined,
+      calendarDigest: undefined,
       quoteChecks: undefined,
       computeProof: undefined,
     },
