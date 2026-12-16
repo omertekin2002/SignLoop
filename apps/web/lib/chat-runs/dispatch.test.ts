@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   afterEach,
   beforeEach,
@@ -19,6 +19,11 @@ import {
   wakeTask,
 } from "./dispatch";
 
+// The real comparison, observed: every bearer must reach it as two 32-byte digests.
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return { ...actual, timingSafeEqual: vi.fn(actual.timingSafeEqual) };
+});
 const api = vi.hoisted(() => ({
   start: vi.fn(),
   resumeHook: vi.fn(),
@@ -54,11 +59,20 @@ beforeEach(() => {
   api.start.mockResolvedValue({ runId: "wrun_started" });
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.resetAllMocks();
   vi.unstubAllEnvs();
   errors.mockRestore();
 });
 const logged = () => JSON.stringify(errors.mock.calls);
+/** A full batch of new due entries for every claim. */
+const due = (_id: unknown, limit: number) =>
+  Promise.resolve(
+    Array.from({ length: limit }, () => ({
+      id: randomUUID(),
+      dispatchKey: randomUUID(),
+    })),
+  );
 
 describe("dispatchTask", () => {
   it("starts a due generation with only opaque IDs and a retained start Hook", async () => {
@@ -347,5 +361,142 @@ describe("recovery sweep", () => {
     const response = await sweep("Bearer " + secret);
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ claimed: 0, started: 0 });
+  });
+
+  it("compares every well-formed bearer as two equal-length digests", async () => {
+    vi.stubEnv("CHAT_TASK_DISPATCH_SECRET", secret);
+    store.claimDispatches.mockResolvedValue([]);
+    const sameLength = secret.slice(0, -1) + (secret.endsWith("0") ? "1" : "0");
+    for (const bearer of [
+      "x",
+      secret.slice(1),
+      secret + "0",
+      secret.repeat(4),
+      sameLength,
+    ])
+      expect((await sweep("Bearer " + bearer)).status).toBe(404);
+    expect((await sweep("Bearer " + secret)).status).toBe(200);
+    const compared = vi.mocked(timingSafeEqual).mock.calls;
+    expect(compared).toHaveLength(6);
+    for (const [given, expected] of compared) {
+      expect(given.byteLength).toBe(32);
+      expect(expected.byteLength).toBe(32);
+    }
+    expect(store.claimDispatches).toHaveBeenCalledTimes(1);
+  });
+
+  it("claims at most 32 entries per call and answers with two counts only", async () => {
+    vi.stubEnv("CHAT_TASK_DISPATCH_SECRET", secret);
+    store.claimDispatches.mockImplementation(due);
+    api.start.mockImplementation(async (_workflow, [claim]) => ({
+      runId: "wrun_" + claim.id,
+    }));
+    const response = await sweep("Bearer " + secret);
+    expect(response.status).toBe(200);
+    expect(store.claimDispatches.mock.calls).toEqual(
+      Array(4).fill([undefined, 8]),
+    );
+    const text = await response.text();
+    expect(JSON.parse(text)).toEqual({ claimed: 32, started: 32 });
+    for (const [, [claim]] of api.start.mock.calls) {
+      expect(text).not.toContain(claim.id);
+      expect(text).not.toContain(claim.dispatchKey);
+    }
+    expect(text).not.toContain("wrun");
+  });
+
+  it("answers with a bare 503 well inside its limit while a start hangs", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    vi.stubEnv("CHAT_TASK_DISPATCH_SECRET", secret);
+    store.claimDispatches.mockImplementation(due);
+    api.start.mockReturnValue(new Promise(() => {}));
+    const pending = sweep("Bearer " + secret);
+    await vi.advanceTimersByTimeAsync(40_000);
+    const response = await pending;
+    // maxDuration is 60 seconds.
+    expect(Date.now()).toBeLessThanOrEqual(40_000);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ claimed: 8, started: 0 });
+  });
+});
+
+describe("bounded recovery", () => {
+  const budget = { maxRuns: 20, claimMs: 20_000, returnMs: 40_000 };
+  beforeEach(() => {
+    store.claimDispatches.mockImplementation(due);
+  });
+
+  it("claims batches of eight until it reaches its run limit", async () => {
+    expect(await recoverTasks(budget)).toEqual({
+      claimed: 20,
+      started: 20,
+      failed: false,
+    });
+    expect(store.claimDispatches.mock.calls).toEqual([
+      [undefined, 8],
+      [undefined, 8],
+      [undefined, 4],
+    ]);
+    expect(api.start).toHaveBeenCalledTimes(20);
+  });
+
+  it("stops at the first batch that leaves nothing due", async () => {
+    store.claimDispatches
+      .mockImplementationOnce(due)
+      .mockImplementationOnce(() => due(undefined, 3));
+    expect(await recoverTasks(budget)).toEqual({
+      claimed: 11,
+      started: 11,
+      failed: false,
+    });
+    expect(store.claimDispatches).toHaveBeenCalledTimes(2);
+  });
+
+  it("claims no batch once its claim window has passed", async () => {
+    vi.useFakeTimers();
+    api.start.mockImplementation(
+      () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve({ runId: "wrun_slow" }), 15_000),
+        ),
+    );
+    const result = recoverTasks({ ...budget, maxRuns: 64, returnMs: 60_000 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(await result).toEqual({ claimed: 16, started: 16, failed: false });
+    expect(store.claimDispatches).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("returns by its deadline while a start hangs, then claims nothing more", async () => {
+    vi.useFakeTimers();
+    api.start.mockReturnValue(new Promise(() => {}));
+    let returned = false;
+    const result = recoverTasks(budget).finally(() => (returned = true));
+    await vi.advanceTimersByTimeAsync(39_999);
+    expect(returned).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await result).toEqual({ claimed: 8, started: 0, failed: true });
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(store.claimDispatches).toHaveBeenCalledTimes(1);
+    expect(logged()).toContain("recovery reached its deadline");
+  });
+
+  it("launches nothing claimed after it returned", async () => {
+    vi.useFakeTimers();
+    store.claimDispatches.mockImplementation(
+      (id, limit) =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve(due(id, limit)), 50_000),
+        ),
+    );
+    const result = recoverTasks(budget);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(await result).toEqual({ claimed: 0, started: 0, failed: true });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(store.claimDispatches).toHaveBeenCalledTimes(1);
+    expect(api.start).not.toHaveBeenCalled();
+    expect(worker.settleAbandonedTask).not.toHaveBeenCalled();
   });
 });

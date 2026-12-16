@@ -1,18 +1,31 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { flushStorageDeletions } from "@/lib/storage-cleanup";
 
+// Vercel Cron calls this once a day (vercel.json). It runs all daily maintenance:
+// the storage-deletion outbox and, beside it, the chat task recovery sweep, the
+// daily backstop for .github/workflows/chat-task-recovery.yml.
 export const maxDuration = 300;
 
 const BATCH_SIZE = 20;
 const MAX_BATCHES = 100;
 // Reserve the remaining 60 seconds for non-cancellable claim/complete/defer queries.
 const WORK_DEADLINE_MS = 240_000;
+// The sweep answers within two minutes, so running it beside storage cleanup
+// leaves the cleanup its full deadline and the call within the same limit.
+const RECOVERY_BUDGET = { maxRuns: 64, claimMs: 60_000, returnMs: 120_000 };
 
-export async function GET(request: Request): Promise<Response> {
+function authorized(request: Request) {
   const secret = process.env.CRON_SECRET;
-  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
-    return new Response("Unauthorized", { status: 401 });
-  }
+  const header = request.headers.get("authorization");
+  if (!secret || header === null) return false;
+  // Equal-length digests, so the comparison reveals neither content nor length.
+  return timingSafeEqual(
+    createHash("sha256").update(header).digest(),
+    createHash("sha256").update(`Bearer ${secret}`).digest(),
+  );
+}
 
+async function cleanStorage() {
   let claimed = 0;
   let completed = 0;
   let batches = 0;
@@ -30,8 +43,34 @@ export async function GET(request: Request): Promise<Response> {
     }
   }
 
+  return { claimed, completed, batches, moreMayRemain };
+}
+
+/** Counts only. The sweep logs its own failures by stage, and one that cannot
+ * even load leaves storage cleanup unaffected. */
+async function recoverChatTasks() {
+  try {
+    const { recoverTasks } = await import("@/lib/chat-runs/dispatch");
+    const { claimed, started } = await recoverTasks(RECOVERY_BUDGET);
+    return { claimed, started };
+  } catch {
+    console.error("Daily maintenance: chat task recovery failed.");
+    return { claimed: 0, started: 0 };
+  }
+}
+
+export async function GET(request: Request): Promise<Response> {
+  if (!authorized(request)) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+
+  const recovery = recoverChatTasks();
+  // A storage failure still fails the call, once the sweep has finished.
+  const [storage] = await Promise.allSettled([cleanStorage(), recovery]);
+  if (storage.status === "rejected") throw storage.reason;
+
   return Response.json(
-    { claimed, completed, batches, moreMayRemain },
+    { ...storage.value, recovery: await recovery },
     { headers: { "Cache-Control": "no-store" } },
   );
 }

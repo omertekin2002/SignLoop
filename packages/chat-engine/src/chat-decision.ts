@@ -81,7 +81,11 @@ export type ChatDecisionOptions = {
   toolApprovalSecret?: string | Uint8Array;
   /** Sent as the Responses API's prompt_cache_key. A candidate's own `openai` options replace it. */
   promptCacheKey?: string;
-  /** AI SDK telemetry settings, passed through unchanged. Unset records nothing. */
+  /**
+   * AI SDK telemetry settings, passed through unchanged. Unset is not off: the SDK then reports the
+   * call, prompt and response included, to every integration registered with registerTelemetry.
+   * `{ isEnabled: false }` reports it to none.
+   */
   telemetry?: TelemetryOptions;
   /** Allowlisted metadata for each failed attempt; defaults to a console warning. */
   onProviderFailure?: (failure: SafeProviderFailure) => void;

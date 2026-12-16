@@ -214,29 +214,93 @@ export async function handoffTask(
   return true;
 }
 
+/** Outbox entries claimed per query. */
+const RECOVERY_BATCH = 8;
+
+/** How much one recovery call may do, measured from its start. */
+export type RecoveryBudget = {
+  /** The most outbox entries the call claims, RECOVERY_BATCH at a time. */
+  maxRuns: number;
+  /** No batch is claimed once this many milliseconds have passed. */
+  claimMs: number;
+  /** The call returns after at most this many milliseconds, even while a
+   * start is still in flight. */
+  returnMs: number;
+};
+
 /** The private recovery sweep: starts every overdue outbox entry and every
- * generation whose scheduler disappeared after its lease expired. */
-export async function recoverTasks(limit = 8) {
-  let claims: Dispatch[];
-  try {
-    claims = await claimDispatches(undefined, limit);
-  } catch {
-    report("recovery claim");
-    return { claimed: 0, started: 0, failed: true };
-  }
-  const [started, cleaned] = await Promise.all([
-    Promise.all(claims.map((claim) => launch(claim, 0))),
-    import("./compute/cleanup")
+ * generation whose scheduler disappeared after its lease expired, in batches
+ * until none is due or the budget ends. Concurrent sweeps claim disjoint
+ * entries (SKIP LOCKED, then delivery_until), and an entry left unconfirmed at
+ * the deadline keeps its generation key, so a later claim finds any run that
+ * was admitted. Returns counts only and never throws. */
+export async function recoverTasks(
+  budget: RecoveryBudget = {
+    maxRuns: RECOVERY_BATCH,
+    claimMs: 20_000,
+    returnMs: 40_000,
+  },
+) {
+  const begun = Date.now();
+  const counts = { claimed: 0, started: 0, failed: false };
+  // Cleared when the call returns: no batch is claimed or launched after that.
+  let open = true;
+  const sweep = async () => {
+    const cleaned = import("./compute/cleanup")
       .then(({ reclaimSandboxes }) => reclaimSandboxes())
       .then(() => true)
       .catch(() => {
         report("sandbox cleanup");
         return false;
-      }),
-  ]);
-  return {
-    claimed: claims.length,
-    started: started.filter(Boolean).length,
-    failed: !cleaned,
+      });
+    while (
+      counts.claimed < budget.maxRuns &&
+      Date.now() - begun < budget.claimMs
+    ) {
+      const limit = Math.min(RECOVERY_BATCH, budget.maxRuns - counts.claimed);
+      let claims: DispatchClaim[];
+      try {
+        claims = await claimDispatches(undefined, limit);
+      } catch {
+        report("recovery claim");
+        counts.failed = true;
+        break;
+      }
+      // Claimed after the call returned: start nothing. Each keeps its key,
+      // and a later claim retries it once delivery_until passes.
+      if (!open) return;
+      counts.claimed += claims.length;
+      await Promise.all(
+        claims.map(async (claim) => {
+          if (await launch(claim, 0)) counts.started++;
+        }),
+      );
+      if (!open || claims.length < limit) break;
+    }
+    if (!(await cleaned)) counts.failed = true;
   };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const finished = await Promise.race([
+    sweep().then(
+      () => true,
+      () => {
+        report("recovery");
+        counts.failed = true;
+        return true;
+      },
+    ),
+    new Promise<false>((resolve) => {
+      timer = setTimeout(
+        () => resolve(false),
+        Math.max(0, begun + budget.returnMs - Date.now()),
+      );
+    }),
+  ]);
+  clearTimeout(timer);
+  open = false;
+  if (!finished) {
+    console.error("Chat task dispatch: recovery reached its deadline.");
+    counts.failed = true;
+  }
+  return { ...counts };
 }

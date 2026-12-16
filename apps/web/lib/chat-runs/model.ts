@@ -8,6 +8,7 @@ import { CHAT_MAX_OUTPUT_TOKENS } from "@repo/chat-engine/chat";
 import { chatProviderCandidates } from "@/lib/chat-engine-config";
 import { resolvePrimaryModel } from "@/lib/llm-client";
 import { getUserSettingsByUserId } from "@/lib/server-db";
+import { taskTelemetryOptions } from "@/lib/telemetry-policy";
 import { TASK_LIMITS, type TaskDimension, type TaskUsage } from "./budget";
 import { OPERATION_MS } from "./operations";
 import { RunError } from "./store";
@@ -150,6 +151,8 @@ export function prepareModel(
         ),
         maxOutputTokens: output,
         onProviderFailure: () => {}, // The ledger records attempted calls. No prompt or provider body in logs.
+        // Last, so no request overrides it: no integration sees this call's prompt or reply.
+        telemetry: taskTelemetryOptions(),
       });
       const calls = reply.attempts.length;
       const unknown = reply.attempts.filter(
