@@ -148,8 +148,9 @@ const TEST_OWNERS = [
 /**
  * Seed every migration-030 table for one chat: a finished task with commands, events, read and
  * decided actions, an attempt, a passage source and a browser capture with its screenshot
- * (migration 033), two draft versions (the second published as the chat download with its id),
- * and a leased task still working. Every value an export must leave out contains "-secret-".
+ * (migration 033), a research delegation with its stage attempt and a page its researchers read,
+ * two draft versions (the second published as the chat download with its id), and a leased task
+ * still working. Every value an export must leave out contains "-secret-".
  */
 async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: string; assistant: string }) {
   const db = pool.current!;
@@ -257,6 +258,47 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
       capture.passage, capture.browserState, capture.screenshot,
     ],
   )).rows[0]!.id;
+  // A research delegation keeps its researchers' records in its receipt and its report in its
+  // result. Only the owner projection is ever shown, and only the pages they read are exported.
+  const childIds = [crypto.randomUUID(), crypto.randomUUID()];
+  const delegationId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_actions(run_id, goal_version, batch, ordinal, call_id, tool, input_json, digest, effect,
+       state, result_json, receipt_json)
+     VALUES ($1, 2, 3, 1, 'call-delegate', 'delegate_research', '{}', 'digest-delegate', 'read', 'succeeded', $2, $3)
+     RETURNING id`,
+    [
+      completedRunId,
+      { researchers: [{ label: "Researcher 1", products: [{ name: secret("report"), status: "found", sources: [3] }] }] },
+      {
+        kind: "research-v1", goalVersion: 2, requirementIds: [secret("requirement-id")],
+        facets: { price: true, trial: false, seats: 5, billing: "monthly", unknownAllowed: false },
+        floorMs: 120_000, stopAtRemainingMs: 480_000, savedGeneration: 3,
+        retryAt: { [`https://research.test/${secret("retry")}`]: "2026-12-15T10:00:00.000Z" },
+        children: childIds.map((id, index) => ({
+          id, ordinal: index + 1, sites: [secret(`site-${index + 1}`)],
+          items: [{ name: secret(`product-${index + 1}`), url: `https://research.test/${secret(`listed-${index + 1}`)}` }],
+          share: { modelCalls: 2, pageReads: 6 }, spent: { modelCalls: 1, pageReads: 1 }, rounds: 1,
+          pending: [`https://research.test/${secret(`follow-up-${index + 1}`)}`],
+        })),
+        owner: [
+          { label: "Researcher 1", status: "reported", products: 1, pagesRead: 1, unreadable: [] },
+          { label: "Researcher 2", status: "reported", products: 1, pagesRead: 0, unreadable: ["research.test"] },
+        ],
+      },
+    ],
+  )).rows[0]!.id;
+  await db.query(
+    `INSERT INTO chat_run_attempts(run_id, generation, action_id, operation, reservation, charged, outcome, finished_at)
+     VALUES ($1, 3, $2, 'read', $3, $3, 'saved', now())`,
+    [completedRunId, delegationId, { pageReads: 2, attempts: 2, slot: secret("stage-reservation") }],
+  );
+  const researchPassage = `Team plan $12 a month ${tag}`;
+  const researchSourceId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_sources(run_id, action_id, source_url, title, passage, status, digest)
+     VALUES ($1, $2, $3, $4, $5, 200, encode(sha256(convert_to($5, 'UTF8')), 'hex'))
+     RETURNING id`,
+    [completedRunId, delegationId, `https://research.test/${tag}/pricing`, `Research pricing ${tag}`, researchPassage],
+  )).rows[0]!.id;
   const drafts = [Buffer.from(`Draft ${tag}`), Buffer.from(`Checked ${tag}`)];
   const fileId = crypto.randomUUID();
   const versionIds = (await db.query<{ id: string }>(
@@ -298,6 +340,7 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
     completedRunId, activeRunId, runIds: [completedRunId, activeRunId], requestFile, requirements, checks, assumptions,
     localActionId: actionId("local"), deniedActionId: actionId("external"), sourceId, passage, fileId,
     versionIds, drafts, captureId, capture,
+    research: { delegationId, childIds, sourceId: researchSourceId, passage: researchPassage },
   };
 }
 
@@ -325,11 +368,13 @@ async function seedCalendar(userId: string, tag: string) {
 
 /** Rows in each migration-030 table for these tasks, by run id so a missed cascade shows up. */
 async function chatRunRows(runIds: string[]) {
-  const count = async (table: string) =>
+  const count = async (table: string, where = "true") =>
     (await pool.current!.query<{ count: number }>(
-      `SELECT count(*)::integer AS count FROM ${table} WHERE ${table === "chat_runs" ? "id" : "run_id"} = ANY($1::uuid[])`,
+      `SELECT count(*)::integer AS count FROM ${table}
+       WHERE ${table === "chat_runs" ? "id" : "run_id"} = ANY($1::uuid[]) AND ${where}`,
       [runIds],
     )).rows[0]!.count;
+  const delegated = "action_id IN (SELECT id FROM chat_run_actions WHERE tool = 'delegate_research')";
   return {
     chatRuns: await count("chat_runs"),
     chatRunCommands: await count("chat_run_commands"),
@@ -338,6 +383,10 @@ async function chatRunRows(runIds: string[]) {
     chatRunAttempts: await count("chat_run_attempts"),
     chatRunSources: await count("chat_run_sources"),
     chatRunFiles: await count("chat_run_files"),
+    // A research delegation, its stage attempts and the pages its researchers read.
+    researchDelegations: await count("chat_run_actions", "tool = 'delegate_research'"),
+    researchAttempts: await count("chat_run_attempts", delegated),
+    researchSources: await count("chat_run_sources", delegated),
   };
 }
 
@@ -5677,6 +5726,13 @@ describe.skipIf(!connectionString)("database integration", () => {
           browserState: capture.browserState,
           screenshot: { sizeBytes: capture.screenshot.length, digest: screenshotDigest },
         },
+        // A page a researcher read is a source like any other; the delegation itself is a read.
+        {
+          runId: owner.runs.completedRunId, id: owner.runs.research.sourceId,
+          url: `https://research.test/${owner.tag}/pricing`, title: `Research pricing ${owner.tag}`, httpStatus: 200,
+          passage: owner.runs.research.passage,
+          digest: createHash("sha256").update(owner.runs.research.passage).digest("hex"), capturedAt: expect.any(Date),
+        },
       ]);
       // Screenshot bytes are read only through the owner's task, and only for a browser capture.
       const shot = await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, captureId);
@@ -5710,8 +5766,11 @@ describe.skipIf(!connectionString)("database integration", () => {
       for (const id of [
         other.userId, other.tag, other.project.id, other.contract.id, other.unnoted.id, other.thread.id, other.chatFile.id,
         ...other.runs.runIds, ...other.runs.versionIds, other.runs.sourceId, other.runs.captureId,
+        other.runs.research.sourceId,
         createHash("sha256").update(other.runs.capture.screenshot).digest("hex"),
         other.calendar.email, other.calendar.connectionId, owner.calendar.connectionId,
+        // A delegation and its researchers' IDs stay private to the task.
+        owner.runs.research.delegationId, ...owner.runs.research.childIds,
       ]) {
         expect(exportedText).not.toContain(id);
       }
@@ -5801,13 +5860,17 @@ describe.skipIf(!connectionString)("database integration", () => {
             digest: screenshotDigest,
           },
         }),
+        expect.objectContaining({ id: owner.runs.research.sourceId }),
       ]);
       expect(tasksJson[0]!.sources.map((source) => [source.id, source.passage])).toEqual([
         [owner.runs.sourceId, owner.runs.passage],
         [captureId, capture.passage],
+        [owner.runs.research.sourceId, owner.runs.research.passage],
       ]);
-      expect(tasksJson[0]!.sources[0]).not.toHaveProperty("browserState");
-      expect(tasksJson[0]!.sources[0]).not.toHaveProperty("screenshot");
+      for (const passageOnly of [tasksJson[0]!.sources[0], tasksJson[0]!.sources[2]]) {
+        expect(passageOnly).not.toHaveProperty("browserState");
+        expect(passageOnly).not.toHaveProperty("screenshot");
+      }
       expect(entries.get(`${root}/${taskFolder}/screenshots/${captureId}.png`)).toEqual(capture.screenshot);
       expect(entries.get(`${root}/files/chats/${other.thread.id}/tasks/${other.runs.completedRunId}/screenshots/${other.runs.captureId}.png`))
         .toBeUndefined();

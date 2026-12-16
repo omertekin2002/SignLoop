@@ -23,6 +23,62 @@ function taskPath(id: string) {
   return "/api/chat/runs/" + id;
 }
 
+type Researcher = NonNullable<RunSnapshot["researchers"]>[number];
+const oneOf =
+  <T extends string>(...values: T[]) =>
+  (value: unknown): value is T =>
+    (values as unknown[]).includes(value);
+const isResearcherLabel = oneOf<Researcher["label"]>(
+  "Researcher 1",
+  "Researcher 2",
+);
+const isResearcherStatus = oneOf<Researcher["status"]>(
+  "working",
+  "reported",
+  "stopped",
+  "superseded",
+);
+// A delegation lists at most 16 products and reads fewer pages than a task may, so the caps only
+// keep a bad value from stretching the card.
+const MAX_RESEARCH_COUNT = 999;
+const MAX_UNREADABLE_HOSTS = 5;
+const MAX_HOST_LENGTH = 80;
+const isCount = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** The latest delegation's researchers, if any. Snapshots from before research specialists have
+ * none. A malformed entry is dropped rather than shown, and only its five known fields are kept. */
+function readResearchers(value: unknown): Researcher[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const researchers: Researcher[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry)) continue;
+    const { label, status, products, pagesRead, unreadable } = entry;
+    if (
+      !isResearcherLabel(label) ||
+      researchers.some((researcher) => researcher.label === label) ||
+      !isResearcherStatus(status) ||
+      !isCount(products) ||
+      !isCount(pagesRead) ||
+      !Array.isArray(unreadable)
+    )
+      continue;
+    researchers.push({
+      label,
+      status,
+      products: Math.min(products, MAX_RESEARCH_COUNT),
+      pagesRead: Math.min(pagesRead, MAX_RESEARCH_COUNT),
+      unreadable: unreadable
+        .filter(
+          (host): host is string => typeof host === "string" && !!host.trim(),
+        )
+        .slice(0, MAX_UNREADABLE_HOSTS)
+        .map((host) => host.slice(0, MAX_HOST_LENGTH)),
+    });
+  }
+  return researchers.length ? researchers : undefined;
+}
+
 async function checked(response: Response) {
   if (response.ok) return response;
   const body: unknown = await response.json().catch(() => null);
@@ -65,7 +121,9 @@ export async function readTask(
   ) {
     throw new Error("Invalid task snapshot.");
   }
-  return data;
+  const { researchers, ...snapshot } = data;
+  const listed = readResearchers(researchers);
+  return listed ? { ...snapshot, researchers: listed } : snapshot;
 }
 
 /** The server owns the sequence. Discard duplicated frames after a reconnect.

@@ -33,6 +33,7 @@ import {
 import { clip as cut } from "./text";
 import type { NewCapture } from "./artifacts";
 import { reserveUsage, TASK_LIMITS, type TaskUsage } from "./budget";
+import { hostOf } from "./pricing-checks";
 
 // Public research and the user's selected documents for a durable task. The decision step sends
 // `tools` (schemas only, no execute) to the model; the worker dispatches each saved proposal through
@@ -101,7 +102,8 @@ function isResearchToolName(name: unknown): name is ResearchToolName {
   );
 }
 
-const urlInput = z.strictObject({
+/** The input of read_url and http_get. */
+export const urlInput = z.strictObject({
   url: z.string().trim().min(1).max(MAX_URL_CHARACTERS),
 });
 const INPUT_SCHEMAS = {
@@ -142,6 +144,7 @@ const ERRORS = {
   fetchFailed:
     "That address could not be fetched. Check the URL or try a different source.",
   fileFailed: "That document could not be read.",
+  outOfScope: "That address is outside the sites this researcher may read.",
 } as const;
 
 const BUDGET_ERRORS: Record<ResearchToolName, string> = {
@@ -212,8 +215,9 @@ function cleanContentType(value: unknown): string | null {
   );
 }
 
-/** The engine's URL guard, without the fragment, which never reaches the server. */
-function publicUrl(input: string): URL | null {
+/** The engine's URL guard, without the fragment, which never reaches the server. A capture
+ * records this address (`href`) for a page read. */
+export function publicUrl(input: string): URL | null {
   try {
     const url = validatePublicHttpUrl(input);
     url.hash = "";
@@ -221,6 +225,21 @@ function publicUrl(input: string): URL | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * One-way site scope: a host is in scope when it is one of `sites` or a subdomain of one, never
+ * an ancestor, so a listed `pricing.vendor.com` does not admit `vendor.com` or `example.com`.
+ * `sites` are `hostOf` keys of the listed addresses.
+ */
+export function inScope(
+  host: string | null,
+  sites: readonly string[],
+): boolean {
+  return (
+    !!host &&
+    sites.some((site) => !!site && (host === site || host.endsWith(`.${site}`)))
+  );
 }
 
 /** Only the engine's own public messages, and none that names configuration. */
@@ -278,6 +297,16 @@ export type TaskResearchOptions = {
    * request sent through this instance is counted against it as well.
    */
   usage: TaskUsage;
+  /** What `usage` may reach: the run's `TASK_LIMITS` unless a smaller share is given. */
+  limits?: Readonly<TaskUsage>;
+  /**
+   * Site keys (`hostOf`) this instance may read, one-way (see `inScope`). Any other address is
+   * refused before it is counted or sent. With sites, search_web and http_get are never offered or
+   * dispatched: search leads anywhere, and http_get follows redirects off the listed sites.
+   */
+  sites?: readonly string[];
+  /** Only these tools may be offered and dispatched. Selected documents are protected either way. */
+  offer?: readonly ResearchToolName[];
 };
 
 export type TaskResearchResult = {
@@ -343,8 +372,19 @@ export function createTaskResearch(options: TaskResearchOptions): TaskResearch {
     throw new TypeError("An egress guard is required.");
   if (!(signal instanceof AbortSignal))
     throw new TypeError("An abort signal is required.");
-  // Validates every dimension; an empty reservation always fits.
-  let usage = reserveUsage(options.usage, {})!;
+  const limits = options.limits ?? TASK_LIMITS;
+  // Validates every dimension, of the limits too; an empty reservation always fits.
+  let usage = reserveUsage(options.usage, {}, limits)!;
+  const sites = options.sites?.map((site) =>
+    site
+      .trim()
+      .toLowerCase()
+      .replace(/^www\./, ""),
+  );
+  /** Tools this instance may ever offer; a sited researcher reads only the pages it is sent to. */
+  const allowed = (name: ResearchToolName) =>
+    (!options.offer || options.offer.includes(name)) &&
+    !(sites && (name === "search_web" || name === "http_get"));
   const documents = readDocuments(options.documents);
   protectDocuments(guard, documents);
 
@@ -366,10 +406,14 @@ export function createTaskResearch(options: TaskResearchOptions): TaskResearch {
     if (name === "search_web" && !resolveWebSearchProvider(webSearchConfig()))
       return ERRORS.searchUnavailable;
     if (name === "read_file" && !readFile?.execute) return ERRORS.noDocuments;
-    return reserveUsage(usage, RESERVATIONS[name]) ? null : BUDGET_ERRORS[name];
+    return reserveUsage(usage, RESERVATIONS[name], limits)
+      ? null
+      : BUDGET_ERRORS[name];
   };
   const offered = new Set(
-    RESEARCH_TOOL_NAMES.filter((name) => unavailable(name) === null),
+    RESEARCH_TOOL_NAMES.filter(
+      (name) => allowed(name) && unavailable(name) === null,
+    ),
   );
 
   // Schemas only. Dispatch goes through `execute` below, never through these objects.
@@ -409,7 +453,7 @@ export function createTaskResearch(options: TaskResearchOptions): TaskResearch {
   });
   /** Count the request against this instance before it leaves, so a parallel batch cannot overrun. */
   const spend = (name: ResearchToolName) => {
-    usage = reserveUsage(usage, RESERVATIONS[name])!;
+    usage = reserveUsage(usage, RESERVATIONS[name], limits)!;
   };
   const rethrowAbort = () => signal.throwIfAborted();
 
@@ -672,6 +716,8 @@ export function createTaskResearch(options: TaskResearchOptions): TaskResearch {
   ): URL | TaskResearchResult => {
     const target = publicUrl(raw);
     if (!target) return refuse(ERRORS.invalidAddress, name);
+    if (sites && !inScope(hostOf(target.href), sites))
+      return refuse(ERRORS.outOfScope, name);
     if (guard.check(raw) || guard.check(target.href))
       return refuse(ERRORS.privateText, name);
     return target;
@@ -683,11 +729,13 @@ export function createTaskResearch(options: TaskResearchOptions): TaskResearch {
       [...offered],
       usage,
       extension?.noteForTools?.(["read_file"]) ?? "",
+      limits,
     ),
     execute: async (name, input) => {
       rethrowAbort();
       // Exact names only: no aliases, case folding or inherited keys reach a reader.
       if (!isResearchToolName(name)) return refuse(ERRORS.unknownTool);
+      if (!allowed(name)) return refuse(ERRORS.unknownTool, name);
       if (!offered.has(name))
         return refuse(unavailable(name) ?? ERRORS.unknownTool, name);
       const reason = unavailable(name);
@@ -722,17 +770,18 @@ function researchNote(
   offered: readonly ResearchToolName[],
   usage: TaskUsage,
   documentNote: string,
+  limits: Readonly<TaskUsage>,
 ): string {
   if (!offered.length) return "";
   const remaining = [
     offered.includes("search_web")
-      ? `${TASK_LIMITS.searches - usage.searches} searches`
+      ? `${limits.searches - usage.searches} searches`
       : "",
     offered.includes("read_url")
-      ? `${TASK_LIMITS.pageReads - usage.pageReads} page reads`
+      ? `${limits.pageReads - usage.pageReads} page reads`
       : "",
     offered.includes("http_get")
-      ? `${TASK_LIMITS.httpFetches - usage.httpFetches} HTTP requests`
+      ? `${limits.httpFetches - usage.httpFetches} HTTP requests`
       : "",
   ].filter(Boolean);
   const web = offered.some((name) => name !== "read_file");

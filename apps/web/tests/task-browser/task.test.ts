@@ -1320,4 +1320,131 @@ database("saved tasks on independent devices", () => {
     expect(await savedFields(contractId)).toEqual(saved);
     expect(await proposedChanges(run.id)).toHaveLength(2);
   });
+
+  it("lists the researchers in a task's details at 320 px in both themes, opened and steered by keyboard, with one live line", async () => {
+    const text = comparison.turns[0]!.user;
+    const phone = await device(320, "light");
+    await mode(phone).selectOption("30");
+    await input(phone).fill(text);
+    await button(phone, "Send message").click();
+    await button(phone, "Pause").waitFor();
+    const run = await accepted();
+    // A listed host has no spaces to wrap at, and may be 80 characters long.
+    const host =
+      "pricing-for-small-teams-and-growing-companies.cadencehub-scheduling.example.net";
+    const childIds = [randomUUID(), randomUUID()];
+    // A delegation mid-research. The snapshot reads only its state and the receipt's owner part.
+    await db().query(
+      `INSERT INTO chat_run_actions(run_id, goal_version, batch, ordinal, call_id, tool, input_json,
+         digest, effect, state, receipt_json)
+       VALUES ($1, 1, 1, 1, 'call-delegate', 'delegate_research', '{}', 'digest-delegate', 'read', 'pending', $2)`,
+      [
+        run.id,
+        {
+          kind: "research-v1",
+          goalVersion: 1,
+          children: childIds.map((id, index) => ({
+            id,
+            ordinal: index + 1,
+            sites: [index ? "slotwise.example" : host],
+            pending: [
+              `https://${index ? "slotwise.example" : host}/private-follow-up`,
+            ],
+          })),
+          owner: [
+            {
+              label: "Researcher 1",
+              status: "working",
+              products: 4,
+              pagesRead: 3,
+              unreadable: [host],
+            },
+            {
+              label: "Researcher 2",
+              status: "working",
+              products: 4,
+              pagesRead: 4,
+              unreadable: [],
+            },
+          ],
+        },
+      ],
+    );
+    const researchers = (page: Page) =>
+      card(page).getByRole("list").filter({ hasText: "Researcher 1 ·" });
+    const lines = (page: Page) =>
+      researchers(page).getByRole("listitem").allTextContents();
+    // The list adds no control and no live region: the task's own line announces progress, and
+    // Tab goes from the details toggle straight to the task's controls.
+    async function listOnly(page: Page) {
+      expect(
+        await researchers(page)
+          .locator("a, button, input, select, textarea, [tabindex]")
+          .count(),
+      ).toBe(0);
+      expect(
+        await card(page)
+          .locator('[role="status"], [role="alert"], [role="log"], [aria-live]')
+          .count(),
+      ).toBe(1);
+      expect(await card(page).getByRole("status").textContent()).not.toContain(
+        "Researcher",
+      );
+      await button(page, /Task details/).focus();
+      await page.keyboard.press("Tab");
+      expect(
+        await button(page, "Pause").evaluate(
+          (node) => node === document.activeElement,
+        ),
+      ).toBe(true);
+      // The long host breaks inside the card rather than widening it.
+      for (const item of await researchers(page).getByRole("listitem").all())
+        expect(
+          await item.evaluate((node) => node.scrollWidth <= node.clientWidth),
+        ).toBe(true);
+      await fitsWidth(page);
+      const shown = (await card(page).textContent()) ?? "";
+      for (const value of [...childIds, "private-follow-up"])
+        expect(shown).not.toContain(value);
+    }
+
+    await button(phone, /Task details/).press("Enter");
+    await expect
+      .poll(() => lines(phone), { timeout: 7000 })
+      .toEqual([
+        `Researcher 1 · 4 products · 3 pages read · 1 unreadable (${host}) · Working · provisional until the final check`,
+        "Researcher 2 · 4 products · 4 pages read · Working · provisional until the final check",
+      ]);
+    await listOnly(phone);
+    await expectNoA11yViolations(phone, { theme: "light" });
+    await phone.context().close();
+
+    const dark = await device(320, "dark");
+    // The details toggle is disabled until the first snapshot arrives, and a key press won't wait.
+    await button(dark, "Pause").waitFor();
+    await button(dark, /Task details/).press("Enter");
+    await researchers(dark).waitFor();
+    // A change of direction sets the delegation aside, with its researchers.
+    await button(dark, "Change direction").press("Enter");
+    const editor = dark.getByRole("textbox", {
+      name: "Update the current task",
+    });
+    await editor.fill("Only recommend products with a confirmed free trial.");
+    await button(dark, "Apply change").press("Enter");
+    await editor.waitFor({ state: "hidden" });
+    await expect
+      .poll(() => lines(dark), { timeout: 7000 })
+      .toEqual([
+        `Researcher 1 · 4 products · 3 pages read · 1 unreadable (${host}) · Before your update`,
+        "Researcher 2 · 4 products · 4 pages read · Before your update",
+      ]);
+    const steered = await getRunSnapshot(owner.userId, run.id);
+    expect(steered?.goalVersion).toBe(2);
+    expect(steered?.researchers?.map((r) => r.status)).toEqual([
+      "superseded",
+      "superseded",
+    ]);
+    await listOnly(dark);
+    await expectNoA11yViolations(dark, { theme: "dark" });
+  });
 });

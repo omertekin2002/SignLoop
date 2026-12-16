@@ -333,6 +333,64 @@ function CalendarDetails({ calendar }: { calendar: CalendarTask }) {
   );
 }
 
+type Researcher = NonNullable<RunSnapshot["researchers"]>[number];
+
+const counted = (count: number, one: string, many: string) =>
+  `${count} ${count === 1 ? one : many}`;
+
+/** A researcher's line: counts and owner-listed hosts only, never a page's address or text.
+ * Researchers work and stop with the task, so a paused task's are paused too, and they have no
+ * controls of their own. "Stopped" means they ended without a report. Researchers from before
+ * the owner's latest update may have reported or been stopped by it, so their line says only
+ * that they belong to the earlier request, as an earlier job's does. */
+function researcherLine(
+  { label, status, products, pagesRead, unreadable }: Researcher,
+  task: RunSnapshot,
+) {
+  const state = {
+    working: task.status === "paused" ? "Paused" : "Working",
+    reported: "Reported",
+    stopped: "Stopped",
+    superseded: "Before your update",
+  }[status];
+  return [
+    label,
+    counted(products, "product", "products"),
+    counted(pagesRead, "page", "pages") + " read",
+    unreadable.length > 0 &&
+      `${unreadable.length} unreadable (${unreadable.join(", ")})`,
+    state,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** The latest research delegation's researchers. Their findings count only once the task's own
+ * checks pass, and progress is announced only by the task's live line. */
+function TaskResearchers({ task }: { task: RunSnapshot }) {
+  if (!task.researchers?.length) return null;
+  const open = !isFinished(task.status);
+  return (
+    <div>
+      <h2 className="font-medium">Researchers</h2>
+      <ul>
+        {task.researchers.map((researcher) => (
+          <li key={researcher.label} className="mt-1 [overflow-wrap:anywhere]">
+            {researcherLine(researcher, task)}
+            {open &&
+              (researcher.status === "working" ||
+                researcher.status === "reported") && (
+                <span className="text-muted-foreground">
+                  {" · provisional until the final check"}
+                </span>
+              )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function TaskDetails({ task }: { task: RunSnapshot }) {
   return (
     <div className="space-y-3 border-t px-4 py-3 text-sm [overflow-wrap:anywhere]">
@@ -391,6 +449,7 @@ function TaskDetails({ task }: { task: RunSnapshot }) {
           ))}
         </div>
       )}
+      <TaskResearchers task={task} />
       {task.sources.length > 0 && (
         <div>
           <h2 className="font-medium">Recent sources</h2>

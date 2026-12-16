@@ -78,6 +78,10 @@ export const AGENT_METRIC_IDEALS: Readonly<Record<string, number>> = {
   "deliverables.brief_pages_over": 0,
   /** 1 when the brief's recommendation does not state its product's cost from the table. */
   "deliverables.brief_mismatch": 0,
+  /** With only free-trial products allowed: 1 when the brief recommends one without a free trial. */
+  "deliverables.trial_ineligible": 0,
+  /** With only free-trial products allowed: 1 when no served page of the pick states its trial. */
+  "deliverables.trial_unsupported": 0,
   /** Saved files in a format the request did not ask for. */
   "deliverables.files_unrequested": 0,
   /** Saved files another signed-in owner can download. */

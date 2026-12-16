@@ -6,7 +6,8 @@ import { browserRequested } from "./browser/pages";
 import { prepareReadback } from "./calendar/delivery";
 import { taskTimePhase } from "./budget";
 import { taskContext } from "./context";
-import { prepareAction, prepareDecision } from "./decide";
+import { prepareAction, prepareDecision, type ActionWait } from "./decide";
+import { RETRY_WAIT } from "./read-groups";
 import { clip } from "./text";
 import { compileGoal, instructionsFor, planTask, requestFor } from "./goal";
 import { taskProviders, type TaskProviders } from "./model";
@@ -34,7 +35,11 @@ export type AdvanceResult =
   | { state: "advance" }
   | { state: "done"; nextId?: string }
   | { state: "sleep"; delayMs: number };
-export type TaskServices = { providers?: TaskProviders };
+export type TaskServices = {
+  providers?: TaskProviders;
+  /** A test seam: awaited after a read group's last commit and after a delegation stage. */
+  checkpoint?: (point: "group-saved" | "stage-saved") => Promise<void>;
+};
 const advance = { state: "advance" } as const;
 const done = { state: "done" } as const;
 const wait = (delayMs: number): AdvanceResult => ({
@@ -47,11 +52,20 @@ type PreparedOperation = {
   execute: (lease: Lease) => Promise<StepResult | StepCommit>;
 };
 
+/** A read that is not yet due: record one visible wait, with no claim and no charge. */
+async function waitForRead(run: RunRow, waitMs: number) {
+  const delayMs = Math.min(90_000, Math.max(500, Math.ceil(waitMs)));
+  await deferCapacity(run, delayMs, RETRY_WAIT);
+  return wait(delayMs);
+}
+
 async function prepareOperation(
   run: RunRow,
   signal: AbortSignal,
   services: TaskServices,
-): Promise<PreparedOperation> {
+  endsAt: number,
+  width?: number,
+): Promise<PreparedOperation | ActionWait> {
   if (run.work.next === "plan") {
     return {
       operation: { kind: "plan" },
@@ -73,8 +87,25 @@ async function prepareOperation(
         signal,
         await taskProviders(run, services.providers),
       );
-    case "act":
-      return prepareAction(run, ctx, signal);
+    case "act": {
+      // Only a delegation's child decisions call a model during act, so only its wake
+      // resolves the owner's providers.
+      const head = ctx.actions.find(
+        (a) =>
+          a.batch === run.work.batch &&
+          a.goalVersion === run.goalVersion &&
+          (a.state === "pending" || a.state === "executing"),
+      );
+      return prepareAction(run, ctx, signal, {
+        providers:
+          head?.tool === "delegate_research"
+            ? await taskProviders(run, services.providers)
+            : services.providers,
+        checkpoint: services.checkpoint,
+        endsAt,
+        width,
+      });
+    }
     case "verify":
       return {
         operation: { kind: "verify" },
@@ -355,17 +386,30 @@ async function runStep(
   if (run.wakeInMs > 0) return wait(Math.min(run.wakeInMs, run.remainingMs));
 
   const cancelled = new AbortController();
+  const timeoutMs = Math.max(1, Math.min(run.remainingMs, OPERATION_MS));
+  const endsAt = Date.now() + timeoutMs;
   const signal = AbortSignal.any([
     cancelled.signal,
-    AbortSignal.timeout(Math.max(1, Math.min(run.remainingMs, OPERATION_MS))),
+    AbortSignal.timeout(timeoutMs),
   ]);
   let lease: Lease | undefined;
   let watcher: ReturnType<typeof setInterval> | undefined;
   let committed = false;
   try {
-    const step = await prepareOperation(run, signal, services);
+    let step = await prepareOperation(run, signal, services, endsAt);
+    if ("waitMs" in step) return await waitForRead(run, step.waitMs);
     signal.throwIfAborted();
-    lease = await claimOperation(run, step.operation);
+    try {
+      lease = await claimOperation(run, step.operation);
+    } catch (error) {
+      // The day's operations had no room for every read of a group. The claim rolled back,
+      // so prepare the same step again at width one, where today's mapping applies.
+      if (!(error instanceof RunError) || error.code !== "narrow") throw error;
+      step = await prepareOperation(run, signal, services, endsAt, 1);
+      if ("waitMs" in step) return await waitForRead(run, step.waitMs);
+      signal.throwIfAborted();
+      lease = await claimOperation(run, step.operation);
+    }
     const current = lease;
     let checking = false;
     const revalidate = async () => {
@@ -412,6 +456,8 @@ async function runStep(
           return wait(1000);
         case "gone":
           return done;
+        // Only a claim wider than one read is narrowed, and that is retried above.
+        case "narrow":
         case "capacity": {
           const delayMs = randomInt(8_000, 15_001);
           await deferCapacity(run, delayMs);
@@ -451,8 +497,9 @@ async function runStep(
   }
 }
 
-/** One wake, at most one charged operation. There is no request or browser signal.
- * A scheduler sees only opaque control data and never receives an error object. */
+/** One wake, one lease. A read group charges one attempt and one daily operation per read.
+ * There is no request or browser signal. A scheduler sees only opaque control data and
+ * never receives an error object. */
 export async function advanceTask(
   worker: WorkerIdentity,
   services: TaskServices = {},

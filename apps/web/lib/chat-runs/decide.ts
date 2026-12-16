@@ -8,7 +8,13 @@ import { requestFor } from "./goal";
 import { prepareModel, type TaskProviders } from "./model";
 import { batchProgress, recordProgress, retryDecision } from "./progress";
 import type { Lease, RunRow, Proposal, RunAction, RunWork } from "./types";
-import type { StepCommit, StepResult } from "./operations";
+import {
+  MAX_PARALLEL_READS,
+  type Operation,
+  type StepCommit,
+  type StepResult,
+} from "./operations";
+import type { NewCapture } from "./artifacts";
 import {
   approvalSecret,
   claimApproved,
@@ -20,7 +26,8 @@ import { matchesRead, requestedContractWrites } from "./contract-menu";
 import { executeContractMutation } from "./contract-mutations";
 import { reserveUsage, taskTimePhase } from "./budget";
 import { jobs, outputFor, isProgram } from "./compute/jobs";
-import { taskMenu, type ToolOutcome } from "./task-tools";
+import { taskMenu, type MenuOptions, type ToolOutcome } from "./task-tools";
+import { prepareGroup, readGroup, retryAt, RETRY_WAIT } from "./read-groups";
 import { RunError } from "./store";
 import { parseComparisonRequest } from "./pricing-checks";
 import { storableText } from "./text";
@@ -267,28 +274,76 @@ function pendingBatch(run: RunRow, ctx: TaskContext) {
   return { batch, action };
 }
 
+export type ActionOptions = MenuOptions;
+export type PreparedAction = {
+  operation: Operation;
+  execute: (lease: Lease) => Promise<StepResult | StepCommit>;
+};
+/**
+ * The batch's first open action, the only one that may run next, is not due yet: a read whose
+ * retry time has not come, or a streamed action's next stage. An uncharged wait, with no claim.
+ */
+export type ActionWait = { waitMs: number };
+
 export function prepareAction(
   run: RunRow,
   ctx: TaskContext,
   signal: AbortSignal,
-) {
+): PreparedAction;
+export function prepareAction(
+  run: RunRow,
+  ctx: TaskContext,
+  signal: AbortSignal,
+  options: ActionOptions,
+): PreparedAction | ActionWait;
+export function prepareAction(
+  run: RunRow,
+  ctx: TaskContext,
+  signal: AbortSignal,
+  options?: ActionOptions,
+): PreparedAction | ActionWait {
+  const step = planAction(run, ctx, signal, options ?? {});
+  // A caller that cannot wait is told to come back later.
+  if ("waitMs" in step && !options) throw new RunError("stale");
+  return step;
+}
+
+function planAction(
+  run: RunRow,
+  ctx: TaskContext,
+  signal: AbortSignal,
+  options: ActionOptions,
+): PreparedAction | ActionWait {
   const { batch, action } = pendingBatch(run, ctx);
   if (!action) {
-    // All requested changes were declined. Pair those durable decisions before
-    // asking the model about independent work, without running any tool.
-    if (batch.some((a) => a.state !== "denied"))
+    // All requested changes were declined, or a read group committed every read and lost its
+    // lease before its save. Pair those durable results before asking the model about
+    // independent work, without running any tool. Effects still need every action denied.
+    if (
+      batch.some(
+        (a) =>
+          a.state !== "denied" &&
+          !(
+            (a.effect === "read" || a.effect === "draft") &&
+            (a.state === "succeeded" || a.state === "failed")
+          ),
+      )
+    )
       throw new RunError("unverified");
+    const declined = batch.every((a) => a.state === "denied");
     return {
       operation: { kind: "plan" as const },
       async execute(): Promise<StepResult> {
         return completeBatch(run, ctx, batch, {
-          work: { ...run.work },
-          message: "Skipped the changes you declined",
+          work: declined ? { ...run.work } : { ...run.work, readRetries: undefined },
+          message: declined
+            ? "Skipped the changes you declined"
+            : "Saved the results of the last reads",
         });
       },
     };
   }
-  const menu = taskMenu(run, ctx, signal);
+  const menu = taskMenu(run, ctx, signal, options);
   if (action.effect === "external") {
     if (action.tool!=="send_invitation" || !run.input.calendar || batch.length!==1) throw new RunError("unverified");
     return prepareCalendarSend(run,ctx.actions,action,signal);
@@ -338,21 +393,62 @@ export function prepareAction(
   }
   if (action.effect !== "read" && action.effect !== "draft")
     throw new RunError("unverified");
-  const operation = menu.operation(action);
+  // A read a group scheduled for retry is never sent before its stored due time, on either path,
+  // and nothing after it runs first (A17). Only a group writes result_json.retryAt, so a run that
+  // was always serial never waits here.
+  const now = new Date(run.asOf).getTime();
+  const due = retryAt(action);
+  if (action.state === "pending" && due !== null && due > now)
+    return { waitMs: due - now };
+  if (menu.lane && menu.parallel(action)) {
+    // One lease for the parallel-safe reads at the head of the batch, a group of one included.
+    // Each action's sends so far: every send that reached the network stored one capture.
+    const sends = new Map<string, number>();
+    for (const { actionId } of ctx.sources)
+      sends.set(actionId, (sends.get(actionId) ?? 0) + 1);
+    const pick = readGroup(run, batch, action, menu, sends, options.width);
+    if (pick && "waitMs" in pick) return pick;
+    if (pick)
+      return prepareGroup(run, ctx, batch, pick, menu, signal, {
+        ...options,
+        fold: (updated, outcome, current) =>
+          completeBatch(run, ctx, updated, outcome, current),
+      });
+  }
+  const stage = menu.plan(action, options.width ?? MAX_PARALLEL_READS);
+  if (stage && "waitMs" in stage) return stage;
+  const operation = stage?.operation ?? menu.operation(action);
   return {
     operation,
     async execute(lease: Lease): Promise<StepResult> {
       const result = await menu.execute(action, lease);
       const { output, failed, sources } = result;
+      if (result.resume) {
+        // One stage of a streamed action is saved; the action stays pending for the next.
+        const delayMs = result.delayMs ? Math.ceil(result.delayMs) : 0;
+        return {
+          work: run.work,
+          message: result.message,
+          usage: result.usage,
+          action: { result: output, receipt: result.receipt, resume: true },
+          ...(delayMs ? { status: "waiting" as const, delayMs } : {}),
+        };
+      }
       const retries = run.work.readRetries ?? 0;
+      // Retries are counted per action from the ledger: every send that reached the network
+      // stored one capture. In a run that was always serial this equals work.readRetries; sends
+      // of this action in a group count too, so it is never sent more than three times.
+      const sent = ctx.sources.filter((s) => s.actionId === action.id).length;
       if (
         failed &&
         (action.tool === "read_url" || action.tool === "http_get") &&
         result.retryAfterMs !== undefined &&
+        sent < 2 &&
+        // saveStep accepts at most two serial retries in a row.
         retries < 2
       ) {
         const delayMs = Math.ceil(
-          Math.max(result.retryAfterMs, 2000 * 2 ** retries) + randomInt(1000),
+          Math.max(result.retryAfterMs, 2000 * 2 ** sent) + randomInt(1000),
         );
         const spent = reserveUsage(run.usage, { ...result.usage, attempts: 1 });
         if (
@@ -367,8 +463,7 @@ export function prepareAction(
             work: { ...run.work, readRetries: retries + 1 },
             status: "waiting",
             delayMs,
-            message:
-              "A page is temporarily unavailable. Waiting before another read.",
+            message: RETRY_WAIT,
             failure: true,
             usage: result.usage,
             action: { result: output, sources, retry: true },
@@ -387,7 +482,7 @@ function finishAction(
   action: RunAction,
   result: ToolOutcome,
 ): StepResult {
-  const { output, failed, change, receipt, sources, drafts } = result;
+  const { output, failed, change, receipt, sources, drafts, committed } = result;
   const finished: RunAction = {
     ...action,
     state: failed ? "failed" : "succeeded",
@@ -413,7 +508,11 @@ function finishAction(
   }
   if (updated.some((a) => a.state === "pending" || a.state === "executing"))
     return outcome;
-  return completeBatch(run, ctx, updated, outcome);
+  // A streamed action's captures were committed during its lease, so they are not in ctx yet.
+  return completeBatch(run, ctx, updated, outcome, [
+    ...(sources ?? []),
+    ...(committed ?? []),
+  ]);
 }
 
 function completeBatch(
@@ -421,6 +520,7 @@ function completeBatch(
   ctx: TaskContext,
   updated: RunAction[],
   outcome: StepResult,
+  current: NewCapture[] | undefined = outcome.action?.sources,
 ): StepResult {
   const { work } = outcome;
   if (run.input.calendar) {
@@ -458,11 +558,7 @@ function completeBatch(
       },
     };
   }
-  const { key, progress } = batchProgress(
-    updated,
-    ctx,
-    outcome.action?.sources,
-  );
+  const { key, progress } = batchProgress(updated, ctx, current);
   const next = recordProgress(
     run,
     {

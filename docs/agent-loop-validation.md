@@ -220,3 +220,91 @@ A local build reads `apps/web/.env.local`, and Next.js inlines its production Wo
 ### Calendar rollout limits
 
 No live Google account or OAuth client was available. The adapter follows Google's documented Calendar v3 and OAuth endpoints, but every test used synthetic responses, and no real invitation was sent. Before a pilot, run the flow against a dedicated Google test account. While the OAuth app is in Testing status, Google expires refresh tokens after 7 days and owners must reconnect. The pilot covers the owner's primary calendar only. It doesn't check guest availability and can't confirm delivery to each inbox. A slot can't cross midnight. The send veto reads English wording and errs toward a private draft. A Google account still linked to an unused SignLoop account blocks a second owner until the first disconnects. A revocation racing another owner's consent for the same account can invalidate the newer grant, which then fails closed at its next use.
+
+## Phase E, step 12 — parallel reads and research specialists
+
+Two switches control this step, and both default to off. `CHAT_TASK_PARALLEL_READS=1` lets an enrolled owner's ordinary saved task read independent pages at the same time. `CHAT_TASK_SPECIALISTS=1`, which also needs parallel reads, lets a price comparison hand its listed products to two read-only researchers. Both are in the [web example](../apps/web/.env.local.example) and in Turbo's environment. Calendar, contract, computation and browser tasks always run one action at a time.
+
+- **Parallel reads.**
+  - **What runs together.** At the head of a saved batch, a [read group](../apps/web/lib/chat-runs/read-groups.ts) takes up to eight consecutive reads: searches, page reads, HTTP fetches, document reads and reopened sources. At most two may be searches, and at most two may go to one host.
+  - **What it costs.** The group uses one claim, the run's single task slot and one lease. It charges one attempt and one daily operation per read, so every budget matches one-at-a-time execution. If the daily cap refuses the whole group, the same wake tries again with one read.
+  - **How results are saved.** All reads start together. Each one is saved through a fenced [mid-lease commit](../apps/web/lib/chat-runs/operations.ts) as soon as it and every earlier read in the batch finish. The owner sees sources arrive while the step runs. When no read is retried, source numbers match one-at-a-time execution.
+  - **Retries.** A read that answers 429 with Retry-After is retried on its own, after a due time stored with it, with at most three sends in all. No later read is sent before it. Near a budget limit, a group keeps room for every retry that one-at-a-time execution could still send before a later read. The same retries are therefore approved and refused in every usage dimension.
+  - **Crashes and owner actions.** A crash keeps the reads already saved and re-sends only the others. If every read was saved before the crash, the next wake folds the batch. Stop, Change direction, Pause and deletion reach every read through the shared lease within the watcher's two seconds.
+- **Research specialists.**
+  - **When it applies.** A comparison listing 4 to 16 products, each on its own site, may delegate once per goal version.
+  - **How the work is split.** The [planner](../apps/web/lib/chat-runs/specialists/scope.ts) splits the sites into two disjoint scopes. Each [researcher](../apps/web/lib/chat-runs/specialists/delegate.ts) gets a child ID, its products' sites, a fixed share of the run's budget and a deadline. Researchers run inside the parent's lease and slot, one stage per wake: a read wave, one researcher's decision, or the report.
+  - **What a researcher sees and can do.** Its prompt holds only its products, the facts to find and its own sites' pages, fenced. It never holds the owner's request, the chat, the owner's documents or the other researcher's pages. Its only tools are a page read limited to its sites, and `done`. It may read only addresses the owner listed or its own pages state, and it is asked only when such an address remains.
+  - **The report.** The app writes it: each product's status, short gap codes and the numbers of readable captures. No researcher-written text reaches the parent, the owner or the export. The parent still verifies every figure and owns every file, and the task card lists the researchers.
+  - **Storage.** No migration was needed. The delegation is an ordinary action, its record lives in that action's receipt, and its pages are ordinary run sources. The existing deletion and export rules therefore cover them, and the two-owner tests now include a delegation.
+
+### Evaluation
+
+The [arms suite](../apps/web/lib/chat-runs/arms.integration.test.ts) runs three arms on the same 18 frozen cases: one-at-a-time execution (S), parallel reads (P) and parallel reads with specialists (R). The cases are:
+- the eight-vendor comparison right the first time, and its strict variant;
+- the release scenario with a restart and a steer;
+- a throttled vendor;
+- three follow-up cases: annual-only listings with trial pages, conflicting plan pages, and an injected collector link;
+- two controls;
+- a kill with reads in flight;
+- six isolation probes: a private document with and without researchers, Stop, steer and deletion during a step, and a second owner;
+- a timed run with real reader delays, and a throttled reader.
+
+Scripted models and frozen pages make every count deterministic. S is pinned exactly, including every model request's text and settings, on the unchanged code of commit 15c767a, and the final code reproduces it byte for byte. P, R and the verdict are pinned too. The [evaluation guide](../apps/web/evals/agent/README.md#durable-arms-durable) describes the latency model and the gates.
+
+| | P against S | R against S | R against P |
+|---|---|---|---|
+| Isolation, accuracy, completion | Pass | Pass | Pass |
+| Spend over the 11 comparable cases | Identical, to the token | Within bounds except C5 output (+12.9 %) | Same as against S |
+| Median makespan at the nominal point | 0.815 | 0.798 | 0.979 |
+| Timed C1, wall clock | 0.34 | 0.34 | — |
+
+**P passes.** It has identical spend, the same verified completions and no isolation or accuracy regression. Its makespan is lower in every read-heavy case at every one of the six predeclared points. On the eight-vendor case the ratio is 0.59 at the reader-bound point and 0.95 at the slow-model point. On the timed case it took 0.34 of S's wall time.
+
+**R fails the specialists rule, so `CHAT_TASK_SPECIALISTS` stays off.** On C5, two researcher decisions cost more output than the parent's single follow-up decision, and C5 takes 1.10 to 1.14 times P's makespan. C6 reaches only 0.98 times P's, short of the 0.90 bound. Scripted models measure orchestration, not judgment. Only a live trial could show whether focused researcher prompts choose better pages.
+
+### Phase E validation on 16 December 2026
+
+- With Bun 1.4.4 and Node 24.22.0, the workspace run passed 4,805 web tests, 315 engine tests and 183 gateway tests. The engine and gateway also passed directly, including the unchanged gateway contract checks. Lint, type checking and the production build passed.
+- Disposable PostgreSQL 16 passed 565 tests, excluding the three opt-in timed trials. These include 74 parallel-read, 51 specialist and 17 lease-core cases, and the 59 arms tests with their pins. The two-owner deletion and export tests now seed a delegation.
+- Browser and Workflow suites:
+  - all 15 saved-task browser cases passed, including the Researchers list at 320 pixels, by keyboard, with accessibility scans in both themes;
+  - all 41 public Chromium checks passed;
+  - all four Workflow tests passed, and the restart check completed with no duplicate start.
+- At 4× CPU throttling the sample page measured 244 ms LCP, zero layout shift and 96 ms for its slowest interaction. The parsing benchmarks stayed within budget, and the OCR trace check passed.
+- The gateway's Vercel bundle built and, with CI's placeholder key, answered 200 on `/healthz` and 404 on an unknown path.
+
+Before this commit, the work went through four stages:
+1. Four designs were written independently: two by Claude, one by Gemini 4 Neon and one by GPT-6.3 Astra.
+2. A judge panel scored them and merged the best into one design.
+3. Three critique rounds, from Claude, Astra and Neon, added 38 binding amendments.
+4. The code went through several layers of review:
+   - an adversarial review of every unit;
+   - a six-dimension Claude review with verifiers;
+   - Astra and Neon code reviews;
+   - a fix phase;
+   - a second cross-model round on the fixes.
+
+Five findings were rejected with reasons:
+- Per-action send counting: it equals the serial rule.
+- The dispatch window after Stop: it is the same as serial execution's.
+- Storage returned for a read cut off before it stored anything: the ledger is exact.
+- A serial retry's wait being kept only in the run's next wake time: this is the existing one-at-a-time behaviour.
+- A researcher being asked again about a product it never saw: this is intended.
+
+### Rollout limits
+
+- **Release gate.** Before parallel reads are enabled anywhere, a hosted preview trial with real readers must confirm the latency ratio and the spend. A task slot may now have eight reads in flight, so up to 52 can run across the service. Page reads fall back from Firecrawl to Jina, which partly absorbs reader rate limits.
+- **Rollback.**
+  1. Turn both switches off.
+  2. Wait at least `LEASE_SECONDS` plus `OPERATION_MS`, about 3.5 minutes.
+  3. Wait until the drain query in [the read-group tests](../apps/web/lib/chat-runs/parallel-reads.integration.test.ts) returns 0. It counts unfolded batches and open group attempts.
+  4. Deploy the earlier code.
+- **Interrupted groups.** An interrupted group keeps its whole reservation. A Stop during the first group of eight charges 8 of the 24 page reads; one-at-a-time execution charges 3.
+- **Known differences from one-at-a-time execution:**
+  - When a read is retried, capture order differs, and so can the batch's last replayed excerpt. Spend stays equal.
+  - Within a few operations of an owner's daily quota, a throttled group can end the run where one-at-a-time execution would spend those operations on the retry. Only the claim knows the quota.
+- **Specialist limits.**
+  - Specialists rely on the English comparison heuristics.
+  - They need one listed product per site, and they cannot read a parent domain of a listed host.
+  - "Disjoint requirements" is implemented as disjoint pairs of requirement and product.

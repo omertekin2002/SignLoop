@@ -77,11 +77,11 @@ function normalizeNonNegativeInt(value: unknown, label: string): number {
   return value === 0 ? 0 : value;
 }
 
-function readUsage(usage: TaskUsage): TaskUsage {
-  const record = assertRecord(usage, "usage");
+function readUsage(usage: Readonly<TaskUsage>, label = "usage"): TaskUsage {
+  const record = assertRecord(usage, label);
   const validated = {} as TaskUsage;
   for (const key of USAGE_KEYS) {
-    validated[key] = normalizeNonNegativeInt(record[key], `usage.${key}`);
+    validated[key] = normalizeNonNegativeInt(record[key], `${label}.${key}`);
   }
   return validated;
 }
@@ -98,15 +98,19 @@ function readOptionalDelta(
 
 /**
  * Reserve resources before dispatch. Returns the updated usage snapshot if every
- * requested non-zero dimension fits within `TASK_LIMITS`, or `null` when a limit
- * would be exceeded. Rejects negative or non-integer values.
+ * requested non-zero dimension fits within `limits` (the run's `TASK_LIMITS` unless
+ * a smaller share is given), or `null` when a limit would be exceeded. Rejects
+ * negative or non-integer values, including in `limits`.
  */
 export function reserveUsage(
   usage: TaskUsage,
   amount: Partial<TaskUsage>,
+  limits: Readonly<TaskUsage> = TASK_LIMITS,
 ): TaskUsage | null {
   const current = readUsage(usage);
   assertRecord(amount, "amount");
+  const ceiling =
+    limits === TASK_LIMITS ? TASK_LIMITS : readUsage(limits, "limits");
 
   const deltas = {} as Record<TaskDimension, number>;
   for (const key of USAGE_KEYS) {
@@ -117,13 +121,34 @@ export function reserveUsage(
   for (const key of USAGE_KEYS) {
     const delta = deltas[key];
     if (delta === 0) continue;
-    const limit = TASK_LIMITS[key];
+    const limit = ceiling[key];
     if (current[key] > limit || delta > limit - current[key]) {
       return null;
     }
     next[key] = current[key] + delta;
   }
   return next;
+}
+
+/** Two partial amounts added per dimension. A dimension absent from both stays absent. */
+export function addUsage(
+  a: Partial<TaskUsage>,
+  b: Partial<TaskUsage>,
+): Partial<TaskUsage> {
+  assertRecord(a, "a");
+  assertRecord(b, "b");
+  const sum: Partial<TaskUsage> = {};
+  for (const key of USAGE_KEYS) {
+    const left = readOptionalDelta(a, key, "a");
+    const right = readOptionalDelta(b, key, "b");
+    if (left === undefined && right === undefined) continue;
+    const total = (left ?? 0) + (right ?? 0);
+    if (!Number.isSafeInteger(total)) {
+      throw new RangeError(`${key} exceeds safe integer range.`);
+    }
+    sum[key] = total;
+  }
+  return sum;
 }
 
 /**
@@ -169,6 +194,14 @@ export function settleUsage(
   return settled;
 }
 
+/** The final 10% of a 30- or 60-minute budget, kept for verification and delivery. */
+export function deliveryReserveMs(budgetMinutes: TaskBudgetMinutes): number {
+  if (budgetMinutes !== 30 && budgetMinutes !== 60) {
+    throw new RangeError("budgetMinutes must be 30 or 60.");
+  }
+  return budgetMinutes * 60_000 * DELIVERY_RESERVE_RATIO;
+}
+
 /**
  * Map remaining active task time to its execution phase, reserving the final 10%
  * of a 30- or 60-minute budget for verification and delivery.
@@ -177,16 +210,12 @@ export function taskTimePhase(
   remainingMs: number,
   budgetMinutes: TaskBudgetMinutes,
 ): TaskTimePhase {
-  if (budgetMinutes !== 30 && budgetMinutes !== 60) {
-    throw new RangeError("budgetMinutes must be 30 or 60.");
-  }
+  const reserveMs = deliveryReserveMs(budgetMinutes);
   if (typeof remainingMs !== "number" || !Number.isFinite(remainingMs)) {
     throw new RangeError("remainingMs must be a finite number.");
   }
   if (remainingMs <= 0) return "expired";
-
-  const deliveryReserveMs = budgetMinutes * 60_000 * DELIVERY_RESERVE_RATIO;
-  return remainingMs <= deliveryReserveMs ? "delivery" : "work";
+  return remainingMs <= reserveMs ? "delivery" : "work";
 }
 
 function validateFingerprint(value: unknown, label: string): string {

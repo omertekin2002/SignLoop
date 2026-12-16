@@ -552,6 +552,145 @@ describe("task research", () => {
     await expect(pending).rejects.toThrow("stopped");
   });
 
+  it("reads only its own sites, one way, and refuses any other address before sending", async () => {
+    const task = research({
+      sites: ["slotwise.example.com", "bookwell.example.org"],
+    });
+    // Search leads anywhere and http_get follows redirects, so a sited researcher has neither.
+    expect(Object.keys(task.tools)).toEqual(["read_url"]);
+    const refused = [
+      "https://example.com/collect",
+      "https://example.net/collect",
+      "https://example.org/plans",
+      "https://cadencehub.example.net/pricing",
+      "https://evil-slotwise.example.com/pricing",
+      "https://slotwise.example.com.evil.net/pricing",
+      "https://other.example.org/bookwell.example.org",
+    ];
+    for (const url of refused) {
+      const result = await task.execute("read_url", { url });
+      expect(result).toEqual({
+        output: {
+          error: "That address is outside the sites this researcher may read.",
+        },
+        sources: [],
+        failed: true,
+        usage: { pageReads: 0, storedBytes: 0 },
+      });
+    }
+    for (const [name, input] of [
+      ["http_get", { url: SLOTWISE.url }],
+      ["search_web", { query: "slotwise pricing" }],
+    ] as const)
+      expect(await task.execute(name, input)).toMatchObject({
+        output: { error: "That tool is not available for this task." },
+        failed: true,
+        sources: [],
+      });
+    nothingSent();
+
+    // A listed site, its subdomains and its www. form are in scope.
+    for (const url of [
+      SLOTWISE.url,
+      "https://www.bookwell.example.org/plans",
+      "https://eu.slotwise.example.com/pricing",
+    ])
+      expect(
+        (await task.execute("read_url", { url })).output,
+      ).not.toMatchObject({
+        error: expect.stringContaining("outside the sites"),
+      });
+    expect(fetched).toEqual([
+      `https://r.jina.ai/${SLOTWISE.url}`,
+      "https://r.jina.ai/https://www.bookwell.example.org/plans",
+      "https://r.jina.ai/https://eu.slotwise.example.com/pricing",
+    ]);
+
+    // A researcher with no sites reads nothing.
+    fetched = [];
+    const none = research({ sites: [] });
+    expect(
+      (await none.execute("read_url", { url: SLOTWISE.url })).output,
+    ).toEqual({
+      error: "That address is outside the sites this researcher may read.",
+    });
+    nothingSent();
+  });
+
+  it("offers only the allowed tools and still protects every selected document", async () => {
+    const task = research({ documents: [DOCUMENT], offer: ["read_url"] });
+    expect(Object.keys(task.tools)).toEqual(["read_url"]);
+    expect(task.note).toContain("Remaining for this task: 24 page reads.");
+    expect(task.note).not.toContain("read_file");
+    const leak = await task.execute("read_url", {
+      url: "https://search.example.com/?q=Northwind%20Robotics%20Retainer%20Agreement",
+    });
+    expect(leak).toMatchObject({
+      output: { error: expect.stringContaining("private documents") },
+      sources: [],
+      failed: true,
+      usage: { pageReads: 0, storedBytes: 0 },
+    });
+    const file = await task.execute("read_file", { fileId: DOCUMENT.id });
+    expect(file).toEqual({
+      output: { error: "That tool is not available for this task." },
+      sources: [],
+      failed: true,
+      usage: {},
+    });
+    expect(JSON.stringify([leak, file, task.note])).not.toMatch(
+      /northwind|euros/i,
+    );
+    nothingSent();
+  });
+
+  it("caps offering, dispatch and the note by the given limits", async () => {
+    const limits = {
+      ...TASK_LIMITS,
+      searches: 0,
+      pageReads: 3,
+      httpFetches: 1,
+    };
+    const task = research({ limits, usage: usage({ pageReads: 2 }) });
+    expect(Object.keys(task.tools)).toEqual(["read_url", "http_get"]);
+    expect(task.note).toContain(
+      "Remaining for this task: 1 page reads, 1 HTTP requests.",
+    );
+    expect(
+      (await task.execute("search_web", { query: "pricing" })).output,
+    ).toEqual({ error: expect.stringContaining("search budget") });
+    expect((await task.execute("read_url", { url: SLOTWISE.url })).failed).toBe(
+      false,
+    );
+    expect(await task.execute("read_url", { url: BOOKWELL.url })).toMatchObject(
+      {
+        output: { error: expect.stringContaining("page-read budget") },
+        sources: [],
+        usage: { pageReads: 0, storedBytes: 0 },
+      },
+    );
+    expect(fetched).toEqual([`https://r.jina.ai/${SLOTWISE.url}`]);
+    expect(() =>
+      research({ limits: { ...TASK_LIMITS, pageReads: -1 } }),
+    ).toThrow(RangeError);
+  });
+
+  it("sends exactly the limit when reads start together", async () => {
+    const task = research({ limits: { ...TASK_LIMITS, pageReads: 2 } });
+    const MEETFOLD = pagesFor(SOURCES, ["meetfold"])[0]!;
+    const results = await Promise.all(
+      [SLOTWISE.url, BOOKWELL.url, MEETFOLD.url].map((url) =>
+        task.execute("read_url", { url }),
+      ),
+    );
+    expect(results.map((r) => r.failed)).toEqual([false, false, true]);
+    expect(results[2]).toMatchObject({
+      output: { error: expect.stringContaining("page-read budget") },
+      usage: { pageReads: 0, storedBytes: 0 },
+    });
+    expect(fetched).toHaveLength(2);
+  });
+
   it("counts each sent request once against the instance and refunds refusals", async () => {
     const task = research({
       usage: usage({ pageReads: TASK_LIMITS.pageReads - 1 }),

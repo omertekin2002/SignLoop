@@ -27,6 +27,7 @@ import {
 import { isAttemptCurrent, type StepResult } from "./operations";
 import { repair, retryDecision } from "./progress";
 import { candidateDigest, CHECK_VERSION, evidenceDigest } from "./settlement";
+import { researchChildIds } from "./specialists/scope";
 import { clip, storableText } from "./text";
 import { canonicalDigest, digest, RunError } from "./store";
 import type { Lease, RunRow, SourceCapture, Verdict } from "./types";
@@ -324,6 +325,12 @@ async function inspect(run: RunRow, ctx: TaskContext) {
         (value): value is string => typeof value === "string",
       );
     }),
+    // Researchers are shown by label only; their IDs never appear in an answer or file.
+    ...ctx.actions.flatMap((action) =>
+      action.tool === "delegate_research"
+        ? researchChildIds(action.receipt)
+        : [],
+    ),
   ];
   for (const [index, text] of written.entries()) {
     failures.push(

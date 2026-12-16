@@ -51,7 +51,9 @@ export class RunError extends Error {
       /** A calendar send is in flight or its outcome is unknown. */
       | "unsettled"
       /** This calendar task's one invitation was already sent, declined or refused. */
-      | "decided",
+      | "decided"
+      /** A multi-unit claim was refused by the daily cap; retry at width one. */
+      | "narrow",
     readonly rejection?: AdmissionRejection,
   ) {
     super("Task " + code);
@@ -452,6 +454,77 @@ export async function getActiveRunId({ userId, threadId }: Owner) {
   return rows[0] ?? null;
 }
 
+type Researchers = NonNullable<RunSnapshot["researchers"]>;
+const RESEARCHER_LABELS: readonly unknown[] = ["Researcher 1", "Researcher 2"];
+const isResearcherLabel = (value: unknown): value is Researchers[number]["label"] =>
+  RESEARCHER_LABELS.includes(value);
+const isCount = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 0;
+// A bare host as URL parsing yields it (RFC 3986 name characters, "_" included, or a bracketed
+// IPv6 literal), never a scheme, user, port, path, query or fragment.
+const isHost = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length <= 80 &&
+  /^(?:[a-z0-9._~!$&'()*+,;=-]+|\[[0-9a-f:]+\])$/i.test(value);
+
+const DELEGATION_STATES: readonly unknown[] = [
+  "pending",
+  "executing",
+  "succeeded",
+  "failed",
+  "denied",
+  "obsolete",
+];
+
+/** The owner sees only the delegation's app-written projection: two labels, counts and
+ * owner-listed hosts. Its status follows the action and the run's goal, so a stopped or
+ * superseded delegation never reads as working: a delegation from before the owner's latest
+ * update is superseded whatever its state; a pending or executing one is working; one that
+ * ended reads reported only for a researcher whose own entry says its report was built, since
+ * a delegation denied at dispatch after a stage keeps a receipt that never reported; anything
+ * else, stopped or ended without a report, reads stopped. Anything malformed is dropped rather
+ * than shown; a value that is not a bare host is left out without hiding its researcher. */
+function researchersOf(research: unknown, goalVersion: number): Researchers | undefined {
+  if (!research || typeof research !== "object") return undefined;
+  const { state, goalVersion: delegated, owner } = research as Record<string, unknown>;
+  if (!DELEGATION_STATES.includes(state) || !Array.isArray(owner))
+    return undefined;
+  const superseded = typeof delegated === "number" && delegated < goalVersion;
+  const statusOf = (
+    entry: Record<string, unknown>,
+  ): Researchers[number]["status"] =>
+    superseded
+      ? "superseded"
+      : state === "pending" || state === "executing"
+        ? "working"
+        : (state === "succeeded" || state === "failed") &&
+            entry.status === "reported"
+          ? "reported"
+          : "stopped";
+  const researchers: Researchers = [];
+  for (const entry of owner as unknown[]) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const { label, products, pagesRead, unreadable } = entry as Record<string, unknown>;
+    if (
+      !isResearcherLabel(label) ||
+      researchers.some((researcher) => researcher.label === label) ||
+      !isCount(products) ||
+      !isCount(pagesRead) ||
+      !Array.isArray(unreadable) ||
+      unreadable.length > 5
+    )
+      continue;
+    researchers.push({
+      label,
+      status: statusOf(entry as Record<string, unknown>),
+      products,
+      pagesRead,
+      unreadable: unreadable.filter(isHost),
+    });
+  }
+  return researchers.length ? researchers : undefined;
+}
+
 /** Immutable public projection at a single cursor. Never spread private work into a response. */
 export async function getRunSnapshot(
   userId: string,
@@ -463,7 +536,7 @@ export async function getRunSnapshot(
       Pick<
         RunSnapshot,
         "sources" | "files" | "queued" | "jobs" | "approvals" | "effects"
-      >
+      > & { research: unknown }
   >(
     `SELECT ${RUN_COLUMNS},
      coalesce((SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(s))) FROM (
@@ -491,6 +564,9 @@ export async function getRunSnapshot(
       FROM chat_run_actions a WHERE a.run_id=r.id AND a.effect IN ('local','external') AND a.approval_json IS NOT NULL
         AND (a.state IN ('denied','succeeded','failed','unknown') OR (a.state='obsolete' AND a.approved)
           OR (a.state='executing' AND a.tool='send_invitation'))) AS effects,
+     (SELECT jsonb_build_object('state',a.state,'goalVersion',a.goal_version,'owner',a.receipt_json->'owner')
+      FROM chat_run_actions a WHERE a.run_id=r.id AND a.tool='delegate_research'
+        AND a.receipt_json->>'kind'='research-v1' ORDER BY a.batch DESC, a.ordinal DESC LIMIT 1) AS research,
      (SELECT input_json->>'text' FROM chat_runs q WHERE q.thread_id=t.id AND q.status='queued') AS queued
      FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id WHERE t.user_id=$1 AND r.id=$2`,
     [userId, id],
@@ -501,6 +577,7 @@ export async function getRunSnapshot(
   // worker cannot produce an accepted result or handle a job cancellation.
   const interrupted =
     !run.leaseLive && run.jobs?.some((job) => job.status === "running");
+  const researchers = researchersOf(run.research, run.goalVersion);
   return {
     id: run.id,
     threadId: run.threadId,
@@ -552,6 +629,7 @@ export async function getRunSnapshot(
           ),
         }
       : {}),
+    ...(researchers ? { researchers } : {}),
     remainingMs: run.remainingMs,
     asOf: new Date(run.asOf).toISOString(),
     expiresAt: run.expiresAt ? new Date(run.expiresAt).toISOString() : null,

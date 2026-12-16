@@ -137,6 +137,14 @@ export type RunSnapshot = {
     stdout: string;
     stderr: string;
   }[];
+  /** The latest research delegation's app-written projection, by label only. */
+  researchers?: {
+    label: "Researcher 1" | "Researcher 2";
+    status: "working" | "reported" | "stopped" | "superseded";
+    products: number;
+    pagesRead: number;
+    unreadable: string[];
+  }[];
   remainingMs: number;
   asOf: string;
   expiresAt: string | null;
@@ -261,6 +269,10 @@ export type Lease = WorkerIdentity & {
   goalVersion: number;
   operation: string;
   actionId?: string;
+  /** A read group in ordinal order. Never set together with actionId. */
+  actionIds?: string[];
+  /** commitLeased may write captures and member results before saveStep. */
+  streamed?: true;
   /** A calendar read-back that uses the last of its send's allowance. */
   lastReadback?: boolean;
 };

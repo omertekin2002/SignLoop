@@ -20,8 +20,16 @@ import {
   loadWorkerRun,
   type Owner,
 } from "./store";
-import { claimOperation, saveStep, type Operation } from "./operations";
-import type { RunInput } from "./types";
+import {
+  claimOperation,
+  commitLeased,
+  saveStep,
+  type GroupMember,
+  type LeasedCommit,
+  type Operation,
+} from "./operations";
+import { getActions } from "./artifacts";
+import type { Proposal, RunAction, RunInput } from "./types";
 
 // A short reply's lease (claimGenerationOperation) and a saved task (acceptRun) exclude each
 // other in both directions, and deleting a thread frees its task's slot.
@@ -112,6 +120,88 @@ async function begin(owner?: Owner) {
   return { ...owner, turnId, worker, id: result.id, run };
 }
 const read: Operation = { kind: "read", amount: { pageReads: 1 } };
+
+/** Save one decision's proposals as the current batch and return the run that acts on them. */
+async function proposed(task: Awaited<ReturnType<typeof begin>>, proposals: Proposal[]) {
+  const decision = await claimOperation(task.run, { kind: "decision" });
+  await saveStep(decision, {
+    message: "Reading",
+    work: { ...task.run.work, next: "act", batch: decision.generation },
+    proposals,
+  });
+  const run = await loadWorkerRun(task.worker);
+  if (!run) throw Error("Run not accessible");
+  return { run, actions: await getActions(run, decision.generation) };
+}
+async function ledgerRows(runId: string) {
+  return (
+    await db().query<{ n: number }>(
+      `SELECT ((SELECT count(*) FROM chat_runs WHERE id=$1) + (SELECT count(*) FROM chat_run_actions WHERE run_id=$1)
+        + (SELECT count(*) FROM chat_run_attempts WHERE run_id=$1)
+        + (SELECT count(*) FROM chat_run_sources WHERE run_id=$1))::int AS n`,
+      [runId],
+    )
+  ).rows[0]!.n;
+}
+const readUrl = (n: number): Proposal => ({
+  tool: "read_url",
+  input: { url: `https://vendor${n}.example/pricing` },
+  callId: `read_${n}`,
+  effect: "read",
+});
+const page = () => ({
+  id: randomUUID(),
+  url: "https://vendor1.example/pricing",
+  title: "Pricing",
+  status: 200,
+  passage: "Late page",
+});
+// Both kinds of streamed lease: a read group, and one stage of a research delegation.
+const streamed: Record<
+  string,
+  {
+    proposals: Proposal[];
+    claim: (actions: RunAction[]) => Operation;
+    late: (actions: RunAction[]) => LeasedCommit;
+  }
+> = {
+  "a read group": {
+    proposals: [readUrl(1), readUrl(2), readUrl(3)],
+    claim: (actions) => ({
+      kind: "read",
+      group: actions.map(({ id, digest, tool }) => ({
+        id,
+        digest,
+        tool: tool as GroupMember["tool"],
+      })),
+      units: actions.length,
+      amount: { pageReads: actions.length },
+      streamed: true,
+    }),
+    late: (actions) => ({
+      actionId: actions[0]!.id,
+      sources: [page()],
+      settle: { output: { status: 200 }, state: "succeeded" },
+    }),
+  },
+  "a delegation stage": {
+    proposals: [
+      { tool: "delegate_research", input: {}, callId: "delegate", effect: "read" },
+    ],
+    claim: (actions) => ({
+      kind: "read",
+      actionId: actions[0]!.id,
+      amount: { pageReads: 2 },
+      units: 2,
+      streamed: true,
+    }),
+    late: (actions) => ({
+      actionId: actions[0]!.id,
+      sources: [page()],
+      receipt: { kind: "research-v1", retryAt: {} },
+    }),
+  },
+};
 
 database("short reply leases and saved tasks", () => {
   setupTaskDatabase();
@@ -371,4 +461,40 @@ database("short reply leases and saved tasks", () => {
       expect(await getActiveRunId(a)).toBeNull();
     }
   });
+
+  it.each(Object.keys(streamed))(
+    "leaves no slot or rows when a thread deletion races %s's claim, and fences its late commits",
+    async (kind) => {
+      const { proposals, claim, late } = streamed[kind]!;
+      // Claimed first: the deletion frees the lease's one slot, and a later commit finds no thread.
+      const first = await begin();
+      const seeded = await proposed(first, proposals);
+      const lease = await claimOperation(seeded.run, claim(seeded.actions));
+      expect(await slotRows(first.userId)).toHaveLength(1);
+      expect(await deleteChatThreadForUser(first)).toBe(true);
+      await expect(
+        commitLeased(lease, late(seeded.actions)),
+      ).rejects.toMatchObject({ code: "gone" });
+      expect(await slotRows(first.userId)).toEqual([]);
+      expect(await ledgerRows(first.id)).toBe(0);
+      for (let round = 0; round < 4; round++) {
+        const a = await begin();
+        const { run, actions } = await proposed(a, proposals);
+        const [claimed, deleted] = await Promise.allSettled([
+          claimOperation(run, claim(actions)),
+          deleteChatThreadForUser(a),
+        ]);
+        expect(deleted).toEqual({ status: "fulfilled", value: true });
+        if (claimed.status === "rejected")
+          expect(claimed.reason).toMatchObject({ code: "gone" });
+        else
+          await expect(
+            commitLeased(claimed.value, late(actions)),
+          ).rejects.toMatchObject({ code: "gone" });
+        expect(await slotRows(a.userId)).toEqual([]);
+        expect(await ledgerRows(a.id)).toBe(0);
+        expect(await getActiveRunId(a)).toBeNull();
+      }
+    },
+  );
 });

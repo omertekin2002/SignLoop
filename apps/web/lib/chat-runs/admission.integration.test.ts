@@ -40,7 +40,9 @@ import {
   chargeRejection,
   chargeTaskRequest,
   claimTaskSlot,
+  DAILY_OPERATIONS,
   releaseTaskSlot,
+  reserveDailyOperation,
   taskSlotLimits,
   TASK_SLOT_MAX_SECONDS,
   type TaskAdmissionClient,
@@ -124,6 +126,10 @@ describe("task admission policy", () => {
     for (const ttl of [0, -1, 1.5, Number.NaN, TASK_SLOT_MAX_SECONDS + 1])
       await expect(claimTaskSlot(client, "owner", randomUUID(), ttl)).rejects.toThrow(RangeError);
     await expect(releaseTaskSlot(client, "not-a-uuid")).rejects.toThrow(TypeError);
+    await expect(reserveDailyOperation(client, "")).rejects.toThrow(TypeError);
+    // A claim charges one operation per read, at most a whole group's worth.
+    for (const count of [0, -1, 1.5, Number.NaN, 17])
+      await expect(reserveDailyOperation(client, "owner", count)).rejects.toThrow(RangeError);
     expect(query).not.toHaveBeenCalled();
   });
 });
@@ -326,6 +332,117 @@ describe.skipIf(!connectionString)("task admission database integration", () => 
     expect(chargedQuota(result)).toMatchObject({ used: 1 });
     expect(await budgetsOf(admissionLimits(ownerId).principal)).toEqual({ hourly: 0, daily: 0 });
     expect((await getInferenceQuota(ownerId)).account).toMatchObject({ used: 0, remaining: 30 });
+  });
+
+  /** Reserve as claimOperation does: a refusal rolls back the claim's whole transaction. */
+  async function reserve(ownerId: string, count?: number) {
+    const client = await pool.current!.connect();
+    try {
+      await client.query("BEGIN");
+      const admitted = await reserveDailyOperation(db(client), ownerId, count);
+      await client.query(admitted ? "COMMIT" : "ROLLBACK");
+      return admitted;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => {});
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  const dayStart = "date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'";
+  async function operationsOf(principal: string) {
+    const { rows } = await pool.current!.query<{ owner: number; service: number }>(
+      `SELECT
+         coalesce((SELECT requests FROM ${budgets} WHERE bucket = 'tasks:' || $1 AND window_start = ${dayStart}), 0) AS owner,
+         coalesce((SELECT requests FROM ${budgets} WHERE bucket = 'tasks' AND window_start = ${dayStart}), 0) AS service`,
+      [principal],
+    );
+    return rows[0]!;
+  }
+
+  async function setOperations(bucket: string, requests: number) {
+    await pool.current!.query(
+      `INSERT INTO ${budgets}(bucket, window_start, requests) VALUES ($1, ${dayStart}, $2)
+       ON CONFLICT (bucket, window_start) DO UPDATE SET requests = excluded.requests`,
+      [bucket, requests],
+    );
+  }
+
+  it("charges a claim's operations to both day buckets at once, or to neither when either would overflow", async () => {
+    const ownerId = owner();
+    const { principal } = admissionLimits(ownerId);
+    expect(await reserve(ownerId)).toBe(true);
+    expect(await operationsOf(principal)).toEqual({ owner: 1, service: 1 });
+    expect(await reserve(ownerId, 4)).toBe(true);
+    expect(await operationsOf(principal)).toEqual({ owner: 5, service: 5 });
+
+    // Three short of the owner's cap, four do not fit, and the rollback leaves both buckets.
+    await setOperations(`tasks:${principal}`, DAILY_OPERATIONS.owner - 3);
+    expect(await reserve(ownerId, 4)).toBe(false);
+    expect(await operationsOf(principal)).toEqual({ owner: DAILY_OPERATIONS.owner - 3, service: 5 });
+    // Three fill it exactly, and then not even one fits.
+    expect(await reserve(ownerId, 3)).toBe(true);
+    expect(await operationsOf(principal)).toEqual({ owner: DAILY_OPERATIONS.owner, service: 8 });
+    expect(await reserve(ownerId)).toBe(false);
+    expect(await operationsOf(principal)).toEqual({ owner: DAILY_OPERATIONS.owner, service: 8 });
+
+    // The service's cap refuses another owner the same way, without opening that owner's bucket.
+    const other = owner();
+    const { principal: otherPrincipal } = admissionLimits(other);
+    await setOperations("tasks", DAILY_OPERATIONS.service - 2);
+    expect(await reserve(other, 3)).toBe(false);
+    expect(await operationsOf(otherPrincipal)).toEqual({
+      owner: 0,
+      service: DAILY_OPERATIONS.service - 2,
+    });
+    expect(await reserve(other, 2)).toBe(true);
+    expect(await operationsOf(otherPrincipal)).toEqual({ owner: 2, service: DAILY_OPERATIONS.service });
+    expect(await slots()).toEqual([]);
+  });
+
+  it("charges a single operation exactly as the claim did before claims could charge several", async () => {
+    // Every claim ran this statement before a read group could charge one operation per read.
+    const single = `WITH period AS (SELECT date_trunc('day', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start)
+      INSERT INTO chat_request_budgets AS b (bucket,window_start,requests)
+      SELECT name, period.start, 1 FROM period CROSS JOIN (VALUES ('tasks'),('tasks:'||$1)) AS buckets(name)
+      ON CONFLICT (bucket,window_start) DO UPDATE SET requests=b.requests+1
+      WHERE b.requests < CASE WHEN b.bucket='tasks' THEN $2::integer ELSE $3::integer END`;
+    const ownerId = owner();
+    const { principal } = admissionLimits(ownerId);
+    const { owner: own, service } = DAILY_OPERATIONS;
+    const states: [number | null, number | null][] = [
+      [null, null],
+      [0, 0],
+      [own - 1, service - 1],
+      [own, 0],
+      [own + 1, null],
+      [null, service],
+      [0, service + 1],
+    ];
+    // Both run to completion inside a transaction that is rolled back, so each sees the same state.
+    const trial = (charge: (client: PoolClient) => Promise<boolean>) =>
+      inTransaction(async (client) => {
+        const admitted = await charge(client);
+        const { rows } = await client.query(
+          `SELECT bucket, requests FROM ${budgets} ORDER BY bucket`,
+        );
+        return { admitted, rows };
+      }, "ROLLBACK");
+    for (const [ownRequests, serviceRequests] of states) {
+      await pool.current!.query(`TRUNCATE ${budgets}`);
+      if (ownRequests !== null) await setOperations(`tasks:${principal}`, ownRequests);
+      if (serviceRequests !== null) await setOperations("tasks", serviceRequests);
+      const before = await trial(
+        async (client) =>
+          (await client.query(single, [principal, service, own])).rowCount === 2,
+      );
+      const after = await trial((client) => reserveDailyOperation(db(client), ownerId, 1));
+      expect(after, JSON.stringify([ownRequests, serviceRequests])).toEqual(before);
+      expect(after.admitted).toBe(
+        (ownRequests ?? 0) < own && (serviceRequests ?? 0) < service,
+      );
+    }
   });
 
   it("refuses at the day, then the hour, with claimChatAdmission's reason, reset, retry window and quota", async () => {

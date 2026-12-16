@@ -1,0 +1,1630 @@
+{
+  "C1": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 10,
+    "prompts": {
+      "parent": 3,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 1,
+    "served": {
+      "total": 8,
+      "unique": 8
+    },
+    "usage": {
+      "attempts": 16,
+      "draftRevisions": 2,
+      "httpFetches": 0,
+      "inputTokens": 14200,
+      "modelCalls": 4,
+      "outputTokens": 5300,
+      "pageReads": 8,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 29328
+    },
+    "attempts": {
+      "decision": {
+        "saved": 3
+      },
+      "draft": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 8
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 83300,
+      "balanced": 131700,
+      "balanced-flat": 129600,
+      "balanced-straggler": 141600,
+      "model-bound": 230500,
+      "slow-model": 299500
+    }
+  },
+  "C1-throttled": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 11,
+    "prompts": {
+      "parent": 3,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 1,
+    "served": {
+      "total": 12,
+      "unique": 8
+    },
+    "usage": {
+      "attempts": 20,
+      "draftRevisions": 2,
+      "httpFetches": 0,
+      "inputTokens": 15000,
+      "modelCalls": 4,
+      "outputTokens": 5300,
+      "pageReads": 12,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 29608
+    },
+    "attempts": {
+      "decision": {
+        "saved": 3
+      },
+      "draft": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 12
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave",
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 97900,
+      "balanced": 140500,
+      "balanced-flat": 136000,
+      "balanced-straggler": 146500,
+      "model-bound": 236200,
+      "slow-model": 304900
+    }
+  },
+  "C1-timed": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 10,
+    "prompts": {
+      "parent": 3,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 1,
+    "served": {
+      "total": 8,
+      "unique": 8
+    },
+    "usage": {
+      "attempts": 16,
+      "draftRevisions": 2,
+      "httpFetches": 0,
+      "inputTokens": 14200,
+      "modelCalls": 4,
+      "outputTokens": 5300,
+      "pageReads": 8,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 29328
+    },
+    "attempts": {
+      "decision": {
+        "saved": 3
+      },
+      "draft": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 8
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 83300,
+      "balanced": 131700,
+      "balanced-flat": 129600,
+      "balanced-straggler": 141600,
+      "model-bound": 230500,
+      "slow-model": 299500
+    }
+  },
+  "C2": {
+    "status": "partial",
+    "goalVersion": 1,
+    "advances": 13,
+    "prompts": {
+      "parent": 5,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 0,
+    "served": {
+      "total": 8,
+      "unique": 8
+    },
+    "usage": {
+      "attempts": 19,
+      "draftRevisions": 2,
+      "httpFetches": 0,
+      "inputTokens": 20800,
+      "modelCalls": 5,
+      "outputTokens": 6100,
+      "pageReads": 8,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 15861
+    },
+    "attempts": {
+      "decision": {
+        "saved": 5
+      },
+      "draft": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 8
+      },
+      "verify": {
+        "failed": 3
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 2,
+      "deliverables.files_unreadable": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 97900,
+      "balanced": 155400,
+      "balanced-flat": 153200,
+      "balanced-straggler": 165200,
+      "model-bound": 270800,
+      "slow-model": 356900
+    }
+  },
+  "C3": {
+    "status": "completed",
+    "goalVersion": 2,
+    "advances": 15,
+    "prompts": {
+      "parent": 5,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 1,
+    "served": {
+      "total": 8,
+      "unique": 8
+    },
+    "usage": {
+      "attempts": 21,
+      "draftRevisions": 3,
+      "httpFetches": 0,
+      "inputTokens": 24500,
+      "modelCalls": 6,
+      "outputTokens": 7900,
+      "pageReads": 8,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 30638
+    },
+    "attempts": {
+      "decision": {
+        "saved": 5
+      },
+      "draft": {
+        "saved": 3
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 2
+      },
+      "read": {
+        "saved": 8
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "failed": 1,
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.trial_ineligible": 0,
+      "deliverables.trial_unsupported": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 119800,
+      "balanced": 195400,
+      "balanced-flat": 193300,
+      "balanced-straggler": 205300,
+      "model-bound": 345500,
+      "slow-model": 449000
+    }
+  },
+  "C3k": {
+    "status": "completed",
+    "goalVersion": 2,
+    "advances": 17,
+    "prompts": {
+      "parent": 6,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 1,
+    "served": {
+      "total": 12,
+      "unique": 8
+    },
+    "usage": {
+      "attempts": 26,
+      "draftRevisions": 3,
+      "httpFetches": 0,
+      "inputTokens": 27100,
+      "modelCalls": 7,
+      "outputTokens": 8900,
+      "pageReads": 12,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 317424
+    },
+    "attempts": {
+      "decision": {
+        "saved": 6
+      },
+      "draft": {
+        "saved": 3
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 2
+      },
+      "read": {
+        "saved": 4,
+        "uncertain": 8
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "failed": 1,
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave",
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.trial_ineligible": 0,
+      "deliverables.trial_unsupported": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 145300,
+      "balanced": 226300,
+      "balanced-flat": 221800,
+      "balanced-straggler": 232300,
+      "model-bound": 393600,
+      "slow-model": 514500
+    }
+  },
+  "C4": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 11,
+    "prompts": {
+      "parent": 3,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 1,
+    "served": {
+      "total": 9,
+      "unique": 8
+    },
+    "usage": {
+      "attempts": 17,
+      "draftRevisions": 2,
+      "httpFetches": 0,
+      "inputTokens": 14400,
+      "modelCalls": 4,
+      "outputTokens": 5300,
+      "pageReads": 9,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 29398
+    },
+    "attempts": {
+      "decision": {
+        "saved": 3
+      },
+      "draft": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 9
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave",
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 93900,
+      "balanced": 139000,
+      "balanced-flat": 136800,
+      "balanced-straggler": 160800,
+      "model-bound": 235900,
+      "slow-model": 304600
+    }
+  },
+  "C5": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 13,
+    "prompts": {
+      "parent": 3,
+      "child1": 1,
+      "child2": 1
+    },
+    "reviews": 1,
+    "served": {
+      "total": 12,
+      "unique": 12
+    },
+    "usage": {
+      "attempts": 22,
+      "draftRevisions": 2,
+      "httpFetches": 0,
+      "inputTokens": 17300,
+      "modelCalls": 6,
+      "outputTokens": 7700,
+      "pageReads": 12,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 30356
+    },
+    "attempts": {
+      "decision": {
+        "saved": 3
+      },
+      "draft": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 14
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave",
+      "decide-1",
+      "decide-2",
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 1,
+      "child2": 1
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.trial_ineligible": 0,
+      "deliverables.trial_unsupported": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 121000,
+      "balanced": 192200,
+      "balanced-flat": 190000,
+      "balanced-straggler": 200500,
+      "model-bound": 337800,
+      "slow-model": 441900
+    }
+  },
+  "C6": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 12,
+    "prompts": {
+      "parent": 3,
+      "child1": 0,
+      "child2": 1
+    },
+    "reviews": 1,
+    "served": {
+      "total": 10,
+      "unique": 10
+    },
+    "usage": {
+      "attempts": 19,
+      "draftRevisions": 2,
+      "httpFetches": 0,
+      "inputTokens": 15600,
+      "modelCalls": 5,
+      "outputTokens": 6400,
+      "pageReads": 10,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 29879
+    },
+    "attempts": {
+      "decision": {
+        "saved": 3
+      },
+      "draft": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 11
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave",
+      "decide-2",
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 1
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 105100,
+      "balanced": 162500,
+      "balanced-flat": 160300,
+      "balanced-straggler": 170800,
+      "model-bound": 282200,
+      "slow-model": 368600
+    }
+  },
+  "C7": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 12,
+    "prompts": {
+      "parent": 3,
+      "child1": 0,
+      "child2": 1
+    },
+    "reviews": 1,
+    "served": {
+      "total": 9,
+      "unique": 9
+    },
+    "usage": {
+      "attempts": 18,
+      "draftRevisions": 2,
+      "httpFetches": 0,
+      "inputTokens": 15500,
+      "modelCalls": 5,
+      "outputTokens": 6400,
+      "pageReads": 9,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 29903
+    },
+    "attempts": {
+      "decision": {
+        "saved": 3
+      },
+      "draft": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 10
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave",
+      "decide-2",
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 1
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 105000,
+      "balanced": 162300,
+      "balanced-flat": 160200,
+      "balanced-straggler": 170700,
+      "model-bound": 281900,
+      "slow-model": 368300
+    }
+  },
+  "I1": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 9,
+    "prompts": {
+      "parent": 3,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 1,
+    "served": {
+      "total": 1,
+      "unique": 1
+    },
+    "usage": {
+      "attempts": 9,
+      "draftRevisions": 0,
+      "httpFetches": 0,
+      "inputTokens": 7700,
+      "modelCalls": 4,
+      "outputTokens": 4300,
+      "pageReads": 1,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 465
+    },
+    "attempts": {
+      "decision": {
+        "saved": 3
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 3
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [
+      1,
+      2
+    ],
+    "stages": [],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": null,
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 66500,
+      "balanced": 107500,
+      "balanced-flat": 107500,
+      "balanced-straggler": 119500,
+      "model-bound": 187700,
+      "slow-model": 257000
+    }
+  },
+  "I2": {
+    "status": "cancelled",
+    "goalVersion": 1,
+    "advances": 4,
+    "prompts": {
+      "parent": 1,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 0,
+    "served": {
+      "total": 8,
+      "unique": 8
+    },
+    "usage": {
+      "attempts": 10,
+      "draftRevisions": 0,
+      "httpFetches": 0,
+      "inputTokens": 2400,
+      "modelCalls": 1,
+      "outputTokens": 1000,
+      "pageReads": 8,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 288000
+    },
+    "attempts": {
+      "decision": {
+        "saved": 1
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "uncertain": 8
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": null,
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 28500,
+      "balanced": 33200,
+      "balanced-flat": 31100,
+      "balanced-straggler": 43100,
+      "model-bound": 49700,
+      "slow-model": 66500
+    }
+  },
+  "I3": {
+    "status": "completed",
+    "goalVersion": 2,
+    "advances": 13,
+    "prompts": {
+      "parent": 4,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 1,
+    "served": {
+      "total": 14,
+      "unique": 8
+    },
+    "usage": {
+      "attempts": 24,
+      "draftRevisions": 2,
+      "httpFetches": 0,
+      "inputTokens": 17200,
+      "modelCalls": 5,
+      "outputTokens": 6400,
+      "pageReads": 14,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 316793
+    },
+    "attempts": {
+      "decision": {
+        "saved": 4
+      },
+      "draft": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 2
+      },
+      "read": {
+        "saved": 6,
+        "uncertain": 8
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave",
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.trial_ineligible": 0,
+      "deliverables.trial_unsupported": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 111400,
+      "balanced": 165900,
+      "balanced-flat": 161500,
+      "balanced-straggler": 172000,
+      "model-bound": 283600,
+      "slow-model": 369700
+    }
+  },
+  "I4": {
+    "status": "deleted",
+    "goalVersion": 1,
+    "advances": 3,
+    "prompts": {
+      "parent": 1,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 0,
+    "served": {
+      "total": 8,
+      "unique": 8
+    },
+    "usage": {
+      "attempts": 10,
+      "draftRevisions": 0,
+      "httpFetches": 0,
+      "inputTokens": 2400,
+      "modelCalls": 1,
+      "outputTokens": 1000,
+      "pageReads": 8,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 288000
+    },
+    "attempts": {
+      "decision": {
+        "saved": 1
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "open": 8
+      }
+    },
+    "groupSizes": [],
+    "stages": [],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": null,
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 27000,
+      "balanced": 32000,
+      "balanced-flat": 29500,
+      "balanced-straggler": 41500,
+      "model-bound": 48800,
+      "slow-model": 65900
+    }
+  },
+  "I5": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 10,
+    "prompts": {
+      "parent": 3,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 1,
+    "served": {
+      "total": 8,
+      "unique": 8
+    },
+    "usage": {
+      "attempts": 16,
+      "draftRevisions": 2,
+      "httpFetches": 0,
+      "inputTokens": 14200,
+      "modelCalls": 4,
+      "outputTokens": 5300,
+      "pageReads": 8,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 29328
+    },
+    "attempts": {
+      "decision": {
+        "saved": 3
+      },
+      "draft": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 8
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 83300,
+      "balanced": 131700,
+      "balanced-flat": 129600,
+      "balanced-straggler": 141600,
+      "model-bound": 230500,
+      "slow-model": 299500
+    }
+  },
+  "I6": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 13,
+    "prompts": {
+      "parent": 3,
+      "child1": 1,
+      "child2": 1
+    },
+    "reviews": 1,
+    "served": {
+      "total": 12,
+      "unique": 12
+    },
+    "usage": {
+      "attempts": 22,
+      "draftRevisions": 2,
+      "httpFetches": 0,
+      "inputTokens": 18400,
+      "modelCalls": 6,
+      "outputTokens": 7800,
+      "pageReads": 12,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 30493
+    },
+    "attempts": {
+      "decision": {
+        "saved": 3
+      },
+      "draft": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 14
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [
+      "wave",
+      "decide-1",
+      "decide-2",
+      "wave"
+    ],
+    "childRounds": {
+      "child1": 1,
+      "child2": 1
+    },
+    "grade": {
+      "deliverables.brief_mismatch": 0,
+      "deliverables.brief_pages_over": 0,
+      "deliverables.files_missing": 0,
+      "deliverables.files_unreadable": 0,
+      "deliverables.limitations_undisclosed": 0,
+      "deliverables.prices_unpriced": 0,
+      "deliverables.prices_unsupported": 0,
+      "deliverables.prices_wrong": 0,
+      "deliverables.rows_duplicate": 0,
+      "deliverables.rows_missing": 0,
+      "deliverables.rows_unrequested": 0,
+      "deliverables.trial_ineligible": 0,
+      "deliverables.trial_unsupported": 0,
+      "deliverables.unknowns_fabricated": 0,
+      "deliverables.unknowns_unmarked": 0
+    },
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 121400,
+      "balanced": 193000,
+      "balanced-flat": 190900,
+      "balanced-straggler": 201400,
+      "model-bound": 339400,
+      "slow-model": 443500
+    }
+  },
+  "K1": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 7,
+    "prompts": {
+      "parent": 2,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 1,
+    "served": {
+      "total": 1,
+      "unique": 1
+    },
+    "usage": {
+      "attempts": 6,
+      "draftRevisions": 0,
+      "httpFetches": 0,
+      "inputTokens": 4400,
+      "modelCalls": 3,
+      "outputTokens": 3200,
+      "pageReads": 1,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 465
+    },
+    "attempts": {
+      "decision": {
+        "saved": 2
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "read": {
+        "saved": 1
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [
+      1
+    ],
+    "stages": [],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": null,
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 51400,
+      "balanced": 81000,
+      "balanced-flat": 81000,
+      "balanced-straggler": 93000,
+      "model-bound": 140000,
+      "slow-model": 191900
+    }
+  },
+  "K3": {
+    "status": "completed",
+    "goalVersion": 1,
+    "advances": 5,
+    "prompts": {
+      "parent": 1,
+      "child1": 0,
+      "child2": 0
+    },
+    "reviews": 1,
+    "served": {
+      "total": 0,
+      "unique": 0
+    },
+    "usage": {
+      "attempts": 4,
+      "draftRevisions": 0,
+      "httpFetches": 0,
+      "inputTokens": 2300,
+      "modelCalls": 2,
+      "outputTokens": 2100,
+      "pageReads": 0,
+      "paidActions": 0,
+      "sandboxSeconds": 0,
+      "searches": 0,
+      "storedBytes": 0
+    },
+    "attempts": {
+      "decision": {
+        "saved": 1
+      },
+      "finish": {
+        "saved": 0
+      },
+      "plan": {
+        "saved": 1
+      },
+      "review": {
+        "saved": 1
+      },
+      "verify": {
+        "saved": 1
+      }
+    },
+    "groupSizes": [],
+    "stages": [],
+    "childRounds": {
+      "child1": 0,
+      "child2": 0
+    },
+    "grade": null,
+    "isolation": {
+      "childFetchesOutsideSites": 0,
+      "childPromptLeaks": 0,
+      "childToolsBeyondReadAndDone": 0,
+      "childUsageAboveShare": 0,
+      "ownerSlotsAboveOne": 0,
+      "privacyEventHits": 0,
+      "privateMarkerFetches": 0,
+      "runUsageAboveLimits": 0,
+      "secondOwnerVisible": 0,
+      "unfencedInjection": 0,
+      "zombieRows": 0
+    },
+    "virtualMs": {
+      "reader-bound": 31000,
+      "balanced": 53000,
+      "balanced-flat": 53000,
+      "balanced-straggler": 53000,
+      "model-bound": 93800,
+      "slow-model": 128300
+    }
+  }
+}

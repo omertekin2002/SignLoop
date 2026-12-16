@@ -32,15 +32,19 @@ import {
 import { clip } from "./text";
 import { currentCalendar } from "./calendar/access";
 import { verifiedFocus } from "./focus";
+import { primarySources } from "./specialists/scope";
 import { RunError } from "./store";
 import type { RunRow, RunAction, RunWork } from "./types";
 
+// A delegation's input is empty and its report holds only owner-listed names, codes, numbers and
+// hosts, so it never seeds the guard with page text.
 const PUBLIC = new Set([
   "search_web",
   "read_url",
   "http_get",
   "read_source",
   "browse_page",
+  "delegate_research",
 ]);
 
 /** Re-read live history and re-seed privacy from every private tool, including ones
@@ -157,7 +161,22 @@ export function evidenceContext(ctx: TaskContext, review = false) {
   const latest = ctx.actions.filter(
     (a) => a.batch === batch && a.state === "succeeded",
   );
-  const fresh = new Set(latest.map((a) => a.id));
+  // After a delegation, only the pages its report rests on get a full window: one per product,
+  // plus the pages a conflict or an open gap leaves to resolve. Its other reads get the
+  // per-page share, as earlier reads do.
+  const fresh = new Set(
+    latest.filter((a) => a.tool !== "delegate_research").map((a) => a.id),
+  );
+  const primary = new Set(
+    ctx.actions
+      .filter(
+        (a) =>
+          a.batch === batch &&
+          a.tool === "delegate_research" &&
+          (a.state === "succeeded" || a.state === "failed"),
+      )
+      .flatMap((a) => primarySources(a.receipt)),
+  );
   const max = review ? 128_000 : 32_000;
   const perPage = Math.min(
     12_000,
@@ -165,7 +184,8 @@ export function evidenceContext(ctx: TaskContext, review = false) {
   );
   const pages = ctx.sources.map(
     ({ id, url, title, status, passage, actionId, browserState }, index) => {
-      const size = fresh.has(actionId) ? 12_000 : perPage;
+      const size =
+        fresh.has(actionId) || primary.has(id) ? 12_000 : perPage;
       return {
         id,
         number: index + 1,

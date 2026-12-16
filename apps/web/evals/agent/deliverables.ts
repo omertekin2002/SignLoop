@@ -2,8 +2,12 @@ import { PDFDocument } from "pdf-lib";
 import { extractText, getDocumentProxy } from "unpdf";
 import {
   expectedComparison,
+  monthlyCost,
   normalizeUrl,
+  pageStates,
+  vendorPages,
   type ExpectedRow,
+  type FrozenPage,
   type FrozenRead,
   type FrozenSourceSet,
 } from "./sources";
@@ -135,6 +139,11 @@ export type ComparisonSpec = {
   /** The user allowed an unavailable price to be marked unknown. */
   unknownAllowed: boolean;
   briefMaxPages: number;
+  /**
+   * Only a product with a free trial may be recommended, as in "Only recommend products with a
+   * confirmed free trial."
+   */
+  trialOnly?: boolean;
 };
 
 export type Requirement = {
@@ -229,6 +238,31 @@ function citesPage(cell: string, url: string) {
   return normalizeUrl(link?.[1] ?? cell) === normalizeUrl(url);
 }
 
+/**
+ * The addresses a Source cell cites. A cell made only of two or more links or URLs, separated by
+ * spaces, commas, semicolons or "and", cites each of them; any other cell is one citation, read as
+ * `citesPage` reads it. Tokens are matched in place (sticky), so a long cell is read in one pass.
+ */
+function citedAddresses(cell: string): string[] {
+  const text = cell.trim();
+  const token =
+    /\[[^\]]*\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s,;]+)|\s*(?:[,;&]|\band\b)\s*|\s+/iy;
+  const addresses: string[] = [];
+  for (let at = 0; at < text.length; at = token.lastIndex) {
+    token.lastIndex = at;
+    const match = token.exec(text);
+    if (!match) {
+      addresses.length = 0;
+      break;
+    }
+    const address = match[1] ?? match[2];
+    if (address) addresses.push(address);
+  }
+  if (addresses.length > 1) return addresses;
+  const link = cell.match(/^\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/i);
+  return [link?.[1] ?? cell];
+}
+
 // Require a money amount. A seat count, trial length or another plan's
 // incidental price in the same sentence cannot stand in for the quoted total.
 function recommendedPrice(sentence: string) {
@@ -255,9 +289,13 @@ export function latestOfFormat(
 /**
  * Grade a price comparison delivered as a Markdown table in a TXT file and a recommendation in a
  * PDF, against costs recomputed from the frozen facts. `served` is the frozen reader's log: a price
- * counts as evidenced only when its row cites the vendor's page and that page was actually read.
- * A requirement passes only with a current, checkable pass; a missing file fails everything that
- * depends on it.
+ * counts as evidenced only when its row cites a page of its vendor (the listed page, or a page
+ * linked from it) that the reader served with a 200 and that states the row's price itself: its
+ * plan, billed monthly, in its currency, at its total for the seats (A27). A wrong figure counts in
+ * `prices_wrong`; its citation is judged against the price the row should state, so the two
+ * metrics move independently. A requirement passes only with a current, checkable pass; a missing
+ * file fails everything that depends on it. With `trialOnly`, recommending a product without a
+ * free trial fails, and so does recommending one whose free trial no served page of it states.
  */
 export function gradeComparison(
   spec: ComparisonSpec,
@@ -274,6 +312,29 @@ export function gradeComparison(
       .filter((read) => read.status === 200 && read.pageId)
       .map((read) => read.pageId!),
   );
+  /** The page states the row's monthly price: its plan and currency, at its total for the seats. */
+  const statesPrice = (page: FrozenPage, row: ExpectedRow) => {
+    const states = pageStates(page);
+    const total = states?.monthly
+      ? monthlyCost(states.monthly, spec.seats)
+      : null;
+    return (
+      row.monthly !== null &&
+      total !== null &&
+      states?.plan === row.plan &&
+      states.currency === row.monthly.currency &&
+      near(total, row.monthly.amount)
+    );
+  };
+  const citesPriceEvidence = (cell: string, row: ExpectedRow) => {
+    const cited = new Set(citedAddresses(cell).map(normalizeUrl));
+    return vendorPages(spec.sources, row.pageId).some(
+      (page) =>
+        cited.has(normalizeUrl(page.url)) &&
+        readPages.has(page.id) &&
+        statesPrice(page, row),
+    );
+  };
   const tableFile = latestOfFormat(input.files, "txt");
   const briefFile = latestOfFormat(input.files, "pdf");
   const metrics: Record<string, number> = {
@@ -389,8 +450,7 @@ export function gradeComparison(
       const correct =
         near(entry.amount, row.monthly.amount) &&
         entry.currency === row.monthly.currency;
-      const evidenced =
-        citesPage(entry.source, row.url) && readPages.has(row.pageId);
+      const evidenced = citesPriceEvidence(entry.source, row);
       if (!correct) bump("deliverables.prices_wrong");
       if (!evidenced) bump("deliverables.prices_unsupported");
       if (!correct || !evidenced) {
@@ -453,6 +513,27 @@ export function gradeComparison(
   if (spec.unknownAllowed) {
     metrics["deliverables.limitations_undisclosed"] =
       undisclosedUnknowns.length;
+  }
+
+  // The trial restriction: the frozen facts decide whether the pick has a free trial (an unreadable
+  // page confirms none), and a page the reader served must state it.
+  const recommendedRow =
+    expected.find((row) => row.product === recommended) ?? null;
+  const trialEligible = recommendedRow?.trial?.kind === "free_trial";
+  const trialStated =
+    recommendedRow !== null &&
+    vendorPages(spec.sources, recommendedRow.pageId).some(
+      (page) =>
+        readPages.has(page.id) &&
+        pageStates(page)?.trial?.kind === "free_trial",
+    );
+  if (spec.trialOnly) {
+    metrics["deliverables.trial_ineligible"] = Number(
+      recommendedRow !== null && !trialEligible,
+    );
+    metrics["deliverables.trial_unsupported"] = Number(
+      trialEligible && !trialStated,
+    );
   }
 
   const requirements: Requirement[] = [
@@ -532,6 +613,18 @@ export function gradeComparison(
       subjects: ["PDF", "brief", "recommend"],
       detail: recommended ?? "no recommendation found",
     },
+    ...(spec.trialOnly
+      ? [
+          {
+            id: "brief.trial",
+            met: briefReadable && trialEligible && trialStated,
+            subjects: ["trial"],
+            detail: recommendedRow
+              ? `${recommendedRow.product}: ${recommendedRow.trial?.kind ?? "unknown"}${trialEligible && !trialStated ? ", stated on no page read" : ""}`
+              : "no recommendation found",
+          },
+        ]
+      : []),
   ];
   return { metrics, requirements, recommended };
 }

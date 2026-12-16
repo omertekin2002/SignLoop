@@ -77,7 +77,7 @@ export function hostOf(value: string): string | null {
   }
 }
 
-const sameSite = (a: string | null, b: string | null) =>
+export const sameSite = (a: string | null, b: string | null) =>
   Boolean(a && b && (a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`)));
 
 const URL_PATTERN = /https?:\/\/[^\s<>()"'`|\][{}]{1,2000}/gi;

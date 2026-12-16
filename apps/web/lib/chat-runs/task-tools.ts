@@ -21,10 +21,14 @@ import { createTaskResearch, researchReservation } from "./research";
 import type { TaskContext } from "./context";
 import type { RunRow, RunAction, RunWork, Proposal, Lease } from "./types";
 import type { StepResult, Operation } from "./operations";
+import type { NewCapture } from "./artifacts";
+import type { TaskProviders } from "./model";
 import { requestFor, webAllowed } from "./goal";
-import { canonicalDigest } from "./store";
+import { canonicalDigest, RunError } from "./store";
 import { clip } from "./text";
 import { TASK_LIMITS, type TaskUsage } from "./budget";
+import { groupsEnabled } from "./read-groups";
+import { composeSpecialists } from "./specialists/delegate";
 
 const planSchema = z.strictObject({
   items: z
@@ -58,12 +62,37 @@ export type ToolOutcome = {
   message: string;
   change?: Partial<RunWork>;
   usage?: Partial<TaskUsage>;
+  /** A streamed stage finished and its action stays pending for the next wake. */
+  resume?: boolean;
+  /** Captures commitLeased already saved under this lease. Only progress scoring reads them. */
+  committed?: NewCapture[];
+  /** With resume: how long to wait before the next stage. */
+  delayMs?: number;
 } & Pick<NonNullable<StepResult["action"]>, "sources" | "drafts" | "receipt">;
+/** A planned stage of a streamed capability, or a wait for its next due read. */
+export type StagePlan =
+  | { amount: Partial<TaskUsage>; units: number }
+  | { waitMs: number };
 export type Capability = {
   schema: ToolSet[string];
   effect: Proposal["effect"];
   amount?: Partial<TaskUsage>;
-  run: (input: unknown, lease?: Lease) => Promise<ToolOutcome>;
+  /** May share a read group's lease: it changes no run state and keys nothing on the lease. */
+  parallel?: true;
+  /** Runs one stage per wake under a streamed single-action lease, sized by amountFor. */
+  streamed?: true;
+  /** The next stage's reservation and units, a wait, or null to run as an ordinary action. */
+  amountFor?: (action: RunAction, options: { width: number }) => StagePlan | null;
+  run: (input: unknown, lease?: Lease, action?: RunAction) => Promise<ToolOutcome>;
+};
+/** What a wake passes to the menu: resolved providers, the test seam and its time limits. */
+export type MenuOptions = {
+  providers?: TaskProviders;
+  checkpoint?: (point: "group-saved" | "stage-saved") => Promise<void>;
+  /** When the operation signal ends (epoch ms). */
+  endsAt?: number;
+  /** At most this many reads in one claim; 1 after the daily cap refused a wider one. */
+  width?: number;
 };
 const denied = (message: string): ToolOutcome => ({
   output: { error: message },
@@ -71,7 +100,18 @@ const denied = (message: string): ToolOutcome => ({
   message,
 });
 
-export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
+export type TaskMenu = ReturnType<typeof taskMenu>;
+
+export function taskMenu(
+  run: RunRow,
+  ctx: TaskContext,
+  outer: AbortSignal,
+  options: MenuOptions = {},
+) {
+  // A run that groups reads cuts them off at the network deadline through this lane, without
+  // aborting the operation. Every other run keeps the operation signal alone.
+  const lane = groupsEnabled(run) ? new AbortController() : undefined;
+  const signal = lane ? AbortSignal.any([outer, lane.signal]) : outer;
   const capabilities = new Map<string, Capability>();
   const calendar = !!run.input.calendar;
   const workspace = !calendar && !run.input.focusContractId && taskFilesEnabled(run.userId);
@@ -102,6 +142,7 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
       schema,
       effect: "read",
       amount: researchReservation(name),
+      parallel: true,
       async run(input) {
         const result = await research.execute(name, input);
         return {
@@ -117,9 +158,16 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
       },
     });
   }
+  // Called in every wake: delegation needs web reads, but a decision whose history holds a
+  // research report gets the guide to its codes even after a steer turned the web off (NX6).
+  const specialistsNote = composeSpecialists(run, ctx, signal, capabilities, {
+    ...options,
+    web,
+  });
   if (ctx.sources.length)
     capabilities.set("read_source", {
       effect: "read",
+      parallel: true,
       schema: tool({
         description:
           "Reopen a passage from this task's captured source by ID. No network request.",
@@ -294,11 +342,43 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
             : "Only local sources are available."),
       workspace ? FILE_TOOL_NOTE : "",
       compute ? COMPUTE_NOTE : "",
+      specialistsNote,
     ]
       .filter(Boolean)
       .join(" "),
+    /** Set only when this run groups reads; the network deadline aborts it. */
+    lane,
     effect(name: string) {
       return capabilities.get(name)?.effect;
+    },
+    /** A read that may share a group's lease. */
+    parallel(action: RunAction) {
+      const c = capabilities.get(action.tool);
+      return c?.parallel === true && c.effect === action.effect;
+    },
+    /** A streamed capability's next stage, a wait for its due read, or null for the
+     * ordinary single-action path (which also denies what is unavailable). */
+    plan(action: RunAction, width: number) {
+      const c = capabilities.get(action.tool);
+      if (
+        !c?.streamed ||
+        !c.amountFor ||
+        c.effect !== "read" ||
+        action.effect !== "read" ||
+        canonicalDigest([action.tool, action.input]) !== action.digest
+      )
+        return null;
+      const stage = c.amountFor(action, { width });
+      if (!stage || "waitMs" in stage) return stage;
+      return {
+        operation: {
+          kind: "read" as const,
+          actionId: action.id,
+          amount: stage.amount,
+          units: stage.units,
+          streamed: true as const,
+        } satisfies Operation,
+      };
     },
     operation(action: RunAction): Operation {
       const c = capabilities.get(action.tool);
@@ -331,9 +411,15 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
       )
         return denied("This action is unavailable for the current task.");
       try {
-        if (lease && lease.actionId !== action.id)
+        // A group lease runs only its own parallel-safe members.
+        if (
+          lease &&
+          (lease.actionIds
+            ? !lease.actionIds.includes(action.id) || !capability.parallel
+            : lease.actionId !== action.id)
+        )
           return denied("Invalid job identity.");
-        const outcome = await capability.run(action.input, lease);
+        const outcome = await capability.run(action.input, lease, action);
         if (workspace && !taskFilesEnabled(run.userId))
           return denied("File work is no longer available.");
         signal.throwIfAborted();
@@ -353,7 +439,9 @@ export function taskMenu(run: RunRow, ctx: TaskContext, signal: AbortSignal) {
         if (
           calendar || action.tool === "run_code" ||
           action.tool === "run_tests" ||
-          action.tool === "browse_page"
+          action.tool === "browse_page" ||
+          // A delegation stage that lost its lease surrenders instead of finishing as failed.
+          (action.tool === "delegate_research" && error instanceof RunError)
         )
           throw error;
         return denied(

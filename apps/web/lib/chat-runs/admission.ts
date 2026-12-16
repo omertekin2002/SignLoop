@@ -32,20 +32,34 @@ export const TASK_SLOT_MAX_SECONDS = 900;
 // The pilot permits four full 180-attempt runs per owner, 40 for the service.
 export const DAILY_OPERATIONS = { owner: 720, service: 7_200 } as const;
 
+/** The most operations one claim may charge: a read group or a research wave. */
+const MAX_OPERATIONS_PER_CLAIM = 16;
+
 /** Call immediately after claimTaskSlot, while still holding its admission lock.
- * A refusal must roll back the entire transaction, including the tentative slot. */
+ * A claim of `count` operations (a read group charges one per read) fits only when both
+ * buckets can take all of them. A refusal of either bucket returns false, and the caller
+ * must roll back the entire transaction, including the other bucket and the tentative slot. */
 export async function reserveDailyOperation(
   client: TaskAdmissionClient,
   ownerId: string,
+  count = 1,
 ) {
+  if (
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > MAX_OPERATIONS_PER_CLAIM
+  )
+    throw new RangeError(
+      `A claim reserves 1 to ${MAX_OPERATIONS_PER_CLAIM} daily operations`,
+    );
   const { principal } = principalLimits(ownerId);
   const result = await client.query(
     `WITH period AS (SELECT date_trunc('day', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start)
      INSERT INTO chat_request_budgets AS b (bucket,window_start,requests)
-     SELECT name, period.start, 1 FROM period CROSS JOIN (VALUES ('tasks'),('tasks:'||$1)) AS buckets(name)
-     ON CONFLICT (bucket,window_start) DO UPDATE SET requests=b.requests+1
-     WHERE b.requests < CASE WHEN b.bucket='tasks' THEN $2::integer ELSE $3::integer END`,
-    [principal, DAILY_OPERATIONS.service, DAILY_OPERATIONS.owner],
+     SELECT name, period.start, $4::integer FROM period CROSS JOIN (VALUES ('tasks'),('tasks:'||$1)) AS buckets(name)
+     ON CONFLICT (bucket,window_start) DO UPDATE SET requests=b.requests+EXCLUDED.requests
+     WHERE b.requests+EXCLUDED.requests <= CASE WHEN b.bucket='tasks' THEN $2::integer ELSE $3::integer END`,
+    [principal, DAILY_OPERATIONS.service, DAILY_OPERATIONS.owner, count],
   );
   return result.rowCount === 2;
 }

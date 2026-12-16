@@ -34,6 +34,13 @@ export function taskCalendarSendEnabled(userId: string) {
 export function taskBrowserEnabled(userId: string) {
   return process.env.CHAT_TASK_BROWSER === "1" && canWork(userId);
 }
+export function taskParallelReadsEnabled(userId: string) {
+  return process.env.CHAT_TASK_PARALLEL_READS === "1" && canWork(userId);
+}
+/** Specialists read through the parallel-read path, so they need both switches. */
+export function taskSpecialistsEnabled(userId: string) {
+  return process.env.CHAT_TASK_SPECIALISTS === "1" && taskParallelReadsEnabled(userId);
+}
 
 export function taskAccess(userId: string) {
   return canStartTask(userId)

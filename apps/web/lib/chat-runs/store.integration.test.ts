@@ -40,6 +40,7 @@ import {
   settleRun,
 } from "./settlement";
 import { getActions, latestDrafts, openDraft, readSources } from "./artifacts";
+import { hostOf } from "./pricing-checks";
 import {
   type FileRef,
   type RunInput,
@@ -369,6 +370,192 @@ database("persistent task transactions", () => {
     await expect(getRunEvents(a.userId, a.id, 8)).rejects.toMatchObject({
       code: "stale",
     });
+  });
+  it("shows researchers only as labels, counts and listed hosts, with a status that follows the delegation", async () => {
+    const a = await begin();
+    const decision = await claimOperation(a.run, { kind: "decision" });
+    await saveStep(decision, {
+      message: "Delegating",
+      work: { ...a.run.work, next: "act", batch: decision.generation },
+      proposals: [
+        { tool: "delegate_research", input: {}, callId: "delegate", effect: "read" },
+      ],
+    });
+    const [delegation] = await getActions(a.run);
+    expect(await getRunSnapshot(a.userId, a.id)).not.toHaveProperty("researchers");
+    const childId = randomUUID();
+    const listed = { products: 4, unreadable: [] as string[] };
+    const owner = [
+      { ...listed, label: "Researcher 1", status: "working", pagesRead: 3, unreadable: ["cadencehub.example.net"] },
+      // Malformed or repeated entries are dropped, never shown.
+      { ...listed, label: "Researcher 2", products: -1, pagesRead: 1 },
+      { ...listed, label: "Researcher 2", pagesRead: 1.5 },
+      { ...listed, label: "Researcher 2", pagesRead: 1, unreadable: ["-secret-", "b", "c", "d", "e", "f"] },
+      { ...listed, label: "Researcher 2", pagesRead: 1, unreadable: "-secret-" },
+      { ...listed, label: "Researcher 3 -secret-", pagesRead: 1 },
+      { ...listed, label: "Researcher 1", pagesRead: 9 },
+      "-secret-",
+      null,
+      // Unknown fields never reach the owner either, and a value that is not a bare host is
+      // left out without hiding its researcher.
+      {
+        ...listed,
+        label: "Researcher 2",
+        status: "reported",
+        pagesRead: 4,
+        extra: "-secret- note",
+        unreadable: ["slotwise.example/plans-private-path", "x".repeat(81), 42, "", "-secret- host"],
+      },
+    ];
+    const receipt = {
+      kind: "research-v1",
+      goalVersion: 1,
+      children: [
+        {
+          id: childId,
+          ordinal: 1,
+          sites: ["slotwise.example"],
+          items: [{ name: "Slotwise -secret-", url: "https://slotwise.example/plans-private-path" }],
+          rounds: 1,
+          pending: ["https://slotwise.example/trial-private-path"],
+        },
+      ],
+      retryAt: { "https://slotwise.example/plans-private-path": "2026-12-15T10:00:00Z" },
+      inflight: { generation: 3, stage: "decide", child: 1, reservations: {} },
+      owner,
+    };
+    const set = (values: string) =>
+      db().query(`UPDATE chat_run_actions SET ${values} WHERE run_id=$1 AND id=$2`, [
+        a.id,
+        delegation!.id,
+      ]);
+    // Only a delegation's research record is projected.
+    await db().query("UPDATE chat_run_actions SET receipt_json=$3 WHERE run_id=$1 AND id=$2", [
+      a.id,
+      delegation!.id,
+      JSON.stringify({ ...receipt, kind: "other" }),
+    ]);
+    expect(await getRunSnapshot(a.userId, a.id)).not.toHaveProperty("researchers");
+    await db().query("UPDATE chat_run_actions SET receipt_json=$3 WHERE run_id=$1 AND id=$2", [
+      a.id,
+      delegation!.id,
+      JSON.stringify(receipt),
+    ]);
+    const researchers = async () => {
+      const snapshot = await getRunSnapshot(a.userId, a.id);
+      const text = JSON.stringify(snapshot);
+      expect(text).not.toMatch(/-secret-|private-path|inflight|retryAt|savedGeneration/);
+      expect(text).not.toContain(childId);
+      return snapshot?.researchers;
+    };
+    expect(await researchers()).toEqual([
+      { label: "Researcher 1", status: "working", products: 4, pagesRead: 3, unreadable: ["cadencehub.example.net"] },
+      { label: "Researcher 2", status: "working", products: 4, pagesRead: 4, unreadable: [] },
+    ]);
+    // Every host the projection can take from a listed address is shown as it was parsed.
+    const hosts = [
+      "https://my_store.example.com/pricing",
+      "https://[2001:db8::1]/pricing",
+      "https://bücher.example/preise",
+      "https://a~b.example.com/plans",
+      "https://203.0.113.7/pricing",
+    ].map((url) => hostOf(url));
+    expect(hosts).toEqual([
+      "my_store.example.com",
+      "[2001:db8::1]",
+      "xn--bcher-kva.example",
+      "a~b.example.com",
+      "203.0.113.7",
+    ]);
+    const projected = [
+      { ...listed, label: "Researcher 1", pagesRead: 2, unreadable: hosts },
+      {
+        ...listed,
+        label: "Researcher 2",
+        pagesRead: 1,
+        unreadable: [
+          "-secret-@my_store.example.com",
+          "my_store.example.com:8443",
+          "https://my_store.example.com",
+          "[2001:db8::1]/plans-private-path",
+          "slotwise.example?plan=-secret-",
+        ],
+      },
+    ];
+    // Each researcher's entry as the delegation wrote it: "working" while it runs, "reported"
+    // once its report was built, or (before any stage) no status at all.
+    const entries = (...statuses: (string | undefined)[]) =>
+      db().query(
+        "UPDATE chat_run_actions SET receipt_json=jsonb_set(receipt_json,'{owner}',$3::jsonb) WHERE run_id=$1 AND id=$2",
+        [
+          a.id,
+          delegation!.id,
+          JSON.stringify(
+            projected.map((entry, i) =>
+              statuses[i] === undefined
+                ? entry
+                : { ...entry, status: statuses[i] },
+            ),
+          ),
+        ],
+      );
+    await entries();
+    expect(await researchers()).toEqual([
+      { label: "Researcher 1", status: "working", products: 4, pagesRead: 2, unreadable: hosts },
+      { label: "Researcher 2", status: "working", products: 4, pagesRead: 1, unreadable: [] },
+    ]);
+    const shown = async () => (await researchers())?.map((r) => r.status);
+    for (const [state, written, status] of [
+      ["executing", ["working", "working"], ["working", "working"]],
+      // A delegation still running reads working whatever its entries say.
+      ["pending", ["reported", "reported"], ["working", "working"]],
+      ["succeeded", ["reported", "reported"], ["reported", "reported"]],
+      // failure() builds a report too.
+      ["failed", ["reported", "reported"], ["reported", "reported"]],
+      // Each researcher reads reported only where its own entry says its report was built.
+      ["succeeded", ["reported", "working"], ["reported", "stopped"]],
+      // Denied at dispatch after a stage (A34), or ended with no report saved: the receipt it kept
+      // says working, or nothing, so no report is claimed.
+      ["failed", ["working", "working"], ["stopped", "stopped"]],
+      ["failed", [undefined, undefined], ["stopped", "stopped"]],
+      ["denied", ["working", "working"], ["stopped", "stopped"]],
+      // Stopped at the current goal.
+      ["obsolete", ["working", "working"], ["stopped", "stopped"]],
+    ] as const) {
+      await set(`state='${state}'`);
+      await entries(...written);
+      expect(await shown(), `${state} ${written.join()}`).toEqual(status);
+    }
+    // A new direction supersedes the delegation it made obsolete.
+    await set("state='pending'");
+    await entries("working", "working");
+    await submitCommand(a.userId, a.id, {
+      commandId: randomUUID(),
+      expectedVersion: (await a.read()).version,
+      action: { type: "steer", text: "Only products with a confirmed free trial" },
+    });
+    expect((await getActions(a.run))[0]?.state).toBe("obsolete");
+    expect((await getRunSnapshot(a.userId, a.id))?.goalVersion).toBe(2);
+    expect(await shown()).toEqual(["superseded", "superseded"]);
+    // So is any delegation from before the update, one that reported included: its researchers
+    // read "before your update", as an earlier job does.
+    for (const [state, written] of [
+      ["succeeded", ["reported", "reported"]],
+      ["failed", ["reported", "reported"]],
+      ["failed", ["working", "working"]],
+      ["denied", [undefined, undefined]],
+      ["pending", ["working", "working"]],
+    ] as const) {
+      await set(`state='${state}'`);
+      await entries(...written);
+      expect(await shown(), `${state} ${written.join()}`).toEqual([
+        "superseded",
+        "superseded",
+      ]);
+    }
+    // A record with no well-formed researcher shows none.
+    await set(`receipt_json=jsonb_set(receipt_json,'{owner}','[{"label":"Researcher 1"}]')`);
+    expect(await getRunSnapshot(a.userId, a.id)).not.toHaveProperty("researchers");
   });
   it("publishes only the exact checked bytes once, including after a lost final response", async () => {
     const a = await begin(),

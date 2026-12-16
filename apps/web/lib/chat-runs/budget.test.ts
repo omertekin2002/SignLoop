@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   EMPTY_USAGE,
   TASK_LIMITS,
+  addUsage,
+  deliveryReserveMs,
   detectStall,
   reserveUsage,
   settleUsage,
@@ -91,16 +93,18 @@ describe("reserveUsage", () => {
     };
 
     expect(reserveUsage(overrun, { outputTokens: 1 })).toBeNull();
-    expect(reserveUsage(overrun, { outputTokens: 0, storedBytes: 1024 })).toEqual(
-      {
-        ...overrun,
-        storedBytes: 1024,
-      },
-    );
+    expect(
+      reserveUsage(overrun, { outputTokens: 0, storedBytes: 1024 }),
+    ).toEqual({
+      ...overrun,
+      storedBytes: 1024,
+    });
   });
 
   it("rejects invalid inputs even when another dimension exceeds its limit", () => {
-    expect(() => reserveUsage(EMPTY_USAGE, { searches: -1 })).toThrow(RangeError);
+    expect(() => reserveUsage(EMPTY_USAGE, { searches: -1 })).toThrow(
+      RangeError,
+    );
     expect(() => reserveUsage(EMPTY_USAGE, { pageReads: Number.NaN })).toThrow(
       RangeError,
     );
@@ -119,11 +123,96 @@ describe("reserveUsage", () => {
     expect(() =>
       reserveUsage({ ...EMPTY_USAGE, attempts: -1 }, { attempts: 1 }),
     ).toThrow(RangeError);
-    expect(() =>
-      reserveUsage({} as TaskUsage, { attempts: 1 }),
-    ).toThrow(RangeError);
+    expect(() => reserveUsage({} as TaskUsage, { attempts: 1 })).toThrow(
+      RangeError,
+    );
     expect(() =>
       reserveUsage(EMPTY_USAGE, null as unknown as Partial<TaskUsage>),
+    ).toThrow(RangeError);
+  });
+
+  it("honours a smaller share as limits, and omitting limits equals TASK_LIMITS", () => {
+    const share: TaskUsage = {
+      ...EMPTY_USAGE,
+      pageReads: 2,
+      storedBytes: 72_000,
+      attempts: 4,
+    };
+    const one = reserveUsage(EMPTY_USAGE, { pageReads: 1, attempts: 1 }, share);
+    expect(one).toEqual({ ...EMPTY_USAGE, pageReads: 1, attempts: 1 });
+    const two = reserveUsage(
+      one!,
+      { pageReads: 1, storedBytes: 36_000 },
+      share,
+    );
+    expect(two).toEqual({
+      ...EMPTY_USAGE,
+      pageReads: 2,
+      storedBytes: 36_000,
+      attempts: 1,
+    });
+    // At the share's ceiling, +1 fails while the run's own limits still allow it.
+    expect(reserveUsage(two!, { pageReads: 1 }, share)).toBeNull();
+    expect(reserveUsage(two!, { pageReads: 1 })).not.toBeNull();
+    // A dimension the share leaves at zero refuses any spend, even one unit.
+    expect(reserveUsage(EMPTY_USAGE, { searches: 1 }, share)).toBeNull();
+    expect(reserveUsage(EMPTY_USAGE, { searches: 0 }, share)).toEqual(
+      EMPTY_USAGE,
+    );
+    // Usage already above the share blocks spend on that dimension only.
+    expect(
+      reserveUsage({ ...EMPTY_USAGE, pageReads: 3 }, { pageReads: 1 }, share),
+    ).toBeNull();
+    expect(
+      reserveUsage({ ...EMPTY_USAGE, pageReads: 3 }, { attempts: 1 }, share),
+    ).toEqual({ ...EMPTY_USAGE, pageReads: 3, attempts: 1 });
+
+    for (const [usage, amount] of [
+      [EMPTY_USAGE, { pageReads: 24, attempts: 180 }],
+      [EMPTY_USAGE, { pageReads: 25 }],
+      [{ ...EMPTY_USAGE, modelCalls: 59 }, { modelCalls: 1 }],
+      [{ ...EMPTY_USAGE, modelCalls: 60 }, { modelCalls: 1 }],
+      [{ ...EMPTY_USAGE, outputTokens: 250_000 }, { storedBytes: 1 }],
+      [EMPTY_USAGE, { paidActions: 1 }],
+    ] as [TaskUsage, Partial<TaskUsage>][])
+      expect(reserveUsage(usage, amount, TASK_LIMITS)).toEqual(
+        reserveUsage(usage, amount),
+      );
+  });
+
+  it("adds partial amounts per dimension", () => {
+    expect(
+      addUsage(
+        { pageReads: 1, storedBytes: 36_000 },
+        { pageReads: 2, attempts: 3 },
+      ),
+    ).toEqual({ pageReads: 3, storedBytes: 36_000, attempts: 3 });
+    expect(addUsage({}, {})).toEqual({});
+    expect(addUsage({ searches: 0 }, {})).toEqual({ searches: 0 });
+    expect(() => addUsage({ pageReads: -1 }, {})).toThrow(RangeError);
+    expect(() =>
+      addUsage({ inputTokens: Number.MAX_SAFE_INTEGER }, { inputTokens: 1 }),
+    ).toThrow(RangeError);
+  });
+
+  it("rejects limits that are not complete non-negative integers", () => {
+    expect(() =>
+      reserveUsage(
+        EMPTY_USAGE,
+        { pageReads: 1 },
+        {
+          ...TASK_LIMITS,
+          pageReads: -1,
+        },
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      reserveUsage(EMPTY_USAGE, { pageReads: 1 }, {
+        pageReads: 2,
+      } as TaskUsage),
+    ).toThrow(RangeError);
+    expect(() =>
+      reserveUsage(EMPTY_USAGE, {}, null as unknown as TaskUsage),
     ).toThrow(RangeError);
   });
 });
@@ -298,6 +387,9 @@ describe("taskTimePhase", () => {
     );
     expect(() => taskTimePhase(100_000, 45 as 30)).toThrow(RangeError);
     expect(() => taskTimePhase(100_000, 0 as 30)).toThrow(RangeError);
+    expect(deliveryReserveMs(30)).toBe(180_000);
+    expect(deliveryReserveMs(60)).toBe(360_000);
+    expect(() => deliveryReserveMs(45 as 30)).toThrow(RangeError);
   });
 });
 
@@ -403,9 +495,9 @@ describe("detectStall", () => {
     expect(() =>
       detectStall(null as unknown as ProgressEntry[], 1, "fp"),
     ).toThrow(RangeError);
-    expect(() =>
-      detectStall([entry("", false, 1)], 1, "fp"),
-    ).toThrow(RangeError);
+    expect(() => detectStall([entry("", false, 1)], 1, "fp")).toThrow(
+      RangeError,
+    );
     expect(() =>
       detectStall(
         [{ goalVersion: -1, fingerprint: "ok", progress: false }],
