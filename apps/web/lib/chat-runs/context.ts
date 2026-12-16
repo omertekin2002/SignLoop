@@ -131,9 +131,13 @@ export async function taskContext(run: RunRow) {
   // Assistant text based on account data can only be used in a turn that carries
   // its revisions. General tasks get plain conversation context and selected files.
   // Only the current owner instruction may supply invitation content.
+  // A run continued from a paused reply replays that reply's steps as its history, so the
+  // reply and its question are not earlier discussion.
+  const escalated = run.input.escalation?.messageId.toLowerCase();
   const previous = run.input.calendar ? [] : messages
     .filter(
       (m) =>
+        !(escalated && (m.id === escalated || m.turnId?.toLowerCase() === run.turnId)) &&
         !m.contractEvidence?.length &&
         !m.pendingApprovals &&
         !m.interrupted &&

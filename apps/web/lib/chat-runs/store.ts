@@ -226,6 +226,9 @@ export function inputDigest(input: RunSubmission | RunInput) {
     focusContractId: input.focusContractId?.toLowerCase(),
     ...(input.compute ? { compute: true } : {}),
     ...(input.calendar ? { calendar: calendarKey(input.calendar) } : {}),
+    ...(input.escalation
+      ? { escalation: input.escalation.messageId.toLowerCase() }
+      : {}),
   });
 }
 

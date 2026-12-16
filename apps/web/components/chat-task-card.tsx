@@ -713,12 +713,16 @@ export function ChatTaskCard({
   onEnd,
   onQuotaChange,
   canQueue,
+  focusProgressOnMount,
 }: {
   threadId: string;
   id: string;
   onEnd: () => Promise<boolean>;
   onQuotaChange: () => void;
   canQueue: boolean;
+  /** Move focus to the progress line when the card appears, for a task started from a control
+   * that the card replaces ("Continue in background"). */
+  focusProgressOnMount?: boolean;
 }) {
   const { state, connection, feedback, pending, retry, submit } = useChatTask(
     threadId,
@@ -739,6 +743,10 @@ export function ChatTaskCard({
   const queue = useRef<HTMLButtonElement>(null);
   const card = useRef<HTMLElement>(null);
   const progress = useRef<HTMLParagraphElement>(null);
+  const focusOnMount = useRef(focusProgressOnMount);
+  useEffect(() => {
+    if (focusOnMount.current) progress.current?.focus();
+  }, []);
   // A pending approval is not a question: it is answered on its own card, never in the editor.
   const approvals =
     task?.status === "needs_input" ? (task.approvals ?? []) : [];

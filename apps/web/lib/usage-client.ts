@@ -81,6 +81,7 @@ export function parseUsageResponse(value: unknown): UsageResponse | null {
           ...(value.tasks.files === true && value.tasks.compute === true
             ? { compute: true }
             : {}),
+          ...(value.tasks.escalation === true ? { escalation: true } : {}),
           ...(isPausedReason(value.tasks.paused)
             ? { paused: value.tasks.paused }
             : {}),

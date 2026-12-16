@@ -3,6 +3,7 @@ import { chatRequestFailure } from "@/lib/chat-request-error";
 import {
   isFinished,
   isRunStatus,
+  type RunReceipt,
   type RunEvent,
   type RunSnapshot,
   type RunCommand,
@@ -13,6 +14,8 @@ export class TaskRequestError extends Error {
     message: string,
     readonly status: number,
     readonly stale = false,
+    /** The server's refusal code, when it sent one. */
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -90,6 +93,7 @@ async function checked(response: Response) {
     ).message,
     response.status,
     isRecord(body) && body.code === "stale",
+    isRecord(body) && typeof body.code === "string" ? body.code : undefined,
   );
 }
 
@@ -214,4 +218,43 @@ export async function sendTaskCommand(
   )
     throw new Error("Missing command acknowledgement.");
   return receipt.appliedVersion;
+}
+
+export type EscalationChoice = {
+  messageId: string;
+  turnId: string;
+  budgetMinutes: 30 | 60;
+};
+/** Continue a saved reply that paused for time as a background task. A refusal throws a
+ * TaskRequestError whose `code` says why (closed, exhausted, ineligible, conflict, unavailable). */
+export async function escalateReply(
+  threadId: string,
+  body: EscalationChoice,
+  signal?: AbortSignal,
+): Promise<RunReceipt> {
+  if (!isUuid(threadId)) throw new TaskRequestError("Task not found.", 404);
+  const response = await checked(
+    await fetch("/api/chat/threads/" + threadId + "/escalate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    }),
+  );
+  const receipt: unknown = await response.json();
+  const run = isRecord(receipt) ? receipt.run : undefined;
+  if (
+    !isRecord(run) ||
+    !isUuid(run.id) ||
+    run.threadId !== threadId.toLowerCase() ||
+    run.turnId !== body.turnId.toLowerCase() ||
+    !isRunStatus(run.status)
+  )
+    throw new Error("Missing task receipt.");
+  return {
+    id: run.id,
+    threadId: run.threadId,
+    turnId: run.turnId,
+    status: run.status,
+  };
 }

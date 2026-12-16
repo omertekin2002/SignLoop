@@ -349,7 +349,8 @@ database("long computation jobs: submit, probe, collect", () => {
       seconds: 0,
     });
     expect(LONG_JOB_CONTRACT).toBe(2);
-    expect(TASK_WORKER_CONTRACT).toBe(LONG_JOB_CONTRACT);
+    // Later contracts (escalation is 3) keep the long-job contract: this build still meets it.
+    expect(TASK_WORKER_CONTRACT).toBeGreaterThanOrEqual(LONG_JOB_CONTRACT);
     expect(await daily(t.userId)).toBe(6);
     const [intent] = await intents(t.id);
     expect(intent!.name).toBe(handle.name);

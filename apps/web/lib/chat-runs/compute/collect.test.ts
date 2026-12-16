@@ -271,8 +271,9 @@ describe("constants, schemas and the handle", () => {
     expect(jobUnits(13)).toBe(1);
     // The day's twelve service units stay twelve 45-second machines of CPU.
     expect(jobUnits(240) * 2).toBe(DAILY_SANDBOXES.service);
-    expect(TASK_WORKER_CONTRACT).toBe(2);
-    expect(LONG_JOB_CONTRACT).toBe(TASK_WORKER_CONTRACT);
+    // Later contracts (escalation is 3) keep the long-job contract: this build still meets it.
+    expect(LONG_JOB_CONTRACT).toBe(2);
+    expect(TASK_WORKER_CONTRACT).toBeGreaterThanOrEqual(LONG_JOB_CONTRACT);
   });
 
   it("accepts a wall limit only through the long-mode schema", () => {

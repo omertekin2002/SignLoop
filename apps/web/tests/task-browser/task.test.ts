@@ -45,6 +45,7 @@ import { jobs } from "@/lib/chat-runs/compute/jobs";
 import type { executeSandbox } from "@/lib/chat-runs/compute/sandbox";
 import { POST as upload } from "@/app/api/chat/files/route";
 import {
+  appendChatMessagesToThread,
   createAnalysisForContract,
   createContractForUser,
   getChatRunScreenshotForUser,
@@ -64,6 +65,7 @@ import {
   POST as createThread,
 } from "@/app/api/chat/threads/route";
 import { GET as thread } from "@/app/api/chat/threads/[id]/route";
+import { POST as escalate } from "@/app/api/chat/threads/[id]/escalate/route";
 import { GET as file } from "@/app/api/chat/threads/[id]/files/[fileId]/route";
 import { GET as screenshot } from "@/app/api/chat/runs/[id]/sources/[sourceId]/screenshot/route";
 import {
@@ -187,7 +189,10 @@ async function bridge(request: Request, theme: string, faults: Faults) {
       response = await file(request, {
         params: Promise.resolve({ id, fileId }),
       });
-    else {
+    else if (sub === "escalate") {
+      requests.push("escalate");
+      response = await escalate(request, params(id));
+    } else {
       response = await thread(request, params(id));
       if (
         faults.loseFinal &&
@@ -1662,5 +1667,205 @@ database("saved tasks on independent devices", () => {
     ]);
     await listOnly(dark);
     await expectNoA11yViolations(dark, { theme: "dark" });
+  });
+
+  it("moves a paused reply to the background by keyboard at 320 px, follows it on a second device and replaces the reply in place", async () => {
+    vi.stubEnv("CHAT_TASK_ESCALATION", "1");
+    const page = sourceSet.pages.find((item) => item.id === "slotwise")!;
+    const question = `What does ${page.url} say Slotwise costs per user each month? Cite the page.`;
+    const interim = "I read the pricing page and was still checking the plans.";
+    const answer = "Slotwise costs $8 per user per month on monthly billing [1].";
+    const turnId = randomUUID();
+    const [asked, paused] = await appendChatMessagesToThread({
+      ...owner,
+      turnId,
+      messages: [
+        { role: "user", content: question },
+        {
+          role: "assistant",
+          content: interim,
+          metadata: {
+            model: "short-model",
+            provider: "short-provider",
+            contractEvidence: [],
+            webSources: [{ title: page.title, url: page.url }],
+            toolActivity: [
+              { id: "r1", tool: "read_url", query: page.url, status: "complete" },
+            ],
+            agentMessages: [
+              {
+                role: "assistant",
+                content: [
+                  {
+                    type: "tool-call",
+                    toolCallId: "r1",
+                    toolName: "read_url",
+                    input: { url: page.url },
+                  },
+                ],
+              },
+              {
+                role: "tool",
+                content: [
+                  {
+                    type: "tool-result",
+                    toolCallId: "r1",
+                    toolName: "read_url",
+                    output: {
+                      type: "json",
+                      value: {
+                        number: 1,
+                        title: page.title,
+                        url: page.url,
+                        truncated: false,
+                        content: "Monthly billing: $8 per user per month.",
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+            paused: "out_of_time",
+          },
+        },
+      ],
+    });
+    const used = (await getInferenceQuota(owner.userId)).account.used;
+    const focused = (target: Locator) =>
+      target.evaluate((node) => node === document.activeElement);
+    const within = async (page: Page, target: Locator, gap = 0) => {
+      const box = (await target.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(gap);
+      expect(box.x + box.width).toBeLessThanOrEqual(
+        page.viewportSize()!.width - gap,
+      );
+    };
+    const moved = (page: Page) =>
+      page.getByText("Moved to a background task. Follow its progress below.");
+
+    const phone = await device(320, "light");
+    const notice = phone.getByRole("status").filter({ hasText: "Paused: out of time." });
+    await notice.waitFor();
+    const trigger = button(phone, "Continue in background");
+    for (const control of [button(phone, "Continue"), trigger])
+      await within(phone, control);
+    expect(
+      await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    ).toBe(true);
+    await expectNoA11yViolations(phone, { theme: "light" });
+
+    // Keyboard only: open the dialog, leave it with Escape, open it again.
+    await trigger.focus();
+    await phone.keyboard.press("Enter");
+    const dialog = phone.getByRole("dialog", { name: "Continue in the background?" });
+    await dialog.waitFor();
+    await phone.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    // Focus returns to the trigger a moment after the dialog hides.
+    await expect.poll(() => focused(trigger)).toBe(true);
+    expect(requests).not.toContain("escalate");
+    await phone.keyboard.press("Enter");
+    await dialog.waitFor();
+    // The dialog keeps a 16 px gap from the phone's edges and stacks its actions.
+    await within(phone, dialog, 16);
+    const [cancel, start] = [
+      dialog.getByRole("button", { name: "Cancel" }),
+      dialog.getByRole("button", { name: "Continue in background" }),
+    ];
+    const [cancelBox, startBox] = [
+      (await cancel.boundingBox())!,
+      (await start.boundingBox())!,
+    ];
+    expect(startBox.y + startBox.height).toBeLessThanOrEqual(cancelBox.y);
+    expect(startBox.height).toBeGreaterThanOrEqual(40);
+    await expectNoA11yViolations(phone, { theme: "light" });
+    await retheme(phone, "dark");
+    await expectNoA11yViolations(phone, { theme: "dark" });
+    await retheme(phone, "light");
+
+    const limits = dialog.getByRole("group", { name: "Time limit" });
+    const thirty = limits.getByRole("radio", { name: "30 minutes" });
+    const sixty = limits.getByRole("radio", { name: "60 minutes" });
+    expect(await thirty.isChecked()).toBe(true);
+    await thirty.focus();
+    await phone.keyboard.press("ArrowRight");
+    expect(await sixty.isChecked()).toBe(true);
+    await phone.keyboard.press("Tab");
+    await phone.keyboard.press("Tab");
+    expect(await focused(start)).toBe(true);
+    await phone.keyboard.press("Enter");
+
+    // The card takes the place of the composer, and focus lands on its progress line.
+    await card(phone).waitFor();
+    await dialog.waitFor({ state: "hidden" });
+    const progress = card(phone).getByRole("status");
+    await expect.poll(() => focused(progress), { timeout: 7000 }).toBe(true);
+    await moved(phone).waitFor();
+    await button(phone, "Pause").waitFor();
+    expect(await notice.count()).toBe(0);
+    expect(await button(phone, "Continue").count()).toBe(0);
+    expect(await trigger.count()).toBe(0);
+    await phone.getByText(interim).waitFor();
+    await visibleControls(phone);
+    expect(requests.filter((name) => name === "escalate")).toHaveLength(1);
+    const run = await accepted();
+    expect(run.turnId).toBe(turnId);
+    const started = (await getRunSnapshot(owner.userId, run.id))!;
+    expect(started.input).toMatchObject({
+      text: question,
+      budgetMinutes: 60,
+      escalation: { messageId: paused!.id },
+    });
+    // The quick reply's request is the turn's only charge.
+    expect((await getInferenceQuota(owner.userId)).account.used).toBe(used);
+    await expectNoA11yViolations(phone, { theme: "light" });
+
+    // A second device opens the same chat and follows the same task.
+    const desktop = await device(1024, "dark");
+    await card(desktop).waitFor();
+    await button(desktop, "Pause").waitFor();
+    await moved(desktop).waitFor();
+    await desktop.getByText(interim).waitFor();
+    expect(await button(desktop, "Continue").count()).toBe(0);
+    expect(await focused(card(desktop).getByRole("status"))).toBe(false);
+    await expectNoA11yViolations(desktop, { theme: "dark" });
+
+    const t = await task(
+      question,
+      (i) => (i ? answer : [{ name: "read_url", input: { url: page.url } }]),
+      { accepted: run },
+    );
+    await t.drain();
+    expect((await t.snapshot())?.status).toBe("completed");
+
+    // The answer takes the reply's place on both devices: one question, one answer.
+    for (const [view, theme] of [
+      [phone, "light"],
+      [desktop, "dark"],
+    ] as const) {
+      await view.getByText("Slotwise costs $8 per user per month").waitFor();
+      await card(view).waitFor({ state: "hidden" });
+      await input(view).waitFor();
+      expect(await view.getByText(interim).count()).toBe(0);
+      expect(await moved(view).count()).toBe(0);
+      expect(await view.getByText("Paused: out of time.").count()).toBe(0);
+      expect(await button(view, "Continue in background").count()).toBe(0);
+      expect(await view.getByText(question).count()).toBe(1);
+      expect(
+        await view.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBe(true);
+      await expectNoA11yViolations(view, { theme });
+    }
+    const rows = await db().query<{ id: string; role: string }>(
+      "SELECT id, role FROM chat_messages WHERE thread_id=$1 ORDER BY position",
+      [owner.threadId],
+    );
+    expect(rows.rows).toEqual([
+      { id: asked!.id, role: "user" },
+      { id: paused!.id, role: "assistant" },
+    ]);
+    expect((await getInferenceQuota(owner.userId)).account.used).toBe(used);
   });
 });

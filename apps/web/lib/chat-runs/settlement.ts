@@ -2,6 +2,7 @@ import type { VercelPoolClient } from "@vercel/postgres";
 import {
   appendChatTurnInTransaction,
   getChatTurnByTurnId,
+  replaceEscalatedTurnInTransaction,
 } from "@/lib/server-db";
 import { savedChatFile } from "@/lib/chat-files-constants";
 import { appendWebSourcesToMessage } from "@repo/chat-engine/web-citations";
@@ -458,55 +459,68 @@ export async function settleRun(lease: Lease, finish: Finish) {
         (instruction) => "Updated instructions\n" + instruction,
       ),
     ].join("\n\n");
-    const stored = await appendChatTurnInTransaction(db, {
-      userId: row.userId,
-      threadId: row.threadId,
-      turnId: row.turnId,
-      generatedTitle: clip(row.input.text.split(/\r?\n/)[0] ?? "", 80),
-      messages: [
-        {
-          role: "user",
-          content: question,
-          metadata: {
-            runId: row.id,
-            files: row.input.files,
-            focusContractId: row.input.focusContractId,
-          },
-        },
-        {
-          role: "assistant",
-          content: answer,
-          metadata: {
-            runId: row.id,
-            ...(row.input.compute ? { computation: true } : {}),
-            ...(pages.some((p) => p.browserState)
-              ? { taskDetails: "browser" }
-              : {}),
-            taskStatus: status,
-            model: work.model,
-            provider: work.provider,
-            webSources: deliver ? parseWebSources(sources) : undefined,
-            contractEvidence: row.focus
-              ? [{ id: row.focus.contractId, revision: row.focus.revision }]
-              : [],
-            ...(deliver && work.quoteChecks
-              ? { quoteChecks: work.quoteChecks }
-              : {}),
-            // Compute transcripts include script bodies, test data and job
-            // output. Keep them on the owner-scoped run, out of later turns.
-            agentMessages:
-              status === "completed" &&
-              !row.input.compute &&
-              !row.input.calendar &&
-              !row.focus &&
-              !effects.length
-                ? work.history
-                : [],
-            files: files.map((f) => savedChatFile(f, row.threadId)),
-          },
-        },
-      ],
-    });
+    const reply = {
+      runId: row.id,
+      ...(row.input.compute ? { computation: true } : {}),
+      ...(pages.some((p) => p.browserState)
+        ? { taskDetails: "browser" }
+        : {}),
+      taskStatus: status,
+      model: work.model,
+      provider: work.provider,
+      webSources: deliver ? parseWebSources(sources) : undefined,
+      contractEvidence: row.focus
+        ? [{ id: row.focus.contractId, revision: row.focus.revision }]
+        : [],
+      ...(deliver && work.quoteChecks
+        ? { quoteChecks: work.quoteChecks }
+        : {}),
+      // Compute transcripts include script bodies, test data and job
+      // output. Keep them on the owner-scoped run, out of later turns.
+      agentMessages:
+        status === "completed" &&
+        !row.input.compute &&
+        !row.input.calendar &&
+        !row.focus &&
+        !effects.length
+          ? work.history
+          : [],
+      files: files.map((f) => savedChatFile(f, row.threadId)),
+    };
+    // A run continued from a paused reply settles into that reply's turn: a delivered answer
+    // replaces the pair in place, and any other ending leaves the reply paused again with the
+    // ending added, so Continue still works. Its turn ID is already saved, so an append would
+    // store nothing.
+    const stored = row.input.escalation
+      ? await replaceEscalatedTurnInTransaction(db, {
+          userId: row.userId,
+          threadId: row.threadId,
+          turnId: row.turnId,
+          runId: row.id,
+          status,
+          outcome: deliver
+            ? { answer: { question, content: answer, metadata: reply } }
+            : { notice: `**Background task: ${labels[status]}.** ${reason}` },
+        })
+      : await appendChatTurnInTransaction(db, {
+          userId: row.userId,
+          threadId: row.threadId,
+          turnId: row.turnId,
+          generatedTitle: clip(row.input.text.split(/\r?\n/)[0] ?? "", 80),
+          messages: [
+            {
+              role: "user",
+              content: question,
+              metadata: {
+                runId: row.id,
+                files: row.input.files,
+                focusContractId: row.input.focusContractId,
+              },
+            },
+            { role: "assistant", content: answer, metadata: reply },
+          ],
+        });
+    if (!stored) throw new RunError("conflict");
     const user = stored.find((m) => m.role === "user"),
       assistant = stored.find((m) => m.role === "assistant");
     if (!user || !assistant || user.position + 1 !== assistant.position)

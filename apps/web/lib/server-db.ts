@@ -660,6 +660,14 @@ export type ChatMessageRecord = {
   pendingApprovals?: PendingToolApproval[];
   /** Set on an assistant reply that ran out of time partway; Continue resumes it in place. */
   paused?: "out_of_time";
+  /**
+   * Set on a paused reply that was continued as a background task: without a status while the
+   * task runs, with one once it ended (the reply then holds the task's answer, or is paused again).
+   */
+  escalated?: {
+    runId: string;
+    status?: "completed" | "partial" | "blocked" | "cancelled" | "failed";
+  };
 };
 
 export type ChatThreadSummaryRecord = {
@@ -4417,6 +4425,8 @@ export async function upsertUserSettings(input: {
   return rows[0];
 }
 
+const ESCALATION_STATUSES = ["completed", "partial", "blocked", "cancelled", "failed"] as const;
+
 /** Normalize stored metadata, omitting private replay and stale evidence when requested. */
 function mapChatMessageRow(
   row: {
@@ -4454,6 +4464,8 @@ function mapChatMessageRow(
       : undefined;
   const paused =
     role === "assistant" && !expired && !pendingApprovals && metadata.paused === "out_of_time";
+  const escalation = role === "assistant" && isRecord(metadata.escalated) ? metadata.escalated : null;
+  const escalatedStatus = ESCALATION_STATUSES.find((status) => status === escalation?.status);
 
   return {
     id: row.id,
@@ -4485,6 +4497,9 @@ function mapChatMessageRow(
     ...(role === "assistant" && quoteChecks ? { quoteChecks } : {}),
     ...(pendingApprovals ? { pendingApprovals } : {}),
     ...(paused ? { paused: "out_of_time" as const } : {}),
+    ...(escalation && isUuid(escalation.runId)
+      ? { escalated: { runId: escalation.runId, ...(escalatedStatus ? { status: escalatedStatus } : {}) } }
+      : {}),
     ...(Array.isArray(metadata.files) && !(replayState === "include" && metadata.contractEvidenceInvalid === true)
       ? { files: parseChatFileInfos(metadata.files) } : {}),
   };
@@ -5212,6 +5227,101 @@ export async function appendChatTurnInTransaction(
   );
 
   return inserted.rows.map((row) => mapChatMessageRow(row, "omit"));
+}
+
+/**
+ * Settle a background task that continued a paused reply (lib/chat-runs/escalation.ts) into that
+ * reply's own turn, so the chat keeps one question and one answer. The caller holds the owner's
+ * chat_threads lock and commits with the run. The reply must still carry this run's marker and
+ * directly follow the question with this turn id; null otherwise, and nothing is written.
+ *
+ * `answer` replaces the question's text and the reply (content and metadata, cleaned as
+ * appendChatTurnInTransaction cleans them). `notice` keeps both as they were, adds the notice to
+ * the reply and makes it a paused reply again, so Continue works as before the task.
+ */
+export async function replaceEscalatedTurnInTransaction(
+  client: VercelPoolClient,
+  input: {
+    userId: string;
+    threadId: string;
+    turnId: string;
+    runId: string;
+    status: NonNullable<NonNullable<ChatMessageRecord["escalated"]>["status"]>;
+    outcome:
+      | { answer: { question: string; content: string; metadata: JsonObject } }
+      | { notice: string };
+  },
+): Promise<ChatMessageRecord[] | null> {
+  type Row = {
+    id: string;
+    threadId: string;
+    role: string;
+    content: string;
+    position: number;
+    createdAt: string;
+    metadata: unknown;
+  };
+  const columns = `id, thread_id AS "threadId", role, content, position, created_at AS "createdAt", metadata_json AS metadata`;
+  const { rows: users } = await client.query<Row>(
+    `SELECT ${columns} FROM chat_messages
+     WHERE thread_id = $1 AND role = 'user' AND metadata_json->>'turnId' = $2
+     ORDER BY position LIMIT 1 FOR UPDATE`,
+    [input.threadId, input.turnId],
+  );
+  const user = users[0];
+  if (!user) return null;
+  const { rows: replies } = await client.query<Row>(
+    `SELECT ${columns} FROM chat_messages
+     WHERE thread_id = $1 AND role = 'assistant' AND position = $2
+       AND metadata_json->'escalated'->>'runId' = $3
+       AND NOT metadata_json ? 'paused'
+     FOR UPDATE`,
+    [input.threadId, user.position + 1, input.runId],
+  );
+  const reply = replies[0];
+  if (replies.length !== 1 || !reply) return null;
+  const escalated = { runId: input.runId, status: input.status };
+  const update = (id: string, content: string, metadata: JsonObject) =>
+    client.query<Row>(
+      `UPDATE chat_messages SET content = $3, metadata_json = $4::jsonb
+       WHERE id = $1 AND thread_id = $2 RETURNING ${columns}`,
+      [id, input.threadId, content, JSON.stringify(metadata)],
+    );
+  let stored: Row[];
+  if ("answer" in input.outcome) {
+    const { answer } = input.outcome;
+    const question = answer.question.trim();
+    const content = answer.content.trim();
+    if (!question || !content) return null;
+    let metadata: JsonObject = {
+      ...answer.metadata,
+      agentMessages: compactAgentMessages(answer.metadata.agentMessages),
+      webSources: parseWebSources(answer.metadata.webSources),
+    };
+    const revisions = await currentContractRevisions(input.userId, [metadata], client);
+    metadata = { ...(validateContractReplay(metadata, revisions) as JsonObject), escalated };
+    stored = [
+      ...(await update(user.id, question, { ...parseJsonObject(user.metadata), runId: input.runId })).rows,
+      ...(await update(reply.id, content, metadata)).rows,
+    ];
+  } else {
+    const notice = input.outcome.notice.trim();
+    if (!notice) return null;
+    stored = [
+      user,
+      ...(await update(reply.id, [reply.content, notice].filter(Boolean).join("\n\n"), {
+        ...parseJsonObject(reply.metadata),
+        paused: "out_of_time",
+        escalated,
+      })).rows,
+    ];
+  }
+  if (stored.length !== 2) return null;
+  await client.query(
+    "UPDATE chat_threads SET updated_at = now() WHERE id = $1 AND user_id = $2",
+    [input.threadId, input.userId],
+  );
+  return stored.map((row) => mapChatMessageRow(row, "omit"));
 }
 
 /** Atomically append a short turn and generated files under the owning thread's row lock. */

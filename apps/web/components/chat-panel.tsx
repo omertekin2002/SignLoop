@@ -25,6 +25,8 @@ import type { TaskAccess, TaskChoice } from "@/lib/chat-runs/choice";
 import type { CalendarSelection } from "@/lib/chat-runs/calendar/types";
 import { resolveCalendar } from "@/lib/chat-runs/calendar/slot";
 import { ChatTaskCard, MessageCodeRuns } from "@/components/chat-task-card";
+import { EscalateReplyButton } from "@/components/chat-escalation";
+import type { RunReceipt } from "@/lib/chat-runs/types";
 import { ChatPlanCard } from "@/components/chat-plan-card";
 import type { ChatPlan } from "@/lib/chat-plan";
 import {
@@ -225,7 +227,8 @@ function toRuntimeMessage(message: ChatThreadMessage): ThreadMessageLike {
       message.computation ||
       message.taskDetails ||
       message.pendingApprovals?.length ||
-      message.paused)
+      message.paused ||
+      message.escalated)
       ? {
           metadata: {
             custom: {
@@ -245,6 +248,7 @@ function toRuntimeMessage(message: ChatThreadMessage): ThreadMessageLike {
                 ? { pendingApprovals: message.pendingApprovals }
                 : {}),
               ...(message.paused ? { paused: message.paused } : {}),
+              ...(message.escalated ? { escalated: message.escalated } : {}),
             },
           },
         }
@@ -322,7 +326,12 @@ function threadHydrationSignature(
           `${item.approvalId}=${item.decision ? (item.decision.approved ? "y" : "n") : "?"}`,
       )
       .join(",") ?? "";
-  return `${threadId}:${messages.length}:${last?.id ?? "none"}:${pending}:${last?.paused ?? ""}:${last?.content ?? ""}`;
+  // A reply continued as a background task changes in place twice: when it moves, and when the
+  // task ends. Other replies keep the signature they always had.
+  const escalated = last?.escalated
+    ? `${last.escalated.runId}=${last.escalated.status ?? ""}:`
+    : "";
+  return `${threadId}:${messages.length}:${last?.id ?? "none"}:${pending}:${last?.paused ?? ""}:${escalated}${last?.content ?? ""}`;
 }
 
 const focusedTaskAccess: TaskAccess = { automatic: false, contracts: true, files: false, compute: false } as const;
@@ -340,7 +349,18 @@ type ChatApprovalContextValue = {
   busyContinue: boolean;
   continueError: string | null;
   continueTurn: () => void;
+  /** The newest reply, paused for time, when it can continue as a background task. */
+  escalation: {
+    threadId: string;
+    messageId: string;
+    turnId: string;
+    started: (run: RunReceipt) => void;
+  } | null;
+  /** Whether a background task is working on the newest reply's request. */
+  moved: boolean;
 };
+
+const MOVED_TO_TASK = "Moved to a background task. Follow its progress below.";
 
 const ChatApprovalContext = createContext<ChatApprovalContextValue | null>(null);
 
@@ -442,8 +462,10 @@ function PausedReplyNotice() {
         This reply ran out of time and was not continued.
       </p>
     );
+  if (resume?.moved) return null;
   const canContinue = Boolean(resume?.canResolve);
   const busy = Boolean(resume?.busyContinue);
+  const escalation = canContinue ? resume?.escalation : null;
   return (
     <div
       role="status"
@@ -457,15 +479,26 @@ function PausedReplyNotice() {
             : null}
         </span>
         {canContinue ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={isRunning || busy || resume?.busyApproval !== null}
-            onClick={() => resume?.continueTurn()}
-          >
-            {busy ? "Continuing…" : "Continue"}
-          </Button>
+          <span className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isRunning || busy || resume?.busyApproval !== null}
+              onClick={() => resume?.continueTurn()}
+            >
+              {busy ? "Continuing…" : "Continue"}
+            </Button>
+            {escalation ? (
+              <EscalateReplyButton
+                threadId={escalation.threadId}
+                messageId={escalation.messageId}
+                turnId={escalation.turnId}
+                disabled={isRunning || busy || resume?.busyApproval !== null}
+                onStarted={escalation.started}
+              />
+            ) : null}
+          </span>
         ) : null}
       </div>
       {resume?.continueError ? (
@@ -474,6 +507,18 @@ function PausedReplyNotice() {
         </p>
       ) : null}
     </div>
+  );
+}
+
+/** A reply whose request a background task is working on: the task card below shows progress. */
+function EscalatedReplyNotice() {
+  const resume = useContext(ChatApprovalContext);
+  const isLast = useMessage((state) => state.isLast);
+  if (!isLast || !resume?.moved) return null;
+  return (
+    <p role="status" className="mt-2 text-[13px] text-muted-foreground">
+      {MOVED_TO_TASK}
+    </p>
   );
 }
 
@@ -741,6 +786,7 @@ const ChatMessage = () => {
             <MessageCodeRuns />
             <MessagePendingApprovals />
             <PausedReplyNotice />
+            <EscalatedReplyNotice />
             <InterruptedReplyNotice />
             <MessagePrimitive.Error>
               <ChatMessageError />
@@ -1027,6 +1073,10 @@ export const ChatPanel = memo(function ChatPanel({
     message: string;
   } | null>(null);
   const [busyContinue, setBusyContinue] = useState(false);
+  // The reply this panel just handed to a background task, until the thread shows the task, and
+  // that task's ID, so its card takes focus when it appears.
+  const [movingReplyId, setMovingReplyId] = useState<string | null>(null);
+  const [movedRunId, setMovedRunId] = useState<string | null>(null);
   const [continueError, setContinueError] = useState<string | null>(null);
   // Set while an approval or Continue resumes a paused reply, so only one runs at a time.
   const busyResumeRef = useRef<symbol | null>(null);
@@ -2173,6 +2223,38 @@ export const ChatPanel = memo(function ChatPanel({
       }
     }
   };
+  // "Continue in background" is offered on a saved, unfocused chat's newest reply while it is
+  // paused for time, when the deployment offers it and new tasks can start. A reply whose
+  // background task already ended without an answer can only be continued here.
+  const newestMessage = activeThreadId && activeThreadQuery.data?.id === activeThreadId
+    ? activeThreadQuery.data.messages.at(-1) : undefined;
+  const newestQuestion = newestMessage ? activeThreadQuery.data?.messages.at(-2) : undefined;
+  const escalationTarget =
+    availableTasks?.escalation && !availableTasks.paused && !scopeFocus && activeThreadId &&
+    newestMessage?.role === "assistant" && newestMessage.paused && !newestMessage.escalated &&
+    newestQuestion?.role === "user" && newestQuestion.turnId
+      ? { threadId: activeThreadId, messageId: newestMessage.id, turnId: newestQuestion.turnId }
+      : null;
+  const escalationStarted = async (messageId: string, run: RunReceipt) => {
+    setMovingReplyId(messageId);
+    setMovedRunId(run.id);
+    const queryKey = ["chat-thread", run.threadId];
+    await queryClient.cancelQueries({ queryKey });
+    // Show the task now; the refetch below brings what the server stored.
+    queryClient.setQueryData<ChatThreadDetail>(queryKey, (previous) =>
+      previous && {
+        ...previous,
+        activeRun: { id: run.id, turnId: run.turnId },
+        messages: previous.messages.map((message) => {
+          if (message.id !== messageId) return message;
+          const { paused: _paused, ...reply } = message;
+          return { ...reply, escalated: { runId: run.id } };
+        }),
+      });
+    setMovingReplyId(null);
+    void queryClient.invalidateQueries({ queryKey });
+    void refreshWorkspaceList(queryClient, "chat-threads", "/chat/threads").catch(() => {});
+  };
   const approvalContext: ChatApprovalContextValue = {
     canResolve:
       !temporary && !activeRun &&
@@ -2187,6 +2269,13 @@ export const ChatPanel = memo(function ChatPanel({
     busyContinue,
     continueError,
     continueTurn: () => void resumePausedTurn({ kind: "continue" }),
+    escalation: escalationTarget
+      ? { ...escalationTarget, started: (run) => void escalationStarted(escalationTarget.messageId, run) }
+      : null,
+    // The task carries the turn ID of the reply it continues; a task for a new message has no
+    // saved turn until it ends.
+    moved: newestMessage?.role === "assistant" && (movingReplyId === newestMessage.id ||
+      Boolean(activeRun && newestQuestion?.role === "user" && newestQuestion.turnId === activeRun.turnId)),
   };
   // The open thread's plan: the one a run is streaming, else the one saved with the thread.
   const threadPlan =
@@ -2348,7 +2437,8 @@ export const ChatPanel = memo(function ChatPanel({
                 {scopeFocus && <ChatScopeLine focus={scopeFocus} started />}
                 <ChatTaskCard key={activeRun.id} id={activeRun.id} threadId={activeThreadId}
                   onEnd={taskSettled} onQuotaChange={() => void syncUsage(queryClient)}
-                  canQueue={!!taskAccess && !quotaExhausted} />
+                  canQueue={!!taskAccess && !quotaExhausted}
+                  focusProgressOnMount={movedRunId === activeRun.id} />
               </div>
             ) : (
             <ComposerPrimitive.Root

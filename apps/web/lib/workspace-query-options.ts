@@ -100,6 +100,11 @@ export type ChatThreadMessage = {
   pendingApprovals?: import("@/lib/chat-approval").PendingToolApproval[];
   /** Set on a reply that ran out of time partway; Continue resumes it in place. */
   paused?: "out_of_time";
+  /** Set on a paused reply continued as a background task; `status` once that task ended. */
+  escalated?: {
+    runId: string;
+    status?: "completed" | "partial" | "blocked" | "cancelled" | "failed";
+  };
 };
 
 /**

@@ -44,5 +44,8 @@ export function toPublicChatMessage(message: ChatMessageRecord) {
       : {}),
     // A reply that ran out of time, so Continue survives a reload.
     ...(message.paused ? { paused: message.paused } : {}),
+    // A reply continued as a background task, so "Continue in background" is not offered again
+    // once that task ended without an answer.
+    ...(message.escalated ? { escalated: message.escalated } : {}),
   };
 }
