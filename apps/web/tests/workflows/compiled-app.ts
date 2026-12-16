@@ -86,7 +86,9 @@ export type CompiledAppOptions = {
   /** Added to the task defaults: POSTGRES_URL, POSTGRES_LOCAL_PROXY, PRIMARY_LLM_BASE_URL,
    * CHAT_TASK_OWNER_IDS, CHAT_TASK_DISPATCH_SECRET and any switch. A test that stores objects
    * over the inline limit passes one LOCAL_STORAGE_PATH to every deployment; without it the
-   * compiled app refuses to store them (no Blob credential reaches it). */
+   * compiled app refuses to store them (no Blob credential reaches it). VERCEL_DEPLOYMENT_ID
+   * names the deployment's task worker ("local" without it), and CHAT_TASK_OPERATOR_SECRET opens
+   * its task controls route. */
   env: Record<string, string>;
   /** Named values that must never reach stdout or stderr. Every chunk is searched as it arrives
    * (across chunk boundaries), and they are redacted from diagnostics(). */
@@ -110,6 +112,12 @@ export type CompiledApp = {
   stop(): Promise<void>;
   /** One authorized call of the private recovery sweep. */
   sweep(): Promise<{ status: number; body: unknown }>;
+  /** One operator change through this deployment's task controls route, authorized with the
+   * CHAT_TASK_OPERATOR_SECRET it was started with. */
+  controls(change: Record<string, unknown>): Promise<{
+    status: number;
+    body: unknown;
+  }>;
 };
 
 /**
@@ -264,6 +272,28 @@ export async function startCompiledApp(
     if (running()) killGroup(pid, "SIGKILL");
     await exited;
   };
+  const post = async (
+    route: string,
+    secret: string | undefined,
+    change?: object,
+  ) => {
+    const response = await fetch(base + route, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + (secret ?? ""),
+        ...(change ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(change ? { body: JSON.stringify(change) } : {}),
+    });
+    const text = await response.text();
+    let body: unknown = text;
+    try {
+      body = JSON.parse(text) as unknown;
+    } catch {
+      // Kept as text: a refusal has an empty body.
+    }
+    return { status: response.status, body };
+  };
   const app: CompiledApp = {
     base,
     diagnostics,
@@ -272,23 +302,17 @@ export async function startCompiledApp(
     freeze: () => killGroup(pid, "SIGSTOP"),
     resume: () => killGroup(pid, "SIGCONT"),
     stop,
-    async sweep() {
-      const response = await fetch(base + "/api/internal/chat-run-dispatch", {
-        method: "POST",
-        headers: {
-          Authorization:
-            "Bearer " + (options.env.CHAT_TASK_DISPATCH_SECRET ?? ""),
-        },
-      });
-      const text = await response.text();
-      let body: unknown = text;
-      try {
-        body = JSON.parse(text) as unknown;
-      } catch {
-        // Kept as text: a refusal has an empty body.
-      }
-      return { status: response.status, body };
-    },
+    sweep: () =>
+      post(
+        "/api/internal/chat-run-dispatch",
+        options.env.CHAT_TASK_DISPATCH_SECRET,
+      ),
+    controls: (change) =>
+      post(
+        "/api/internal/chat-task-controls",
+        options.env.CHAT_TASK_OPERATOR_SECRET,
+        change,
+      ),
   };
   const end = Date.now() + (options.readyMs ?? READY_MS);
   try {

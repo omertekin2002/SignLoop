@@ -326,7 +326,10 @@ function threadHydrationSignature(
 }
 
 const focusedTaskAccess: TaskAccess = { automatic: false, contracts: true, files: false, compute: false } as const;
-const closedFocusedTaskAccess: TaskAccess = { ...focusedTaskAccess, paused: "closed" };
+const pausedFocusedTaskAccess: Record<NonNullable<TaskAccess["paused"]>, TaskAccess> = {
+  closed: { ...focusedTaskAccess, paused: "closed" },
+  allowance: { ...focusedTaskAccess, paused: "allowance" },
+};
 
 type ChatApprovalContextValue = {
   /** Whether the newest paused reply can be answered or continued from this panel. */
@@ -1161,7 +1164,7 @@ export const ChatPanel = memo(function ChatPanel({
   const availableTasks = temporary ? undefined : usageQuery.data?.tasks;
   const taskAccess = !scopeFocus ? availableTasks
     : scopeFocus.title !== null && availableTasks?.contracts
-      ? availableTasks.paused === "closed" ? closedFocusedTaskAccess : focusedTaskAccess
+      ? availableTasks.paused ? pausedFocusedTaskAccess[availableTasks.paused] : focusedTaskAccess
       : undefined;
   const filePicker = useRef<HTMLInputElement>(null);
   const attachmentAdapter = useMemo(() => chatAttachmentAdapter(!!taskAccess?.compute), [taskAccess?.compute]);

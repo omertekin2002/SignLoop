@@ -121,6 +121,15 @@ export function taskFailure(error: unknown) {
           },
           409,
         );
+      case "exhausted":
+        return taskJson(
+          {
+            error:
+              "Background tasks have used today's allowance. Choose a quick reply, or try again after 00:00 UTC.",
+            code: "exhausted",
+          },
+          429,
+        );
     }
   }
   // Never serialize an upstream, validation or database error into the reply.

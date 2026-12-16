@@ -11,6 +11,7 @@ import {
 } from "@/workflows/chat-task";
 import { claimDispatches, confirmDispatch, type DispatchClaim } from "./store";
 import type { Dispatch, WorkerIdentity } from "./types";
+import { reserveWorkflowUnit } from "./workflow-allowance";
 import { confirmWorkflowStart } from "./workflow-start";
 
 /** The only values a step returns to the scheduler. */
@@ -59,6 +60,26 @@ async function launch(
       if (next?.nextId) await dispatchTask(next.nextId);
     } catch {
       report("settlement");
+    }
+    return false;
+  }
+  // A start creates Workflow events, so it takes a unit of today's allowance.
+  let reserved: boolean;
+  try {
+    reserved = await reserveWorkflowUnit();
+  } catch {
+    report("allowance");
+    return false;
+  }
+  if (!reserved) {
+    // Used up: start nothing. The run settles in this process or waits for 00:00 UTC,
+    // when the recovery sweep starts it again.
+    try {
+      const { exhaustClaim } = await import("./worker");
+      const next = await exhaustClaim(claim);
+      if (next?.nextId) await dispatchTask(next.nextId);
+    } catch {
+      report("allowance");
     }
     return false;
   }
@@ -126,6 +147,9 @@ export async function wakeTask(id: string): Promise<WakeResult> {
   if (!row.workflowId)
     return (await dispatchTask(id)) ? "dispatched" : "pending";
   try {
+    // A hook delivery creates Workflow events too. Without a unit the command waits in
+    // PostgreSQL for the run's next step, which settles or parks it.
+    if (!(await reserveWorkflowUnit())) return "pending";
     await resumeHook<TaskWake>(
       taskHookToken({ id, dispatchKey: row.dispatchKey }),
       TASK_WAKE,
@@ -162,8 +186,12 @@ export async function advanceOnce(
     return { state: "done" };
   try {
     if (bind && !(await confirmDispatch(worker))) return { state: "done" };
-    const { advanceTask } = await import("./worker");
-    const next = await advanceTask(worker);
+    const { advanceTask, exhaustTask } = await import("./worker");
+    // Each step takes a unit of today's allowance. Without one, this step only settles or parks
+    // the run, and the Workflow run ends.
+    const next = (await reserveWorkflowUnit())
+      ? await advanceTask(worker)
+      : await exhaustTask(worker);
     switch (next.state) {
       case "done":
         // settleRun made the queued turn due. A failed start is recovered by the sweep.

@@ -594,6 +594,46 @@ describe("while new background tasks are paused", () => {
     expect(caption).not.toHaveAttribute("tabindex");
   });
 
+  it("says when today's allowance is used up, as static text", () => {
+    render(
+      <TaskChoiceSelect
+        access={{ automatic: false, files: true, paused: "allowance" }}
+        value="short"
+        change={() => {}}
+      />,
+    );
+    expect(
+      screen.queryByRole("combobox", { name: "Reply mode" }),
+    ).not.toBeInTheDocument();
+    const caption = screen.getByText(
+      "Background tasks have used today’s allowance. Quick replies still work.",
+    );
+    expect(caption.tagName).toBe("P");
+    expect(caption).not.toHaveAttribute("role");
+    expect(caption).not.toHaveAttribute("aria-live");
+    expect(caption).not.toHaveAttribute("tabindex");
+    expect(
+      screen.queryByText(/New background tasks are paused/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("offers the reply modes again once the allowance resets", () => {
+    const view = render(
+      <TaskChoiceSelect
+        access={{ automatic: true, paused: "allowance" }}
+        value="short"
+        change={() => {}}
+      />,
+    );
+    view.rerender(
+      <TaskChoiceSelect access={{ automatic: true }} value="short" change={() => {}} />,
+    );
+    expect(screen.queryByText(/today’s allowance/)).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("combobox", { name: "Reply mode" }),
+    ).toBeInTheDocument();
+  });
+
   it("offers the reply modes again once starts reopen", () => {
     const view = render(
       <TaskChoiceSelect

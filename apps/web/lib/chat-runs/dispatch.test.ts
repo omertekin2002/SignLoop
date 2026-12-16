@@ -42,8 +42,12 @@ vi.mock("./store", () => store);
 const worker = vi.hoisted(() => ({
   advanceTask: vi.fn(),
   settleAbandonedTask: vi.fn(),
+  exhaustTask: vi.fn(),
+  exhaustClaim: vi.fn(),
 }));
 vi.mock("./worker", () => worker);
+const allowance = vi.hoisted(() => ({ reserveWorkflowUnit: vi.fn() }));
+vi.mock("./workflow-allowance", () => allowance);
 
 const RUN = "6f1c3c9a-5d0b-4a39-9a67-1d6f0e3b2a11";
 const KEY = "0b7e6d1c-2a4f-4c8e-b1d3-5f9a8e7c6b20";
@@ -57,6 +61,7 @@ beforeEach(() => {
   errors = vi.spyOn(console, "error").mockImplementation(() => {});
   store.confirmDispatch.mockResolvedValue(true);
   api.start.mockResolvedValue({ runId: "wrun_started" });
+  allowance.reserveWorkflowUnit.mockResolvedValue(true);
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -237,7 +242,7 @@ describe("advanceOnce", () => {
     for (const [delayMs, expected] of [
       [10, 500],
       [42_000.2, 42_001],
-      [86_400_000, 900_000],
+      [86_400_000, 3_600_000],
     ] as const) {
       worker.advanceTask.mockResolvedValueOnce({ state: "sleep", delayMs });
       expect(await advanceOnce(bound, false)).toEqual({
@@ -345,6 +350,125 @@ describe("Workflow retention", () => {
         experimental_retention: 0,
       });
     }
+  });
+});
+
+describe("daily Workflow allowance", () => {
+  it("takes one unit per start, step and wake, and none to settle or for a lost generation", async () => {
+    store.claimDispatches.mockResolvedValueOnce([{ id: RUN, dispatchKey: KEY }]);
+    expect(await dispatchTask(RUN)).toBe(true);
+    expect(allowance.reserveWorkflowUnit).toHaveBeenCalledTimes(1);
+    worker.advanceTask.mockResolvedValue({ state: "advance" });
+    expect(await advanceOnce(bound, true)).toEqual({ state: "advance" });
+    expect(allowance.reserveWorkflowUnit).toHaveBeenCalledTimes(2);
+    db.query.mockResolvedValueOnce({
+      rows: [{ dispatchKey: KEY, workflowId: "wrun_bound" }],
+    });
+    api.resumeHook.mockResolvedValue({});
+    expect(await wakeTask(RUN)).toBe("woken");
+    expect(allowance.reserveWorkflowUnit).toHaveBeenCalledTimes(3);
+    // Settlement runs in this process and creates no Workflow events.
+    store.claimDispatches.mockResolvedValueOnce([
+      { id: RUN, dispatchKey: NEXT_KEY, terminal: true },
+    ]);
+    worker.settleAbandonedTask.mockResolvedValue({ state: "done" });
+    expect(await dispatchTask(RUN)).toBe(false);
+    expect(worker.settleAbandonedTask).toHaveBeenCalledTimes(1);
+    store.confirmDispatch.mockResolvedValue(false);
+    expect(await advanceOnce(bound, true)).toEqual({ state: "done" });
+    expect(allowance.reserveWorkflowUnit).toHaveBeenCalledTimes(3);
+    expect(api.start).toHaveBeenCalledTimes(1);
+    expect(worker.exhaustTask).not.toHaveBeenCalled();
+    expect(worker.exhaustClaim).not.toHaveBeenCalled();
+  });
+
+  it("starts nothing without a unit and lets the worker settle or park the claim", async () => {
+    allowance.reserveWorkflowUnit.mockResolvedValue(false);
+    store.claimDispatches
+      .mockResolvedValueOnce([{ id: RUN, dispatchKey: KEY }])
+      .mockResolvedValueOnce([{ id: QUEUED, dispatchKey: NEXT_KEY }]);
+    // Settling the first run made its queued turn due, which has no unit either.
+    worker.exhaustClaim
+      .mockResolvedValueOnce({ state: "done", nextId: QUEUED })
+      .mockResolvedValueOnce(undefined);
+    expect(await dispatchTask(RUN)).toBe(false);
+    expect(worker.exhaustClaim.mock.calls).toEqual([
+      [{ id: RUN, dispatchKey: KEY }],
+      [{ id: QUEUED, dispatchKey: NEXT_KEY }],
+    ]);
+    expect(api.start).not.toHaveBeenCalled();
+    expect(store.confirmDispatch).not.toHaveBeenCalled();
+  });
+
+  it("reports a failed reservation or parking as a bare stage", async () => {
+    store.claimDispatches.mockResolvedValue([{ id: RUN, dispatchKey: KEY }]);
+    allowance.reserveWorkflowUnit.mockRejectedValueOnce(
+      new Error("private-sql-detail"),
+    );
+    expect(await dispatchTask(RUN)).toBe(false);
+    expect(worker.exhaustClaim).not.toHaveBeenCalled();
+    allowance.reserveWorkflowUnit.mockResolvedValueOnce(false);
+    worker.exhaustClaim.mockRejectedValueOnce(new Error("private-park-detail"));
+    expect(await dispatchTask(RUN)).toBe(false);
+    expect(api.start).not.toHaveBeenCalled();
+    expect(logged()).toContain("allowance failed");
+    expect(logged()).not.toContain("private");
+  });
+
+  it("only settles or parks the run in a step without a unit, then ends", async () => {
+    allowance.reserveWorkflowUnit.mockResolvedValueOnce(false);
+    worker.exhaustTask.mockResolvedValueOnce({ state: "done" });
+    expect(await advanceOnce(bound, true)).toEqual({ state: "done" });
+    // The generation is bound first, so a lost one reserves nothing (above).
+    expect(store.confirmDispatch).toHaveBeenCalledWith(bound);
+    expect(worker.exhaustTask).toHaveBeenCalledWith(bound);
+    expect(worker.advanceTask).not.toHaveBeenCalled();
+    // A settlement that promoted the queued turn dispatches it as usual.
+    allowance.reserveWorkflowUnit.mockResolvedValueOnce(false);
+    worker.exhaustTask.mockResolvedValueOnce({ state: "done", nextId: QUEUED });
+    store.claimDispatches.mockResolvedValueOnce([
+      { id: QUEUED, dispatchKey: NEXT_KEY },
+    ]);
+    expect(await advanceOnce(bound, false)).toEqual({ state: "done" });
+    expect(store.claimDispatches).toHaveBeenCalledWith(QUEUED, 1);
+    expect(api.start.mock.calls[0]![1]).toEqual([
+      { id: QUEUED, dispatchKey: NEXT_KEY },
+      0,
+    ]);
+    worker.exhaustTask.mockRejectedValueOnce(new Error("private-detail"));
+    allowance.reserveWorkflowUnit.mockResolvedValueOnce(false);
+    expect(await advanceOnce(bound, false)).toEqual({ state: "failed" });
+    expect(logged()).not.toContain("private");
+  });
+
+  it("leaves a wake to the run's next step without a unit, and still settles Stop", async () => {
+    allowance.reserveWorkflowUnit.mockResolvedValue(false);
+    db.query.mockResolvedValueOnce({
+      rows: [{ dispatchKey: KEY, workflowId: "wrun_bound" }],
+    });
+    expect(await wakeTask(RUN)).toBe("pending");
+    expect(api.resumeHook).not.toHaveBeenCalled();
+    expect(store.claimDispatches).not.toHaveBeenCalled();
+    // No bound scheduler: the claim goes to the worker instead of a start.
+    db.query.mockResolvedValueOnce({
+      rows: [{ dispatchKey: KEY, workflowId: null }],
+    });
+    store.claimDispatches.mockResolvedValueOnce([{ id: RUN, dispatchKey: KEY }]);
+    expect(await wakeTask(RUN)).toBe("pending");
+    expect(worker.exhaustClaim).toHaveBeenCalledWith({ id: RUN, dispatchKey: KEY });
+    // Stop settles in this process and needs no unit.
+    allowance.reserveWorkflowUnit.mockClear();
+    db.query.mockResolvedValueOnce({
+      rows: [{ dispatchKey: KEY, workflowId: "wrun_bound", stopping: true }],
+    });
+    const terminal = { id: RUN, dispatchKey: NEXT_KEY, terminal: true };
+    store.claimDispatches.mockResolvedValueOnce([terminal]);
+    worker.settleAbandonedTask.mockResolvedValue({ state: "done" });
+    expect(await wakeTask(RUN)).toBe("pending");
+    expect(worker.settleAbandonedTask).toHaveBeenCalledWith(terminal);
+    expect(allowance.reserveWorkflowUnit).not.toHaveBeenCalled();
+    expect(api.start).not.toHaveBeenCalled();
+    expect(api.resumeHook).not.toHaveBeenCalled();
   });
 });
 

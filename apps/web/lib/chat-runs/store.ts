@@ -28,6 +28,7 @@ import { storableText } from "./text";
 import { EMPTY_USAGE } from "./budget";
 import { requirementStates } from "./records";
 import { currentIdentity, isStartsClosed, taskStartsOpen } from "./runtime-fence";
+import { workflowStartsAllowed } from "./workflow-allowance";
 import {
   initialWork,
   type ClaimIdentity,
@@ -64,7 +65,9 @@ export class RunError extends Error {
       /** This request cannot start a background task. */
       | "ineligible"
       /** Background tasks are not available for this chat. */
-      | "unavailable",
+      | "unavailable"
+      /** Today's Workflow allowance has no room for a new background task. */
+      | "exhausted",
     readonly rejection?: AdmissionRejection,
   ) {
     super("Task " + code);
@@ -237,6 +240,8 @@ export async function insertRun(
 ) {
   // The run trigger refuses the INSERT too, for code that skips this check.
   if (!(await taskStartsOpen(db))) throw new RunError("closed");
+  // Every new run, accepted or queued, needs Workflow units to start (on Vercel only).
+  if (!(await workflowStartsAllowed(db))) throw new RunError("exhausted");
   // Derive every descriptor from the locked thread, including after a long upload.
   if (
     !input.text.trim() ||

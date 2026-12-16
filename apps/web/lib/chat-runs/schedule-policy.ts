@@ -1,8 +1,13 @@
 // The Workflow scheduler's delays (workflows/chat-task.ts). The Workflow bundle loads this module,
 // so it must import nothing: no database, model or Node code may reach the bundle through it.
 
-/** The longest single sleep between two steps of a task's Workflow run. */
-export const TASK_SLEEP_CAP_MS = 15 * 60_000;
+/**
+ * The longest single sleep between two steps of a task's Workflow run, and so how often an owner
+ * wait (paused, or waiting for an answer) rechecks the run. Every step takes one unit of the daily
+ * Workflow allowance (workflow-allowance.ts), so a 24-hour wait costs 24 units. An owner command
+ * wakes the run at once through its start Hook, and a lost wake is recovered by the hourly sweep.
+ */
+export const TASK_SLEEP_CAP_MS = 60 * 60_000;
 
 /**
  * Base delays after the first, second and third failed step in a row; after that the run's

@@ -1,0 +1,116 @@
+# Background task capacity
+
+How background tasks stay inside Vercel's Hobby allowances, chiefly through the daily Workflow allowance that keeps Workflow events under Hobby's 50,000 a month. The numbers come from the code (section 6 names each constant and its file) and from Vercel's pages fetched on 16 December 2026 (sources at the end). Measured values from the hosted trials go in section 7.
+
+The plan decision, the providers and the owner's checklist are in [provider-data-and-plan.md](provider-data-and-plan.md); stopping starts and retiring deployments are in [agent-loop-runbook.md](agent-loop-runbook.md).
+
+## 1. Why tasks need a Workflow allowance
+
+Each background task is scheduled by a Workflow run ([chat-task.ts](../apps/web/workflows/chat-task.ts)), and Vercel bills every Workflow event: 3 for a run (created, started, ended), 3 for each step, at least 1 more for each step retry, 2 for each `sleep()` and at least 2 for each hook. Hobby includes 50,000 events a month. A Hobby team that exceeds a usage limit is paused, which pauses all of its deployments, production included, and most features stay unusable until 30 days have passed.
+
+The daily operation caps (`DAILY_OPERATIONS`) count only operations a worker claims, and many steps claim nothing: owner waits, waits for a background slot, read retry waits, starts and wakes. A 24-hour owner wait rechecked every 15 minutes, as before this change, was 96 steps, about 480 events, with no operation claimed.
+
+## 2. The daily Workflow allowance
+
+[workflow-allowance.ts](../apps/web/lib/chat-runs/workflow-allowance.ts) gives each database 250 units per UTC day (`DAILY_WORKFLOW_UNITS`), counted in the `workflow` bucket of `chat_request_budgets` with one atomic upsert per unit (no migration). It applies only on Vercel (`VERCEL=1`), the only place Workflow events are billed; local runs, CI and the test suites reserve nothing and behave as before.
+
+**What takes a unit.** One unit is reserved before each action that creates events ([dispatch.ts](../apps/web/lib/chat-runs/dispatch.ts)):
+
+- each scheduler step, in `advanceOnce`, before the worker runs (3 events, plus 2 when it sleeps);
+- each start, in `launch`, before `start()` for a claim that still has work (the run created, started and ended, and its start Hook created and released: 5);
+- each wake, in `wakeTask`, before `resumeHook` delivers an owner command.
+
+Each unit therefore pays for at most 5 events (`EVENTS_PER_UNIT`). Three things are not charged: `handoffStep` (3 events once per 250 steps of one run; the start it makes takes a unit), the settlement of a stopped or expired run (it runs in the dispatcher's own process with no Workflow events), and the one step of each running task that finds the allowance used up (3 events, after which that Workflow run ends).
+
+**Bound.** 250 × 5 = 1,250 events a day per database. Any 30-day window spans at most 31 UTC days, so at most 38,750 events (77.5 % of 50,000), which leaves 11,250 events for the uncharged items above.
+
+**One database at a time.** The allowance is per database: production and each preview branch's database count separately. So at most one database has task switches on at a time. Production's task switches stay off while the hosted trials run on a preview; turning them on in production is an owner step.
+
+**Preview override.** `CHAT_TASK_WORKFLOW_UNITS` sets a preview's units. It is honoured only when `VERCEL_ENV` is `preview` and it is an integer from 1 to 2,000 (`MAX_PREVIEW_WORKFLOW_UNITS`); anything else, and every production deployment, uses 250. The hosted trials set 2,000 for this branch's Preview only, at most 10,000 events a day, inside the trial's own cap of 10,000 Workflow events ([hosted-trials.md](hosted-trials.md)). A value below 20 refuses every new start (section 3).
+
+**Owner waits recheck hourly.** The longest sleep between two steps, `TASK_SLEEP_CAP_MS`, is 60 minutes (it was 15), so a 24-hour owner wait costs 24 units instead of 96. Every other sleep is at most 90 seconds. An owner command wakes the run at once through its start Hook. A lost wake is recovered by the hourly sweep, because a command makes the run due for recovery within 90 seconds, so its worst-case delay stays one hour, the bound recovery already has.
+
+## 3. When the allowance is used up
+
+- **A running task.** Its next step only settles or parks it (`exhaustTask` in [worker.ts](../apps/web/lib/chat-runs/worker.ts)), and its Workflow run ends:
+  - a stopped or expired task settles at once, as recovery would settle it;
+  - a task whose time ends before it could restart (the next 00:00 UTC, plus up to 15 minutes of spread, `ALLOWANCE_JITTER_MS`) finishes now: a verified result is published, and anything else ends with "Background tasks reached today's allowance before this task could finish." and "To finish, start the task again after 00:00 UTC.";
+  - any other task is parked: its status reads "Paused until 00:00 UTC. Background tasks reached today's allowance.", its scheduler is released and recovery is due at the restart time. A paused task, or one waiting for an answer, keeps its status, and recovery still settles it when its 24 hours end.
+- **A start.** `launch` starts nothing and settles or parks the claimed run the same way.
+- **A wake.** `wakeTask` delivers nothing and returns `pending`; the command stays in PostgreSQL for the run's next step or for recovery. Stop always works, because a stopping run settles in the dispatcher's process.
+- **After 00:00 UTC.** The hourly recovery sweep restarts parked runs. Nothing new is scheduled, and nothing sweeps more often than hourly.
+- **New tasks.** Accepting a task and queueing a follow-up are refused while fewer than 20 units are left today (`START_RESERVE_UNITS`), so running tasks keep room to finish. The refusal is HTTP 429 `{ "error": "Background tasks have used today's allowance. Choose a quick reply, or try again after 00:00 UTC.", "code": "exhausted" }`, and nothing is charged. `/api/usage` reports `tasks.paused: "allowance"`, and the composer shows "Background tasks have used today’s allowance. Quick replies still work." in place of the reply-mode menu. Closed starts ([agent-loop-runbook.md](agent-loop-runbook.md)) take precedence and show their own caption.
+
+## 4. Typical use per database day
+
+| Work | Units |
+|---|---|
+| The eight-vendor comparison C1 | about 20 |
+| A 60-minute task | about 40 |
+| A day-long owner wait | 24 |
+| A 240-second long job, once long jobs ship (submit, about 10 probes, collect, the decision after it) | about 14 |
+| An hour of waiting for a background slot | about 40 |
+
+250 units allow roughly 6 to 12 tasks a day, the staff pilot's scale. `DAILY_OPERATIONS` (720 per owner, 7,200 for the service) stays as the claim and runaway bound: on Vercel the allowance is always reached first, because every claim happens inside a step.
+
+## 5. Hobby allowances and the bounds in code
+
+| Resource | Hobby allowance | Bound in code | Typical | Finding |
+|---|---|---|---|---|
+| Workflow events | 50,000 a month; exceeding it pauses the team for 30 days | at most 1,250 a day per database; at most 38,750 in any 31 days | section 4 | Binding; enforced in code |
+| Workflow data written | 1 GB a month | opaque IDs and small enums per step; payloads deleted when a run ends (`experimental_retention: 0`) | negligible | Fits |
+| Sandbox Active CPU | 5 hours a month | 12 machines a day × 45 s = 9 minutes a day, at most 4.65 hours in 31 days at full CPU | jobs about 10 s | Fits, barely; once long jobs ship they count by lifetime, and their idle wait uses no CPU |
+| Sandbox creations, concurrency, session | 5,000 a month; 10 at once; 45 minutes | at most 12 a day; at most 4 task slots; 45 s per machine (long jobs: at most 270 s plus at most 5 idle minutes) | — | Fits |
+| Sandbox provisioned memory | 420 GB-hours a month | 12 a day × 2 GB × 1 billed minute = 0.4 GB-hours a day; with long jobs at most 9.5 minutes each, 3.8 GB-hours a day, 118 GB-hours a month | far less | Fits |
+| Functions | 4 CPU-hours Active CPU, 360 GB-hours, 1,000,000 invocations a month | at most 250 worker steps a day per database, plus routes | — | Invocations fit; CPU and memory are measured in the hosted trials |
+| Blob | 1 GB storage, 2,000 advanced and 10,000 simple operations, 10 GB transfer a month | drafts over 128 KiB are uploaded; at most 16 MiB stored per run | stored inline | Fits; the hosted trials measure it under a trial prefix |
+| PostgreSQL (Neon Free) | 100 CU-hours a month; storage per plan | each hourly sweep wakes it about 5 minutes (about 15 % of compute); a running task keeps it awake | about 30 KB per run | Storage and compute confirmed in the hosted trials |
+| Model tokens | owner: cost is no concern | 1,500,000 input and 240,000 output tokens per run | C1 about 16,600 / 5,400 | Runaway bounds |
+| Readers | Firecrawl: at most about 100 credits of production's key in trials (owner decision); Jina preferred for bulk reads | 24 page reads, 16 fetches and 8 searches per run | — | Provider dashboards |
+| Requests | — | 30 an hour per account, 1,000 a day for the service | one charge per task | Fits |
+
+## 6. Constants
+
+Each value below is the code's, and [workflow-allowance.test.ts](../apps/web/lib/chat-runs/workflow-allowance.test.ts) checks every row against it.
+
+| Constant | Value | Source | Meaning |
+|---|---|---|---|
+| `DAILY_WORKFLOW_UNITS` | 250 | [workflow-allowance.ts](../apps/web/lib/chat-runs/workflow-allowance.ts) | units per UTC day per database |
+| `MAX_PREVIEW_WORKFLOW_UNITS` | 2,000 | [workflow-allowance.ts](../apps/web/lib/chat-runs/workflow-allowance.ts) | the highest preview override |
+| `START_RESERVE_UNITS` | 20 | [workflow-allowance.ts](../apps/web/lib/chat-runs/workflow-allowance.ts) | units kept for running tasks; below it new starts are refused |
+| `EVENTS_PER_UNIT` | 5 | [workflow-allowance.ts](../apps/web/lib/chat-runs/workflow-allowance.ts) | the most events one unit pays for |
+| `ALLOWANCE_JITTER_MS` | 900,000 | [workflow-allowance.ts](../apps/web/lib/chat-runs/workflow-allowance.ts) | parked runs restart within 15 minutes after 00:00 UTC |
+| `TASK_SLEEP_CAP_MS` | 3,600,000 | [schedule-policy.ts](../apps/web/lib/chat-runs/schedule-policy.ts) | the longest sleep between steps (60 minutes) |
+| `STEP_FAILURE_DELAYS_MS` | 5,000 / 30,000 / 120,000 | [schedule-policy.ts](../apps/web/lib/chat-runs/schedule-policy.ts) | waits after failed steps; each retry is a step and takes a unit |
+| `TASK_MAX_ITERATIONS` | 250 | [chat-task.ts](../apps/web/workflows/chat-task.ts) | steps before a Workflow run hands its task to a fresh run |
+| `TASK_MAX_HANDOFFS` | 6 | [chat-task.ts](../apps/web/workflows/chat-task.ts) | handoffs before recovery takes over |
+| `OPERATION_MS` | 90,000 | [operations.ts](../apps/web/lib/chat-runs/operations.ts) | one operation's deadline |
+| `DAILY_OPERATIONS.owner` | 720 | [admission.ts](../apps/web/lib/chat-runs/admission.ts) | claimed operations per owner per UTC day |
+| `DAILY_OPERATIONS.service` | 7,200 | [admission.ts](../apps/web/lib/chat-runs/admission.ts) | claimed operations for the service per UTC day |
+| `DAILY_SANDBOXES.owner` | 10 | [admission.ts](../apps/web/lib/chat-runs/admission.ts) | sandboxes per owner per UTC day |
+| `DAILY_SANDBOXES.service` | 12 | [admission.ts](../apps/web/lib/chat-runs/admission.ts) | sandboxes for the service per UTC day |
+| `SANDBOX_SECONDS` | 45 | [sandbox.ts](../apps/web/lib/chat-runs/compute/sandbox.ts) | one machine's lifetime |
+| `TASK_LIMITS.sandboxSeconds` | 600 | [budget.ts](../apps/web/lib/chat-runs/budget.ts) | sandbox seconds per run |
+| `TASK_LIMITS.storedBytes` | 16,777,216 | [budget.ts](../apps/web/lib/chat-runs/budget.ts) | bytes stored per run (16 MiB) |
+| `TASK_LIMITS.inputTokens` | 1,500,000 | [budget.ts](../apps/web/lib/chat-runs/budget.ts) | model input tokens per run |
+| `TASK_LIMITS.outputTokens` | 240,000 | [budget.ts](../apps/web/lib/chat-runs/budget.ts) | model output tokens per run |
+| `TASK_LIMITS.pageReads` | 24 | [budget.ts](../apps/web/lib/chat-runs/budget.ts) | page reads per run |
+| `TASK_LIMITS.httpFetches` | 16 | [budget.ts](../apps/web/lib/chat-runs/budget.ts) | HTTP fetches per run |
+| `TASK_LIMITS.searches` | 8 | [budget.ts](../apps/web/lib/chat-runs/budget.ts) | web searches per run |
+| `INLINE_CHAT_BYTES` | 131,072 | [chat-file-storage.ts](../apps/web/lib/chat-file-storage.ts) | larger drafts and files go to Blob (128 KiB) |
+| `INFERENCE_POLICY.account.limit` | 30 | [inference-policy.ts](../apps/web/lib/inference-policy.ts) | requests per account per clock hour |
+| `INFERENCE_POLICY.global.dailyLimit` | 1,000 | [inference-policy.ts](../apps/web/lib/inference-policy.ts) | requests for the service per UTC day |
+
+## 7. Measured values
+
+None yet. The hosted trials ([hosted-trials.md](hosted-trials.md)) record Workflow units, events and runs per task, function CPU and memory, Sandbox use, Blob use and Neon compute here.
+
+## 8. Plan and other notes
+
+- **No commercial use** is planned (owner, 16 December 2026), so the Hobby terms are met and the plan does not change ([provider-data-and-plan.md](provider-data-and-plan.md)).
+- **The synthetic Workflow probe** ([runtime-probe.ts](../apps/web/workflows/runtime-probe.ts)) is off in production. Each probe run is started by an operator on a preview and is outside the allowance.
+- **Exceeding any Hobby allowance** pauses the team: every deployment stops, production included, for up to 30 days. That is why the allowance is enforced in code rather than watched on a dashboard.
+
+## Sources
+
+Fetched on 16 December 2026: [Workflow pricing and limits](https://vercel.com/docs/workflows/pricing) (updated 16 September 2026); [Hobby plan](https://vercel.com/docs/plans/hobby) (updated 12 November 2026); [Sandbox pricing and quotas](https://vercel.com/docs/sandbox/pricing) (updated 10 September 2026). Blob, Functions and Neon figures as recorded in [provider-data-and-plan.md](provider-data-and-plan.md) on the same day.

@@ -17,9 +17,10 @@ export function taskHookToken({ id, dispatchKey }: Dispatch) {
 export const TASK_WAKE = "wake";
 export type TaskWake = typeof TASK_WAKE;
 
-// The worker's longest wait is 15 minutes, so a 24-hour owner wait costs about
-// 100 iterations. A long run hands its generation to a fresh Workflow run before
-// its event log grows large, at most a few times before recovery takes over.
+// The worker's longest wait is TASK_SLEEP_CAP_MS (60 minutes), so a 24-hour owner
+// wait costs about 25 iterations. A long run hands its generation to a fresh
+// Workflow run before its event log grows large, at most a few times before
+// recovery takes over.
 export const TASK_MAX_ITERATIONS = 250;
 export const TASK_HANDOFF_ATTEMPTS = 20;
 export const TASK_MAX_HANDOFFS = 6;

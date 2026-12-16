@@ -144,7 +144,7 @@ const AT = {
 /** taskTimePhase reserves the last 10% of the budget for verification and delivery. */
 const DELIVERY_RESERVE = 0.1;
 /** TASK_SLEEP_CAP_MS in workflows/chat-task.ts. */
-const SLEEP_CAP_MS = 15 * MINUTE;
+const SLEEP_CAP_MS = 60 * MINUTE;
 /** The hung call returns a late result after this, unless its watcher aborted it first. */
 const HANG_MS = 5_000;
 /** Quick mode: wall time per fast-forward slice, and task time moved per slice. */

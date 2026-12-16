@@ -12,6 +12,10 @@ const suites = new Map([
   ["browser", "tests/task-sandbox/browser.test.ts"],
   // One machine, left for the cleanup sweep to remove.
   ["reclaim", "tests/task-sandbox/reclaim.test.ts"],
+  // Up to four Chromium machines across one synthetic multi-page session.
+  ["browser-session", "tests/task-sandbox/browser-session.test.ts"],
+  // Up to three Chromium machines browsing real public pages.
+  ["browser-web", "tests/task-sandbox/browser-web.test.ts"],
 ]);
 // eslint-disable-next-line turbo/no-undeclared-env-vars -- CLI opt-in only, never part of a Turbo task.
 const suite = suites.get(process.env.SIGNLOOP_LIVE_SANDBOX_TRIAL ?? "");

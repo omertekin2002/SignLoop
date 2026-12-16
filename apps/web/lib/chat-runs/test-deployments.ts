@@ -465,10 +465,27 @@ export function createDeploymentWorld(options: DeploymentWorldOptions = {}) {
     }
   }
 
+  /** The first step's bind, as `advanceOnce` does it, with the identity of the deployment that
+   * started the run (this build's own when the deployment has none). A refused bind ends the run. */
+  async function bindRun(run: PinnedRun): Promise<boolean> {
+    if (run.bound) return true;
+    const confirmed = await confirmDispatch(
+      run.identity,
+      deployments[run.deployment].identity,
+    );
+    if (!confirmed) {
+      endRun(run);
+      return false;
+    }
+    run.bound = true;
+    return true;
+  }
+
   /**
    * Runs one scheduler iteration for `wrun` under the deployment that started it:
    * binds on the first step with `confirmDispatch`, runs `advanceTask` with `services`,
-   * and dispatches `nextId` under the same deployment when `done` carries one.
+   * and dispatches `nextId` under the same deployment when `done` carries one. A deployment
+   * with an identity binds and claims with it.
    */
   async function step(
     wrun: string,
@@ -478,17 +495,10 @@ export function createDeploymentWorld(options: DeploymentWorldOptions = {}) {
     if (!run) throw new Error(`Unknown Workflow run ${wrun}.`);
     if (!run.live) return { state: "done" };
     run.woken = false;
-    if (!run.bound) {
-      const confirmed = await confirmDispatch(run.identity);
-      if (!confirmed) {
-        endRun(run);
-        return { state: "done" };
-      }
-      run.bound = true;
-    }
+    if (!(await bindRun(run))) return { state: "done" };
     const deployment = deployments[run.deployment];
     const stepServices: TaskServices = deployment.identity
-      ? ({ ...services, identity: deployment.identity } as TaskServices)
+      ? { ...services, identity: deployment.identity }
       : services;
     const next = await advanceTask(run.identity, stepServices);
     if (next.state === "done") {
@@ -499,6 +509,24 @@ export function createDeploymentWorld(options: DeploymentWorldOptions = {}) {
       return { state: "done" };
     }
     return next;
+  }
+
+  /** Runs only the bind of `wrun`'s first step, so a test can change the controls between the
+   * bind and the claim of that step. Returns whether the run is bound. */
+  async function bind(wrun: string): Promise<boolean> {
+    const run = runs.get(wrun);
+    if (!run) throw new Error(`Unknown Workflow run ${wrun}.`);
+    return run.live && (await bindRun(run));
+  }
+
+  /** The worker identity of the deployment serving the current `as()` call, if it has one.
+   * Route-level code takes its identity from `currentIdentity()`; a test that gives deployments
+   * identities mocks that function to return this, so each deployment's sweeps, starts and
+   * settlements claim and bind as that deployment. */
+  function servingIdentity(): ClaimIdentity | undefined {
+    return currentDeployment
+      ? deployments[currentDeployment].identity
+      : undefined;
   }
 
   /** Models the platform stopping `wrun`: releases its hook and prevents further steps. */
@@ -558,6 +586,8 @@ export function createDeploymentWorld(options: DeploymentWorldOptions = {}) {
     resumes,
     as,
     step,
+    bind,
+    servingIdentity,
     kill,
     wake,
     identity,

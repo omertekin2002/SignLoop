@@ -21,6 +21,8 @@ import {
 } from "../../e2e/neon-local-proxy";
 import type { StubTaskScript } from "../../e2e/stub-task-mode";
 import { instructionsFor, requestFor } from "../../lib/chat-runs/goal";
+import type { TaskDrainReport } from "../../lib/chat-runs/retirement";
+import { TASK_WORKER_CONTRACT } from "../../lib/chat-runs/runtime-fence";
 import {
   acceptRun,
   getRunEvents,
@@ -85,6 +87,15 @@ const UNTIL_MS = 40_000;
 // a slow run fails inside a wait, with the run, provider and deployment diagnostics, rather than
 // at vitest's timeout.
 const C1_TIMEOUT_MS = 2 * READY_MS + 4 * UNTIL_MS + 60_000;
+// C2 starts two deployments and waits for as many conditions as C1.
+const C2_TIMEOUT_MS = 2 * READY_MS + 4 * UNTIL_MS + 60_000;
+// The operator's defaults, restored after every test (C2 fences a deployment).
+const DEFAULT_CONTROLS = `UPDATE chat_task_controls SET starts_open=true, min_worker_contract=0,
+  draining_deployments='{}', fenced_deployments='{}', note=NULL`;
+// The worker identity that claimed each attempt (migration 040).
+const CLAIMED_BY = `SELECT generation, operation, outcome, worker_contract AS contract,
+    worker_deployment AS deployment
+  FROM chat_run_attempts WHERE run_id=$1 ORDER BY generation`;
 
 async function generation(id: string) {
   const { rows } = await db().query<{
@@ -99,6 +110,55 @@ async function generation(id: string) {
 }
 async function footprint(id: string) {
   return (await db().query(FOOTPRINT, [id])).rows[0] as Record<string, unknown>;
+}
+async function claimedBy(id: string) {
+  return (
+    await db().query<{
+      generation: number;
+      operation: string;
+      outcome: string | null;
+      contract: number | null;
+      deployment: string | null;
+    }>(CLAIMED_BY, [id])
+  ).rows;
+}
+/** Polls `check` every 200 ms for up to UNTIL_MS, then fails with what `diagnose` reports. */
+async function pollUntil(
+  check: () => Promise<boolean>,
+  waitingFor: string,
+  diagnose: () => Promise<string>,
+) {
+  const end = Date.now() + UNTIL_MS;
+  while (Date.now() < end) {
+    if (await check()) return;
+    await delay(200);
+  }
+  throw Error(
+    "Timed out waiting for " + waitingFor + ". " + (await diagnose()),
+  );
+}
+/** After every deployment has stopped: neither one's output, nor its world.db or world.db-wal,
+ * holds a watched value. */
+async function expectNothingLeaked(
+  apps: CompiledApp[],
+  worldDirs: Record<string, string>,
+  watch: Record<string, string>,
+) {
+  for (const app of apps) await app.stop();
+  for (const [index, app] of apps.entries())
+    expect(app.leaked(), "ABC"[index] + "'s output").toEqual([]);
+  for (const [which, worldDir] of Object.entries(worldDirs))
+    for (const name of ["world.db", "world.db-wal"]) {
+      const bytes = await readFile(path.join(worldDir, name)).catch(() => null);
+      if (name === "world.db")
+        expect(bytes?.length, which + "'s " + name).toBeGreaterThan(0);
+      if (bytes)
+        for (const [label, value] of Object.entries(watch))
+          expect(
+            bytes.includes(value),
+            label + " in " + which + "'s " + name,
+          ).toBe(false);
+    }
 }
 
 // Runs only after a production build (bun run build, then bun run test:workflow), with a
@@ -133,6 +193,7 @@ database("deployment change between compiled processes", () => {
       worlds.map((dir) => rm(dir, { recursive: true, force: true })),
     );
     worlds = [];
+    await db().query(DEFAULT_CONTROLS);
     // Also parks this test's run if a failure left it open.
     await db().query(PARK_OPEN_RUNS);
   });
@@ -431,6 +492,239 @@ database("deployment change between compiled processes", () => {
         }
     },
     C1_TIMEOUT_MS,
+  );
+
+  it(
+    "C2: the operator fences a frozen old deployment through the new one's route; resumed, it stops at its first fence check and writes nothing",
+    async () => {
+      const databaseUrl = process.env.SIGNLOOP_TEST_DATABASE_URL!;
+      const target = new URL(databaseUrl);
+      if (target.searchParams.has("host") || !target.password)
+        throw Error(
+          "Use a disposable, password-protected localhost PostgreSQL over TCP.",
+        );
+      const owner = await taskOwner();
+      const { principal } = admissionLimits(owner.userId);
+      const charges = async () =>
+        (await db().query<{ n: number }>(CHARGES, [principal])).rows[0]!.n;
+      const chargedBefore = await charges();
+      const turnId = randomUUID();
+      const marker = "private-fixture-" + randomUUID();
+      const text = "Create a TXT file with the word " + marker + ".";
+      const submission: RunSubmission = { text, budgetMinutes: 30, files: [] };
+      const accepted = await acceptRun(owner, turnId, submission);
+      if (!("id" in accepted)) throw Error("Expected an admission.");
+      const { id } = accepted;
+      const key = randomBytes(32).toString("hex");
+      const operator = randomBytes(32).toString("hex");
+      // Each process claims as the worker its own VERCEL_DEPLOYMENT_ID names.
+      const deployments = {
+        A: "dpl_c2a_" + randomBytes(6).toString("hex"),
+        B: "dpl_c2b_" + randomBytes(6).toString("hex"),
+      };
+      const watch = {
+        fixture: marker,
+        owner: owner.userId,
+        authorization: key,
+        operator,
+      };
+      const script: StubTaskScript = {
+        kind: "file",
+        name: "note",
+        content: marker,
+        answer: "The requested file is attached.",
+      };
+      const worldA = await world("a-");
+      const worldB = await world("b-");
+      const proxyPort = await freePort();
+      proxy = await startNeonLocalProxy(proxyPort, databaseUrl);
+      const models = await startTaskProvider(["A", "B"], script);
+      provider = models;
+      const launch = async (via: "A" | "B", worldDir: string) => {
+        const app = await startCompiledApp({
+          port: await freePort(),
+          worldDir,
+          watch,
+          env: {
+            POSTGRES_URL: databaseUrl,
+            POSTGRES_LOCAL_PROXY: "127.0.0.1:" + proxyPort,
+            PRIMARY_LLM_BASE_URL: models.url(via),
+            CHAT_TASK_OWNER_IDS: owner.userId,
+            CHAT_TASK_DISPATCH_SECRET: key,
+            CHAT_TASK_OPERATOR_SECRET: operator,
+            VERCEL_DEPLOYMENT_ID: deployments[via],
+          },
+        });
+        apps.push(app);
+        return app;
+      };
+      const until = (check: () => Promise<boolean>, waitingFor: string) =>
+        pollUntil(
+          check,
+          waitingFor,
+          async () =>
+            "Run " +
+            (await getRunSnapshot(owner.userId, id))?.status +
+            ". Provider " +
+            JSON.stringify(
+              models
+                .requests()
+                .map((r) => [r.via, r.role, r.answered, r.held, r.aborted]),
+            ) +
+            ". " +
+            apps
+              .map(
+                (app, index) =>
+                  "AB"[index] +
+                  (app.running() ? "" : " (exited)") +
+                  ": " +
+                  app.diagnostics().slice(-800),
+              )
+              .join(" | "),
+        );
+
+      // A, the old deployment, claims the run as itself; its first decision is held at A's
+      // provider while A's lease is live.
+      const a = await launch("A", worldA);
+      const heldA = models.holdNextDecision("A");
+      const first = await a.sweep();
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ claimed: 1, started: 1 });
+      await until(
+        async () => models.requests("A").some((request) => request.held),
+        "A's first decision to reach its provider",
+      );
+      const onA = await generation(id);
+      expect(onA.leaseLive).toBe(true);
+      expect(onA.workflowId).toMatch(/^wrun_/);
+      const workflowA = onA.workflowId!;
+      expect(["pending", "running"]).toContain(readWorldRun(worldA, workflowA));
+      const claimedByA = await claimedBy(id);
+      expect(claimedByA.length).toBeGreaterThan(0);
+      for (const claim of claimedByA)
+        expect(claim).toMatchObject({
+          contract: TASK_WORKER_CONTRACT,
+          deployment: deployments.A,
+        });
+      expect(claimedByA.at(-1)?.outcome).toBeNull();
+
+      // B, the new deployment, starts. A is frozen mid-decision, as a function instance suspended
+      // during the deploy, and the operator fences it through B's route: A's lease ends, the run
+      // is released, and B's bounded sweep starts it under a rotated key.
+      const b = await launch("B", worldB);
+      a.freeze();
+      const fenced = await b.controls({ fence: deployments.A });
+      expect(fenced.status).toBe(200);
+      expect(fenced.body).toMatchObject({
+        self: { contract: TASK_WORKER_CONTRACT, deployment: deployments.B },
+        controls: { fencedDeployments: [deployments.A] },
+        released: { leasesEnded: 1, schedulersReleased: 1 },
+        swept: { claimed: 1, started: 1 },
+      });
+      const { report } = fenced.body as { report: TaskDrainReport };
+      expect(
+        report.workers.find((worker) => worker.deployment === deployments.A),
+      ).toMatchObject({
+        contract: TASK_WORKER_CONTRACT,
+        allowed: false,
+        hardFenced: true,
+        liveLeases: 0,
+      });
+      const onB = await generation(id);
+      expect(onB.dispatchKey).not.toBe(onA.dispatchKey);
+      expect(onB.workflowId).toMatch(/^wrun_/);
+      const workflowB = onB.workflowId!;
+      await until(
+        async () =>
+          TERMINAL.includes(
+            (await getRunSnapshot(owner.userId, id))?.status ?? "",
+          ),
+        "B to finish the task",
+      );
+      expect((await getRunSnapshot(owner.userId, id))?.status).toBe(
+        "completed",
+      );
+      await until(
+        async () => WORLD_ENDED.includes(readWorldRun(worldB, workflowB) ?? ""),
+        "B's Workflow run to end",
+      );
+      expect(readWorldRun(worldB, workflowB)).toBe("completed");
+      const settled = await footprint(id);
+      // A is still frozen inside its step, so whatever ends its Workflow run below ran after SIGCONT.
+      expect(["pending", "running"]).toContain(readWorldRun(worldA, workflowA));
+
+      // A resumes with the answer to its held decision. Its lease ended at the fence, so it stops
+      // at its first check of that lease, and its Workflow run ends with nothing written.
+      heldA.release();
+      a.resume();
+      let quietSince = Date.now();
+      let last = JSON.stringify(settled);
+      let lastRequests = 1;
+      await until(async () => {
+        const now = JSON.stringify(await footprint(id));
+        const requests = models.requests("A").length;
+        if (now !== last || requests !== lastRequests) {
+          last = now;
+          lastRequests = requests;
+          quietSince = Date.now();
+        }
+        const status = readWorldRun(worldA, workflowA);
+        const ended = status === null || WORLD_ENDED.includes(status);
+        return ended && Date.now() - quietSince >= QUIET_MS;
+      }, "A to fall quiet after it resumed");
+      expect(readWorldRun(worldA, workflowA) ?? "completed").toBe("completed");
+      expect(a.running()).toBe(true);
+      expect(await footprint(id)).toEqual(settled);
+      expect(models.requests("A")).toEqual([
+        expect.objectContaining({
+          role: "decision",
+          held: true,
+          aborted: false,
+          answered: ["create_file"],
+        }),
+      ]);
+      expect(models.requests("B").map((r) => [r.role, r.answered])).toEqual([
+        ["decision", ["create_file"]],
+        ["decision", ["answer"]],
+        ["review", ["submit_review"]],
+      ]);
+      expect(models.refused()).toBe(0);
+
+      // A's claims, the last retired as uncertain by B's first claim, then only B's.
+      const claims = await claimedBy(id);
+      const firstB = claims.findIndex(
+        (claim) => claim.deployment === deployments.B,
+      );
+      expect(firstB).toBe(claimedByA.length);
+      for (const [index, claim] of claims.entries())
+        expect(claim).toMatchObject({
+          contract: TASK_WORKER_CONTRACT,
+          deployment: index < firstB ? deployments.A : deployments.B,
+        });
+      expect(claims[firstB - 1]).toMatchObject({ outcome: "uncertain" });
+
+      // One logical turn, one charge, one file revision holding the marker.
+      const turn = await getChatTurnByTurnId(
+        owner.userId,
+        owner.threadId,
+        turnId,
+      );
+      expect(turn).toHaveLength(2);
+      expect(settled.messages).toBe(2);
+      expect((await charges()) - chargedBefore).toBe(1);
+      expect(turn![1]!.files).toHaveLength(1);
+      const file = turn![1]!.files![0]!;
+      expect(
+        (
+          await getChatFileForUser(owner.userId, owner.threadId, file.id)
+        )?.data.toString(),
+      ).toBe(marker);
+      expect(settled.drafts).toHaveLength(1);
+
+      // Neither deployment's output or scheduler storage holds task data or either secret.
+      await expectNothingLeaked(apps, { A: worldA, B: worldB }, watch);
+    },
+    C2_TIMEOUT_MS,
   );
 });
 

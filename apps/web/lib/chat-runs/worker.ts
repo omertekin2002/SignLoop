@@ -38,18 +38,28 @@ import {
 import { TASK_POLICY_VERSION } from "./policy-version";
 import { hostOf, parseComparisonRequest } from "./pricing-checks";
 import { coverageDigest } from "./records";
-import { currentIdentity } from "./runtime-fence";
+import { currentIdentity, workerAllowed } from "./runtime-fence";
+import { TASK_SLEEP_CAP_MS } from "./schedule-policy";
 import { allChecked, isDelivering, settleRun, type Finish } from "./settlement";
-import { RunError, loadWorkerRun, confirmDispatch } from "./store";
-import type {
-  ClaimIdentity,
-  Dispatch,
-  FileRef,
-  Lease,
-  RunRow,
-  WorkerIdentity,
+import {
+  RunError,
+  loadWorkerRun,
+  confirmDispatch,
+  lockRun,
+  milestone,
+  runTransaction,
+} from "./store";
+import {
+  isFinished,
+  type ClaimIdentity,
+  type Dispatch,
+  type FileRef,
+  type Lease,
+  type RunRow,
+  type WorkerIdentity,
 } from "./types";
 import { prepareReview, recheckCandidate, verifyCandidate } from "./verify";
+import { ALLOWANCE_MESSAGE, allowanceResumeAt } from "./workflow-allowance";
 
 const authorized = (run: RunRow) =>
   run.input.compute ? taskComputeEnabled(run.userId) : canWork(run.userId);
@@ -229,10 +239,11 @@ export async function endingFor(
   });
 }
 
-/** Reconcile any unsettled external delivery once, then settle the run as Failed. */
+/** Reconcile any unsettled external delivery once, then settle the run with this ending: Failed,
+ * or the daily Workflow allowance's. */
 export async function failRun(
   run: RunRow,
-  kind: "failed" | "faults",
+  kind: "failed" | "faults" | "allowance",
   identity: ClaimIdentity = currentIdentity(),
 ): Promise<AdvanceResult> {
   if (run.status === "stopping") return wait(1000);
@@ -339,24 +350,26 @@ async function finishRun(
   }
 }
 
-/** Only the recovery dispatcher calls this, after claiming an overdue terminal
- * intent. It cannot enter the model or action path, even if the claim is stale. */
-export async function settleAbandonedTask({ id, dispatchKey }: Dispatch) {
-  const identity = currentIdentity();
-  const worker = { id, dispatchKey, workflowId: "recovery:" + dispatchKey };
-  if (!(await confirmDispatch(worker, identity))) return;
-  let run = await loadWorkerRun(worker);
-  if (!run || run.leaseLive) return;
-  const expired = run.expiresAt
+const abandoned = (run: RunRow) =>
+  run.status === "stopping" ||
+  (run.expiresAt
     ? new Date(run.expiresAt) <= new Date(run.asOf)
-    : run.remainingMs <= 0;
-  if (!expired && run.status !== "stopping") return;
+    : run.remainingMs <= 0);
+
+/** Settle a stopped or expired run in this process, with no model call: read back an unsettled
+ * calendar send once, then finish. Undefined when the run moved or a lease is live. */
+async function settleAbandoned(
+  worker: WorkerIdentity,
+  run: RunRow,
+  identity: ClaimIdentity,
+): Promise<AdvanceResult | undefined> {
   if (!run.expiresAt) {
     const reconciled = await reconcileDelivery(run, identity);
     if (reconciled === "stale") return;
     if (reconciled === "checked") {
-      run = await loadWorkerRun(worker);
-      if (!run || run.leaseLive) return;
+      const current = await loadWorkerRun(worker);
+      if (!current || current.leaseLive) return;
+      run = current;
     }
   }
   const finish: Finish =
@@ -369,8 +382,102 @@ export async function settleAbandonedTask({ id, dispatchKey }: Dispatch) {
             ? { status: "partial", deliver: true, late: true }
             : await endingFor(run, "verified_late")
           : await endingFor(run, "time");
-  const result = await finishRun(run, finish, identity);
-  if (result.state === "done") return result;
+  return finishRun(run, finish, identity);
+}
+
+/** Only the recovery dispatcher calls this, after claiming an overdue terminal
+ * intent. It cannot enter the model or action path, even if the claim is stale. */
+export async function settleAbandonedTask({ id, dispatchKey }: Dispatch) {
+  const identity = currentIdentity();
+  const worker = { id, dispatchKey, workflowId: "recovery:" + dispatchKey };
+  if (!(await confirmDispatch(worker, identity))) return;
+  const run = await loadWorkerRun(worker);
+  if (!run || run.leaseLive || !abandoned(run)) return;
+  const result = await settleAbandoned(worker, run, identity);
+  if (result?.state === "done") return result;
+}
+
+/** Release this generation until the allowance resets: the run waits with no scheduler, and the
+ * recovery sweep starts it again after `resumeAt`. An owner wait keeps its status, and recovery
+ * still settles it when its 24 hours end. */
+async function parkForAllowance(
+  run: RunRow,
+  resumeAt: Date,
+  identity: ClaimIdentity,
+) {
+  await runTransaction(async (db) => {
+    const row = await lockRun(db, run);
+    if (
+      row.dispatchKey !== run.dispatchKey ||
+      row.workflowId !== run.workflowId ||
+      row.leaseLive ||
+      row.status === "stopping" ||
+      isFinished(row.status)
+    )
+      throw new RunError("stale");
+    if (!(await workerAllowed(db, identity, row.id)))
+      throw new RunError("fenced");
+    const changed =
+      !row.expiresAt &&
+      (row.status !== "waiting" || row.message !== ALLOWANCE_MESSAGE);
+    await db.query(
+      `UPDATE chat_runs SET dispatch_key=gen_random_uuid(), workflow_id=NULL, delivery_until=NULL,
+         status=CASE WHEN $3::boolean THEN 'waiting' ELSE status END,
+         last_message=CASE WHEN $3::boolean THEN $4 ELSE last_message END,
+         state_version=state_version+CASE WHEN $3::boolean THEN 1 ELSE 0 END,
+         recover_at=least($2::timestamptz, coalesce(frozen_at+interval '24 hours', $2::timestamptz))
+       WHERE id=$1`,
+      [row.id, resumeAt.toISOString(), changed, ALLOWANCE_MESSAGE],
+    );
+    if (changed) await milestone(db, row.id);
+  });
+}
+
+/**
+ * Today's Workflow allowance is used up (workflow-allowance.ts), so this step must not advance
+ * the run. Work that needs no model call finishes now: Stop, an expired run, and a run whose time
+ * ends before the allowance resets, which publishes a verified result or ends with the
+ * allowance ending. Any other run is parked until 00:00 UTC. The caller's Workflow run ends
+ * either way; a run that moved meanwhile is left to recovery.
+ */
+export async function exhaustTask(
+  worker: WorkerIdentity,
+  identity: ClaimIdentity = currentIdentity(),
+): Promise<{ state: "done"; nextId?: string }> {
+  try {
+    const run = await loadWorkerRun(worker);
+    if (!run || run.leaseLive) return done;
+    let result: AdvanceResult | undefined;
+    if (abandoned(run)) {
+      result = await settleAbandoned(worker, run, identity);
+    } else {
+      const now = new Date(run.asOf);
+      const resumeAt = allowanceResumeAt(now);
+      if (!run.expiresAt && now.getTime() + run.remainingMs <= resumeAt.getTime())
+        result =
+          authorized(run) && isVerifiedReady(run)
+            ? await finishRun(run, publishFinish(run), identity)
+            : await failRun(run, "allowance", identity);
+      else await parkForAllowance(run, resumeAt, identity);
+    }
+    return result?.state === "done" ? result : done;
+  } catch (error) {
+    if (
+      error instanceof RunError &&
+      (error.code === "gone" || error.code === "stale" || error.code === "fenced")
+    )
+      return done;
+    throw new Error("Task checkpoint unavailable.");
+  }
+}
+
+/** The dispatcher claimed a run but today's allowance has no unit to start it: bind the claim
+ * here, as settleAbandonedTask does, and settle or park the run with no Workflow run. */
+export async function exhaustClaim({ id, dispatchKey }: Dispatch) {
+  const identity = currentIdentity();
+  const worker = { id, dispatchKey, workflowId: "recovery:" + dispatchKey };
+  if (!(await confirmDispatch(worker, identity))) return;
+  return exhaustTask(worker, identity);
 }
 
 /** What happened to a calendar send that may already have reached Google.
@@ -434,7 +541,7 @@ async function runStep(
   if (run.expiresAt) {
     const remaining =
       new Date(run.expiresAt).getTime() - new Date(run.asOf).getTime();
-    if (remaining > 0) return wait(Math.min(15 * 60_000, remaining));
+    if (remaining > 0) return wait(Math.min(TASK_SLEEP_CAP_MS, remaining));
     return finishRun(run, await endingFor(run, "wait"), identity);
   }
   if (!authorized(run))

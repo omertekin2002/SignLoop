@@ -17,7 +17,7 @@ vi.mock("@/lib/privacy-consent", () => ({
 }));
 vi.mock("@/lib/usage-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/usage-client")>()),
-  useUsage: () => ({ data: enrolled ? { tasks: { automatic: true }, account: { remaining: 30 } } : undefined }),
+  useUsage: () => ({ data: enrolled ? { tasks: usageTasks ?? { automatic: true }, account: { remaining: 30 } } : undefined }),
   syncUsage: vi.fn(),
 }));
 vi.mock("@/lib/use-workspace-list", () => ({
@@ -44,6 +44,8 @@ const message = (
 ): ChatThreadMessage => ({ id, position, role, content, createdAt: at });
 
 let enrolled = false;
+/** The usage response's task access for enrolled owners; the default when undefined. */
+let usageTasks: Record<string, unknown> | undefined;
 let threadMessages: ChatThreadMessage[];
 let threadFocus: ChatThreadFocus | null;
 let requests: Array<{ url: string; method: string; body: Record<string, unknown> | null }>;
@@ -59,6 +61,7 @@ function respond(body: unknown, status = 200) {
 
 beforeEach(() => {
   enrolled = false;
+  usageTasks = undefined;
   requests = [];
   threadMessages = [];
   threadFocus = null;
@@ -185,6 +188,22 @@ describe("choosing background work", () => {
     await waitFor(() => expect(composer()).toHaveValue(contractChatDraft("Office lease")));
     expect(screen.queryByRole("combobox", { name: "Reply mode" })).toBeNull();
     expect(requests).toEqual([]);
+  });
+
+  it.each([
+    ["closed", "New background tasks are paused. Quick replies still work."],
+    ["allowance", "Background tasks have used today’s allowance. Quick replies still work."],
+  ])("offers only quick replies in a contract chat while starts are paused (%s)", async (paused, caption) => {
+    enrolled = true;
+    usageTasks = { automatic: true, contracts: true, paused };
+    const user = userEvent.setup();
+    renderPanel({ focusContract: { contractId, title: "Office lease" } });
+    await waitFor(() => expect(composer()).toHaveValue(contractChatDraft("Office lease")));
+    expect(screen.getByText(caption)).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Reply mode" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(chatPosts()).toHaveLength(1));
+    expect(chatPosts()[0]!.body).toMatchObject({ task: "short" });
   });
 });
 

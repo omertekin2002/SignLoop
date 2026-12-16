@@ -35,6 +35,14 @@ export async function GET() {
       const { taskStartsOpen } = await import("@/lib/chat-runs/runtime-fence");
       if (!(await taskStartsOpen()))
         tasks = { ...tasks, automatic: false, paused: "closed" };
+      else {
+        // Today's Workflow allowance is used up (Vercel only): new starts would be refused.
+        const { workflowStartsAllowed } = await import(
+          "@/lib/chat-runs/workflow-allowance"
+        );
+        if (!(await workflowStartsAllowed()))
+          tasks = { ...tasks, automatic: false, paused: "allowance" };
+      }
     }
     const body: UsageResponse = {
       account,

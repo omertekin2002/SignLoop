@@ -45,11 +45,14 @@ export function TaskChoiceSelect({
   const suggestion = useAuiState((s) =>
     value === "auto" ? suggestedBudget(s.composer.text) : null,
   );
-  // The operator closed new starts; the panel sends quick replies meanwhile.
-  if (access.paused === "closed")
+  // The operator closed new starts, or today's Workflow allowance is used up; the panel sends
+  // quick replies meanwhile.
+  if (access.paused === "closed" || access.paused === "allowance")
     return (
       <p className="min-w-0 text-caption text-muted-foreground">
-        New background tasks are paused. Quick replies still work.
+        {access.paused === "closed"
+          ? "New background tasks are paused. Quick replies still work."
+          : "Background tasks have used today’s allowance. Quick replies still work."}
       </p>
     );
   return (
