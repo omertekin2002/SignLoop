@@ -275,6 +275,19 @@ export async function startTask(
 ): Promise<StartedTask> {
   await page.getByRole("combobox", { name: "Reply mode" }).selectOption(mode);
   await page.getByRole("textbox", { name: "Chat message" }).fill(text);
+  // The composer cancels its stream after consuming the single receipt. Chromium can
+  // discard the body before response.text() runs, so capture the real 202 once in
+  // transit and forward it unchanged. Never resubmit a turn to recover its receipt.
+  let body = "";
+  await page.route(
+    `${TASK_ORIGIN}/api/chat`,
+    async (route) => {
+      const result = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+      if (result.status() === 202) body = await result.text();
+      await route.fulfill({ response: result });
+    },
+    { times: 1 },
+  );
   const accepted = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" && new URL(response.url()).pathname === "/api/chat",
@@ -282,7 +295,7 @@ export async function startTask(
   await page.getByRole("button", { name: "Send message", exact: true }).click();
   const response = await accepted;
   expect(response.status(), "the chat route accepted the task").toBe(202);
-  const [line] = (await response.text()).split("\n");
+  const [line] = body.split("\n");
   const receipt = JSON.parse(line ?? "") as { type: string; run: RunReceipt; quota?: AccountQuota };
   expect(receipt.type).toBe("task");
   return {
@@ -367,11 +380,12 @@ export async function waitForStatus(
     .poll(
       async () => {
         latest = await snapshot(page, runId);
-        return wanted.includes(latest.status);
+        return wanted.includes(latest.status) || isFinished(latest.status);
       },
       { message: `the run reaches ${wanted.join(" or ")}`, timeout },
     )
     .toBe(true);
+  expect(wanted, latest!.message).toContain(latest!.status);
   return latest!;
 }
 

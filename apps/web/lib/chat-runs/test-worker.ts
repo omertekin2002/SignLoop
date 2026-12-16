@@ -706,7 +706,7 @@ export async function task(
     expect(await confirmDispatch(worker)).toBe(true);
     return worker;
   };
-  let worker = await register();
+  let worker: WorkerIdentity = await register();
   async function load() {
     const run = await loadWorkerRun(worker);
     if (!run) throw new Error("Expected a live run");
@@ -1191,6 +1191,10 @@ export async function task(
     problems,
     checkScript,
     consumed,
+    /** Later scripted calls load the run as this worker. For harnesses that move the run themselves. */
+    follow(identity: WorkerIdentity) {
+      worker = identity;
+    },
     /** Later advances run with this arm's switches. */
     setArm(next: Arm | undefined) {
       arm = next;
