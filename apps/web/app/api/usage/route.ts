@@ -30,6 +30,12 @@ export async function GET() {
         }
       }
     }
+    if (tasks) {
+      // The operator closed new starts (docs/agent-loop-runbook.md): offer quick replies only.
+      const { taskStartsOpen } = await import("@/lib/chat-runs/runtime-fence");
+      if (!(await taskStartsOpen()))
+        tasks = { ...tasks, automatic: false, paused: "closed" };
+    }
     const body: UsageResponse = {
       account,
       shared: INFERENCE_POLICY.shared,

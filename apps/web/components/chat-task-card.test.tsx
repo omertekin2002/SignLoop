@@ -227,6 +227,134 @@ describe("browser captures in a task", () => {
     expect(screen.queryByText("Browser captures")).not.toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
   });
+
+  describe("a browser session's captures", () => {
+    const faq = "https://pricing.example/faq";
+    const team = "https://pricing.example/team";
+    const openedId = "4d6f8a0c-2e4b-4c6d-9e8f-0a1b2c3d4e5f";
+    const steppedId = "9c1e3a5b-7d2f-4e6a-8b0c-1d3f5a7b9c2e";
+    const movedId = "e2c4a6b8-0d1f-4a3c-8e5b-7f9a1c3e5d7b";
+    const opened = { label: "Opened the page", url: faq };
+    const session: RunSnapshot["sources"] = [
+      {
+        id: openedId,
+        url: faq,
+        title: "Billing FAQ",
+        status: 200,
+        browserState: "Public page as opened",
+        browserLocation: faq,
+        browserSteps: [opened],
+      },
+      {
+        id: steppedId,
+        url: team,
+        title: "Team plan",
+        status: 200,
+        browserState: "Monthly billing selected",
+        browserLocation: team,
+        browserSteps: [
+          opened,
+          { label: "Followed “Back to the team plan”", url: team },
+          { label: "Selected “Monthly”" },
+        ],
+      },
+      {
+        id: movedId,
+        url: team,
+        title: "Team plan",
+        status: 200,
+        browserState: "Annual billing selected",
+        browserLocation: team + "?billing=annual",
+        browserSteps: [opened, { label: "Selected “Annual”" }],
+      },
+    ];
+    const capture = (items: HTMLElement[], id: string) =>
+      items.find((item) =>
+        item.querySelector("a[download]")?.getAttribute("href")?.includes(id),
+      )!;
+
+    function expectSessionCaptures(items: HTMLElement[]) {
+      const first = capture(items, openedId);
+      const stepped = capture(items, steppedId);
+      const moved = capture(items, movedId);
+      // The observed state reads as before, for every kind of capture.
+      expect(first).toHaveTextContent("Observed · Public page as opened");
+      expect(stepped).toHaveTextContent("Observed · Monthly billing selected");
+      expect(moved).toHaveTextContent("Observed · Annual billing selected");
+      // A page that only opened has no list, and an address equal to the page's adds nothing.
+      expect(
+        within(first).queryByRole("list", { name: "Steps taken" }),
+      ).not.toBeInTheDocument();
+      expect(first).not.toHaveTextContent("Address");
+      expect(first).not.toHaveTextContent("Opened the page");
+      expect(stepped).not.toHaveTextContent("Address");
+      const steps = within(stepped).getByRole("list", { name: "Steps taken" });
+      expect(steps.tagName).toBe("OL");
+      expect(
+        within(steps)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent),
+      ).toEqual([
+        "Opened the page · " + faq,
+        "Followed “Back to the team plan” · " + team,
+        "Selected “Monthly”",
+      ]);
+      // The list is evidence to read, not a control.
+      expect(within(steps).queryByRole("link")).not.toBeInTheDocument();
+      expect(within(steps).queryByRole("button")).not.toBeInTheDocument();
+      expect(moved).toHaveTextContent("Address · " + team + "?billing=annual");
+      expect(
+        within(within(moved).getByRole("list", { name: "Steps taken" }))
+          .getAllByRole("listitem")
+          .map((item) => item.textContent),
+      ).toEqual(["Opened the page · " + faq, "Selected “Annual”"]);
+      for (const item of [first, stepped, moved])
+        expect(
+          within(item).getAllByRole("link", { name: /Download screenshot/ }),
+        ).toHaveLength(1);
+    }
+
+    it("lists the steps in order and the address only when it differs from the page, in the task details", async () => {
+      showTask({ ...task, sources: session });
+      render(taskCard());
+      await userEvent.click(
+        screen.getByRole("button", { name: /Task details/ }),
+      );
+      const card = screen.getByRole("region", { name: "Background task" });
+      const sourceList = within(card).getByRole("heading", {
+        name: "Recent sources",
+      }).nextElementSibling as HTMLElement;
+      const items = within(sourceList)
+        .getAllByRole("listitem")
+        .filter((item) => item.parentElement === sourceList);
+      expect(items).toHaveLength(3);
+      expectSessionCaptures(items);
+      expect(
+        within(card).getAllByRole("list", { name: "Steps taken" }),
+      ).toHaveLength(2);
+    });
+
+    it("shows the same steps and address when a finished task's captures are reopened from its reply", async () => {
+      message.custom = {
+        taskDetails: { id: runId, threadId, kind: "browser" },
+      };
+      readTask.mockResolvedValue({
+        ...task,
+        status: "completed",
+        sources: session,
+      });
+      render(<MessageCodeRuns />);
+      await userEvent.click(screen.getByText("Browser captures"));
+      await screen.findByRole("link", {
+        name: "Download screenshot of Billing FAQ",
+      });
+      const captures = screen
+        .getAllByRole("listitem")
+        .filter((item) => item.querySelector("a[download]"));
+      expect(captures).toHaveLength(3);
+      expectSessionCaptures(captures);
+    });
+  });
 });
 
 const contractId = "3a7c9e1f-4b2d-4f6a-8c0e-9d1b3f5a7c2e";

@@ -326,6 +326,7 @@ function threadHydrationSignature(
 }
 
 const focusedTaskAccess: TaskAccess = { automatic: false, contracts: true, files: false, compute: false } as const;
+const closedFocusedTaskAccess: TaskAccess = { ...focusedTaskAccess, paused: "closed" };
 
 type ChatApprovalContextValue = {
   /** Whether the newest paused reply can be answered or continued from this panel. */
@@ -1159,10 +1160,14 @@ export const ChatPanel = memo(function ChatPanel({
     ? activeThreadQuery.data.activeRun : undefined;
   const availableTasks = temporary ? undefined : usageQuery.data?.tasks;
   const taskAccess = !scopeFocus ? availableTasks
-    : scopeFocus.title !== null && availableTasks?.contracts ? focusedTaskAccess : undefined;
+    : scopeFocus.title !== null && availableTasks?.contracts
+      ? availableTasks.paused === "closed" ? closedFocusedTaskAccess : focusedTaskAccess
+      : undefined;
   const filePicker = useRef<HTMLInputElement>(null);
   const attachmentAdapter = useMemo(() => chatAttachmentAdapter(!!taskAccess?.compute), [taskAccess?.compute]);
-  const taskChoice: TaskChoice = mode === "auto" && !taskAccess?.automatic ? "short" : mode ?? (taskAccess?.automatic ? "auto" : "short");
+  // While new background tasks are paused, every message is a quick reply.
+  const taskChoice: TaskChoice = taskAccess?.paused ? "short"
+    : mode === "auto" && !taskAccess?.automatic ? "short" : mode ?? (taskAccess?.automatic ? "auto" : "short");
   const refetchThread = activeThreadQuery.refetch;
   const taskSettled = useCallback(async () => {
     if (!activeThreadId || activeThreadIdRef.current !== activeThreadId) return false;

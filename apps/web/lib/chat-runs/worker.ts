@@ -38,9 +38,17 @@ import {
 import { TASK_POLICY_VERSION } from "./policy-version";
 import { hostOf, parseComparisonRequest } from "./pricing-checks";
 import { coverageDigest } from "./records";
+import { currentIdentity } from "./runtime-fence";
 import { allChecked, isDelivering, settleRun, type Finish } from "./settlement";
 import { RunError, loadWorkerRun, confirmDispatch } from "./store";
-import type { Dispatch, FileRef, Lease, RunRow, WorkerIdentity } from "./types";
+import type {
+  ClaimIdentity,
+  Dispatch,
+  FileRef,
+  Lease,
+  RunRow,
+  WorkerIdentity,
+} from "./types";
 import { prepareReview, recheckCandidate, verifyCandidate } from "./verify";
 
 const authorized = (run: RunRow) =>
@@ -54,6 +62,9 @@ export type TaskServices = {
   providers?: TaskProviders;
   /** A test seam: awaited after a read group's last commit and after a delegation stage. */
   checkpoint?: (point: "group-saved" | "stage-saved") => Promise<void>;
+  /** The worker identity every claim of this step uses; this build's own by default. Lets one
+   * process stand in for several deployments. */
+  identity?: ClaimIdentity;
 };
 const advance = { state: "advance" } as const;
 const done = { state: "done" } as const;
@@ -68,9 +79,13 @@ type PreparedOperation = {
 };
 
 /** A read that is not yet due: record one visible wait, with no claim and no charge. */
-async function waitForRead(run: RunRow, waitMs: number) {
+async function waitForRead(
+  run: RunRow,
+  waitMs: number,
+  identity: ClaimIdentity,
+) {
   const delayMs = Math.min(90_000, Math.max(500, Math.ceil(waitMs)));
-  await deferCapacity(run, delayMs, RETRY_WAIT);
+  await deferCapacity(run, delayMs, RETRY_WAIT, identity);
   return wait(delayMs);
 }
 
@@ -218,17 +233,19 @@ export async function endingFor(
 export async function failRun(
   run: RunRow,
   kind: "failed" | "faults",
+  identity: ClaimIdentity = currentIdentity(),
 ): Promise<AdvanceResult> {
   if (run.status === "stopping") return wait(1000);
   if (!run.expiresAt) {
     let maybeClaimed = false;
     try {
-      const reconciled = await reconcileDelivery(run);
+      const reconciled = await reconcileDelivery(run, identity);
       if (reconciled === "stale") return wait(1000);
       maybeClaimed = reconciled !== "none";
     } catch (error) {
       if (error instanceof RunError && error.code === "stale")
         return wait(1000);
+      if (error instanceof RunError && error.code === "fenced") throw error;
       maybeClaimed = true;
     }
     if (maybeClaimed) {
@@ -241,11 +258,15 @@ export async function failRun(
       run = current;
     }
   }
-  return finishRun(run, await endingFor(run, kind));
+  return finishRun(run, await endingFor(run, kind), identity);
 }
 
-async function finishRun(run: RunRow, finish: Finish): Promise<AdvanceResult> {
-  const lease = await claimOperation(run, { kind: "finish" });
+async function finishRun(
+  run: RunRow,
+  finish: Finish,
+  identity: ClaimIdentity,
+): Promise<AdvanceResult> {
+  const lease = await claimOperation(run, { kind: "finish" }, identity);
   let committed = false;
   try {
     if (isDelivering(finish)) {
@@ -321,8 +342,9 @@ async function finishRun(run: RunRow, finish: Finish): Promise<AdvanceResult> {
 /** Only the recovery dispatcher calls this, after claiming an overdue terminal
  * intent. It cannot enter the model or action path, even if the claim is stale. */
 export async function settleAbandonedTask({ id, dispatchKey }: Dispatch) {
+  const identity = currentIdentity();
   const worker = { id, dispatchKey, workflowId: "recovery:" + dispatchKey };
-  if (!(await confirmDispatch(worker))) return;
+  if (!(await confirmDispatch(worker, identity))) return;
   let run = await loadWorkerRun(worker);
   if (!run || run.leaseLive) return;
   const expired = run.expiresAt
@@ -330,7 +352,7 @@ export async function settleAbandonedTask({ id, dispatchKey }: Dispatch) {
     : run.remainingMs <= 0;
   if (!expired && run.status !== "stopping") return;
   if (!run.expiresAt) {
-    const reconciled = await reconcileDelivery(run);
+    const reconciled = await reconcileDelivery(run, identity);
     if (reconciled === "stale") return;
     if (reconciled === "checked") {
       run = await loadWorkerRun(worker);
@@ -347,7 +369,7 @@ export async function settleAbandonedTask({ id, dispatchKey }: Dispatch) {
             ? { status: "partial", deliver: true, late: true }
             : await endingFor(run, "verified_late")
           : await endingFor(run, "time");
-  const result = await finishRun(run, finish);
+  const result = await finishRun(run, finish, identity);
   if (result.state === "done") return result;
 }
 
@@ -360,7 +382,7 @@ type Reconciled = "none" | "checked" | "capacity" | "stale" | "unavailable";
 /** A reclaimed write is never returned to the model as a pending tool.
  * Check the original calendar operation by id, even after its goal changed.
  * Stopped or expired tasks get a single best-effort read before settlement. */
-async function reconcileDelivery(run:RunRow): Promise<Reconciled> {
+async function reconcileDelivery(run:RunRow, identity:ClaimIdentity): Promise<Reconciled> {
   if (!run.input.calendar || run.runtimeVersion!==3) return "none";
   const actions = await getActions(run);
   const action = actions.find(a=>a.effect==="external" && (a.state==="unknown" || a.state==="executing"));
@@ -368,7 +390,7 @@ async function reconcileDelivery(run:RunRow): Promise<Reconciled> {
   const step=prepareReadback(run,actions,action,AbortSignal.timeout(45_000));
   let lease: Lease | undefined;
   try {
-    lease=await claimOperation(run,step.operation);
+    lease=await claimOperation(run,step.operation,identity);
     const result=await step.execute(lease);
     await saveStep(lease,result);
     return "checked";
@@ -385,10 +407,11 @@ async function reconcileDelivery(run:RunRow): Promise<Reconciled> {
 async function runStep(
   run: RunRow,
   services: TaskServices,
+  identity: ClaimIdentity,
 ): Promise<AdvanceResult> {
   if (run.leaseLive) return wait(3000);
   if (!run.expiresAt) {
-    const reconciled = await reconcileDelivery(run);
+    const reconciled = await reconcileDelivery(run, identity);
     // A stopped or expired task settles below whatever the read-back did,
     // reporting the send's outcome as it stands.
     const settling = run.status === "stopping" || run.remainingMs <= 0;
@@ -399,23 +422,23 @@ async function runStep(
       if (!current) return done;
       run = current;
     } else if (reconciled === "capacity" && !settling) {
-      const delayMs = await deferForCapacity(run);
+      const delayMs = await deferForCapacity(run, identity);
       return wait(delayMs);
     } else if (reconciled === "unavailable" && !settling) {
       // Never let the model or the action path take over an unresolved send.
-      return finishRun(run, await endingFor(run, "calendar_unknown"));
+      return finishRun(run, await endingFor(run, "calendar_unknown"), identity);
     }
   }
   if (run.status === "stopping")
-    return finishRun(run, await endingFor(run, "cancelled"));
+    return finishRun(run, await endingFor(run, "cancelled"), identity);
   if (run.expiresAt) {
     const remaining =
       new Date(run.expiresAt).getTime() - new Date(run.asOf).getTime();
     if (remaining > 0) return wait(Math.min(15 * 60_000, remaining));
-    return finishRun(run, await endingFor(run, "wait"));
+    return finishRun(run, await endingFor(run, "wait"), identity);
   }
   if (!authorized(run))
-    return finishRun(run, await endingFor(run, "auth"));
+    return finishRun(run, await endingFor(run, "auth"), identity);
   const phase = taskTimePhase(run.remainingMs, run.input.budgetMinutes);
   if (
     phase === "expired" ||
@@ -428,14 +451,15 @@ async function runStep(
         taskPartialDeliveryEnabled(run.userId)
           ? { status: "partial", deliver: true, late: true }
           : await endingFor(run, "verified_late"),
+        identity,
       );
-    return finishRun(run, await endingFor(run, "time"));
+    return finishRun(run, await endingFor(run, "time"), identity);
   }
   const recheck =
     (run.work.next === "review" || run.work.next === "publish") &&
     policyStale(run);
   if (run.work.next === "publish" && !recheck)
-    return finishRun(run, publishFinish(run));
+    return finishRun(run, publishFinish(run), identity);
   if (run.work.next === "finish") {
     const ending = run.work.ending;
     const kind =
@@ -445,7 +469,11 @@ async function runStep(
         : ending?.status === "failed"
           ? "failed"
           : undefined);
-    return finishRun(run, await endingFor(run, kind, ending?.reason));
+    return finishRun(
+      run,
+      await endingFor(run, kind, ending?.reason),
+      identity,
+    );
   }
   if (run.wakeInMs > 0) return wait(Math.min(run.wakeInMs, run.remainingMs));
 
@@ -468,18 +496,19 @@ async function runStep(
   let committed = false;
   try {
     let step = await prepareOperation(run, signal, services, endsAt, recheck);
-    if ("waitMs" in step) return await waitForRead(run, step.waitMs);
+    if ("waitMs" in step) return await waitForRead(run, step.waitMs, identity);
     signal.throwIfAborted();
     try {
-      lease = await claimOperation(run, step.operation);
+      lease = await claimOperation(run, step.operation, identity);
     } catch (error) {
       // The day's operations had no room for every read of a group. The claim rolled back,
       // so prepare the same step again at width one, where today's mapping applies.
       if (!(error instanceof RunError) || error.code !== "narrow") throw error;
       step = await prepareOperation(run, signal, services, endsAt, recheck, 1);
-      if ("waitMs" in step) return await waitForRead(run, step.waitMs);
+      if ("waitMs" in step)
+        return await waitForRead(run, step.waitMs, identity);
       signal.throwIfAborted();
-      lease = await claimOperation(run, step.operation);
+      lease = await claimOperation(run, step.operation, identity);
     }
     const current = lease;
     let checking = false;
@@ -527,18 +556,26 @@ async function runStep(
           return wait(1000);
         case "gone":
           return done;
+        // The operator's controls refuse this worker. Nothing changed: the Workflow run ends,
+        // and recovery by an allowed deployment takes over. Never counted as a fault.
+        case "fenced":
+          return done;
         // Only a claim wider than one read is narrowed, and that is retried above.
         case "narrow":
         case "capacity": {
-          const delayMs = await deferForCapacity(run);
+          const delayMs = await deferForCapacity(run, identity);
           return wait(delayMs);
         }
         case "calendar":
-          return finishRun(run, await endingFor(run, "calendar_access"));
+          return finishRun(
+            run,
+            await endingFor(run, "calendar_access"),
+            identity,
+          );
         case "budget":
-          return finishRun(run, await endingFor(run, "budget"));
+          return finishRun(run, await endingFor(run, "budget"), identity);
         case "unverified":
-          return finishRun(run, await endingFor(run, "unverified"));
+          return finishRun(run, await endingFor(run, "unverified"), identity);
         case "invalid": {
           const current = await loadWorkerRun(worker);
           if (!current) return done;
@@ -547,18 +584,18 @@ async function runStep(
             current.goalVersion !== startGoalVersion
           )
             return wait(1000);
-          return failRun(current, "failed");
+          return failRun(current, "failed", identity);
         }
       }
     }
     if (signal.aborted)
-      return finishRun(run, await endingFor(run, "timeout"));
+      return finishRun(run, await endingFor(run, "timeout"), identity);
     if (countableFault(error)) {
       const count = await recordFault(worker).catch(() => null);
       if (count !== null && count >= FAULT_LIMIT) {
         const current = await loadWorkerRun(worker);
         if (!current) return done;
-        return failRun(current, "faults");
+        return failRun(current, "faults", identity);
       }
     }
     throw error;
@@ -571,17 +608,20 @@ async function runStep(
 
 /** One wake, one lease. A read group charges one attempt and one daily operation per read.
  * There is no request or browser signal. A scheduler sees only opaque control data and
- * never receives an error object. */
+ * never receives an error object. The worker identity is resolved once, here, for every
+ * claim of the step. */
 export async function advanceTask(
   worker: WorkerIdentity,
   services: TaskServices = {},
 ): Promise<AdvanceResult> {
+  const identity = services.identity ?? currentIdentity();
   try {
     const run = await loadWorkerRun(worker);
-    return run ? await runStep(run, services) : done;
+    return run ? await runStep(run, services, identity) : done;
   } catch (error) {
     if (error instanceof RunError && error.code === "gone") return done;
     if (error instanceof RunError && error.code === "stale") return wait(1000);
+    if (error instanceof RunError && error.code === "fenced") return done;
     // The scheduler retries state acquisition after a database outage. Lost writes
     // are fenced by generation, and unsuccessful calls never reset reservations.
     throw new Error("Task checkpoint unavailable.");

@@ -1,0 +1,111 @@
+import { sql, type VercelPoolClient } from "@vercel/postgres";
+import { ensureSchema } from "@/lib/server-db";
+import type { ClaimIdentity } from "./types";
+
+export type { ClaimIdentity } from "./types";
+
+/**
+ * This build's task worker contract. Migration 040 refuses an operation's claim by a worker whose
+ * contract is below the operator's minimum or below the run's required_contract; code built
+ * before 040 sets no identity and counts as contract 0.
+ *
+ * The rule for later changes: one that stores run state an older worker would mishandle adds one
+ * to this number, names the new value (as LONG_JOB_CONTRACT), and raises required_contract on the
+ * runs that use that state, in the same transaction as the write. A trigger keeps the larger value,
+ * so a run's required contract never falls.
+ */
+export const TASK_WORKER_CONTRACT = 1;
+
+/** A deployment identifier as migration 040 accepts it. */
+export const DEPLOYMENT_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+/** Vercel's deployment ID when it is exposed and well formed, else "local", which production
+ * fences, so a development machine connected to the production database claims nothing. */
+export function taskDeployment(): string {
+  const id = process.env.VERCEL_DEPLOYMENT_ID;
+  return id && DEPLOYMENT_ID.test(id) ? id : "local";
+}
+
+/** The identity this build claims operations with. A worker reads it once per step and passes it
+ * to every claim of that step, so nothing re-reads the environment in the middle of an operation. */
+export function currentIdentity(): ClaimIdentity {
+  return { contract: TASK_WORKER_CONTRACT, deployment: taskDeployment() };
+}
+
+function validIdentity(identity: ClaimIdentity) {
+  if (
+    !Number.isSafeInteger(identity.contract) ||
+    identity.contract < 0 ||
+    identity.contract > 1_000_000 ||
+    !DEPLOYMENT_ID.test(identity.deployment)
+  )
+    throw new Error("Invalid task worker identity.");
+}
+
+/** Names the claiming worker for the attempt trigger, for the rest of this transaction only. */
+export async function enterWorkerScope(
+  db: VercelPoolClient,
+  identity: ClaimIdentity,
+) {
+  validIdentity(identity);
+  await db.query(
+    `SELECT set_config('signloop.task_contract',$1,true),
+      set_config('signloop.task_deployment',$2,true)`,
+    [String(identity.contract), identity.deployment],
+  );
+}
+
+/** Whether the controls let this worker advance the run now. A wait writes no attempt, so it
+ * checks what the attempt trigger checks, with the same lock order (the run row is already locked,
+ * then the controls row), and a refused worker never postpones recovery. */
+export async function workerAllowed(
+  db: VercelPoolClient,
+  identity: ClaimIdentity,
+  runId?: string,
+): Promise<boolean> {
+  validIdentity(identity);
+  const { rows } = await db.query<{ allowed: boolean }>(
+    `SELECT chat_task_worker_allowed($1::integer,$2::text)
+        AND coalesce((SELECT required_contract FROM chat_runs WHERE id=$3::uuid),0)<=$1::integer AS allowed
+      FROM chat_task_controls FOR SHARE`,
+    [identity.contract, identity.deployment, runId ?? null],
+  );
+  return rows[0]?.allowed === true;
+}
+
+function refusedBy(error: unknown, constraint: string, message: string) {
+  if (typeof error !== "object" || error === null) return false;
+  const fault = error as {
+    code?: unknown;
+    constraint?: unknown;
+    message?: unknown;
+  };
+  return (
+    fault.code === "55000" &&
+    (typeof fault.constraint === "string" && fault.constraint
+      ? fault.constraint === constraint
+      : fault.message === message)
+  );
+}
+
+/** The attempt trigger refused this worker's claim. */
+export const isWorkerFenced = (error: unknown) =>
+  refusedBy(error, "chat_task_worker_fence", "chat task worker refused");
+
+/** The run trigger refused a new start because the operator closed starts. */
+export const isStartsClosed = (error: unknown) =>
+  refusedBy(error, "chat_task_starts_closed", "chat task starts closed");
+
+/** Whether new background tasks may start. False when an operator closed starts, and when the
+ * controls row is missing. Reads inside `db`'s transaction when given one. */
+export async function taskStartsOpen(db?: VercelPoolClient): Promise<boolean> {
+  const query = "SELECT starts_open AS open FROM chat_task_controls";
+  let open: boolean | undefined;
+  if (db) {
+    open = (await db.query<{ open: boolean }>(query)).rows[0]?.open;
+  } else {
+    await ensureSchema();
+    open = (await sql.query<{ open: boolean }>(query)).rows[0]?.open;
+  }
+  return open === true;
+}

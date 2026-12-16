@@ -62,12 +62,33 @@ async function recoverChatTasks() {
   }
 }
 
+/** Production keeps development machines, which claim task work as "local", fenced
+ * (docs/agent-loop-runbook.md). It writes only when the fence is missing. Without its own
+ * deployment ID production would claim as "local" too, so it then fences nothing. */
+async function keepLocalWorkersFenced() {
+  if (process.env.VERCEL_ENV !== "production") return;
+  try {
+    const { taskDeployment } = await import("@/lib/chat-runs/runtime-fence");
+    if (taskDeployment() === "local") {
+      console.error("Task worker identity unavailable.");
+      return;
+    }
+    const { keepLocalFenced } = await import("@/lib/chat-runs/retirement");
+    await keepLocalFenced();
+  } catch {
+    console.error("Daily maintenance: local task worker fence failed.");
+  }
+}
+
 export async function GET(request: Request): Promise<Response> {
   if (!authorized(request)) {
     return new Response("Unauthorized", { status: 401 });
   }
 
-  const recovery = recoverChatTasks();
+  const recovery = recoverChatTasks().then(async (counts) => {
+    await keepLocalWorkersFenced();
+    return counts;
+  });
   // A storage failure still fails the call, once the sweep has finished.
   const [storage] = await Promise.allSettled([cleanStorage(), recovery]);
   if (storage.status === "rejected") throw storage.reason;

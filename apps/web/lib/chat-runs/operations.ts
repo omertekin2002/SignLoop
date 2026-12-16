@@ -20,6 +20,12 @@ import { lockRun, milestone, RunError, runTransaction } from "./store";
 import { nodeDraw } from "./retry-draw";
 import { capacityWait } from "./retry-policy";
 import {
+  currentIdentity,
+  enterWorkerScope,
+  isWorkerFenced,
+  workerAllowed,
+} from "./runtime-fence";
+import {
   saveCapture,
   saveDraft,
   saveProposals,
@@ -28,6 +34,7 @@ import {
 } from "./artifacts";
 import {
   isFinished,
+  type ClaimIdentity,
   type RunRow,
   type Lease,
   type RunWork,
@@ -230,13 +237,17 @@ async function retireAttempt(
   if (!replaceSlot) await releaseTaskSlot(db, run.slot);
 }
 
-/** Fence late results. Never acquire a new scheduler generation or reset usage here. */
+/** Fence late results. Never acquire a new scheduler generation or reset usage here.
+ * The attempt INSERT records `identity` and is refused when the operator's controls or the
+ * run's required contract refuse that worker (RunError "fenced"). */
 export async function claimOperation(
   snapshot: RunRow,
   op: Operation,
+  identity: ClaimIdentity = currentIdentity(),
 ): Promise<Lease> {
   const units = claimUnits(op);
   return runTransaction(async (db) => {
+    await enterWorkerScope(db, identity);
     const row = await lockRun(db, snapshot);
     assertSameRun(row, snapshot);
     if (row.leaseLive || row.generation !== snapshot.generation)
@@ -357,7 +368,9 @@ export async function claimOperation(
         op.kind,
         JSON.stringify(reservation),
       ],
-    );
+    ).catch((error: unknown) => {
+      throw isWorkerFenced(error) ? new RunError("fenced") : error;
+    });
     // No slot is needed to publish a previously checked result, cancel or report a hard limit.
     if (
       !finalizing &&
@@ -391,6 +404,7 @@ export async function claimOperation(
       ...(op.group ? { actionIds: op.group.map((m) => m.id) } : {}),
       ...(op.streamed ? { streamed: true as const } : {}),
       ...(lastReadback ? { lastReadback } : {}),
+      identity,
     };
   });
 }
@@ -438,11 +452,13 @@ export async function surrenderAttempt(lease: Lease) {
 
 /** A busy account, or a read that is not yet due, has no operation lease. Record one
  * visible wait and extend recovery only for the registered scheduler, without reserving
- * or charging. */
+ * or charging. A worker the operator's controls refuse records nothing (RunError "fenced"),
+ * so it never postpones recovery by an allowed deployment. */
 export async function deferCapacity(
   snapshot: RunRow,
   delayMs: number,
   message = "Waiting for a background slot",
+  identity: ClaimIdentity = currentIdentity(),
 ) {
   // Callers wait between half a second and the longest retry hint.
   if (!isDelay(delayMs, 500)) throw new RunError("invalid");
@@ -456,6 +472,8 @@ export async function deferCapacity(
       row.status === "stopping"
     )
       throw new RunError("stale");
+    if (!(await workerAllowed(db, identity, row.id)))
+      throw new RunError("fenced");
     const changed = row.status !== "waiting" || row.message !== message;
     await db.query(
       `UPDATE chat_runs SET status='waiting',last_message=$2,state_version=state_version+$3::integer,
@@ -476,7 +494,10 @@ export async function deferCapacity(
  * or from a claim since then, whichever is later. A later command's milestone restarts the
  * count, which can only shorten the wait. Measured on the database clock under the run lock,
  * with the same checks and update as deferCapacity. Returns the delay, for the worker to sleep. */
-export async function deferForCapacity(snapshot: RunRow): Promise<number> {
+export async function deferForCapacity(
+  snapshot: RunRow,
+  identity: ClaimIdentity = currentIdentity(),
+): Promise<number> {
   const message = "Waiting for a background slot";
   return runTransaction(async (db) => {
     const row = await lockRun(db, snapshot);
@@ -488,6 +509,8 @@ export async function deferForCapacity(snapshot: RunRow): Promise<number> {
       row.status === "stopping"
     )
       throw new RunError("stale");
+    if (!(await workerAllowed(db, identity, row.id)))
+      throw new RunError("fenced");
     const changed = row.status !== "waiting" || row.message !== message;
     let waited = 0;
     if (!changed) {

@@ -164,6 +164,20 @@ describe("parsing", () => {
     expect(parseUsageResponse({ ...usage(18), account: {} })).toBeNull();
   });
 
+  it("keeps why new background tasks are paused, and nothing else there", () => {
+    for (const paused of ["closed", "allowance"] as const)
+      expect(
+        parseUsageResponse({ ...usage(18), tasks: { automatic: false, paused } })
+          ?.tasks,
+      ).toEqual({ automatic: false, paused });
+    expect(
+      parseUsageResponse({
+        ...usage(18),
+        tasks: { automatic: false, paused: "maintenance" },
+      })?.tasks,
+    ).toEqual({ automatic: false });
+  });
+
   it("reads a rejection's reason, reset, and optional quota", () => {
     expect(
       parseAdmissionRejection({ reason: "hourly", resetAt, quota: quota(30) }),

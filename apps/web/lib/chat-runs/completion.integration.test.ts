@@ -684,11 +684,11 @@ database("WP2 completion rule, check records, endings and Phase 2", () => {
     await expect(t.advance()).rejects.toThrow("Task checkpoint unavailable.");
     expect(await faultCount()).toBe(2);
 
-    // Synthetic fenced RunError is excluded -> fault_count stays 2.
+    // A fenced worker stops without counting a fault -> fault_count stays 2.
     hooks.taskContext = async () => {
-      throw new RunError("fenced" as never);
+      throw new RunError("fenced");
     };
-    await expect(t.advance()).rejects.toThrow("Task checkpoint unavailable.");
+    expect(await t.advance()).toEqual({ state: "done" });
     expect(await faultCount()).toBe(2);
 
     // Saved step resets fault_count to 0.

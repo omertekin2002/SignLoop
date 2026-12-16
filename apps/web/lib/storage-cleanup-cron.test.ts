@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { flushStorageDeletions, recoverTasks } = vi.hoisted(() => ({
+const { flushStorageDeletions, recoverTasks, keepLocalFenced } = vi.hoisted(() => ({
   flushStorageDeletions: vi.fn(),
   recoverTasks: vi.fn(),
+  keepLocalFenced: vi.fn(),
 }));
 
 vi.mock("@/lib/storage-cleanup", () => ({ flushStorageDeletions }));
 vi.mock("@/lib/chat-runs/dispatch", () => ({ recoverTasks }));
+vi.mock("@/lib/chat-runs/retirement", () => ({ keepLocalFenced }));
 // The real comparison, observed: every header must reach it as two 32-byte digests.
 vi.mock("node:crypto", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:crypto")>();
@@ -37,9 +39,11 @@ afterEach(() => {
   }
   flushStorageDeletions.mockReset();
   recoverTasks.mockReset();
+  keepLocalFenced.mockReset();
   vi.mocked(timingSafeEqual).mockClear();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe("storage cleanup cron", () => {
@@ -219,5 +223,76 @@ describe("daily chat task recovery", () => {
     });
     await expect(cron("Bearer expected-secret")).rejects.toThrow("storage outage");
     expect(swept).toBe(true);
+  });
+});
+
+describe("production's local worker fence", () => {
+  beforeEach(() => {
+    process.env.CRON_SECRET = "expected-secret";
+    flushStorageDeletions.mockResolvedValue({ claimed: 0, completed: 0 });
+    keepLocalFenced.mockResolvedValue(false);
+  });
+
+  it("keeps local workers fenced on production with its own deployment ID, after the sweep", async () => {
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_production123");
+    const order: string[] = [];
+    recoverTasks.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      order.push("sweep");
+      return { claimed: 1, started: 1, failed: false };
+    });
+    keepLocalFenced.mockImplementation(async () => {
+      order.push("fence");
+      return true;
+    });
+    const response = await cron("Bearer expected-secret");
+    expect(response.status).toBe(200);
+    expect(keepLocalFenced).toHaveBeenCalledExactlyOnceWith();
+    expect(order).toEqual(["sweep", "fence"]);
+    // The answer stays the same shape.
+    expect(await response.json()).toEqual({
+      claimed: 0,
+      completed: 0,
+      batches: 1,
+      moreMayRemain: false,
+      recovery: { claimed: 1, started: 1 },
+    });
+  });
+
+  it.each([
+    ["a preview", "preview", "dpl_preview123"],
+    ["development", "development", "dpl_dev123"],
+    ["a machine outside Vercel", undefined, undefined],
+  ])("fences nothing on %s", async (_, environment, deployment) => {
+    vi.stubEnv("VERCEL_ENV", environment);
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", deployment);
+    expect((await cron("Bearer expected-secret")).status).toBe(200);
+    expect(keepLocalFenced).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["malformed", "dpl with spaces"],
+  ])("fences nothing when production's deployment ID is %s, since production would claim as local", async (_, deployment) => {
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", deployment);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const response = await cron("Bearer expected-secret");
+    expect(response.status).toBe(200);
+    expect(keepLocalFenced).not.toHaveBeenCalled();
+    expect(errors.mock.calls).toEqual([["Task worker identity unavailable."]]);
+  });
+
+  it("leaves the call unchanged when the fence cannot be written", async () => {
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_production123");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    keepLocalFenced.mockRejectedValue(new Error("private-database-detail"));
+    const response = await cron("Bearer expected-secret");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ recovery: noRecovery });
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(errors.mock.calls)).not.toContain("private");
   });
 });

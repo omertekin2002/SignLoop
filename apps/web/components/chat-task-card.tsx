@@ -113,7 +113,8 @@ function screenshotLink(runId: string, sourceId: string) {
     : undefined;
 }
 
-/** What a browser capture showed, and its screenshot. Passage-only sources have neither. */
+/** What a browser capture showed, and its screenshot. Passage-only sources have neither. A
+ * session capture also has the address the page showed and the steps that led to it. */
 function BrowserCapture({
   runId,
   source,
@@ -123,11 +124,31 @@ function BrowserCapture({
 }) {
   if (typeof source.browserState !== "string") return null;
   const href = screenshotLink(runId, source.id);
+  const location = source.browserLocation;
+  const steps = source.browserSteps ?? [];
   return (
-    <span className="mt-0.5 block pl-3 text-muted-foreground">
+    <div className="mt-0.5 pl-3 text-muted-foreground">
       <span className="block whitespace-pre-wrap">
         Observed · {source.browserState}
       </span>
+      {typeof location === "string" && location !== source.url && (
+        <span className="block text-xs [overflow-wrap:anywhere]">
+          Address · {location}
+        </span>
+      )}
+      {steps.length > 1 && (
+        <ol
+          aria-label="Steps taken"
+          className="mt-0.5 list-decimal pl-5 text-xs [overflow-wrap:anywhere]"
+        >
+          {steps.map((step, index) => (
+            <li key={index}>
+              {step.label}
+              {step.url && " · " + step.url}
+            </li>
+          ))}
+        </ol>
+      )}
       {href && (
         <a
           href={href}
@@ -138,7 +159,7 @@ function BrowserCapture({
           <span className="sr-only">of {source.title || source.url}</span>
         </a>
       )}
-    </span>
+    </div>
   );
 }
 

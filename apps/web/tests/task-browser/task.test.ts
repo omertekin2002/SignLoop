@@ -21,6 +21,7 @@ import {
   afterAll,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
 import { randomUUID } from "node:crypto";
@@ -38,6 +39,7 @@ import {
   savedVersions,
   getActions,
   latestDrafts,
+  readSources,
 } from "@/lib/chat-runs/artifacts";
 import { jobs } from "@/lib/chat-runs/compute/jobs";
 import type { executeSandbox } from "@/lib/chat-runs/compute/sandbox";
@@ -45,6 +47,7 @@ import { POST as upload } from "@/app/api/chat/files/route";
 import {
   createAnalysisForContract,
   createContractForUser,
+  getChatRunScreenshotForUser,
   getContractWithLatestAnalysisForUser,
   getInferenceQuota,
   saveContractUploadForUser,
@@ -66,8 +69,13 @@ import { GET as screenshot } from "@/app/api/chat/runs/[id]/sources/[sourceId]/s
 import {
   PUBLIC_PAGE,
   PUBLIC_HTML,
+  PUBLIC_FAQ_PAGE,
+  PUBLIC_TEAM_PAGE,
+  SESSION_SITE,
   screenshotPng,
 } from "@/lib/chat-runs/browser/fixtures";
+import type { RunSession } from "@/lib/chat-runs/browser/session-types";
+import { runLocalSession } from "./local-session";
 import { GET as snapshot } from "@/app/api/chat/runs/[id]/route";
 import { GET as events } from "@/app/api/chat/runs/[id]/events/route";
 import { POST as command } from "@/app/api/chat/runs/[id]/commands/route";
@@ -79,10 +87,21 @@ import comparison from "@/evals/agent/cases/vendor-comparison-04.json";
 import oracle from "@/evals/agent/oracle/vendor-comparison-04.json";
 
 const auth = vi.hoisted(() => vi.fn());
-const pageAdapter = vi.hoisted(() => ({ visit: vi.fn(), get: vi.fn() }));
+const pageAdapter = vi.hoisted(() => ({
+  visit: vi.fn(),
+  get: vi.fn(),
+  session: vi.fn<RunSession>(),
+}));
 vi.mock("@/lib/chat-runs/browser/sandbox", async (original) => ({
   ...(await original<typeof import("@/lib/chat-runs/browser/sandbox")>()),
   visitPage: pageAdapter.visit,
+}));
+// A session call runs the deployed session program on local Chromium (`runLocalSession`).
+vi.mock("@/lib/chat-runs/browser/session-sandbox", async (original) => ({
+  ...(await original<
+    typeof import("@/lib/chat-runs/browser/session-sandbox")
+  >()),
+  runSession: pageAdapter.session,
 }));
 vi.mock("@repo/chat-engine/public-http-request", async (original) => ({
   ...(await original<typeof import("@repo/chat-engine/public-http-request")>()),
@@ -331,6 +350,14 @@ async function fitsWidth(page: Page) {
     expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
   }
 }
+// The theme lives in <html>'s class, so an open page can be scanned in the other theme too.
+async function retheme(page: Page, theme: "light" | "dark") {
+  await page.emulateMedia({ colorScheme: theme });
+  await page.evaluate((next) => {
+    document.documentElement.classList.remove("light", "dark");
+    document.documentElement.classList.add(next);
+  }, theme);
+}
 const CONTRACT_TITLE = "Gym membership";
 async function analysedContract(userId: string) {
   const contract = await createContractForUser({
@@ -522,6 +549,180 @@ database("saved tasks on independent devices", () => {
     await expectNoA11yViolations(desktop, { theme: "dark" });
     expect(pageAdapter.visit).toHaveBeenCalledOnce();
   });
+
+  it("follows a link and selects monthly in a browser session on a phone, then reviews the steps by keyboard on a desktop after completion", async () => {
+    const faq = PUBLIC_FAQ_PAGE;
+    const team = PUBLIC_TEAM_PAGE;
+    const text =
+      "Use the browser to open " +
+      faq +
+      ", follow its link back to the team plan and switch to monthly billing.";
+    vi.stubEnv("CHAT_TASK_BROWSER", "1");
+    vi.stubEnv("CHAT_TASK_BROWSER_SESSIONS", "1");
+    onTestFinished(() => {
+      vi.stubEnv("CHAT_TASK_BROWSER", "0");
+      vi.stubEnv("CHAT_TASK_BROWSER_SESSIONS", "0");
+    });
+    // Public reads come from the two synthetic sites, which the session program then replays.
+    pageAdapter.get.mockReset().mockImplementation(async (url: URL) => {
+      const file = SESSION_SITE[url.href];
+      if (!file) return new Response(null, { status: 404 });
+      return new Response(
+        typeof file.body === "string" ? file.body : new Uint8Array(file.body),
+        { headers: { "content-type": file.type } },
+      );
+    });
+    pageAdapter.session.mockReset().mockImplementation(runLocalSession);
+    const phone = await device(320, "light");
+    await mode(phone).selectOption("30");
+    await input(phone).fill(text);
+    await button(phone, "Send message").press("Enter");
+    await button(phone, "Pause").waitFor();
+    const t = await task(
+      text,
+      async (i, run) =>
+        i === 0
+          ? [{ name: "browser_open", input: { url: faq } }]
+          : i === 1
+            ? [
+                {
+                  name: "browser_act",
+                  input: {
+                    session: (await getActions(run)).find(
+                      (a) => a.tool === "browser_open",
+                    )!.id,
+                    from: 1,
+                    steps: [
+                      { action: "follow", url: team },
+                      { action: "click", role: "button", name: "Monthly" },
+                    ],
+                  },
+                },
+              ]
+            : "Monthly billing is selected on the team plan [2].",
+      { accepted: await accepted() },
+    );
+    for (let step = 0; (await readSources(t)).length < 2; step++) {
+      expect(step).toBeLessThan(12);
+      await t.advance();
+    }
+    const opened = { label: "Opened the page", url: faq };
+    const sources = await readSources(t);
+    expect(sources).toMatchObject([
+      {
+        url: faq,
+        browserLocation: faq,
+        browserSteps: [opened],
+        browserState: "Public page as opened",
+      },
+      {
+        url: team,
+        browserLocation: team,
+        browserSteps: [
+          opened,
+          { label: "Followed “Back to the team plan”", url: team },
+          { label: "Selected “Monthly”" },
+        ],
+        browserState: "Monthly billing selected",
+      },
+    ]);
+    const stored = await getChatRunScreenshotForUser(
+      owner.userId,
+      t.id,
+      sources[1]!.id,
+    );
+    expect(stored).toBeTruthy();
+    const download = async (page: Page) => {
+      const pending = page.waitForEvent("download");
+      await page
+        .getByRole("link", { name: "Download screenshot of Team plan" })
+        .press("Enter");
+      const file = await pending;
+      expect(file.suggestedFilename()).toMatch(
+        /^screenshot-[a-f0-9-]{36}\.png$/,
+      );
+      expect(await readFile(await file.path())).toEqual(stored!.data);
+    };
+    // Only the capture that took steps lists them, in order, and neither page showed an address
+    // other than its own. The list is text: nothing in it takes focus, and long addresses wrap.
+    async function reviewSteps(page: Page) {
+      const list = page.getByRole("list", { name: "Steps taken" });
+      await list.waitFor();
+      expect(await list.getByRole("listitem").allTextContents()).toEqual([
+        "Opened the page · " + faq,
+        "Followed “Back to the team plan” · " + team,
+        "Selected “Monthly”",
+      ]);
+      expect(await list.evaluate((node) => node.tagName)).toBe("OL");
+      await page.getByText("Observed · Public page as opened").waitFor();
+      await page.getByText("Observed · Monthly billing selected").waitFor();
+      expect(await page.getByText(/^Address · /).count()).toBe(0);
+      expect(
+        await list
+          .locator("a, button, input, select, textarea, [tabindex]")
+          .count(),
+      ).toBe(0);
+      expect(
+        await list.evaluate((node) => node.scrollWidth <= node.clientWidth),
+      ).toBe(true);
+    }
+
+    await button(phone, /Task details/).press("Enter");
+    await reviewSteps(phone);
+    await fitsWidth(phone);
+    const tabs = async (page: Page, count: number) => {
+      const reached: string[] = [];
+      for (let i = 0; i < count; i++) {
+        await page.keyboard.press("Tab");
+        reached.push(
+          await page.evaluate(
+            () => document.activeElement?.textContent?.trim() ?? "",
+          ),
+        );
+      }
+      return reached;
+    };
+    // The steps add no stop: Tab goes from the details toggle through each source's page and
+    // screenshot links (newest first) to the task's controls.
+    await button(phone, /Task details/).focus();
+    expect(await tabs(phone, 5)).toEqual([
+      "Team plan",
+      "Download screenshot of Team plan",
+      "Billing FAQ",
+      "Download screenshot of Billing FAQ",
+      "Pause",
+    ]);
+    await download(phone);
+    await expectNoA11yViolations(phone, { theme: "light" });
+    await retheme(phone, "dark");
+    await expectNoA11yViolations(phone, { theme: "dark" });
+    await phone.context().close();
+
+    await t.drain();
+    expect((await t.snapshot())?.status).toBe("completed");
+    expect(pageAdapter.session).toHaveBeenCalledTimes(2);
+    const fetched = pageAdapter.get.mock.calls.map(([url]) => String(url));
+    expect(fetched.filter((url) => url === faq || url === team)).toEqual([
+      faq,
+      team,
+    ]);
+    // Saved captures stay readable once the browser is switched off.
+    vi.stubEnv("CHAT_TASK_BROWSER_SESSIONS", "0");
+    vi.stubEnv("CHAT_TASK_BROWSER", "0");
+    const desktop = await device(1280, "dark");
+    const captures = desktop.getByText("Browser captures", { exact: true });
+    await captures.press("Enter");
+    await reviewSteps(desktop);
+    await captures.focus();
+    expect(await tabs(desktop, 2)).toEqual([
+      "Download screenshot of Team plan",
+      "Download screenshot of Billing FAQ",
+    ]);
+    await download(desktop);
+    await expectNoA11yViolations(desktop, { theme: "dark" });
+    await retheme(desktop, "light");
+    await expectNoA11yViolations(desktop, { theme: "light" });
+  }, 120_000);
 
   it("closes the phone after three reads, replaces the worker, steers on desktop and reopens both repaired downloads", async () => {
     const text = comparison.turns[0]!.user;

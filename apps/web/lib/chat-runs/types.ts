@@ -457,4 +457,6 @@ export type Lease = WorkerIdentity & {
   streamed?: true;
   /** A calendar read-back that uses the last of its send's allowance. */
   lastReadback?: boolean;
+  /** The worker that claimed this operation. */
+  identity: ClaimIdentity;
 };

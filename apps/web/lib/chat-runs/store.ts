@@ -27,8 +27,10 @@ import { contractTarget, type ContractTarget } from "./focus";
 import { storableText } from "./text";
 import { EMPTY_USAGE } from "./budget";
 import { requirementStates } from "./records";
+import { currentIdentity, isStartsClosed, taskStartsOpen } from "./runtime-fence";
 import {
   initialWork,
+  type ClaimIdentity,
   type RunInput,
   type RunRow,
   type RunSnapshot,
@@ -54,7 +56,15 @@ export class RunError extends Error {
       /** This calendar task's one invitation was already sent, declined or refused. */
       | "decided"
       /** A multi-unit claim was refused by the daily cap; retry at width one. */
-      | "narrow",
+      | "narrow"
+      /** The operator's controls refuse this worker: it claims, binds and defers nothing. */
+      | "fenced"
+      /** The operator closed new task starts. */
+      | "closed"
+      /** This request cannot start a background task. */
+      | "ineligible"
+      /** Background tasks are not available for this chat. */
+      | "unavailable",
     readonly rejection?: AdmissionRejection,
   ) {
     super("Task " + code);
@@ -225,6 +235,8 @@ export async function insertRun(
   focus?: ContractTarget,
   calendar?: CalendarTask,
 ) {
+  // The run trigger refuses the INSERT too, for code that skips this check.
+  if (!(await taskStartsOpen(db))) throw new RunError("closed");
   // Derive every descriptor from the locked thread, including after a long upload.
   if (
     !input.text.trim() ||
@@ -288,7 +300,10 @@ export async function insertRun(
       calendar ? 3 : focus ? 2 : 1,
       focus ? JSON.stringify(focus) : null,
     ],
-  );
+  ).catch((error: unknown) => {
+    // Starts closed after the check above.
+    throw isStartsClosed(error) ? new RunError("closed") : error;
+  });
   // The owner must be able to find a first task from another device before
   // it has an assistant message or a generated title.
   await db.query(
@@ -680,10 +695,13 @@ export async function getRunEvents(userId: string, id: string, after: number) {
 
 // The outbox lives on the run. Ambiguous starts keep their key. A scheduler that
 // disappeared after confirmation loses its generation before a replacement starts.
+// A worker the operator's controls refuse claims nothing, so it never delays recovery
+// by an allowed deployment.
 export type DispatchClaim = Dispatch & { terminal?: true };
 export async function claimDispatches(
   id?: string,
   limit = 8,
+  identity: ClaimIdentity = currentIdentity(),
 ): Promise<DispatchClaim[]> {
   await ensureSchema();
   const { rows } = await sql.query<Dispatch & { terminal: boolean }>(
@@ -692,6 +710,7 @@ export async function claimDispatches(
        AND (frozen_at IS NULL OR frozen_at <= clock_timestamp() - interval '24 hours')
        AND recover_at<=clock_timestamp() AND (delivery_until IS NULL OR delivery_until<=clock_timestamp())
        AND (lease_until IS NULL OR lease_until<=clock_timestamp())
+       AND required_contract<=$3::integer AND chat_task_worker_allowed($3::integer,$4::text)
        ORDER BY recover_at,id LIMIT $2 FOR UPDATE SKIP LOCKED)
      UPDATE chat_runs r SET
        dispatch_key=CASE WHEN workflow_id IS NOT NULL OR status='stopping' THEN gen_random_uuid() ELSE dispatch_key END,
@@ -700,7 +719,12 @@ export async function claimDispatches(
        recover_at=clock_timestamp()+least(300,30*(1+delivery_attempts))*interval '1 second'
      FROM due WHERE r.id=due.id RETURNING r.id, r.dispatch_key AS "dispatchKey",
        (r.status='stopping' OR r.frozen_at IS NOT NULL OR r.deadline_at<=clock_timestamp()) AS terminal`,
-    [id ?? null, Math.max(1, Math.min(16, limit))],
+    [
+      id ?? null,
+      Math.max(1, Math.min(16, limit)),
+      identity.contract,
+      identity.deployment,
+    ],
   );
   return rows.map(({ id, dispatchKey, terminal }) => ({
     id,
@@ -709,12 +733,16 @@ export async function claimDispatches(
   }));
 }
 
-export async function confirmDispatch(ref: WorkerIdentity): Promise<boolean> {
+export async function confirmDispatch(
+  ref: WorkerIdentity,
+  identity: ClaimIdentity = currentIdentity(),
+): Promise<boolean> {
   await ensureSchema();
   const { rowCount } = await sql.query(
     `UPDATE chat_runs SET workflow_id=$3, delivery_until=NULL,recover_at=clock_timestamp()+interval '3 minutes'
-     WHERE id=$1 AND dispatch_key=$2 AND completed_at IS NULL AND (workflow_id IS NULL OR workflow_id=$3)`,
-    [ref.id, ref.dispatchKey, ref.workflowId],
+     WHERE id=$1 AND dispatch_key=$2 AND completed_at IS NULL AND (workflow_id IS NULL OR workflow_id=$3)
+       AND required_contract<=$4::integer AND chat_task_worker_allowed($4::integer,$5::text)`,
+    [ref.id, ref.dispatchKey, ref.workflowId, identity.contract, identity.deployment],
   );
   return Boolean(rowCount);
 }

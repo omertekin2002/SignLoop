@@ -571,3 +571,47 @@ describe("what the message says", () => {
     );
   });
 });
+
+describe("while new background tasks are paused", () => {
+  it("replaces the reply mode with a caption that quick replies still work", () => {
+    render(
+      <TaskChoiceSelect
+        access={{ automatic: false, files: true, paused: "closed" }}
+        value="short"
+        change={() => {}}
+      />,
+    );
+    expect(
+      screen.queryByRole("combobox", { name: "Reply mode" }),
+    ).not.toBeInTheDocument();
+    const caption = screen.getByText(
+      "New background tasks are paused. Quick replies still work.",
+    );
+    expect(caption.tagName).toBe("P");
+    // Static text: nothing to announce or focus.
+    expect(caption).not.toHaveAttribute("role");
+    expect(caption).not.toHaveAttribute("aria-live");
+    expect(caption).not.toHaveAttribute("tabindex");
+  });
+
+  it("offers the reply modes again once starts reopen", () => {
+    const view = render(
+      <TaskChoiceSelect
+        access={{ automatic: true, paused: "closed" }}
+        value="short"
+        change={() => {}}
+      />,
+    );
+    view.rerender(
+      <TaskChoiceSelect access={{ automatic: true }} value="short" change={() => {}} />,
+    );
+    expect(
+      screen.queryByText(/New background tasks are paused/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(screen.getByRole("combobox", { name: "Reply mode" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent),
+    ).toEqual(["Auto · quick", "Quick reply", "30 min task", "60 min task"]);
+  });
+});

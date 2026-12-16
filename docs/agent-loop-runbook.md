@@ -1,0 +1,110 @@
+# Background task runbook
+
+How an operator stops new background tasks, retires a deployment, rolls back, and keeps development machines out of production's task work. Every control lives in the database (migrations [040](../apps/web/db/migrations/040_chat_task_controls.sql) and [041](../apps/web/db/migrations/041_chat_task_drain_report.sql)), so it binds every deployment, including code built before it. Turning a `CHAT_TASK_*` switch off still works as before; these controls add what a switch cannot do: stop one deployment while another keeps serving.
+
+Recovery, the hourly maintenance call and the providers are described in [provider-data-and-plan.md](provider-data-and-plan.md); hosted trials use this runbook through [hosted-trials.md](hosted-trials.md).
+
+## 1. What the controls do
+
+One row, `chat_task_controls`, read by triggers:
+
+| Control | Default | Effect |
+|---|---|---|
+| `starts_open` | `true` | `false` refuses every new run: accepting a task, a queued follow-up and, later, "Continue in background". Work in flight, Stop, owner commands, read-backs, settlement, promoting an accepted follow-up and recovery continue. Owners see "New background tasks are paused. Quick replies still work." in place of the reply-mode menu. |
+| `min_worker_contract` | `0` | Workers with a lower contract are refused new operations, and their live leases end. |
+| `draining_deployments` | none | Soft stop: these deployments are refused new operations; an operation in flight finishes and commits. |
+| `fenced_deployments` | none | Hard stop: refused, and their live leases end. |
+| `note` | none | Free text for the next operator, at most 500 characters. |
+
+Each run also has `required_contract`, the oldest worker contract that may advance it. Code that stores run state older workers would mishandle raises it, and a trigger keeps the larger value, so it never falls.
+
+**Worker identity.** Every operation is claimed by inserting its attempt, and the attempt records the claiming worker: its contract (`TASK_WORKER_CONTRACT` in [runtime-fence.ts](../apps/web/lib/chat-runs/runtime-fence.ts), 1 from this change) and its deployment (Vercel's `VERCEL_DEPLOYMENT_ID`, a `dpl_…` ID, or `local` anywhere else). Code built before migration 040 records nothing and counts as contract 0 with no deployment. A refused worker claims nothing, binds no scheduler and records no wait, so it never delays recovery by an allowed deployment. Its Workflow run ends at its next step.
+
+**Release.** After a change, the release ends the leases of hard-stopped workers (their late commits fail; the next allowed claim retires the attempt, and an effect that was executing becomes "unknown" and is read back by ID, never repeated) and frees every unleased run whose latest operation a refused worker claimed, so recovery restarts it on an allowed deployment. An owner wait (paused, or waiting for an approval) stays frozen until the owner answers or it expires.
+
+**Defaults change nothing.** With the defaults every claim is allowed, identity-less ones included, and starts are open. The only standing control is production's `local` fence (section 4).
+
+## 2. The operator route
+
+`/api/internal/chat-task-controls` on the deployment that serves the production domain.
+
+- **Secret.** `CHAT_TASK_OPERATOR_SECRET`, at least 32 random characters, held apart from `CHAT_TASK_DISPATCH_SECRET` and `CRON_SECRET`. Setting it in production is an owner step. Without it, or with a wrong bearer, the route answers 404 like a missing page.
+- **`GET`** returns `{ self, controls, report }`. `self` is the serving deployment's identity, `{ "contract": 1, "deployment": "dpl_…" }`.
+- **`POST`** takes a JSON object of at most 2 KiB with any of `startsOpen` (boolean), `minWorkerContract` (integer), `drain`, `fence`, `restore` (deployment IDs) and `note`. It applies the change, runs the release (retried up to three times on a deadlock), and, after a drain, fence or contract change, a release that freed a run, or `{}`, runs one bounded recovery sweep (it claims at most 16 runs and answers within 15 seconds), so released runs restart within seconds rather than at the next hourly sweep. It returns `{ self, controls, released, swept, report }`. `{}` changes nothing and only releases and sweeps.
+- **Refusals.** 400 for an invalid change, 413 above 2 KiB, 415 for a body that is not JSON. 409 `Refusing to stop the deployment serving this request.` for a drain or fence of `self.deployment`, or a `minWorkerContract` above `self.contract`. 409 `Local workers stay fenced on production.` for `{"restore": "local"}` on production. 503 when the database cannot be reached; a 503 after a change may have applied it, so `GET` and repeat `POST {}`.
+- **`restore`** removes a deployment from both lists.
+
+Call it with the secret in a private header file, so it never appears in a command line or shell history:
+
+```bash
+# Once: a mode-600 file holding the single line "Authorization: Bearer <secret>".
+OPS=https://<production domain>/api/internal/chat-task-controls
+HEADER=~/.config/signloop/chat-task-operator.header
+
+curl -sS -H @"$HEADER" "$OPS"                                    # GET
+curl -sS -H @"$HEADER" -H 'Content-Type: application/json' \
+  -d '{"startsOpen": false, "note": "Paused for the deploy"}' "$OPS"   # POST
+```
+
+Protected previews are reached with `vercel curl`, as the hosted trials do.
+
+The same changes work by psql, without the app, for an emergency or when the route is unavailable. Run the release as its own statement after the change:
+
+```sql
+SELECT * FROM set_chat_task_controls(p_starts_open => false, p_note => 'Paused for the deploy');
+SELECT * FROM release_chat_task_workers();
+SELECT chat_task_drain_report(1);  -- the argument is the serving deployment's contract
+```
+
+`set_chat_task_controls` takes `p_starts_open`, `p_min_worker_contract`, `p_drain`, `p_fence`, `p_restore` and `p_note`; a missing argument keeps its value. psql never protects the serving deployment, so compare with `GET`'s `self` first.
+
+## 3. Reading the drain report
+
+Counts, worker identities and opaque run IDs only, across every owner; never a task's text, an owner or a receipt.
+
+- `controls`: the row above.
+- `runs`: active runs by status, `queued`, `stopping`, `waitingOnOwner`, `byRequiredContract` and `parked` (runs that need a newer contract than the serving deployment's).
+- `effects`: `executing`, `unknown` (awaiting read-back by any allowed worker), `approvedPending`, `proposed`.
+- `jobs`: computation jobs running, `synchronous` and `submitted`.
+- `readGroupsUnfolded`, `delegationsOpen`, `sandboxCleanup` (`pending`, `overdue`), `dispatch` (`starting`, `due`).
+- `workers[]`: one entry per worker identity among active runs' operations, with `openAttempts`, `liveLeases`, `boundRunsLastAdvanced`, `executingEffects`, `lastClaimAt`, `allowed`, `hardFenced` and `readyToRetire`. Contract 0 with a `null` deployment is code from before migration 040.
+- `outstandingRunIds`: up to 20 runs with an executing or unknown effect, a live lease of a refused worker, or a parked state.
+
+A worker is **ready to retire** once it is refused and holds no live lease, last advanced no run still bound to a scheduler, and has no effect executing. Open attempts whose lease has ended and unknown effects do not block it: the next allowed claim retires the attempts, and any allowed worker reads the effects back on the run's next wake, on the owner's Check or Stop, or at the 24-hour expiry.
+
+## 4. Production keeps `local` fenced
+
+A development machine connected to the production database claims as `local`. Production keeps that deployment fenced in three ways:
+
+1. The maintenance cron (`/api/cron/storage-cleanup`, daily and hourly from the operator's timer), on production only and only when production has its own deployment ID, writes the `local` fence after its recovery sweep whenever it is missing. Without `VERCEL_DEPLOYMENT_ID` production would claim as `local` itself, so the cron logs `Task worker identity unavailable.` and fences nothing.
+2. The route refuses `{"restore": "local"}` on production.
+3. The first deploy applies it at once (section 5, step 2).
+
+If migration 040 ever reaches the production database before the merge, for example through a local dev server pointed at production, apply the fence by psql immediately:
+
+```sql
+SELECT fence_local_workers();
+SELECT * FROM release_chat_task_workers();
+```
+
+Preview databases copy production's row when they are created. Previews claim with their own deployment IDs, so the fence never affects them.
+
+## 5. Procedures
+
+`POST` means the operator route through the production domain (section 2).
+
+1. **Stop new starts now.** `POST {"startsOpen": false, "note": "…"}`, or by psql `SELECT * FROM set_chat_task_controls(p_starts_open => false);`. Reopen with `{"startsOpen": true}`.
+2. **First production deploy of migration 040.** `GET` and confirm `self.deployment` is a `dpl_…` ID, not `local` (Vercel's system environment variables must be exposed). Then `POST {"fence": "local"}`; the cron keeps it from then on.
+3. **Compatible deploy.** Promote the new deployment. `POST {"drain": "<old dpl id>"}`. Repeat `POST {}` each minute until that worker is `readyToRetire`. Optionally cancel its pinned Workflow runs in the dashboard, which only saves invocations. Keep or delete the old deployment.
+4. **Rollback to an earlier deployment.**
+   1. If the bad deployment is doing harm right now, fence it before promoting, by psql: `SELECT * FROM set_chat_task_controls(p_fence => '<bad id>'); SELECT * FROM release_chat_task_workers();`. While the bad deployment still serves production this pauses all task work until the next step. The route cannot do this, because it refuses to fence the deployment serving it.
+   2. Instant-rollback (promote) the earlier deployment.
+   3. `POST {"fence": "<bad id>"}` through the production domain, which the earlier deployment now serves (idempotent if step 1 ran). The route releases leases and runs the bounded sweep.
+   4. Repeat `POST {}` until the bad worker is `readyToRetire`. `effects.unknown` resolve by read-back on the next wake, the owner's Check or Stop, or the 24-hour expiry (`outstandingRunIds`).
+   5. If `runs.parked` is above 0, the earlier deployment's contract is below those runs' `required_contract`. They are safe and untouched: no older worker can claim them, so nothing is lost. They resume when a deployment with that contract serves again (roll forward with a fixed build). Their owners see them waiting, and a Stop is recorded at once but settles only then. Never lower `required_contract`. To avoid parking, before rolling back a deploy that raised the contract, turn off the switch that creates such runs and wait, when time allows, until `byRequiredContract` above the target reaches 0.
+   6. Reopen starts if procedure 1 ran. `POST {"restore": "<bad id>"}` only after the bad code is gone.
+5. **Contract-raising deploy.** Nothing global is needed for safety, because runs that use the new state require the new contract. To retire all older code afterwards: `POST {"minWorkerContract": N}`.
+6. **Code built before migration 040.** `POST {"minWorkerContract": 1}` fences it (it claims as contract 0).
+7. **Never stop the serving deployment.** The route refuses; psql users compare with `GET`'s `self` first.
+
+The parallel-read rollback in [agent-loop-validation.md](agent-loop-validation.md) (turn the switches off, wait for the drain query) still applies to those switches; the drain report's `readGroupsUnfolded` is the same count.

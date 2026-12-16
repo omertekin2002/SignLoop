@@ -96,6 +96,31 @@ export function taskFailure(error: unknown) {
           },
           409,
         );
+      case "closed":
+        return taskJson(
+          {
+            error:
+              "New background tasks are paused. Choose a quick reply, or try again later.",
+            code: "closed",
+          },
+          409,
+        );
+      case "ineligible":
+        return taskJson(
+          {
+            error: "This request can't start a background task.",
+            code: "ineligible",
+          },
+          409,
+        );
+      case "unavailable":
+        return taskJson(
+          {
+            error: "Background tasks aren't available for this chat.",
+            code: "unavailable",
+          },
+          409,
+        );
     }
   }
   // Never serialize an upstream, validation or database error into the reply.

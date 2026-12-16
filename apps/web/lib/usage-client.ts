@@ -26,6 +26,10 @@ function isCount(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
 }
 
+function isPausedReason(value: unknown): value is "closed" | "allowance" {
+  return value === "closed" || value === "allowance";
+}
+
 function isInstant(value: unknown): value is string {
   return typeof value === "string" && Number.isFinite(Date.parse(value));
 }
@@ -76,6 +80,9 @@ export function parseUsageResponse(value: unknown): UsageResponse | null {
           ...(value.tasks.files === true ? { files: true } : {}),
           ...(value.tasks.files === true && value.tasks.compute === true
             ? { compute: true }
+            : {}),
+          ...(isPausedReason(value.tasks.paused)
+            ? { paused: value.tasks.paused }
             : {}),
         }
       : undefined;
