@@ -2,6 +2,7 @@ import { OPENROUTER_MODELS } from "@/lib/model-settings";
 import { REPLAY_BASE_URL, ReplayViolation } from "../transport";
 import { REPLAY_MODEL } from "../harness";
 import type { AgentProfile, ScriptedStep } from "./case-schema";
+import { replayCallTokens, type TokenUsage } from "./usage";
 
 /**
  * A scripted chat model behind the streaming Responses API, the protocol the chat engine's
@@ -30,6 +31,8 @@ export type ModelCall = {
   /** Characters in the request body, and in its tool definitions alone. */
   requestCharacters: number;
   toolDefinitionCharacters: number;
+  /** Normalized token proxy for a completed streamed step; null for refused or failed calls. */
+  tokens: TokenUsage | null;
   /** The step this call was answered with; null when the call was refused. */
   served: ScriptedStep | null;
 };
@@ -81,6 +84,7 @@ function offeredTools(body: Record<string, unknown> | null): string[] {
 export function streamedStepEvents(
   step: ScriptedStep,
   index: number,
+  tokens: TokenUsage = replayCallTokens(null, step),
 ): Record<string, unknown>[] {
   const id = `resp_eval_${index}`;
   const response = {
@@ -175,7 +179,11 @@ export function streamedStepEvents(
       ...response,
       status: "completed",
       incomplete_details: null,
-      usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
+      usage: {
+        input_tokens: tokens.input,
+        output_tokens: tokens.output,
+        total_tokens: tokens.input + tokens.output,
+      },
     },
   });
   return events;
@@ -288,6 +296,7 @@ export function createModelReplay(
       ]),
       requestCharacters: rawBody?.length ?? 0,
       toolDefinitionCharacters: JSON.stringify(body?.tools ?? []).length,
+      tokens: null,
       served: null,
     };
     calls.push(call);
@@ -334,10 +343,15 @@ export function createModelReplay(
         },
       );
     }
-    return new Response(eventStream(streamedStepEvents(step, call.index)), {
-      status: 200,
-      headers: { "Content-Type": "text/event-stream; charset=utf-8" },
-    });
+    const tokens = replayCallTokens(body, step);
+    call.tokens = tokens;
+    return new Response(
+      eventStream(streamedStepEvents(step, call.index, tokens)),
+      {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+      },
+    );
   };
 
   return {

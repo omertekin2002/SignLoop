@@ -306,7 +306,10 @@ database("hosted trial SQL on the real schema", () => {
           [t.id],
         )
       )[0],
-    ).toEqual({ status: "completed", content: answer });
+    ).toEqual({
+      status: "completed",
+      content: `${answer}\n\n_Reviewed for:_ \`Say hello.\``,
+    });
     expect((await rows<{ n: number }>(STORED, [t.id, late]))[0]!.n).toBe(0);
     const held = await rows(
       `SELECT outcome, charged = reservation AS "chargedInFull" FROM chat_run_attempts
@@ -427,7 +430,10 @@ database("hosted trial SQL on the real schema", () => {
           [t.id],
         )
       )[0],
-    ).toEqual({ status: "completed", content: answer });
+    ).toEqual({
+      status: "completed",
+      content: `${answer}\n\n_Reviewed for:_ \`Offline only.\` · \`Name the checkpoint in the notes and its minute.\``,
+    });
     expect((await rows<{ n: number }>(STORED, [t.id, late]))[0]!.n).toBe(0);
     expect(
       await rows("SELECT id, state FROM chat_run_actions WHERE run_id = $1 AND tool = 'read_file'", [t.id]),

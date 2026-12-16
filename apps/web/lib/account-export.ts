@@ -48,6 +48,8 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[]): string
     "                 Inspect scripts before running any downloaded code.",
     '                 A source the task read in a browser also has "browserState", what the',
     '                 page showed, and "screenshot", a PNG whose "digest" is its SHA-256.',
+    '                 A browser session\'s capture also has "browserSteps", the steps that led',
+    '                 to it, and "browserLocation", the address the page showed.',
     "                 Calendar tasks can include private invitation drafts and decisions.",
     "calendar.json    Your connected Google Calendar account and permission, if present.",
     "                 Credentials and sign-in details are excluded.",

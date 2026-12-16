@@ -846,7 +846,7 @@ database("parallel read groups and streamed capabilities", () => {
       expect((await t.load()).usage.attempts).toBe(177 + read);
     }
     expect(await t.advance()).toEqual({ state: "done" });
-    expect(await t.snapshot()).toMatchObject({ status: "partial" });
+    expect(await t.snapshot()).toMatchObject({ status: "blocked" });
     expect((await t.turn())![1]!.content).toContain(
       "This task reached its usage limit.",
     );

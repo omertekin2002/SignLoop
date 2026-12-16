@@ -3656,7 +3656,8 @@ export async function deleteProjectForUser(input: {
 const DELETE_ACCOUNT_STATEMENTS = [
   "DELETE FROM chat_messages m USING chat_threads t WHERE t.id = m.thread_id AND t.user_id = $1",
   // Cascades to chat_attachments, chat_files, chat_file_objects (private cleanup outbox) and tasks (chat_runs), whose commands,
-  // events, actions, attempts, source captures and draft files cascade from the run in turn. The
+  // events, actions, attempts, source captures, draft files and frozen browser page cache
+  // (chat_browser_copies, an operational cache never exported) cascade from the run in turn. The
   // thread row locks before its runs, and a worker still writing a run is waited for and swept.
   // Its delayed writes then fail their foreign keys or match no row, so nothing is recreated.
   "DELETE FROM chat_threads WHERE user_id = $1",
@@ -3869,6 +3870,12 @@ export type AccountExportData = {
     browserState?: string;
     /** The capture's PNG, whose bytes are read with getChatRunScreenshotForUser. */
     screenshot?: { sizeBytes: number; digest: string };
+    /** The browser session (browser_open action id) this capture belongs to. */
+    browserSession?: string;
+    /** The address the page showed when the browser captured it. */
+    browserLocation?: string;
+    /** The confirmed steps that led to this capture. */
+    browserSteps?: Array<{ label: string; url?: string }>;
   }>;
   /** Every draft file version; bytes are read one at a time with getChatRunFileForUser. */
   chatRunFiles: Array<{
@@ -4067,9 +4074,11 @@ export type AccountExportChatRun = {
 // Every query is scoped to the owner, directly or through an owned parent, with the same reach as
 // DELETE_ACCOUNT_STATEMENTS. Operational rows (leases, admissions, budgets, the storage outbox and
 // the login mapping) are never read, nor are a task's leases, dispatch state, attempts, usage,
-// private checkpoint, tool inputs and results. Chat file, image, task draft and screenshot bytes
-// stay in the database; the archive loads them one at a time with getChatFileForUser,
-// getChatImageForUser, getChatRunFileForUser and getChatRunScreenshotForUser.
+// private checkpoint, tool inputs and results, or its frozen browser page cache
+// (chat_browser_copies, a cascaded operational cache dropped when a run ends and never exported).
+// Chat file, image, task draft and screenshot bytes stay in the database; the archive loads them
+// one at a time with getChatFileForUser, getChatImageForUser, getChatRunFileForUser and
+// getChatRunScreenshotForUser.
 const ACCOUNT_EXPORT_QUERIES = {
   contracts: `SELECT id, project_id AS "projectId", title, status, text_content AS "textContent",
       extraction_warning AS "extractionWarning", confirmed_jurisdiction AS "confirmedJurisdiction",
@@ -4168,7 +4177,9 @@ const ACCOUNT_EXPORT_QUERIES = {
   chatRunSources: `SELECT s.run_id AS "runId", s.id, s.source_url AS url, s.title, s.status AS "httpStatus",
       s.passage, s.digest, s.captured_at AS "capturedAt", s.browser_state AS "browserState",
       CASE WHEN s.screenshot IS NOT NULL THEN jsonb_build_object(
-        'sizeBytes', octet_length(s.screenshot), 'digest', s.screenshot_digest) END AS screenshot
+        'sizeBytes', octet_length(s.screenshot), 'digest', s.screenshot_digest) END AS screenshot,
+      s.browser_session AS "browserSession", s.browser_location AS "browserLocation",
+      s.browser_steps AS "browserSteps"
     FROM chat_run_sources s JOIN chat_runs r ON r.id = s.run_id JOIN chat_threads t ON t.id = r.thread_id
     WHERE t.user_id = $1 ORDER BY r.created_at, r.id, s.captured_at, s.id`,
   // Publishing keeps a version's id as its chat download's id (migration 030).
@@ -4284,15 +4295,24 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
       chatRunJobs: await read(ACCOUNT_EXPORT_QUERIES.chatRunJobs),
       chatRunSources: (
         await read<
-          Omit<AccountExportData["chatRunSources"][number], "browserState" | "screenshot"> & {
+          Omit<
+            AccountExportData["chatRunSources"][number],
+            "browserState" | "screenshot" | "browserSession" | "browserLocation" | "browserSteps"
+          > & {
             browserState: string | null;
             screenshot: { sizeBytes: number; digest: string } | null;
+            browserSession: string | null;
+            browserLocation: string | null;
+            browserSteps: Array<{ label: string; url?: string }> | null;
           }
         >(ACCOUNT_EXPORT_QUERIES.chatRunSources)
-      ).map(({ browserState, screenshot, ...source }) => ({
+      ).map(({ browserState, screenshot, browserSession, browserLocation, browserSteps, ...source }) => ({
         ...source,
         ...(browserState === null ? {} : { browserState }),
         ...(screenshot ? { screenshot } : {}),
+        ...(browserSession === null ? {} : { browserSession }),
+        ...(browserLocation === null ? {} : { browserLocation }),
+        ...(browserSteps === null ? {} : { browserSteps }),
       })),
       chatRunFiles: await read(ACCOUNT_EXPORT_QUERIES.chatRunFiles),
       settings: (await read<Omit<UserSettingsRecord, "userId">>(ACCOUNT_EXPORT_QUERIES.settings))[0] ?? null,

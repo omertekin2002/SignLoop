@@ -14,7 +14,11 @@ import {
   taskComputeEnabled,
   taskFilesEnabled,
   taskBrowserEnabled,
+  taskPartialDeliveryEnabled,
 } from "./policy";
+import { TASK_POLICY_VERSION } from "./policy-version";
+import { escapeMarkdown, replyNotes } from "./notes";
+import { coverageSatisfied, itemLabel } from "./records";
 import { effectDigest, effectSummary, readEffects } from "./approvals";
 import { currentCalendar } from "./calendar/access";
 import { readCalendarActions,calendarDigest } from "./calendar/evidence";
@@ -42,7 +46,7 @@ import {
   type SourceCapture,
 } from "./types";
 
-export const CHECK_VERSION = "files-v1+review-v1";
+export const CHECK_VERSION = "files-v2+review-v2";
 type CheckedPage = Pick<
   SourceCapture,
   | "id"
@@ -80,15 +84,20 @@ export function evidenceDigest(
 
 export function candidateDigest(work: RunWork) {
   return canonicalDigest({
+    policy: TASK_POLICY_VERSION,
     candidate: work.candidate,
     requirements: work.requirements,
     amendments: work.amendments,
     evidenceDigest: work.evidenceDigest,
     ...(work.effectDigest ? { effectDigest: work.effectDigest } : {}),
-    ...(work.calendarDigest ? {calendarDigest:work.calendarDigest} : {}),
+    ...(work.calendarDigest ? { calendarDigest: work.calendarDigest } : {}),
     ...(work.quoteChecks ? { quoteChecks: work.quoteChecks } : {}),
     ...(work.computeProof ? { computeProof: work.computeProof } : {}),
     exceptions: work.exceptions ?? [],
+    assumptions: work.assumptions ?? [],
+    improvements: work.improvements ?? [],
+    reviewPoints: work.reviewPoints ?? [],
+    ...(work.gaps?.length ? { gaps: work.gaps } : {}),
   });
 }
 
@@ -193,14 +202,21 @@ async function authorizePublication(
   row: RunRow,
   pages: CheckedPage[],
   effects: Awaited<ReturnType<typeof readEffects>>,
+  options: { partial?: boolean; late?: boolean } = {},
 ) {
+  const hasGaps = Boolean(row.work.gaps?.length);
   if (
     !canWork(row.userId) ||
-    row.remainingMs <= 0 ||
+    (!options.late && row.remainingMs <= 0) ||
     row.status === "stopping" ||
     row.expiresAt ||
+    row.work.policy !== TASK_POLICY_VERSION ||
     !coversRequest(row) ||
-    !allChecked(row.work, row.goalVersion)
+    !allChecked(row.work, row.goalVersion) ||
+    !coverageSatisfied(row.work, row.goalVersion) ||
+    (options.partial
+      ? !taskPartialDeliveryEnabled(row.userId) || (!options.late && !hasGaps)
+      : hasGaps)
   )
     throw new RunError("unverified");
   const focus = await verifiedFocus(row, db);
@@ -280,7 +296,18 @@ const labels: Record<EndStatus, string> = {
 };
 export type Finish =
   | { status: "completed" }
+  | { status: "partial"; deliver: true; late?: true }
   | { status: Exclude<EndStatus, "completed">; reason: string };
+
+export function isDelivering(
+  finish: Finish,
+): finish is
+  | { status: "completed" }
+  | { status: "partial"; deliver: true; late?: true } {
+  return (
+    finish.status === "completed" || ("deliver" in finish && finish.deliver)
+  );
+}
 
 /** Retries read the already committed turn. No new file or model-supplied answer may
  * be substituted between the last review and this final fenced publication. */
@@ -295,15 +322,15 @@ export async function settleRun(lease: Lease, finish: Finish) {
     if ((row.status === "stopping") !== (finish.status === "cancelled"))
       throw new RunError("stale");
     const effects = await readEffects(db, row);
+    const deliver = isDelivering(finish);
     const status =
       finish.status === "blocked" &&
       effects.some((a) => a.state === "succeeded" && a.receipt)
         ? "partial"
         : finish.status;
     const work = row.work;
-    const reason =
-      finish.status === "completed" ? null : clip(finish.reason.trim(), 4000);
-    if (status !== "completed" && !reason) throw new RunError("invalid");
+    const reason = deliver ? null : clip(finish.reason.trim(), 4000);
+    if (!deliver && !reason) throw new RunError("invalid");
     // A rejected candidate is not even included as a partial answer.
     const pages = (
       await db.query<CheckedPage>(
@@ -312,8 +339,11 @@ export async function settleRun(lease: Lease, finish: Finish) {
         [row.id],
       )
     ).rows;
-    if (status === "completed")
-      await authorizePublication(db, row, pages, effects);
+    if (deliver)
+      await authorizePublication(db, row, pages, effects, {
+        partial: finish.status === "partial",
+        late: finish.status === "partial" && Boolean(finish.late),
+      });
     const sources = pages
       .map((p, i) => ({ ...p, number: i + 1 }))
       .filter((p) => p.status >= 200 && p.status < 300)
@@ -322,26 +352,67 @@ export async function settleRun(lease: Lease, finish: Finish) {
         url,
         number,
       }));
-    const answer =
-      finish.status === "completed"
+    const notes = deliver
+      ? replyNotes(work, row.goalVersion, Boolean(row.input.calendar))
+      : [];
+    const gaps =
+      deliver && finish.status === "partial"
+        ? (work.gaps ?? []).filter((b) => b.goalVersion === row.goalVersion)
+        : [];
+    const notDone = gaps.length
+      ? [
+          "**Not done**\n" +
+            gaps
+              .map(
+                (b) =>
+                  `- ${itemLabel(work, b.requirementId, b.subject, escapeMarkdown)}: ${escapeMarkdown(b.reason)} ${escapeMarkdown(b.unblock)}`,
+              )
+              .join("\n"),
+        ]
+      : [];
+    const obsoleteEffects = effects
+      .filter((a) => a.state === "obsolete" && a.approved)
+      .map(effectSummary)
+      .filter(Boolean);
+    const answer = deliver
+      ? finish.status === "completed"
         ? [
             // A calendar answer is published exactly as verified: it has no web
             // sources, and citation normalization would rewrite the owner's own
             // title or description inside its fence.
             row.input.calendar
               ? work.candidate!.text
-              : appendWebSourcesToMessage(work.candidate!.text, sources, {
-                  readThisTurn: sources.map((s) => s.number),
-                }),
-            ...effects
-              .filter((a) => a.state === "obsolete" && a.approved)
-              .map(effectSummary),
+              : appendWebSourcesToMessage(
+                  [work.candidate!.text, ...notes].join("\n\n"),
+                  sources,
+                  {
+                    readThisTurn: sources.map((s) => s.number),
+                  },
+                ),
+            ...obsoleteEffects,
           ].join("\n\n")
-        : [
-            `**${labels[status]}.** ${reason}`,
-            ...effects.map(effectSummary).filter(Boolean),
-          ].join("\n\n");
-    const files = status === "completed" ? work.candidate!.files : [];
+        : (() => {
+            const header = finish.late
+              ? "**Partial.** Time ran out during final delivery. Every requirement below was checked before the limit."
+              : "**Partial.** Some items aren't done. Everything else below passed its checks.";
+            const body = [
+              header,
+              work.candidate!.text,
+              ...notDone,
+              ...obsoleteEffects,
+              ...notes,
+            ].join("\n\n");
+            return row.input.calendar
+              ? body
+              : appendWebSourcesToMessage(body, sources, {
+                  readThisTurn: sources.map((s) => s.number),
+                });
+          })()
+      : [
+          `**${labels[status]}.** ${reason}`,
+          ...effects.map(effectSummary).filter(Boolean),
+        ].join("\n\n");
+    const files = deliver ? work.candidate!.files : [];
     const publishedBytes = files.reduce((sum, file) => sum + file.size, 0);
     // The archive keeps the draft too. Account for the additional download
     // bytes in the same transaction that copies them into the chat.
@@ -384,12 +455,11 @@ export async function settleRun(lease: Lease, finish: Finish) {
             taskStatus: status,
             model: work.model,
             provider: work.provider,
-            webSources:
-              status === "completed" ? parseWebSources(sources) : undefined,
+            webSources: deliver ? parseWebSources(sources) : undefined,
             contractEvidence: row.focus
               ? [{ id: row.focus.contractId, revision: row.focus.revision }]
               : [],
-            ...(status === "completed" && work.quoteChecks
+            ...(deliver && work.quoteChecks
               ? { quoteChecks: work.quoteChecks }
               : {}),
             // Compute transcripts include script bodies, test data and job

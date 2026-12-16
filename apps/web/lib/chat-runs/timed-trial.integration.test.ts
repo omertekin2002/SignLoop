@@ -1173,7 +1173,10 @@ async function verifyTrial(t: Trial, expect: ExpectStatic, stranger: Owner, guar
   expect(run.work.amendments).toEqual([STEER]);
   expect(messages[0]!.content).toContain(STEER);
   expect(pair).toHaveLength(2);
-  expect(pair![1]!.content).toBe(answer(spec, true));
+  expect(pair![1]!.content).toBe(
+    answer(spec, true) +
+      "\n\n_Reviewed for:_ `Offline only.` · `List the three checkpoints from the notes with their minutes as a numbered list.` · `Also end the file with one line that gives the total of the checkpoint minutes.`",
+  );
   expect(published).toHaveLength(1);
   expect(publishedFile?.data.toString("utf8")).toBe(summary(spec, true));
   expect(await getChatFileForUser(stranger.userId, owner.threadId, published[0]!.id)).toBeNull();

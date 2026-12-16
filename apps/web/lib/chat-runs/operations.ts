@@ -841,7 +841,7 @@ export async function saveStep(lease: Lease, step: StepResult | StepCommit) {
       throw new RunError("budget");
     const { rowCount } = await db.query(
       `UPDATE chat_runs SET status=$2,previous_work=work_json,work_json=$3,usage_json=$4,
-      last_message=$5,state_version=state_version+1,lease_until=NULL,slot_token=NULL,
+      last_message=$5,state_version=state_version+1,lease_until=NULL,slot_token=NULL,fault_count=0,
       frozen_at=CASE WHEN $2='needs_input' THEN clock_timestamp() ELSE NULL END,
       next_wake_at=clock_timestamp()+$6::integer*interval '1 millisecond',
       recover_at=clock_timestamp()+$6::integer*interval '1 millisecond'+interval '3 minutes'

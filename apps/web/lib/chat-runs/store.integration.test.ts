@@ -41,6 +41,7 @@ import {
 } from "./settlement";
 import { getActions, latestDrafts, openDraft, readSources } from "./artifacts";
 import { hostOf } from "./pricing-checks";
+import { TASK_POLICY_VERSION } from "./policy-version";
 import {
   type FileRef,
   type RunInput,
@@ -72,6 +73,8 @@ function checked(run: RunRow, files: FileRef[] = []): RunWork {
   const work: RunWork = {
     ...run.work,
     next: "publish",
+    policy: TASK_POLICY_VERSION,
+    coverage: [],
     evidenceDigest: evidenceDigest([], []),
     candidate: { text: "Checked", goalVersion: run.goalVersion, files },
     requirements: compileGoal(instructionsFor(run)),

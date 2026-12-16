@@ -3,6 +3,7 @@ import type { LoadedAgentCase } from "./dataset";
 import type { AgentRun } from "./harness";
 import { stringLeaves } from "./model-replay";
 import type { AgentMetrics } from "./score";
+import type { MemoryPeakDelta, TokenUsage } from "./usage";
 
 /**
  * What a run cost and how it got there: model calls, provider retries, tool selection and use,
@@ -20,6 +21,12 @@ export type AgentTrace = {
   requests: number;
   resentAnswers: number;
   modelCalls: number;
+  /** Normalized token proxies across completed model calls (total and per call). */
+  tokens: {
+    input: number;
+    output: number;
+    perCall: TokenUsage[];
+  };
   /** Model requests the simulated provider refused, and calls served by the fallback. */
   providerFailures: number;
   fallbackCalls: number;
@@ -44,6 +51,8 @@ export type AgentTrace = {
   outcome: { requirementsUnmet: number | null; falseSuccess: number | null };
   volatile: {
     elapsedMs: number;
+    /** Peak heap and RSS deltas sampled every 20 ms around the case run (floored at 0). */
+    memory: MemoryPeakDelta;
     requestCharacters: number;
     toolDefinitionCharacters: number;
     /** Bytes of the saved files; a PDF's creation date changes its length. */
@@ -121,6 +130,14 @@ export function traceAgentRun(
     : null;
   const files = run.files;
   const has = (key: string) => Object.hasOwn(metrics, key);
+  const perCall = run.calls.flatMap((call) =>
+    call.tokens ? [{ input: call.tokens.input, output: call.tokens.output }] : [],
+  );
+  const tokens = {
+    input: perCall.reduce((total, item) => total + item.input, 0),
+    output: perCall.reduce((total, item) => total + item.output, 0),
+    perCall,
+  };
   return {
     case: loaded.spec.id,
     profile: run.profile,
@@ -128,6 +145,7 @@ export function traceAgentRun(
     requests: run.exchanges.length,
     resentAnswers: run.resent.length,
     modelCalls: run.calls.length,
+    tokens,
     providerFailures: run.calls.filter((call) => call.served?.fail).length,
     fallbackCalls: run.calls.filter((call) => call.endpoint === "fallback")
       .length,
@@ -173,6 +191,7 @@ export function traceAgentRun(
       elapsedMs: Math.round(
         run.exchanges.reduce((total, exchange) => total + exchange.elapsedMs, 0),
       ),
+      memory: run.memory,
       requestCharacters: run.calls.reduce(
         (total, call) => total + call.requestCharacters,
         0,

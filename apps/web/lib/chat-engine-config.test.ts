@@ -44,6 +44,7 @@ describe("chat engine tool settings", () => {
       firecrawlApiKey: "fc-key",
       jinaApiKey: "jina-key",
       jinaDoNotTrack: true,
+      failOnOriginError: true,
     });
     expect(config.httpFetchConfig()).toEqual({
       userAgent: "SignLoop/1.0 (+https://signloop.test)",

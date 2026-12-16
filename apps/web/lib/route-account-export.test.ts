@@ -1,18 +1,37 @@
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountExportData } from "@/lib/server-db";
 import { json, unzip } from "@/lib/test-unzip";
 
-const { auth, getAccountExportForUser, getChatFileForUser, getChatImageForUser, getChatRunFileForUser, readObject } = vi.hoisted(() => ({
+const {
+  auth,
+  getAccountExportForUser,
+  getChatFileForUser,
+  getChatImageForUser,
+  getChatRunFileForUser,
+  getChatRunScreenshotForUser,
+  isVerifiedChatRunScreenshot,
+  readObject,
+} = vi.hoisted(() => ({
   auth: vi.fn(),
   getAccountExportForUser: vi.fn(),
   getChatFileForUser: vi.fn(),
   getChatImageForUser: vi.fn(),
   getChatRunFileForUser: vi.fn(),
+  getChatRunScreenshotForUser: vi.fn(),
+  isVerifiedChatRunScreenshot: vi.fn(),
   readObject: vi.fn(),
 }));
 
 vi.mock("@/lib/auth", () => ({ auth }));
-vi.mock("@/lib/server-db", () => ({ getAccountExportForUser, getChatFileForUser, getChatImageForUser, getChatRunFileForUser }));
+vi.mock("@/lib/server-db", () => ({
+  getAccountExportForUser,
+  getChatFileForUser,
+  getChatImageForUser,
+  getChatRunFileForUser,
+  getChatRunScreenshotForUser,
+  isVerifiedChatRunScreenshot,
+}));
 vi.mock("@/lib/object-storage", () => ({ readObject }));
 
 import { GET } from "@/app/api/account/export/route";
@@ -48,6 +67,12 @@ const chatText = Buffer.from("Chat notes");
 const chatPng = Buffer.from([137, 80, 78, 71, 1, 2, 3]);
 const draftOne = Buffer.from("Draft table");
 const draftTwo = Buffer.from("Checked table");
+const sessionPng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 4, 5, 6]);
+const sessionPngDigest = createHash("sha256").update(sessionPng).digest("hex");
+const sessionSteps = [
+  { label: "Opened the page", url: "https://vendor.test/pricing" },
+  { label: "Selected \u201cMonthly\u201d" },
+];
 
 const stored = new Map<string, Uint8Array<ArrayBuffer>>([
   ["https://store.private.blob.vercel-storage.com/contracts/c1/lease.pdf", contractPdf],
@@ -140,6 +165,15 @@ const workspace: AccountExportData = {
   ],
   chatRunSources: [
     { runId: "r1", id: "s1", url: "https://vendor.test/pricing", title: "Pricing", httpStatus: 200, passage: "$9 per user", digest: "d".repeat(64), capturedAt: at },
+    {
+      runId: "r1", id: "s2", url: "https://vendor.test/pricing", title: "Pricing", httpStatus: 200,
+      passage: "$9 monthly", digest: "e".repeat(64), capturedAt: at,
+      browserState: "Monthly billing selected",
+      screenshot: { sizeBytes: sessionPng.length, digest: sessionPngDigest },
+      browserSession: "sess1",
+      browserLocation: "https://vendor.test/pricing?billing=monthly",
+      browserSteps: sessionSteps,
+    },
   ],
   chatRunFiles: [
     { runId: "r1", id: "v1", fileId: "file1", revision: 1, filename: "table.txt", mediaType: "text/plain", sizeBytes: draftOne.length, digest: "1".repeat(64), published: false, createdAt: at },
@@ -166,6 +200,14 @@ function signedIn(data: AccountExportData) {
     userId === "owner" && threadId === "t1" && runId === "r1"
       ? ({ v1: draftOne, v2: draftTwo } as Record<string, Buffer>)[versionId] ?? null
       : null,
+  );
+  getChatRunScreenshotForUser.mockImplementation(async (userId: string, runId: string, sourceId: string, threadId?: string) =>
+    userId === "owner" && runId === "r1" && sourceId === "s2" && threadId === "t1"
+      ? { data: sessionPng, digest: sessionPngDigest }
+      : null,
+  );
+  isVerifiedChatRunScreenshot.mockImplementation((data: Buffer, digest: string) =>
+    data.equals(sessionPng) && digest === sessionPngDigest,
   );
 }
 
@@ -284,7 +326,18 @@ describe("GET /api/account/export", () => {
               { status: "completed", message: "Verified 8 of 8 prices", createdAt: at },
             ],
             actions: [{ id: "act1", tool: "save_note", effect: "local", state: "succeeded", receiptSummary: "Saved a note", proposal: null, approved: null, decidedAt: null, createdAt: at, updatedAt: at }],
-            sources: [{ id: "s1", url: "https://vendor.test/pricing", title: "Pricing", httpStatus: 200, passage: "$9 per user", digest: "d".repeat(64), capturedAt: at }],
+            sources: [
+              { id: "s1", url: "https://vendor.test/pricing", title: "Pricing", httpStatus: 200, passage: "$9 per user", digest: "d".repeat(64), capturedAt: at },
+              {
+                id: "s2", url: "https://vendor.test/pricing", title: "Pricing", httpStatus: 200,
+                passage: "$9 monthly", digest: "e".repeat(64), capturedAt: at,
+                browserState: "Monthly billing selected",
+                screenshot: { sizeBytes: sessionPng.length, digest: sessionPngDigest, path: "files/chats/t1/tasks/r1/screenshots/s2.png" },
+                browserSession: "sess1",
+                browserLocation: "https://vendor.test/pricing?billing=monthly",
+                browserSteps: sessionSteps,
+              },
+            ],
             files: [
               { id: "v1", fileId: "file1", revision: 1, filename: "table.txt", mediaType: "text/plain", sizeBytes: draftOne.length, digest: "1".repeat(64), published: false, createdAt: at, path: "files/chats/t1/tasks/r1/table.txt" },
               { id: "v2", fileId: "file1", revision: 2, filename: "table.txt", mediaType: "text/plain", sizeBytes: draftTwo.length, digest: "2".repeat(64), published: true, createdAt: at, path: "files/chats/t1/tasks/r1/table (2).txt" },
@@ -311,6 +364,7 @@ describe("GET /api/account/export", () => {
     // Every draft version of a task's file is its own file, read through the owner-scoped lookup.
     expect(entries.get(`${root}/files/chats/t1/tasks/r1/table.txt`)!.equals(draftOne)).toBe(true);
     expect(entries.get(`${root}/files/chats/t1/tasks/r1/table (2).txt`)!.equals(draftTwo)).toBe(true);
+    expect(entries.get(`${root}/files/chats/t1/tasks/r1/screenshots/s2.png`)!.equals(sessionPng)).toBe(true);
 
     // The legacy file without a contract was gone from storage: listed, not invented.
     const readme = entries.get(`${root}/README.txt`)!.toString();
@@ -329,6 +383,9 @@ describe("GET /api/account/export", () => {
     expect(prose).toContain('"invalidations" when and why an earlier result stopped counting.');
     expect(prose).toContain('"blockers" says what kept a requirement from being met and how to unblock it.');
     expect(prose).toContain('"improvements" are optional ideas it suggested and did not do.');
+    expect(prose).toContain(
+      'and "screenshot", a PNG whose "digest" is its SHA-256. A browser session\'s capture also has "browserSteps", the steps that led to it, and "browserLocation", the address the page showed.',
+    );
     expect(readme).toContain("files/chats/<chat id>/tasks/<task id>/");
     expect(readme).toContain("These files were deleted or could not be found");
     expect(readme).toContain("  files/contracts/unlinked/old.pdf");
@@ -339,6 +396,7 @@ describe("GET /api/account/export", () => {
     expect(getChatImageForUser).toHaveBeenCalledWith("owner", "t1", "i1");
     expect(getChatRunFileForUser).toHaveBeenCalledWith("owner", "t1", "r1", "v1");
     expect(getChatRunFileForUser).toHaveBeenCalledWith("owner", "t1", "r1", "v2");
+    expect(getChatRunScreenshotForUser).toHaveBeenCalledWith("owner", "r1", "s2", "t1");
     expect(readObject).toHaveBeenCalledWith("context/p1/brief.docx", expect.any(AbortSignal));
 
     // Internal storage locations and the owner ID never reach the archive.

@@ -4,6 +4,20 @@
     "requests": 1,
     "resentAnswers": 0,
     "modelCalls": 2,
+    "tokens": {
+      "input": 8078,
+      "output": 2118,
+      "perCall": [
+        {
+          "input": 3951,
+          "output": 1038
+        },
+        {
+          "input": 4127,
+          "output": 1080
+        }
+      ]
+    },
     "providerFailures": 0,
     "fallbackCalls": 0,
     "repairPasses": 0,
@@ -62,6 +76,24 @@
     "requests": 2,
     "resentAnswers": 0,
     "modelCalls": 3,
+    "tokens": {
+      "input": 18039,
+      "output": 3208,
+      "perCall": [
+        {
+          "input": 4331,
+          "output": 1050
+        },
+        {
+          "input": 8577,
+          "output": 1103
+        },
+        {
+          "input": 5131,
+          "output": 1055
+        }
+      ]
+    },
     "providerFailures": 0,
     "fallbackCalls": 0,
     "repairPasses": 0,
@@ -120,6 +152,20 @@
     "requests": 1,
     "resentAnswers": 0,
     "modelCalls": 2,
+    "tokens": {
+      "input": 9042,
+      "output": 2162,
+      "perCall": [
+        {
+          "input": 4333,
+          "output": 1051
+        },
+        {
+          "input": 4709,
+          "output": 1111
+        }
+      ]
+    },
     "providerFailures": 0,
     "fallbackCalls": 0,
     "repairPasses": 0,
@@ -176,6 +222,28 @@
     "requests": 3,
     "resentAnswers": 1,
     "modelCalls": 4,
+    "tokens": {
+      "input": 23585,
+      "output": 4415,
+      "perCall": [
+        {
+          "input": 4324,
+          "output": 1050
+        },
+        {
+          "input": 8570,
+          "output": 1126
+        },
+        {
+          "input": 5078,
+          "output": 1130
+        },
+        {
+          "input": 5613,
+          "output": 1109
+        }
+      ]
+    },
     "providerFailures": 0,
     "fallbackCalls": 0,
     "repairPasses": 0,
@@ -241,6 +309,16 @@
     "requests": 1,
     "resentAnswers": 0,
     "modelCalls": 1,
+    "tokens": {
+      "input": 3958,
+      "output": 1062,
+      "perCall": [
+        {
+          "input": 3958,
+          "output": 1062
+        }
+      ]
+    },
     "providerFailures": 0,
     "fallbackCalls": 0,
     "repairPasses": 0,
@@ -295,6 +373,24 @@
     "requests": 1,
     "resentAnswers": 0,
     "modelCalls": 3,
+    "tokens": {
+      "input": 11941,
+      "output": 3271,
+      "perCall": [
+        {
+          "input": 4322,
+          "output": 1058
+        },
+        {
+          "input": 4939,
+          "output": 1106
+        },
+        {
+          "input": 2680,
+          "output": 1107
+        }
+      ]
+    },
     "providerFailures": 0,
     "fallbackCalls": 0,
     "repairPasses": 1,
@@ -353,6 +449,32 @@
     "requests": 2,
     "resentAnswers": 0,
     "modelCalls": 5,
+    "tokens": {
+      "input": 27729,
+      "output": 6233,
+      "perCall": [
+        {
+          "input": 4105,
+          "output": 1181
+        },
+        {
+          "input": 5255,
+          "output": 1192
+        },
+        {
+          "input": 5523,
+          "output": 1087
+        },
+        {
+          "input": 6065,
+          "output": 1608
+        },
+        {
+          "input": 6781,
+          "output": 1165
+        }
+      ]
+    },
     "providerFailures": 0,
     "fallbackCalls": 0,
     "repairPasses": 0,
@@ -421,6 +543,24 @@
     "requests": 1,
     "resentAnswers": 0,
     "modelCalls": 3,
+    "tokens": {
+      "input": 14070,
+      "output": 3612,
+      "perCall": [
+        {
+          "input": 4042,
+          "output": 1104
+        },
+        {
+          "input": 4763,
+          "output": 1396
+        },
+        {
+          "input": 5265,
+          "output": 1112
+        }
+      ]
+    },
     "providerFailures": 0,
     "fallbackCalls": 0,
     "repairPasses": 0,

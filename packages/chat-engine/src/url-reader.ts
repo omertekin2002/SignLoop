@@ -25,6 +25,8 @@ export type UrlReaderConfig = {
   quietFallback?: boolean;
   /** Send Jina Reader `DNT: 1`, which asks it not to cache the request's result. Off by default. */
   jinaDoNotTrack?: boolean;
+  /** Treat a Firecrawl scrape whose origin returned HTTP 4xx/5xx as unavailable without falling back to Jina. Off by default. */
+  failOnOriginError?: boolean;
 };
 
 /** The provider status is distinct from the origin site's response. */
@@ -39,9 +41,21 @@ class ReaderResponseError extends Error {
   }
 }
 
+/** The origin site returned an HTTP error, reported in metadata by a reader that answered 200. */
+class OriginStatusError extends Error {
+  readonly status: number;
+  constructor(provider: string, status: number) {
+    super(`${provider} reported origin HTTP ${status}`);
+    this.status = status;
+  }
+}
+
 export class UrlReadError extends Error {
   get status() {
-    return this.cause instanceof ReaderResponseError ? this.cause.status : undefined;
+    return this.cause instanceof ReaderResponseError ||
+      this.cause instanceof OriginStatusError
+      ? this.cause.status
+      : undefined;
   }
   get retryAfter() {
     return this.cause instanceof ReaderResponseError ? this.cause.retryAfter : undefined;
@@ -99,6 +113,7 @@ function sanitizeTitle(value: unknown, fallback: string): string {
 async function readWithFirecrawl(
   url: URL,
   apiKey: string,
+  failOnOriginError: boolean,
   signal: AbortSignal,
 ): Promise<Omit<ReadUrlResult, "truncated">> {
   const response = await fetch(FIRECRAWL_SCRAPE_URL, {
@@ -122,9 +137,19 @@ async function readWithFirecrawl(
     success?: boolean;
     data?: {
       markdown?: string;
-      metadata?: { title?: string };
+      metadata?: { title?: string; statusCode?: number };
     };
   };
+  const originStatus = payload.data?.metadata?.statusCode;
+  if (
+    failOnOriginError &&
+    payload.success &&
+    typeof originStatus === "number" &&
+    Number.isInteger(originStatus) &&
+    originStatus >= 400
+  ) {
+    throw new OriginStatusError("Firecrawl", originStatus);
+  }
   const content = payload.data?.markdown?.trim();
   if (!payload.success || !content)
     throw new Error("Firecrawl returned no markdown");
@@ -184,9 +209,14 @@ export async function readUrl(
     let result: Omit<ReadUrlResult, "truncated"> | null = null;
     if (firecrawlKey) {
       try {
-        result = await readWithFirecrawl(url, firecrawlKey, signal);
+        result = await readWithFirecrawl(
+          url,
+          firecrawlKey,
+          options?.config?.failOnOriginError === true,
+          signal,
+        );
       } catch (error) {
-        if (signal.aborted) throw error;
+        if (signal.aborted || error instanceof OriginStatusError) throw error;
         if (!options?.config?.quietFallback) console.warn(
           "Firecrawl read failed, falling back to Jina:",
           getErrorMessage(error),

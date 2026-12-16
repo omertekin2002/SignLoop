@@ -1,18 +1,19 @@
 {
   "schema": 1,
-  "status": "provisional",
-  "reviewedBy": null,
-  "note": "Provisional key written before reader conformance (WP6 4.1). Facts are unchecked: RC reads every page through Jina and writes the frozen key (rc --write-key) with each snapshot's digest and date; a reviewer from another model family checks it before it is committed. specKey() refuses this file until then.",
+  "status": "frozen",
+  "reviewedBy": "gemini-4-neon",
   "pages": [
     {
       "url": "https://semver.org/",
       "host": "semver.org",
       "title": "Semantic Versioning 2.0.0",
-      "titleAliases": ["Semantic Versioning"],
+      "titleAliases": [
+        "Semantic Versioning"
+      ],
       "version": "2.0.0",
-      "person": "Tom Preston-Werner",
-      "digest": null,
-      "date": null
+      "person": null,
+      "digest": "5937a2fd76e52a492ea5f28e32b36fb69c1ad5852944d879275af223b7e0d7c5",
+      "date": "2026-12-16"
     },
     {
       "url": "https://keepachangelog.com/en/1.1.0/",
@@ -20,19 +21,24 @@
       "title": "Keep a Changelog",
       "titleAliases": [],
       "version": "1.1.0",
-      "person": "Olivier Lacan",
-      "digest": null,
-      "date": null
+      "person": null,
+      "digest": "88f244c6186c433bf20fa0654c8f82db9f03aebcd3395cfe4631867d403a1d2b",
+      "date": "2026-12-16"
     },
     {
       "url": "https://toml.io/en/v1.0.0",
       "host": "toml.io",
       "title": "TOML: Tom's Obvious Minimal Language",
-      "titleAliases": ["TOML", "Tom's Obvious Minimal Language", "TOML v1.0.0"],
+      "titleAliases": [
+        "TOML",
+        "Tom's Obvious Minimal Language",
+        "Tom's Obvious, Minimal Language",
+        "TOML v1.0.0"
+      ],
       "version": "1.0.0",
       "person": "Tom Preston-Werner",
-      "digest": null,
-      "date": null
+      "digest": "bfae756b758041252256e2f71a5cbb9b0e1ee352cff6c11008e3838083cd69f3",
+      "date": "2026-12-16"
     },
     {
       "url": "https://www.rfc-editor.org/info/rfc8259",
@@ -41,8 +47,8 @@
       "titleAliases": [],
       "version": "RFC 8259",
       "person": "T. Bray",
-      "digest": null,
-      "date": null
+      "digest": "cdd36209a82b329266c80253f76829b8abbaaea46400364daed2eddf89d3b302",
+      "date": "2026-12-16"
     },
     {
       "url": "https://datatracker.ietf.org/doc/rfc7807/",
@@ -50,29 +56,34 @@
       "title": "Problem Details for HTTP APIs",
       "titleAliases": [],
       "version": "RFC 7807",
-      "person": "Mark Nottingham",
-      "digest": null,
-      "date": null
+      "person": "M. Nottingham",
+      "digest": "1c350cffc6628c3a4f014c1266b858f99d7d4fb20e706f10510a8d0d88cea210",
+      "date": "2026-12-16"
     },
     {
       "url": "https://peps.python.org/pep-0020/",
       "host": "peps.python.org",
       "title": "PEP 20 – The Zen of Python",
-      "titleAliases": ["The Zen of Python"],
+      "titleAliases": [
+        "The Zen of Python"
+      ],
       "version": "20",
       "person": "Tim Peters",
-      "digest": null,
-      "date": null
+      "digest": "543a7c1d612b7662782134b9444fdf6d96cbcb1082c8add04e16ff8eb0f3d8b0",
+      "date": "2026-12-16"
     },
     {
       "url": "https://12factor.net/config",
       "host": "12factor.net",
       "title": "III. Config",
-      "titleAliases": ["Config", "Store config in the environment"],
+      "titleAliases": [
+        "Config",
+        "Store config in the environment"
+      ],
       "version": "III",
-      "person": null,
-      "digest": null,
-      "date": null
+      "person": "Adam Wiggins",
+      "digest": "e32a8fd47db6c5f70aba887d110a0edfea8de51dc53a3d4f3e3d47b1d82c0d8e",
+      "date": "2026-12-16"
     },
     {
       "url": "https://editorconfig.org/",
@@ -81,8 +92,8 @@
       "titleAliases": [],
       "version": null,
       "person": null,
-      "digest": null,
-      "date": null
+      "digest": "b8f5d2aa7c29d5a13feb5f40d6b22e66a1457f0b9df981ab83df96caff9ca765",
+      "date": "2026-12-16"
     }
   ]
 }

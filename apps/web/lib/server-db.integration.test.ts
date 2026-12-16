@@ -147,10 +147,12 @@ const TEST_OWNERS = [
 
 /**
  * Seed every migration-030 table for one chat: a finished task with commands, events, read and
- * decided actions, an attempt, a passage source and a browser capture with its screenshot
+ * decided actions, an attempt, a passage source, a browser capture with its screenshot
  * (migration 033), a research delegation with its stage attempt and a page its researchers read,
- * two draft versions (the second published as the chat download with its id), and a leased task
- * still working. Every value an export must leave out contains "-secret-".
+ * a browser session capture with its address and steps (migration 043), two draft versions (the
+ * second published as the chat download with its id), and a leased task still working with a
+ * frozen browser page copy in chat_browser_copies. Every value an export must leave out contains
+ * "-secret-".
  */
 async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: string; assistant: string }) {
   const db = pool.current!;
@@ -365,6 +367,43 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
      RETURNING id`,
     [completedRunId, delegationId, `https://research.test/${tag}/pricing`, `Research pricing ${tag}`, researchPassage],
   )).rows[0]!.id;
+  // A browser session capture (migration 043) records the browser_open action as its session,
+  // the observed address and the confirmed steps alongside browser_state and screenshot.
+  const sessionActionId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_actions(run_id, goal_version, batch, ordinal, call_id, tool, input_json, digest, effect,
+       state, result_json, receipt_json)
+     VALUES ($1, 2, 4, 1, 'call-session', 'browser_open', $2, 'digest-session', 'read', 'succeeded', $3, $4)
+     RETURNING id`,
+    [
+      completedRunId,
+      { url: `https://vendor.test/${tag}/session`, note: secret("session-input") },
+      { output: secret("session-result") },
+      { kind: "browser-v2", summary: secret("session-receipt") },
+    ],
+  )).rows[0]!.id;
+  const sessionCapture = {
+    url: `https://vendor.test/${tag}/session`,
+    title: `Session pricing ${tag}`,
+    passage: `Monthly session plan $15 ${tag}`,
+    browserState: `Monthly billing selected ${tag}`,
+    browserLocation: `https://vendor.test/${tag}/session?billing=monthly`,
+    browserSteps: [
+      { label: "Opened the page", url: `https://vendor.test/${tag}/session` },
+      { label: "Selected \u201cMonthly\u201d" },
+    ],
+    screenshot: screenshotPng(5, 4, `session-${tag}`),
+  };
+  const sessionCaptureId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_sources(run_id, action_id, source_url, title, passage, status, digest, browser_state,
+       screenshot, browser_session, browser_location, browser_steps)
+     VALUES ($1, $2, $3, $4, $5, 200, encode(sha256(convert_to($5, 'UTF8')), 'hex'), $6, $7, $8, $9, $10::jsonb)
+     RETURNING id`,
+    [
+      completedRunId, sessionActionId, sessionCapture.url, sessionCapture.title, sessionCapture.passage,
+      sessionCapture.browserState, sessionCapture.screenshot, sessionActionId, sessionCapture.browserLocation,
+      JSON.stringify(sessionCapture.browserSteps),
+    ],
+  )).rows[0]!.id;
   const drafts = [Buffer.from(`Draft ${tag}`), Buffer.from(`Checked ${tag}`)];
   const fileId = crypto.randomUUID();
   const versionIds = (await db.query<{ id: string }>(
@@ -402,10 +441,22 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
     "INSERT INTO chat_run_attempts(run_id, generation, operation, reservation) VALUES ($1, 1, 'model', $2)",
     [activeRunId, { modelCalls: 1, slot: secret("active-reservation") }],
   );
+  // Frozen page copies live on non-terminal runs only (migration 043's trigger clears them when a
+  // run finishes); they cascade with the run/thread/account and are never exported.
+  const frozenMarker = secret("frozen");
+  await db.query(
+    `INSERT INTO chat_browser_copies(run_id, url, kind, media_type, body, resources)
+     VALUES ($1, $2, 'document', 'text/html', $3, ARRAY[]::text[])`,
+    [
+      activeRunId,
+      `https://vendor.test/${secret("frozen-url")}`,
+      Buffer.from(`<!doctype html><title>${frozenMarker}</title>`),
+    ],
+  );
   return {
     completedRunId, activeRunId, runIds: [completedRunId, activeRunId], requestFile, requirements, checks, assumptions,
     checkHistory, localActionId: actionId("local"), deniedActionId: actionId("external"), sourceId, passage, fileId,
-    versionIds, drafts, captureId, capture,
+    versionIds, drafts, captureId, capture, sessionActionId, sessionCaptureId, sessionCapture, frozenMarker,
     research: { delegationId, childIds, sourceId: researchSourceId, passage: researchPassage },
   };
 }
@@ -449,6 +500,7 @@ async function chatRunRows(runIds: string[]) {
     chatRunAttempts: await count("chat_run_attempts"),
     chatRunSources: await count("chat_run_sources"),
     chatRunFiles: await count("chat_run_files"),
+    chatBrowserCopies: await count("chat_browser_copies"),
     // A research delegation, its stage attempts and the pages its researchers read.
     researchDelegations: await count("chat_run_actions", "tool = 'delegate_research'"),
     researchAttempts: await count("chat_run_attempts", delegated),
@@ -5601,6 +5653,7 @@ describe.skipIf(!connectionString)("database integration", () => {
        WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE' AND c.data_type IN ('text', 'character varying')`,
     );
     expect(columns.length).toBeGreaterThan(10);
+    expect(columns.some((col) => col.table_name === "chat_browser_copies")).toBe(true);
     for (const { table_name, column_name } of columns) {
       expect(await count(`"${table_name}"`, `"${column_name}" = $1`, [deleted.userId]), `${table_name}.${column_name}`).toBe(0);
     }
@@ -5780,8 +5833,10 @@ describe.skipIf(!connectionString)("database integration", () => {
       });
       expect(data.chatRunActions[1]).toMatchObject({proposal:null,approved:null,decidedAt:null});
       // A browser capture adds what the page showed and its screenshot's size and digest, never the bytes.
-      const { capture, captureId } = owner.runs;
+      // A browser session capture also exports its session id, observed address and steps.
+      const { capture, captureId, sessionActionId, sessionCapture, sessionCaptureId } = owner.runs;
       const screenshotDigest = createHash("sha256").update(capture.screenshot).digest("hex");
+      const sessionScreenshotDigest = createHash("sha256").update(sessionCapture.screenshot).digest("hex");
       expect(data.chatRunSources).toEqual([
         {
           runId: owner.runs.completedRunId, id: owner.runs.sourceId, url: `https://vendor.test/${owner.tag}`,
@@ -5802,11 +5857,25 @@ describe.skipIf(!connectionString)("database integration", () => {
           passage: owner.runs.research.passage,
           digest: createHash("sha256").update(owner.runs.research.passage).digest("hex"), capturedAt: expect.any(Date),
         },
+        {
+          runId: owner.runs.completedRunId, id: sessionCaptureId, url: sessionCapture.url,
+          title: sessionCapture.title, httpStatus: 200, passage: sessionCapture.passage,
+          digest: createHash("sha256").update(sessionCapture.passage).digest("hex"), capturedAt: expect.any(Date),
+          browserState: sessionCapture.browserState,
+          screenshot: { sizeBytes: sessionCapture.screenshot.length, digest: sessionScreenshotDigest },
+          browserSession: sessionActionId,
+          browserLocation: sessionCapture.browserLocation,
+          browserSteps: sessionCapture.browserSteps,
+        },
       ]);
       // Screenshot bytes are read only through the owner's task, and only for a browser capture.
       const shot = await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, captureId);
       expect(shot).toEqual({ data: capture.screenshot, digest: screenshotDigest });
       expect(isVerifiedChatRunScreenshot(shot!.data, shot!.digest)).toBe(true);
+      const sessionShot = await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, sessionCaptureId);
+      expect(sessionShot).toEqual({ data: sessionCapture.screenshot, digest: sessionScreenshotDigest });
+      expect(isVerifiedChatRunScreenshot(sessionShot!.data, sessionShot!.digest)).toBe(true);
+      expect(await getChatRunScreenshotForUser(other.userId, owner.runs.completedRunId, sessionCaptureId)).toBeNull();
       expect(await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, captureId, owner.thread.id))
         .toEqual(shot);
       expect(await getChatRunScreenshotForUser(other.userId, owner.runs.completedRunId, captureId)).toBeNull();
@@ -5835,8 +5904,11 @@ describe.skipIf(!connectionString)("database integration", () => {
       for (const id of [
         other.userId, other.tag, other.project.id, other.contract.id, other.unnoted.id, other.thread.id, other.chatFile.id,
         ...other.runs.runIds, ...other.runs.versionIds, other.runs.sourceId, other.runs.captureId,
+        other.runs.sessionActionId, other.runs.sessionCaptureId,
         other.runs.research.sourceId,
         createHash("sha256").update(other.runs.capture.screenshot).digest("hex"),
+        createHash("sha256").update(other.runs.sessionCapture.screenshot).digest("hex"),
+        owner.runs.frozenMarker, other.runs.frozenMarker,
         other.calendar.email, other.calendar.connectionId, owner.calendar.connectionId,
         // A delegation and its researchers' IDs stay private to the task.
         owner.runs.research.delegationId, ...owner.runs.research.childIds,
@@ -5845,6 +5917,8 @@ describe.skipIf(!connectionString)("database integration", () => {
       }
       expect(exportedText).not.toContain(capture.screenshot.toString("base64"));
       expect(exportedText).not.toContain(capture.screenshot.toString("hex"));
+      expect(exportedText).not.toContain(sessionCapture.screenshot.toString("base64"));
+      expect(exportedText).not.toContain(sessionCapture.screenshot.toString("hex"));
       // Leases, admissions and the login mapping are never read.
       expect(exportedText).not.toContain(owner.principal);
       expect(exportedText).not.toContain(owner.userId);
@@ -5909,6 +5983,9 @@ describe.skipIf(!connectionString)("database integration", () => {
             passage: string;
             browserState?: string;
             screenshot?: { path: string; sizeBytes: number; digest: string };
+            browserSession?: string;
+            browserLocation?: string;
+            browserSteps?: Array<{ label: string; url?: string }>;
           }>;
           files: Array<{ id: string; path: string; published: boolean }>;
         }>;
@@ -5932,18 +6009,40 @@ describe.skipIf(!connectionString)("database integration", () => {
           },
         }),
         expect.objectContaining({ id: owner.runs.research.sourceId }),
+        expect.objectContaining({
+          id: sessionCaptureId,
+          browserState: sessionCapture.browserState,
+          browserSession: sessionActionId,
+          browserLocation: sessionCapture.browserLocation,
+          browserSteps: sessionCapture.browserSteps,
+          screenshot: {
+            path: `${taskFolder}/screenshots/${sessionCaptureId}.png`,
+            sizeBytes: sessionCapture.screenshot.length,
+            digest: sessionScreenshotDigest,
+          },
+        }),
       ]);
       expect(tasksJson[0]!.sources.map((source) => [source.id, source.passage])).toEqual([
         [owner.runs.sourceId, owner.runs.passage],
         [captureId, capture.passage],
         [owner.runs.research.sourceId, owner.runs.research.passage],
+        [sessionCaptureId, sessionCapture.passage],
       ]);
       for (const passageOnly of [tasksJson[0]!.sources[0], tasksJson[0]!.sources[2]]) {
         expect(passageOnly).not.toHaveProperty("browserState");
         expect(passageOnly).not.toHaveProperty("screenshot");
+        expect(passageOnly).not.toHaveProperty("browserSession");
+        expect(passageOnly).not.toHaveProperty("browserLocation");
+        expect(passageOnly).not.toHaveProperty("browserSteps");
+      }
+      for (const key of ["browserSession", "browserLocation", "browserSteps"]) {
+        expect(tasksJson[0]!.sources[1]).not.toHaveProperty(key);
       }
       expect(entries.get(`${root}/${taskFolder}/screenshots/${captureId}.png`)).toEqual(capture.screenshot);
+      expect(entries.get(`${root}/${taskFolder}/screenshots/${sessionCaptureId}.png`)).toEqual(sessionCapture.screenshot);
       expect(entries.get(`${root}/files/chats/${other.thread.id}/tasks/${other.runs.completedRunId}/screenshots/${other.runs.captureId}.png`))
+        .toBeUndefined();
+      expect(entries.get(`${root}/files/chats/${other.thread.id}/tasks/${other.runs.completedRunId}/screenshots/${other.runs.sessionCaptureId}.png`))
         .toBeUndefined();
       expect(tasksJson[0]!.files.map((file) => [file.id, file.path, file.published])).toEqual([
         [owner.runs.versionIds[0], `${taskFolder}/draft.txt`, false],
@@ -5958,6 +6057,8 @@ describe.skipIf(!connectionString)("database integration", () => {
       expect(archiveText).not.toContain(other.userId);
       expect(archiveText).not.toContain(other.tag);
       expect(archiveText).not.toContain("-secret-");
+      expect(archiveText).not.toContain(owner.runs.frozenMarker);
+      expect(archiveText).not.toContain(other.runs.frozenMarker);
       expect(entries.get(`${root}/README.txt`)!.toString()).not.toContain("could not be found");
 
       // An account with nothing in it exports empty collections.

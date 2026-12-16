@@ -306,7 +306,9 @@ database("B5 • durable decision, action, verification and settlement", () => {
     ).toBe(0);
     expect(t.reviews).toHaveLength(1);
     expect(t.reviews[0]).not.toContain("invented.example");
-    expect((await t.turn())![1]!.content).toBe("A quiet river flows.");
+    expect((await t.turn())![1]!.content).toBe(
+      "A quiet river flows.\n\n_Reviewed for:_ `Write a sentence about a river.`",
+    );
   });
 
   it("honors owner waits, survives a replacement worker and protects an earlier private document", async () => {
@@ -556,7 +558,9 @@ database("B5 • durable decision, action, verification and settlement", () => {
     expect(steered.goalVersion).toBe(2);
     await t.drain();
     expect(t.prompts[1]).toContain("France");
-    expect((await t.turn())![1]!.content).toBe("Seine");
+    expect((await t.turn())![1]!.content).toBe(
+      "Seine\n\n_Reviewed for:_ `Name a river.` · `Choose a river in France.`",
+    );
     expect(t.reviews).toHaveLength(2);
   });
 
@@ -896,7 +900,7 @@ database("B5 • durable decision, action, verification and settlement", () => {
     expect(t.prompts[1]).toContain("The poem needs to mention a river.");
     expect(t.reviews).toHaveLength(2);
     expect((await t.turn())![1]!.content).toBe(
-      "A river listens.\nClouds answer.",
+      "A river listens.\nClouds answer.\n\n_Reviewed for:_ `Write a two-line poem.` · `Mention a river.`",
     );
     expect((await t.snapshot())?.requirements.every((r) => r.checked)).toBe(
       true,

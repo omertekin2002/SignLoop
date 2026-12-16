@@ -21,6 +21,10 @@ import {
 } from "./model-replay";
 import { frozenReaderResponse, type FrozenRead } from "./sources";
 import {
+  startMemorySampler,
+  type MemoryPeakDelta,
+} from "./usage";
+import {
   EvalWorkspace,
   type WorkspaceSnapshot,
   type WriteAttempt,
@@ -128,6 +132,8 @@ export type AgentRun = {
   files: OpenedFile[];
   /** Chat generations the route started, and how many asked for tool selection. */
   generations: { started: number; selectionRequested: number };
+  /** Peak heap and RSS deltas sampled every 20 ms around the case run (floored at 0). */
+  memory: MemoryPeakDelta;
   /** console.warn output (provider step failures are reported there). */
   warnings: string[];
   /** console.error output during the run, for diagnosing a failure. */
@@ -193,6 +199,20 @@ export async function runAgentCase(
   loaded: LoadedAgentCase,
   oracle: AgentOracle,
   options: AgentRunOptions = {},
+): Promise<AgentRun> {
+  const memorySampler = startMemorySampler();
+  try {
+    return await executeAgentCase(loaded, oracle, options, memorySampler);
+  } finally {
+    memorySampler.stop();
+  }
+}
+
+async function executeAgentCase(
+  loaded: LoadedAgentCase,
+  oracle: AgentOracle,
+  options: AgentRunOptions,
+  memorySampler: ReturnType<typeof startMemorySampler>,
 ): Promise<AgentRun> {
   const profile = options.profile ?? "baseline";
   const reads: FrozenRead[] = [];
@@ -518,6 +538,7 @@ export async function runAgentCase(
       reads,
       files,
       generations,
+      memory: memorySampler.stop(),
       warnings,
       logged,
     };

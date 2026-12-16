@@ -38,6 +38,8 @@ export function urlReaderConfig(): UrlReaderConfig {
     jinaApiKey: process.env.JINA_API_KEY,
     // Ask Jina Reader not to cache what SignLoop reads (the gateway does not set this).
     jinaDoNotTrack: true,
+    // Treat Firecrawl origin 4xx/5xx responses as unavailable without falling back to Jina (the gateway does not set this).
+    failOnOriginError: true,
   };
 }
 

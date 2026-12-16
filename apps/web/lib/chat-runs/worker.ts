@@ -1,14 +1,22 @@
 import { getChatFileForUser } from "@/lib/server-db";
-import { getActions, openDraft, readSources, savedVersions } from "./artifacts";
+import {
+  getActions,
+  latestDrafts,
+  openDraft,
+  readSources,
+  savedVersions,
+} from "./artifacts";
 import { browserBarrier } from "./browser/messages";
 import { browserRequested } from "./browser/pages";
 import { prepareReadback } from "./calendar/delivery";
 import { taskTimePhase } from "./budget";
 import { taskContext } from "./context";
+import { requestSignals } from "./coverage";
 import { prepareAction, prepareDecision, type ActionWait } from "./decide";
+import { BROWSER_FALLBACK, composeEnding, type EndingKind } from "./endings";
+import { countableFault, FAULT_LIMIT, recordFault } from "./faults";
 import { RETRY_WAIT } from "./read-groups";
-import { clip } from "./text";
-import { compileGoal, instructionsFor, planTask, requestFor } from "./goal";
+import { planTask, requestFor } from "./goal";
 import { taskProviders, type TaskProviders } from "./model";
 import {
   claimOperation,
@@ -22,11 +30,18 @@ import {
   type StepResult,
   type StepCommit,
 } from "./operations";
-import { canWork, taskComputeEnabled } from "./policy";
-import { settleRun, type Finish } from "./settlement";
+import {
+  canWork,
+  taskComputeEnabled,
+  taskPartialDeliveryEnabled,
+} from "./policy";
+import { TASK_POLICY_VERSION } from "./policy-version";
+import { hostOf, parseComparisonRequest } from "./pricing-checks";
+import { coverageDigest } from "./records";
+import { allChecked, isDelivering, settleRun, type Finish } from "./settlement";
 import { RunError, loadWorkerRun, confirmDispatch } from "./store";
 import type { Dispatch, FileRef, Lease, RunRow, WorkerIdentity } from "./types";
-import { prepareReview, verifyCandidate } from "./verify";
+import { prepareReview, recheckCandidate, verifyCandidate } from "./verify";
 
 const authorized = (run: RunRow) =>
   run.input.compute ? taskComputeEnabled(run.userId) : canWork(run.userId);
@@ -59,14 +74,37 @@ async function waitForRead(run: RunRow, waitMs: number) {
   return wait(delayMs);
 }
 
+/** Whether the checkpoint's policy or request interpretation no longer matches this build. */
+export function policyStale(run: RunRow): boolean {
+  return (
+    run.work.policy !== TASK_POLICY_VERSION ||
+    !run.work.coverage ||
+    coverageDigest(run.work.coverage) !== coverageDigest(requestSignals(run))
+  );
+}
+
+/** A candidate that passed every check under the current policy and is ready to publish. */
+const isVerifiedReady = (run: RunRow) =>
+  run.work.next === "publish" &&
+  allChecked(run.work, run.goalVersion) &&
+  !policyStale(run);
+
+/** The delivering finish for a run at `publish`: Completed, or Phase 2 Partial with disclosed gaps. */
+export function publishFinish(run: RunRow): Finish {
+  return run.work.gaps?.length
+    ? { status: "partial", deliver: true }
+    : { status: "completed" };
+}
+
 async function prepareOperation(
   run: RunRow,
   signal: AbortSignal,
   services: TaskServices,
   endsAt: number,
+  recheck: boolean,
   width?: number,
 ): Promise<PreparedOperation | ActionWait> {
-  if (run.work.next === "plan") {
+  if (!recheck && run.work.next === "plan") {
     return {
       operation: { kind: "plan" },
       async execute() {
@@ -79,6 +117,12 @@ async function prepareOperation(
     };
   }
   const ctx = await taskContext(run);
+  if (recheck) {
+    return {
+      operation: { kind: "verify" },
+      execute: () => recheckCandidate(run, ctx),
+    };
+  }
   switch (run.work.next) {
     case "decide":
       return prepareDecision(
@@ -123,70 +167,88 @@ async function prepareOperation(
   }
 }
 
-async function gaps(run: RunRow, reason: string): Promise<Finish> {
-  // Report only independently observed work. A rejected candidate, old file or
-  // unsanitized provider failure must never masquerade as a partial deliverable.
-  const sources = await readSources(run);
-  const checked = new Set(
-    sources.filter((s) => s.status >= 200 && s.status < 300).map((s) => s.url),
+/** Compose a non-delivering ending from the run's check records, captures, actions and drafts. */
+export async function endingFor(
+  run: RunRow,
+  kind?: EndingKind,
+  reason?: string,
+): Promise<Finish> {
+  const [captures, actions, drafts] = await Promise.all([
+    readSources(run),
+    getActions(run),
+    latestDrafts(run),
+  ]);
+  const discarded = new Set(run.work.discardedDrafts ?? []);
+  const withheld = drafts.filter((d) => !discarded.has(d.id)).length;
+  const spec = run.input.calendar
+    ? null
+    : parseComparisonRequest(requestFor(run));
+  const products = spec?.items
+    .map((item) => item.name ?? hostOf(item.url ?? "") ?? item.url ?? "")
+    .filter(Boolean);
+  const effects = actions.some(
+    (a) =>
+      (a.effect === "local" || a.effect === "external") &&
+      a.state === "succeeded" &&
+      Boolean(a.receipt),
   );
-  const unavailable = new Set(
-    sources.filter((s) => !checked.has(s.url)).map((s) => s.url),
-  );
-  // A candidate that failed a different check is still withheld in full.
-  // Never emit its text or raw tool/provider error messages as follow-up advice.
-  const items = compileGoal(instructionsFor(run));
-  const gaps = items
-    .slice(0, 4)
-    .map((r) => "- `" + clip(r.criterion.replace(/[\s`]+/g, " "), 160) + "`");
-  if (items.length > gaps.length)
-    gaps.push(
-      `- ${items.length - gaps.length} more items in the saved request`,
-    );
-  const hosts = [
-    ...new Set(
-      [...unavailable]
-        .map((value) => {
-          try {
-            return new URL(value).hostname;
-          } catch {
-            return "";
-          }
-        })
-        .filter(Boolean),
-    ),
-  ].slice(0, 4);
-  const portions = [
+  const barrier = !run.input.calendar
+    ? (browserBarrier(actions, run.goalVersion) ??
+      (browserRequested(requestFor(run)) &&
+      !captures.some((s) => s.browserState)
+        ? BROWSER_FALLBACK
+        : undefined))
+    : undefined;
+  return composeEnding({
+    kind,
     reason,
-    !run.input.calendar && browserRequested(requestFor(run))
-      ? (browserBarrier(await getActions(run), run.goalVersion) ??
-        (!sources.some((s) => s.browserState)
-          ? "No permitted browser view could be verified. Check the exact public page address and browser access."
-          : ""))
-      : "",
-    checked.size
-      ? `I retrieved ${checked.size} ${checked.size === 1 ? "page" : "pages"}. The final result is unverified.`
-      : "",
-    unavailable.size
-      ? `I could not read ${unavailable.size} requested ${unavailable.size === 1 ? "page" : "pages"}${hosts.length ? " (" + hosts.join(", ") + ")" : ""}. An accessible source could resolve that gap.`
-      : "",
-    gaps.length ? "Still to verify\n\n" + gaps.join("\n") : "",
-    ...[...checked]
-      .filter((url) => url.length <= 320)
-      .slice(0, 5)
-      .map((url) => `- <${url}>`),
-  ];
-  return {
-    status: checked.size ? "partial" : "blocked",
-    reason: portions.filter(Boolean).join("\n\n"),
-  };
+    input: run.input,
+    work: run.work,
+    goalVersion: run.goalVersion,
+    status: run.status,
+    captures,
+    products: products?.length ? products : undefined,
+    withheld,
+    barrier,
+    effects,
+  });
+}
+
+/** Reconcile any unsettled external delivery once, then settle the run as Failed. */
+export async function failRun(
+  run: RunRow,
+  kind: "failed" | "faults",
+): Promise<AdvanceResult> {
+  if (run.status === "stopping") return wait(1000);
+  if (!run.expiresAt) {
+    let maybeClaimed = false;
+    try {
+      const reconciled = await reconcileDelivery(run);
+      if (reconciled === "stale") return wait(1000);
+      maybeClaimed = reconciled !== "none";
+    } catch (error) {
+      if (error instanceof RunError && error.code === "stale")
+        return wait(1000);
+      maybeClaimed = true;
+    }
+    if (maybeClaimed) {
+      const current = await loadWorkerRun({
+        ...run,
+        workflowId: run.workflowId!,
+      });
+      if (!current) return done;
+      if (current.status === "stopping") return wait(1000);
+      run = current;
+    }
+  }
+  return finishRun(run, await endingFor(run, kind));
 }
 
 async function finishRun(run: RunRow, finish: Finish): Promise<AdvanceResult> {
   const lease = await claimOperation(run, { kind: "finish" });
   let committed = false;
   try {
-    if (finish.status === "completed") {
+    if (isDelivering(finish)) {
       // Re-open immutable dependencies just before publication, outside the SQL
       // locks. A removed object cannot turn a passing review into a broken download.
       const inputs = await savedVersions(
@@ -228,16 +290,24 @@ async function finishRun(run: RunRow, finish: Finish): Promise<AdvanceResult> {
     return nextId ? { state: "done", nextId } : done;
   } catch (error) {
     if (
-      finish.status === "completed" &&
+      isDelivering(finish) &&
       error instanceof RunError &&
-      (error.code === "unverified" || error.code === "capacity" || error.code === "calendar")
+      (error.code === "unverified" ||
+        error.code === "capacity" ||
+        error.code === "calendar")
     ) {
       // Rejected publication rolls the entire message pair and attachments back.
       // The lease still belongs to this generation until settlement commits.
-      const { nextId } = await settleRun(lease, {
-        status: "blocked",
-        reason: "The final result or its files could no longer be verified.",
-      });
+      const fallbackKind: EndingKind =
+        finish.status === "partial"
+          ? finish.late
+            ? "verified_late"
+            : "blocked_items"
+          : "publication";
+      const { nextId } = await settleRun(
+        lease,
+        await endingFor(run, fallbackKind),
+      );
       committed = true;
       return nextId ? { state: "done", nextId } : done;
     }
@@ -267,17 +337,17 @@ export async function settleAbandonedTask({ id, dispatchKey }: Dispatch) {
       if (!run || run.leaseLive) return;
     }
   }
-  const result = await finishRun(
-    run,
+  const finish: Finish =
     run.status === "stopping"
-      ? { status: "cancelled", reason: "You stopped this task." }
-      : await gaps(
-          run,
-          run.expiresAt
-            ? "The 24-hour wait for your response ended."
-            : "Time ran out before I could verify every requirement.",
-        ),
-  );
+      ? await endingFor(run, "cancelled")
+      : run.expiresAt
+        ? await endingFor(run, "wait")
+        : isVerifiedReady(run)
+          ? authorized(run) && taskPartialDeliveryEnabled(run.userId)
+            ? { status: "partial", deliver: true, late: true }
+            : await endingFor(run, "verified_late")
+          : await endingFor(run, "time");
+  const result = await finishRun(run, finish);
   if (result.state === "done") return result;
 }
 
@@ -333,57 +403,59 @@ async function runStep(
       return wait(delayMs);
     } else if (reconciled === "unavailable" && !settling) {
       // Never let the model or the action path take over an unresolved send.
-      return finishRun(
-        run,
-        await gaps(
-          run,
-          "Google Calendar couldn't be checked again, so the invitation's outcome is unknown. Check Google Calendar before trying again.",
-        ),
-      );
+      return finishRun(run, await endingFor(run, "calendar_unknown"));
     }
   }
   if (run.status === "stopping")
-    return finishRun(run, {
-      status: "cancelled",
-      reason: "You stopped this task.",
-    });
+    return finishRun(run, await endingFor(run, "cancelled"));
   if (run.expiresAt) {
     const remaining =
       new Date(run.expiresAt).getTime() - new Date(run.asOf).getTime();
     if (remaining > 0) return wait(Math.min(15 * 60_000, remaining));
-    return finishRun(
-      run,
-      await gaps(run, "The 24-hour wait for your response ended."),
-    );
+    return finishRun(run, await endingFor(run, "wait"));
   }
   if (!authorized(run))
-    return finishRun(run, {
-      status: "blocked",
-      reason: "Background work is no longer enabled for this account.",
-    });
+    return finishRun(run, await endingFor(run, "auth"));
   const phase = taskTimePhase(run.remainingMs, run.input.budgetMinutes);
   if (
     phase === "expired" ||
     (phase === "delivery" &&
       !["verify", "review", "publish", "finish"].includes(run.work.next))
-  )
-    return finishRun(
-      run,
-      await gaps(run, "Time ran out before I could verify every requirement."),
-    );
-  if (run.work.next === "publish")
-    return finishRun(run, { status: "completed" });
+  ) {
+    if (isVerifiedReady(run))
+      return finishRun(
+        run,
+        taskPartialDeliveryEnabled(run.userId)
+          ? { status: "partial", deliver: true, late: true }
+          : await endingFor(run, "verified_late"),
+      );
+    return finishRun(run, await endingFor(run, "time"));
+  }
+  const recheck =
+    (run.work.next === "review" || run.work.next === "publish") &&
+    policyStale(run);
+  if (run.work.next === "publish" && !recheck)
+    return finishRun(run, publishFinish(run));
   if (run.work.next === "finish") {
     const ending = run.work.ending;
-    return finishRun(
-      run,
-      ending && ending.status !== "blocked"
-        ? ending
-        : await gaps(run, ending?.reason ?? "I could not verify this task."),
-    );
+    const kind =
+      ending?.kind ??
+      (ending?.status === "cancelled"
+        ? "cancelled"
+        : ending?.status === "failed"
+          ? "failed"
+          : undefined);
+    return finishRun(run, await endingFor(run, kind, ending?.reason));
   }
   if (run.wakeInMs > 0) return wait(Math.min(run.wakeInMs, run.remainingMs));
 
+  const worker: WorkerIdentity = {
+    id: run.id,
+    dispatchKey: run.dispatchKey,
+    workflowId: run.workflowId!,
+  };
+  const startVersion = run.version;
+  const startGoalVersion = run.goalVersion;
   const cancelled = new AbortController();
   const timeoutMs = Math.max(1, Math.min(run.remainingMs, OPERATION_MS));
   const endsAt = Date.now() + timeoutMs;
@@ -395,7 +467,7 @@ async function runStep(
   let watcher: ReturnType<typeof setInterval> | undefined;
   let committed = false;
   try {
-    let step = await prepareOperation(run, signal, services, endsAt);
+    let step = await prepareOperation(run, signal, services, endsAt, recheck);
     if ("waitMs" in step) return await waitForRead(run, step.waitMs);
     signal.throwIfAborted();
     try {
@@ -404,7 +476,7 @@ async function runStep(
       // The day's operations had no room for every read of a group. The claim rolled back,
       // so prepare the same step again at width one, where today's mapping applies.
       if (!(error instanceof RunError) || error.code !== "narrow") throw error;
-      step = await prepareOperation(run, signal, services, endsAt, 1);
+      step = await prepareOperation(run, signal, services, endsAt, recheck, 1);
       if ("waitMs" in step) return await waitForRead(run, step.waitMs);
       signal.throwIfAborted();
       lease = await claimOperation(run, step.operation);
@@ -462,31 +534,33 @@ async function runStep(
           return wait(delayMs);
         }
         case "calendar":
-          return finishRun(run,{status:"blocked",reason:"Google Calendar access changed or could not be verified. Check the connection in Settings."});
+          return finishRun(run, await endingFor(run, "calendar_access"));
         case "budget":
-          return finishRun(
-            run,
-            await gaps(run, "This task reached its usage limit."),
-          );
+          return finishRun(run, await endingFor(run, "budget"));
         case "unverified":
-        case "invalid":
-          return finishRun(
-            run,
-            await gaps(
-              run,
-              "I could not safely verify the saved evidence or continue from this checkpoint.",
-            ),
-          );
+          return finishRun(run, await endingFor(run, "unverified"));
+        case "invalid": {
+          const current = await loadWorkerRun(worker);
+          if (!current) return done;
+          if (
+            current.version !== startVersion ||
+            current.goalVersion !== startGoalVersion
+          )
+            return wait(1000);
+          return failRun(current, "failed");
+        }
       }
     }
     if (signal.aborted)
-      return finishRun(
-        run,
-        await gaps(
-          run,
-          "A step timed out before its result could be verified.",
-        ),
-      );
+      return finishRun(run, await endingFor(run, "timeout"));
+    if (countableFault(error)) {
+      const count = await recordFault(worker).catch(() => null);
+      if (count !== null && count >= FAULT_LIMIT) {
+        const current = await loadWorkerRun(worker);
+        if (!current) return done;
+        return failRun(current, "faults");
+      }
+    }
     throw error;
   } finally {
     if (watcher) clearInterval(watcher);

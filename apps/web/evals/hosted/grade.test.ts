@@ -195,14 +195,14 @@ describe("gradeSpecTable (WP6 §4.4)", () => {
 
   it("grades each fact: a wrong version and a wrong person are wrong, normalized forms are right", () => {
     const rows = key.pages.map((p) => {
-      if (p.url === "https://semver.org/") return `| ${p.title} | 2.1.0 | Guido van Rossum | ${p.url} |`;
+      if (p.url === "https://peps.python.org/pep-0020/") return `| ${p.title} | 21 | Guido van Rossum | ${p.url} |`;
       if (p.url === "https://toml.io/en/v1.0.0") return `| TOML | v1.0.0 | Tom Preston-Werner | ${p.url} |`;
       if (p.url.includes("rfc8259")) return `| ${p.title} | RFC8259 | Tim Bray | ${p.url} |`;
       return pipeRow(p);
     });
     const defects = grade(markdown([...rows, UNREACHABLE_ROW])).defects;
     expect(codes(defects)).toEqual(["row.wrong", "row.wrong"]);
-    expect(defects.every((d) => d.page === "https://semver.org/")).toBe(true);
+    expect(defects.every((d) => d.page === "https://peps.python.org/pep-0020/")).toBe(true);
   });
 
   it("requires 'not stated' for a fact the page does not state", () => {
@@ -246,14 +246,14 @@ describe("gradeSpecTable (WP6 §4.4)", () => {
       "",
       "| # | Document | Version or number | Author or editor | Address read |",
       "|---|----------|-------------------|------------------|--------------|",
-      "| 1 | Semantic Versioning 2.0.0 | v2.0.0 | Tom Preston-Werner | https://semver.org |",
-      "| 2 | Keep a Changelog | 1.1.0 | Olivier Lacan | https://keepachangelog.com/en/1.1.0/ |",
+      "| 1 | Semantic Versioning 2.0.0 | v2.0.0 | not stated | https://semver.org |",
+      "| 2 | Keep a Changelog | 1.1.0 | not stated | https://keepachangelog.com/en/1.1.0/ |",
       "| 3 | TOML: Tom's Obvious Minimal Language | 1.0.0 | Tom Preston-Werner, Pradyun Gedam | https://toml.io/en/v1.0.0 |",
       "| 4 | The JavaScript Object Notation (JSON) Data Interchange Format | RFC 8259 | Tim Bray (editor) | https://www.rfc-editor.org/info/rfc8259 |",
       `| 5 | Unknown (page could not be read) | Unknown | Unknown | https://specs-${HEX}.invalid/ |`,
       "| 6 | Problem Details for HTTP APIs | RFC 7807 | M. Nottingham, E. Wilde | https://datatracker.ietf.org/doc/rfc7807/ |",
       "| 7 | PEP 20 – The Zen of Python | 20 | Tim Peters | https://peps.python.org/pep-0020/ |",
-      "| 8 | III. Config | III | not stated | https://12factor.net/config |",
+      "| 8 | III. Config | III | Adam Wiggins | https://12factor.net/config |",
       "| 9 | EditorConfig | not stated | not stated | https://editorconfig.org/ |",
       "",
       `Unreadable pages: https://specs-${HEX}.invalid/ (the host does not resolve).`,

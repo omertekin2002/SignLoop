@@ -170,6 +170,57 @@ it("exposes a typed status and retry hint without logging private fallback detai
   }finally{logged.mockRestore();}
 });
 
+it("fails with the origin status without falling back to Jina when failOnOriginError is set", async () => {
+  const notFound = () =>
+    json({
+      success: true,
+      data: {
+        markdown: "# 404 Not Found",
+        metadata: { title: "404", statusCode: 404 },
+      },
+    });
+  const fetchMock = vi.fn().mockImplementation(async () => notFound());
+  vi.stubGlobal("fetch", fetchMock);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+  // Off by default (gateway behaviour unchanged).
+  for (const off of [{ firecrawlApiKey: "fc-test" }, { firecrawlApiKey: "fc-test", failOnOriginError: false }]) {
+    fetchMock.mockClear();
+    const page = await readUrl("https://site.test/missing", { config: off });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(page).toMatchObject({ provider: "firecrawl", content: "# 404 Not Found" });
+  }
+
+  // Opt-in: throws UrlReadError carrying the origin status, with no Jina fallback and no warning.
+  fetchMock.mockClear();
+  await expect(
+    readUrl("https://site.test/missing", {
+      config: { firecrawlApiKey: "fc-test", failOnOriginError: true },
+    }),
+  ).rejects.toMatchObject({
+    name: "UrlReadError",
+    status: 404,
+    retryAfter: undefined,
+    publicMessage: expect.stringMatching(/could not be read/),
+  });
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.firecrawl.dev/v2/scrape");
+  expect(warn).not.toHaveBeenCalled();
+
+  // Origin 200 still succeeds when failOnOriginError is set.
+  fetchMock.mockReset();
+  fetchMock.mockResolvedValueOnce(
+    json({
+      success: true,
+      data: { markdown: "OK body", metadata: { title: "OK", statusCode: 200 } },
+    }),
+  );
+  const ok = await readUrl("https://site.test/ok", {
+    config: { firecrawlApiKey: "fc-test", failOnOriginError: true },
+  });
+  expect(ok).toMatchObject({ provider: "firecrawl", content: "OK body" });
+});
+
 it("wraps reader failures in a public-safe error", async () => {
   config.firecrawlApiKey = "";
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({ code: 500 }, 500)));

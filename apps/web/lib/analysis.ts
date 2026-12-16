@@ -1210,6 +1210,7 @@ async function createResponsesPreferringJson(
       model,
       instructions,
       input,
+      store: false,
       max_output_tokens: MAX_ANALYSIS_OUTPUT_TOKENS,
       reasoning: summary
         ? { effort: TEXT_REASONING_EFFORT, summary: "auto" }

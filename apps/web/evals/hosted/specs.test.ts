@@ -170,21 +170,35 @@ describe("request templates (WP6 §4.2)", () => {
 });
 
 describe("the frozen key (live-specs.json)", () => {
-  it("parses, covers exactly the candidates, and stays provisional until RC freezes it", () => {
+  it("parses as frozen after RC, covers exactly the candidates, and still rejects a provisional key", () => {
     const parsed = LiveSpecs.parse(liveSpecs);
-    expect(parsed.status).toBe("provisional");
+    expect(parsed.status).toBe("frozen");
+    expect(parsed.reviewedBy).toBeTruthy();
     expect(parsed.pages.map((p) => p.url).sort()).toEqual(TRIAL_CANDIDATES.map((p) => p.url).sort());
-    expect(() => specKey(liveSpecs, HEX)).toThrow(/provisional/);
-    const key = specKey(liveSpecs, HEX, { allowProvisional: true });
+    const key = specKey(liveSpecs, HEX);
     expect(key.pages).toHaveLength(8);
     expect(key.inaccessible).toBe(inaccessibleUrl(HEX));
+
+    const provisional = {
+      ...liveSpecs,
+      status: "provisional" as const,
+      reviewedBy: null,
+      pages: liveSpecs.pages.map((p) => ({ ...p, digest: null, date: null })),
+    };
+    expect(() => specKey(provisional, HEX)).toThrow(/provisional/);
+    expect(specKey(provisional, HEX, { allowProvisional: true }).pages).toHaveLength(8);
   });
 
   it("requires a frozen key to name its reviewer and each snapshot's digest and date", () => {
-    const frozen = { ...liveSpecs, status: "frozen", reviewedBy: "gemini-4-neon" };
-    expect(LiveSpecs.safeParse(frozen).success).toBe(false);
+    const missingSnapshots = {
+      ...liveSpecs,
+      status: "frozen" as const,
+      reviewedBy: "gemini-4-neon",
+      pages: liveSpecs.pages.map((p) => ({ ...p, digest: null, date: null })),
+    };
+    expect(LiveSpecs.safeParse(missingSnapshots).success).toBe(false);
     const complete = {
-      ...frozen,
+      ...missingSnapshots,
       pages: liveSpecs.pages.map((p) => ({ ...p, digest: "a".repeat(64), date: "2026-12-16" })),
     };
     expect(LiveSpecs.safeParse(complete).success).toBe(true);

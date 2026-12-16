@@ -194,7 +194,7 @@ database("timed contract turns and signed operations", () => {
       { role: "user" },
       {
         role: "assistant",
-        content: answer,
+        content: `${answer}\n\n_Reviewed for:_ \`Save the contract notes with my open question 'Confirm renewal'.\` · \`Set the jurisdiction to England and Wales.\``,
         contractEvidence: [{ id: t.contractId }],
       },
     ]);

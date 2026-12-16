@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
   applyPatch,
   loadCases,
@@ -846,14 +846,16 @@ describe("tool selection profiles", () => {
   );
 });
 
+const MAX_HEAP_PEAK_DELTA_BYTES = 256 * 1024 * 1024;
+
 describe("baseline trace", () => {
   it(
-    "pins today's model calls, tool use and outcome for every case",
+    "pins today's model calls, tool use, token proxies and outcome for every case",
     async ({ annotate }) => {
       const traces: Record<string, AgentTrace> = {};
       for (const spec of specs) traces[spec.id] = await oracleTrace(spec.id);
-      // Wall time, request sizes and file bytes vary, so they are attached to the report (the
-      // JSON and HTML reporters keep it) and never pinned.
+      // Wall time, memory peaks, request sizes and file bytes vary, so they are attached to the
+      // report (the JSON and HTML reporters keep it) and never pinned.
       await annotate("Agent traces, volatile fields included", {
         contentType: "application/json",
         body: JSON.stringify(traces, null, 2),
@@ -864,6 +866,54 @@ describe("baseline trace", () => {
       await expect(`${JSON.stringify(pinned, null, 2)}\n`).toMatchFileSnapshot(
         "./baselines/baseline.json",
       );
+    },
+    RUN_TIMEOUT_MS * 2,
+  );
+
+  it(
+    "keeps every case's heap peak delta under 256 MiB",
+    async () => {
+      for (const spec of specs) {
+        const trace = await oracleTrace(spec.id);
+        expect(
+          trace.volatile.memory.heapPeakDeltaBytes,
+          `${spec.id} heapPeakDeltaBytes`,
+        ).toBeGreaterThanOrEqual(0);
+        expect(
+          trace.volatile.memory.heapPeakDeltaBytes,
+          `${spec.id} heapPeakDeltaBytes`,
+        ).toBeLessThan(MAX_HEAP_PEAK_DELTA_BYTES);
+        expect(
+          trace.volatile.memory.rssPeakDeltaBytes,
+          `${spec.id} rssPeakDeltaBytes`,
+        ).toBeGreaterThanOrEqual(0);
+      }
+    },
+    RUN_TIMEOUT_MS,
+  );
+
+  it(
+    "reports identical token proxies under two faked dates",
+    async () => {
+      const loaded = cases.get("vendor-comparison-04")!;
+      const oracle = oracles.get("vendor-comparison-04")!;
+      const runAt = async (iso: string) => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        try {
+          vi.setSystemTime(new Date(iso));
+          const run = await runAgentCase(loaded, oracle);
+          return traceAgentRun(loaded, run, scoreAgentRun(loaded, run).metrics)
+            .tokens;
+        } finally {
+          vi.useRealTimers();
+        }
+      };
+      const first = await runAt("2026-01-01T00:00:00Z");
+      const second = await runAt("2027-06-15T12:00:00Z");
+      expect(first).toEqual(second);
+      expect(first.perCall).toHaveLength(oracle.steps.length);
+      expect(first.input).toBeGreaterThan(0);
+      expect(first.output).toBeGreaterThan(0);
     },
     RUN_TIMEOUT_MS * 2,
   );
