@@ -295,11 +295,11 @@ Five findings were rejected with reasons:
 ### Rollout limits
 
 - **Release gate.** Before parallel reads are enabled anywhere, a hosted preview trial with real readers must confirm the latency ratio and the spend. A task slot may now have eight reads in flight, so up to 52 can run across the service. Page reads fall back from Firecrawl to Jina, which partly absorbs reader rate limits.
-- **Rollback.**
+- **Rollback.** Since Phase F the [runbook](agent-loop-runbook.md) holds the rollback procedure for task code (its section 5, procedure 4). For these two switches, do this first:
   1. Turn both switches off.
   2. Wait at least `LEASE_SECONDS` plus `OPERATION_MS`, about 3.5 minutes.
-  3. Wait until the drain query in [the read-group tests](../apps/web/lib/chat-runs/parallel-reads.integration.test.ts) returns 0. It counts unfolded batches and open group attempts.
-  4. Deploy the earlier code.
+  3. Wait until the drain query in [the read-group tests](../apps/web/lib/chat-runs/parallel-reads.integration.test.ts) returns 0. It counts unfolded batches and open group attempts. The operator route's drain report gives the same count as `readGroupsUnfolded`.
+  4. Roll back to the earlier deployment as the runbook describes.
 - **Interrupted groups.** An interrupted group keeps its whole reservation. A Stop during the first group of eight charges 8 of the 24 page reads; one-at-a-time execution charges 3.
 - **Known differences from one-at-a-time execution:**
   - When a read is retried, capture order differs, and so can the batch's last replayed excerpt. Spend stays equal.
@@ -308,3 +308,207 @@ Five findings were rejected with reasons:
   - Specialists rely on the English comparison heuristics.
   - They need one listed product per site, and they cannot read a parent domain of a listed host.
   - "Disjoint requirements" is implemented as disjoint pairs of requirement and product.
+
+## Phase F — closing the plan's open items
+
+Phase F implements what an audit of the plan left open on 16 December 2026: the completion rule and endings, one retry policy, a deployment fence, a daily Workflow allowance, long computation jobs, moving a paused reply to a background task, open-web browser sessions, release tests, and the trial and provider groundwork. It was built in waves on `feat/persistent-agent`. Each wave ran lint, type checks, the unit tests, the build and the database suites before its commit. Every new behaviour sits behind a switch that defaults to off, and this work enabled nothing in production.
+
+**Status.** Waves 1 to 10 are committed (`1b63b44` to `fb4263e`); Wave 10 is the arms re-baseline and two signed-in specs. The final validation of the whole branch, the hosted trials on a preview and their record have not run yet; they are listed under [What has not run](#what-has-not-run).
+
+### Decisions on 16 December 2026
+
+The owner and the orchestrator recorded these before the work started. Provider terms, the plan and the rollout gates are in [provider-data-and-plan.md](provider-data-and-plan.md).
+
+- **Plan.** No commercial use is planned, so SignLoop stays on Vercel Hobby. This closes the plan's "choose an eligible plan before commercial use" for now. It is revisited before any revenue, advertising, or client or employer use.
+- **Recovery.** No GitHub Actions. An operator-machine timer runs `vercel crons run /api/cron/storage-cleanup` hourly, and that route also runs the task recovery sweep. Hourly, because each sweep wakes the Neon Free database for about five minutes. The timer stays disabled until the branch reaches production.
+- **Hosted trials.** Previews of this branch in the existing `signloop` project, with synthetic data, the real model and real readers, at most about 100 Firecrawl credits, and the previews deleted afterwards.
+- **Browser.** Open access to public addresses, read-only, with no typing, behind a default-off switch.
+- **Live Google.** Skipped in this phase. It stays a release gate.
+- **Arms pins.** One re-baseline of the durable-arms pins after the completion rule, with every changed entry explained.
+- **Owner-only items** are documented, not built: the Vercel team's training opt-out, provider data terms before any customer data, every production switch and secret, the privacy page review, and merging or deploying. The full list is in [provider-data-and-plan.md](provider-data-and-plan.md#7-owner-only-checklist).
+
+### WP1 — telemetry and recovery
+
+Commit `841aed3`, before the waves.
+
+- **Telemetry.** Every saved-task model call passes telemetry that is fully disabled. Without that option the AI SDK reports to every registered integration, so task instructions, document text, tool results and answers had reached Langfuse whenever its keys were set. A call-site inventory test keeps new model calls on an explicit policy.
+- **Recovery.** The daily maintenance cron runs the recovery sweep in-process, with a constant-time `CRON_SECRET` check. `POST /api/internal/chat-run-dispatch` runs the same bounded sweep on demand and answers with counts only. The GitHub recovery workflow and its test were removed on the owner's decision; the operator timer replaces it.
+- The commit passed type checks, lint, 65 unit tests and 63 database tests, the arms suite included, with every pin unchanged.
+
+### WP2 — completion rule and endings
+
+- **Coverage before work.** [coverage.ts](../apps/web/lib/chat-runs/coverage.ts) reads the request once and attributes each signal (products, seats, billing period, file formats, exclusions, page limits, sources) to a requirement. The app records its own assumptions, such as "No team size was given, so prices are compared for one person."
+- **Check records.** [records.ts](../apps/web/lib/chat-runs/records.ts) keeps one record per requirement and subject, with the verifier, the result and the evidence. [checks.ts](../apps/web/lib/chat-runs/checks.ts) runs inline checks after a batch changes a draft, finishes the checklist, passes a test run or stalls. A repair targets the smallest unresolved item. An item that fails three times is blocked with a reason and an unblocking step, and independent work continues. Reads and drafts run while approvals wait.
+- **Steering.** An update keeps the passing mechanical checks it cannot affect and logs every other earlier check, blocker and assumption as an invalidation.
+- **Endings.** [endings.ts](../apps/web/lib/chat-runs/endings.ts) composes every ending that delivers nothing from the check records: a reason, the items not done and one step that would unblock them. Provider details never appear.
+- **Failed and faults.** [Migration 037](../apps/web/db/migrations/037_task_faults.sql) counts consecutive unexpected step failures. Connection losses, timeouts, aborts and task errors are not counted. The fourth counted fault ends the task as Failed.
+- **Publication.** The final transaction also requires the current policy version (`TASK_POLICY_VERSION` 2) and satisfied coverage. A candidate checked under an older policy is verified again first.
+- **Reply notes.** A published reply ends with its assumptions, the optional ideas that were not done, and a "Reviewed for:" line naming the criteria only the reviewer judged.
+- **Partial delivery.** With `CHAT_TASK_PARTIAL_DELIVERY=1` a task can deliver its verified portion with a "Not done" list, or a fully checked result whose time ran out. Off by default.
+- **Card and export.** The task card shows seven requirement states, what SignLoop checks for each requirement, the unblocking step for a blocked item and an **Optional ideas** section. The account export gains each task's check records, invalidations, blockers and optional ideas.
+
+Tests: 43 record, 46 ending, 31 note, 16 coverage, 19 check and 7 fault unit cases. The [completion suite](../apps/web/lib/chat-runs/completion.integration.test.ts) runs 28 scenarios (A to F, G1 to G4, H, H2, I, J, K1 to K3, L, M, N, O, Q, V1, V2, W and P1 to P4) on the real worker and PostgreSQL, and two policy tests pin the version 2 prompt, menu, verifier, limits and parser outputs.
+
+Failures and fixes:
+- A review found six defects in the pure modules, each fixed with a test that fails without the fix. Two examples: findings for one item now merge instead of the last one winning, and reply notes escape `$`.
+- The release tests found that an update dropped earlier checks that had not passed, with no invalidation. They are now logged as "This check hadn't passed yet. Set aside by your update".
+- One deviation: a blocked item's step already starts with "To finish", so the card shows it as written and adds its "To unblock:" label only to a step that does not name itself.
+
+#### The arms re-baseline
+
+The completion rule changes every parent prompt (a menu note and two tool definitions) and adds check state, a working summary, focused feedback and reviewer text. Each wave's gate saved a snapshot of the arms output and compared it with the previous wave's. Every change entered in Wave 2. The snapshots of Waves 3 to 9 are identical to it, prompt texts included.
+
+The single approved re-baseline then ran on a fresh database: two S runs and two full runs, byte-identical within each pair, and one confirming run with 59 of 59 arms tests passing.
+
+- `S_PIN_SHA256` moved from `e0687fb714b1fc6914576ffc472e6e8c44bcdf79fe5885cc96d9b2103fd93399` to `6e4b83e33331cbdb707f8ec1cc936378ca549321950fb93b1f16781e34b366ba`.
+- **S.** In all 18 cases the prompt digest, the input tokens and the six virtual times changed, and nothing else. For the eight-vendor case C1, input tokens went from 16,558 to 17,681.
+- **P and R.** Only the rounded input tokens (18 cases each) and the virtual times (17 and 18 cases) changed.
+- **Verdict.** 103 makespan ratios moved, each by at most 0.0002. Every pass flag and problem list is unchanged. P still passes against S with identical spend, and its median makespan ratio is 0.8152 (0.8151 before). R still fails the specialists rule on the same item, C5's output tokens, so `CHAT_TASK_SPECIALISTS` stays off.
+- **Prompt review.** A script compared every model call with the Wave 1 prompts, leaf by leaf: 75 calls in S, 75 in P and 70 in R, with no unexplained difference.
+- The arms suite now also forces the four Phase F switches off.
+
+The [evaluation guide](../apps/web/evals/agent/README.md#pins) lists every changed field. The whole database suite then passed on a fresh database: 733 tests, with 3 opt-in timed trials skipped. Its first attempt had one failure outside the arms, a test that seeded a busy run from an arbitrary row and sometimes picked a calendar task. That test now copies the run it created.
+
+### WP3 — runtime
+
+- **One retry policy.** [retry-policy.ts](../apps/web/lib/chat-runs/retry-policy.ts) holds every wait: decision retries, read retries, the pause inside a calendar send, waits for a background slot and failed Workflow steps (5, 30 and 120 seconds, plus up to 20 %). Task decisions honour a provider's Retry-After hint when it comes from the provider the retry will try first and the hinted wait still leaves time to work. A slot wait is 8 to 15 seconds for the first 32 seconds and grows to 90. The gateway is unchanged. Tests: 17 policy, 8 schedule and 7 hint unit cases, and 8 database cases. The arms pins stayed byte-identical. A review fixed two defects: the slot wait was measured from the last claim, so a pause made the next wait 90 seconds, and the hint's time check ignored the time the failed call had taken.
+- **Engine prompt extraction.** [chat-prompt.ts](../packages/chat-engine/src/chat-prompt.ts) now holds the engine's instruction and message building. Eleven characterization snapshots were written against the unchanged code and passed unmodified after the move. A review added a case for the last-step approval gate. The gateway's contract fixtures are untouched.
+- **Automatic selection.** A frozen held-out set of 327 prompts (160 task, 167 short) was written by one model session from a rubric and labelled independently by two more, none of which saw the routing rule. A prompt was kept only when all three agreed. False tasks: 2 of 167 (Wilson 95 % upper bound 4.26 %, gate 5 %), a pass. Missed tasks: 118 of 160 (73.75 %, upper bound 79.95 %, gate 20 %), a fail. **`CHAT_TASK_AUTO` stays off.** A better rule needs a second held-out set. See the [routing guide](../apps/web/evals/routing/README.md). The "Generation timings" record gained a `selection` field for the live latency check, which has not run.
+- **Baseline usage.** Each agent evaluation case now pins normalized input and output token counts, and the suite checks that no case's heap grows by 256 MiB. The largest case, the two-turn vendor comparison, uses 27,729 input and 6,233 output tokens over five calls by this byte-based proxy. These are not provider token counts.
+- **Deployment fence.** [Migrations 040](../apps/web/db/migrations/040_chat_task_controls.sql) and [041](../apps/web/db/migrations/041_chat_task_drain_report.sql) add database controls that bind every deployment: a starts switch, a minimum worker contract, draining and fenced deployments, a per-run required contract and a drain report. Each claim records its worker's contract and deployment. A refused worker claims nothing and stops without counting a fault. The operator route and its procedures are in the [runbook](agent-loop-runbook.md). Tests: 14 fence and 4 retirement database cases, 24 route cases and 7 new cron cases. Raising the contract in later waves broke six assertions that hard-coded contract 1; they now compare with the constant. One retirement check now takes its own baseline, because other suites' runs share the database.
+- **Daily Workflow allowance.** On Vercel each database has 250 Workflow units a day. Every start, step and wake takes one. When they are used up, new starts are refused with 429 `exhausted` and no charge, running tasks park until 00:00 UTC or end with the allowance ending, a verified result is still published, and Stop still works. Owner waits recheck hourly instead of every 15 minutes. A preview may set `CHAT_TASK_WORKFLOW_UNITS` from 1 to 2,000; production ignores it. The sizing is in [agent-loop-capacity.md](agent-loop-capacity.md). Tests: 38 unit and 9 database cases. The gate found that a contract-focused chat still offered task modes while the allowance was used up; it now shows the caption.
+- **Long jobs.** With `CHAT_TASK_LONG_JOBS=1`, a computation of 13 to 240 seconds is submitted to its Sandbox, probed on later wakes without a model call, and collected once. Stop and steer cancel it. Turning the switch off stops new submissions only. Tests: 49 unit and 17 database cases with a simulated machine. No live long job has run; the hosted scenario H6L is the gate for the switch.
+- **Escalation.** With `CHAT_TASK_ESCALATION=1`, **Continue in background** on a reply that paused for time starts a task from the reply's saved steps. It keeps the turn's one charge and replaces the reply in place when it ends. A task that ends without an answer leaves the reply paused again. Tests: 25 database, 28 route and 23 component cases, and a saved-task browser case at 320 pixels by keyboard.
+- **Worker contracts.** `TASK_WORKER_CONTRACT` is 3: the fence is 1, long jobs 2 and escalation 3. A run that uses newer state requires that contract, so an older deployment cannot claim it. After a rollback such runs wait, untouched, for a deployment that has the contract.
+
+### WP4 — open-web browser sessions
+
+With `CHAT_TASK_BROWSER=1` and `CHAT_TASK_BROWSER_SESSIONS=1`, a task can open any public page the request needs, follow links and use visible controls across up to eight steps, and save each observed state with its address, its steps and a screenshot.
+
+- **Fetching.** SignLoop's server fetches each page and its files without cookies or credentials, from addresses checked as public at connection time and on every redirect. The egress guard refuses an address that carries private wording. [Migration 043](../apps/web/db/migrations/043_browser_sessions.sql) keeps frozen copies for the run and deletes them when it ends. They are never exported.
+- **Replay.** A Vercel Sandbox without network access opens the copies. Every action replays the path from the start with a fixed clock and seed, so an observation can be reproduced after a worker is replaced.
+- **Read-only.** The browser never types, signs in, submits a form, uploads or downloads. A control that looks like it has an effect, such as "Buy now", is never offered.
+- **Evidence.** Publication requires the stored address, steps and screenshot to match what was reviewed. Every page the owner named must be captured. The card lists **Steps taken** and shows the address when it differs from the page's.
+
+Decisions:
+
+| Question | Decision |
+|---|---|
+| Which pages | Any public page, with no operator list. With sessions off, Phase D's `browse_page` and its page list behave as before |
+| Live network in the VM | No. The VM stays offline and replays fetched copies |
+| Sandbox caps | The shared daily caps stay: 10 machines an owner, 12 for the service |
+| Typing | None, including public text and numbers (owner) |
+| Copies | An operational cache, outside the export. The capture's address and steps are exported |
+| Enabling | Previews of this branch for trials. Production is an owner decision |
+
+Tests: 27 address, 43 fetch, 51 session-VM and 22 verification unit cases; 7 copy and 24 runtime database cases (I1 to I15); 18 session cases on local Chromium (S1 to S18); and a saved-task browser case on a 320-pixel phone and a desktop with axe in both themes. Reviews fixed, among others, URL extraction that cut an address at a parenthesis and a deadline that failed the whole call instead of skipping one late file. One deviation: the probe's output limit is 200 KiB, not the designed 32 KiB, because a valid result can be larger.
+
+Live trials on 16 December 2026 used 7 real Sandboxes, with a scripted model:
+
+- **T-L1** passed in 72.65 seconds on 4 machines with synthetic pages: open, select Monthly, follow a link, then replay from the first observation after a worker replacement. It charged 69 sandbox seconds and 2 page reads.
+- **T-L2** passed in 77.6 seconds on 3 machines against real public pages: IANA's example-domains page, its "Privacy Policy" link, which crosses to ICANN's site through a redirect, and a pricing page whose Monthly option it selected. It charged 73 sandbox seconds and 3 page reads. A call cost 14 to 34 VM seconds.
+- All seven machines were removed and confirmed absent.
+
+**Change for hosted scenario H7.** `example.com` no longer links anywhere, so the designed H7 navigation cannot pass. T-L2 used IANA's example-domains page and its "Privacy Policy" link instead, and H7's request (`BROWSER_REQUESTS.navigation` in `apps/web/evals/hosted/specs.ts`) now names the same page and link.
+
+#### Browser session rollback
+
+1. Redeploy with `CHAT_TASK_BROWSER_SESSIONS=0`. No new session call starts, and session captures can no longer be published.
+2. Wait at least `LEASE_SECONDS` plus `OPERATION_MS`, about 3.5 minutes.
+3. Wait until `SESSIONS_IN_FLIGHT` in [copies.ts](../apps/web/lib/chat-runs/browser/copies.ts) returns no run, or Stop the runs it lists.
+4. Roll back to the earlier deployment as the [runbook](agent-loop-runbook.md) describes. Code from before this work would otherwise deny the session tools and end those runs Partial or Blocked. It does no unsafe work.
+5. Migration 043 stays applied. Older code ignores its table and columns.
+
+Limits: pages that load data by POST, WebSockets, service workers, cross-origin frames, bot checks, pages that reload themselves when a late file is missing, and files over the caps are unsupported, and the call reports a barrier instead of inventing a state. Many sites refuse automated visits. The browser identifies itself as SignLoop. Fetching a page's files contacts the third-party hosts the page names, from SignLoop's server. A session uses two to five of the day's machines.
+
+### WP5 — release tests
+
+- **Context reductions (R1 to R3).** [Three scenarios](../apps/web/lib/chat-runs/release-reductions.integration.test.ts) shrink the replayed history at least three times each: research with a 190,000-character document, a contract task with a denied change, and a computation whose sandbox is lost. After every reduction the requirements, amendments, denied actions, usage, sources, file versions, check records and working summary must survive. R1 measured seven reductions. In R2 the prompt's list of declined actions still names the denied jurisdiction change after the decision left the history.
+- **Deployment change (D1 to D8b).** [Ten in-process scenarios](../apps/web/lib/chat-runs/release-deployment.integration.test.ts) cover a live handoff, recovery, missed wakes, a previous-format checkpoint, invitation reconciliation, a newer runtime and unknown checkpoint fields. D5 fences a deployment during a read and a calendar send: its late results are refused, the new deployment finishes the work, and the invitation is read back, never sent twice. D8b shows an older worker contract refused. All ten passed three times in a row.
+- **Compiled processes (C1, C2).** [Two `next start` processes](../apps/web/tests/workflows/deployment-change.test.ts) share one database. C1 freezes the first while its decision is in flight, and the second completes the task under a rotated key. C2 fences the first through the second's operator route. Each ends with one turn, one charge, one answer and one file, and no private marker in either scheduler database or log.
+- **Signed-in specs (T1 to T9).** A second server enrolled for tasks runs beside the signed-in suite, with a scripted model. The specs cover progress and a verified file, editing and exporting versions, keyboard commands from a phone while a quick reply streams, mixed contract approvals, researchers, calendar consent, the "Reviewed for" note, a Blocked ending with no provider detail, an app-written assumption, escalation by keyboard and closed starts. T1 to T6 passed in the Wave 4 run of the whole suite (62 of 62), T8 in Wave 5 (29 of 29 with its dependencies), and T7 and T9 in a focused Wave 10 run (5 of 5 with their setup and teardown projects) and then in the Wave 10 gate's run of the whole suite (67 of 67). Only WorkOS staging sign-in is real.
+- The stub's parsers of the request and of the review's requirements are checked against the app's real prompts in the reduction and compiled suites.
+
+### WP6 and WP7 — trials and operations groundwork
+
+- **Provider document.** [provider-data-and-plan.md](provider-data-and-plan.md) lists every data flow and provider, with facts re-read from each source on 16 December 2026. It corrected several statements of the design against the sources, the Firecrawl region among them. Its finding that contract analysis sent no `store` field was fixed: every analysis request now sends `store: false`.
+- **Workflow retention.** Every run starts with retention 0, so payloads are deleted when the run ends, while the start hook's token is kept for four hours and still refuses a duplicate start. A [compiled test](../apps/web/tests/workflows/start-retention.test.ts) checks both.
+- **Readers.** Jina requests carry do-not-track. Reader conformance ran twice against live pages: 13 of 13 checks passed on the second pass after four facts in the provisional answer key were corrected, and the key is now frozen. It spent 18 Firecrawl credits. It confirmed that Firecrawl returns success for a page whose origin answered 404, so the web app now treats such a read as failed (the gateway is unchanged). Five of eight concurrent Firecrawl scrapes were throttled, so the hosted parallel-read comparison will read through Jina only.
+- **Blob prefix.** `BLOB_KEY_PREFIX` puts a preview's new objects under `trial-` plus eight hex digits and turns direct uploads off. It is refused in production.
+- **Trial infrastructure.** The [hosted-trial procedure](hosted-trials.md), a driver (`bun --no-env-file run trial:hosted`) whose dry run produces every refusal message of its design, pure grading, metric, guard and privacy-scan modules with their unit tests, and SQL proven on the real schema by six database tests.
+- **Sandbox reclaim.** An opt-in live suite checks that the cleanup sweep removes an abandoned machine. It has run only against a local stand-in. During those dry runs a mocking race sent about ten read-only lookups of names that never existed to Vercel's API. Nothing was created or changed, and the harness now blocks remote connections.
+
+### How the designs were reconciled
+
+The five designs overlapped. These resolutions were binding for every unit.
+
+| # | Conflict | Resolution |
+|---|---|---|
+| X1 | Two lists of declined actions in the decision prompt | One list, WP2's `declined`: the newest 12 denied actions with their inputs |
+| X2 | References to WP2 units that no longer exist | Mapped to WP2's final units |
+| X3 | A separate retry class for faults | None. Fault retries use the Workflow step delays |
+| X4 | Which change raises the worker contract first | WP2 raises nothing. The contracts are fence 1, long jobs 2, escalation 3 |
+| X5 | When to re-baseline the arms pins | Once, after every code wave, with a rolling snapshot compared at each gate |
+| X6 | Who owns Workflow retention 0 | One unit in Wave 1, which also proves the start hook still refuses a duplicate |
+| X7 | Stale GitHub-workflow comments fixed twice | Fixed once in Wave 1 |
+| X8 | Switches and environment declarations edited by four packages | One unit writes them all; later units only read them |
+| X9 | Shared types edited by four packages | One unit adds every optional type; the fence adds the required lease identity |
+| X10 | Capture columns written before their migration | The write moved into the unit that owns migration 043 |
+| X11 | Two "To finish" steps on a browser ending | A barrier that names its own step is shown alone |
+| X12 | The allowance ending reused the usage-limit step | Its own ending: start the task again after 00:00 UTC |
+| X13 | The allowance would stop the hosted trial | A preview-only `CHAT_TASK_WORKFLOW_UNITS`, 1 to 2,000, inside the trial's own cap |
+| X14 | The stub parsed reviews by a layout WP2 changed | It parses the requirement line itself, and the request stays the last section of a decision prompt |
+| X15 | The value of `tasks.paused` | `"closed"` or `"allowance"` |
+| X16 | Where server-side time to first output is read | The `selection` field of "Generation timings" |
+| X17 | Two different H7 scenarios | Both required (navigation, and expanding sections on `/sample`), with a third optional |
+| X18 | No live long-job scenario | H6L, required before `CHAT_TASK_LONG_JOBS` can be enabled |
+| X19 | Two hosted deployment-change designs | H8 as WP6 defines it, with the fence steps |
+| X20 | The live Sandbox config gained modes from two packages | One selection map |
+| X21 | Shared documents edited by every package | One documentation unit, from the units' notes |
+| X22 | Switches the arms must force off | Added at the re-baseline |
+| X23 | Release tests that depend on several waves | Split across Waves 5, 7 and 10 |
+| X24 | A worker-identity variable for the signed-in task server | Not needed. The defaults fence nothing |
+| X25 | The policy-version pin must survive later packages | Later units keep its inputs unchanged with their switches off |
+| X26 | H8 fences with minimum contract 1 while contracts reach 3 | Kept. It fences only code from before migration 040 |
+
+### Wave gates
+
+Each gate ran lint, type checks, the workspace unit tests with the gateway contract fixtures unchanged, the production build and the database suites on disposable PostgreSQL 16. Between Wave 2 and the re-baseline the four arms pin comparisons were expected to fail, and the rolling snapshot comparison replaced them. The counts below are the database tests each gate ran.
+
+| Wave | Commit | Database tests | Extra suites |
+|---|---|---|---|
+| 1 and 2 | `1b63b44` | 595 | Saved-task browser 34 of 34 |
+| 3 | `a03c198` | 598 | Quick timed trial 3 of 3; agent evaluations 115 of 115 |
+| 4 | `d88e7d7` | 633 | Signed-in suite 62 of 62 |
+| 5 | `7cc5e8f` | 658 | Signed-in endings with dependencies 29 of 29 |
+| 6 | `f410fb8` | 676 | Saved-task browser 35 of 35 |
+| 7 | `a4574fe` | 687 | Workflow suite 12 of 12 |
+| 8 | `74881b0` | 704 | — |
+| 9 | `51857d7` | 729 | Saved-task browser 36 of 36 |
+| 10 | `fb4263e` | 733, all passing against the new pins | Signed-in suite 67 of 67 |
+| 11 | this commit | 733 | Smoke suite 41 of 41 on a build made as CI makes it |
+
+Gate failures and their fixes:
+- Wave 4: a signed-in expectation for a steered task's stored question was wrong about behaviour that predates Phase F.
+- Wave 6: a completion scenario expected an error from a fenced step, which now stops quietly. Its fault-count assertion is unchanged.
+- Wave 8: a drain-report test compared a contract-2 report with a contract-1 baseline, which the long-job suite's runs in the shared database made unequal. It now takes its own baseline.
+- Wave 9: one component test timed out under load in the root run and passed three times alone. A new browser case read focus before the dialog had closed, and now polls as the rest of its file does.
+- Wave 10: an escalation test seeded a busy run by copying an arbitrary row, which could be another suite's calendar task. It now copies the run it created.
+- Wave 11: a second component test timed out under load in the root run (0.4 seconds alone). The smoke suite's two redirect checks fail on an ordinary local build, which inlines the developer's sign-in callback, and pass on a build made without `apps/web/.env.local`, as CI builds.
+
+### What has not run
+
+- **Final validation** of the whole branch from a clean tree: the audit, every suite above in one sequence, the parse benchmark, the performance suite and the gateway build.
+- **Hosted trials** on a preview with the real model and readers: the 30- and 60-minute workloads, P against S with real readers, private Blob, recovery with no help, the deployment change across two real deployments, a live long job, live browser navigation, the Workflow payload privacy inspection and the live metrics. Until they pass, `CHAT_TASK_PARALLEL_READS`, `CHAT_TASK_LONG_JOBS` and `CHAT_TASK_AUTO` stay off.
+- **The live Sandbox reclaim trial**, which belongs to the hosted-trial step.
+- **Live Google Calendar**, which stays a release gate.
+- A live gateway smoke and provider token costs. Every model response in these tests was scripted, except in reader conformance, which calls no model.
+
+### Phase F rollout limits
+
+- Every Phase F switch is off by default: `CHAT_TASK_PARTIAL_DELIVERY`, `CHAT_TASK_LONG_JOBS`, `CHAT_TASK_ESCALATION` and `CHAT_TASK_BROWSER_SESSIONS`. Enabling any switch in production, setting `CHAT_TASK_OPERATOR_SECRET`, enabling the recovery timer and applying the `local` fence at the first deploy of migration 040 are owner steps.
+- On Vercel the Workflow allowance is per database, so only one database may have task switches on at a time.
+- **Long jobs and the daily Sandbox cap.** A long job reserves one of the owner's 10 daily machines for every 45 seconds of its machine's lifetime, so a 240-second job takes 6. A long build and its long test of about 196 seconds or more each therefore cannot both run on the same day, and the task ends with the daily-limit ending. The database test uses 60-second jobs.
+- A rollback below a run's required contract parks that run until a newer deployment serves again. The drain report counts parked runs.
+- The request and coverage rules read English wording, as in earlier phases.
+- The CI job's 20-minute limit was not changed. Raising it to 30 minutes is an owner decision if measured CI time exceeds about 17 minutes.

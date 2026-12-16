@@ -18,7 +18,7 @@ One row, `chat_task_controls`, read by triggers:
 
 Each run also has `required_contract`, the oldest worker contract that may advance it. Code that stores run state older workers would mishandle raises it, and a trigger keeps the larger value, so it never falls.
 
-**Worker identity.** Every operation is claimed by inserting its attempt, and the attempt records the claiming worker: its contract (`TASK_WORKER_CONTRACT` in [runtime-fence.ts](../apps/web/lib/chat-runs/runtime-fence.ts), 1 from this change) and its deployment (Vercel's `VERCEL_DEPLOYMENT_ID`, a `dpl_…` ID, or `local` anywhere else). Code built before migration 040 records nothing and counts as contract 0 with no deployment. A refused worker claims nothing, binds no scheduler and records no wait, so it never delays recovery by an allowed deployment. Its Workflow run ends at its next step.
+**Worker identity.** Every operation is claimed by inserting its attempt, and the attempt records the claiming worker: its contract (`TASK_WORKER_CONTRACT` in [runtime-fence.ts](../apps/web/lib/chat-runs/runtime-fence.ts): the fence is contract 1, long jobs 2 and escalation 3, so it is 3 today) and its deployment (Vercel's `VERCEL_DEPLOYMENT_ID`, a `dpl_…` ID, or `local` anywhere else). Code built before migration 040 records nothing and counts as contract 0 with no deployment. A refused worker claims nothing, binds no scheduler and records no wait, so it never delays recovery by an allowed deployment. Its Workflow run ends at its next step.
 
 **Release.** After a change, the release ends the leases of hard-stopped workers (their late commits fail; the next allowed claim retires the attempt, and an effect that was executing becomes "unknown" and is read back by ID, never repeated) and frees every unleased run whose latest operation a refused worker claimed, so recovery restarts it on an allowed deployment. An owner wait (paused, or waiting for an approval) stays frozen until the owner answers or it expires.
 
@@ -29,7 +29,7 @@ Each run also has `required_contract`, the oldest worker contract that may advan
 `/api/internal/chat-task-controls` on the deployment that serves the production domain.
 
 - **Secret.** `CHAT_TASK_OPERATOR_SECRET`, at least 32 random characters, held apart from `CHAT_TASK_DISPATCH_SECRET` and `CRON_SECRET`. Setting it in production is an owner step. Without it, or with a wrong bearer, the route answers 404 like a missing page.
-- **`GET`** returns `{ self, controls, report }`. `self` is the serving deployment's identity, `{ "contract": 1, "deployment": "dpl_…" }`.
+- **`GET`** returns `{ self, controls, report }`. `self` is the serving deployment's identity, `{ "contract": 3, "deployment": "dpl_…" }`.
 - **`POST`** takes a JSON object of at most 2 KiB with any of `startsOpen` (boolean), `minWorkerContract` (integer), `drain`, `fence`, `restore` (deployment IDs) and `note`. It applies the change, runs the release (retried up to three times on a deadlock), and, after a drain, fence or contract change, a release that freed a run, or `{}`, runs one bounded recovery sweep (it claims at most 16 runs and answers within 15 seconds), so released runs restart within seconds rather than at the next hourly sweep. It returns `{ self, controls, released, swept, report }`. `{}` changes nothing and only releases and sweeps.
 - **Refusals.** 400 for an invalid change, 413 above 2 KiB, 415 for a body that is not JSON. 409 `Refusing to stop the deployment serving this request.` for a drain or fence of `self.deployment`, or a `minWorkerContract` above `self.contract`. 409 `Local workers stay fenced on production.` for `{"restore": "local"}` on production. 503 when the database cannot be reached; a 503 after a change may have applied it, so `GET` and repeat `POST {}`.
 - **`restore`** removes a deployment from both lists.
@@ -53,7 +53,7 @@ The same changes work by psql, without the app, for an emergency or when the rou
 ```sql
 SELECT * FROM set_chat_task_controls(p_starts_open => false, p_note => 'Paused for the deploy');
 SELECT * FROM release_chat_task_workers();
-SELECT chat_task_drain_report(1);  -- the argument is the serving deployment's contract
+SELECT chat_task_drain_report(3);  -- the argument is the serving deployment's contract (TASK_WORKER_CONTRACT)
 ```
 
 `set_chat_task_controls` takes `p_starts_open`, `p_min_worker_contract`, `p_drain`, `p_fence`, `p_restore` and `p_note`; a missing argument keeps its value. psql never protects the serving deployment, so compare with `GET`'s `self` first.
@@ -108,3 +108,5 @@ Preview databases copy production's row when they are created. Previews claim wi
 7. **Never stop the serving deployment.** The route refuses; psql users compare with `GET`'s `self` first.
 
 The parallel-read rollback in [agent-loop-validation.md](agent-loop-validation.md) (turn the switches off, wait for the drain query) still applies to those switches; the drain report's `readGroupsUnfolded` is the same count.
+
+Browser sessions: follow the WP4 rollback in the [validation record](agent-loop-validation.md#browser-session-rollback) (redeploy with `CHAT_TASK_BROWSER_SESSIONS=0`, wait, and wait until no run with a session call is unfinished) before deploying code from before migration 043.

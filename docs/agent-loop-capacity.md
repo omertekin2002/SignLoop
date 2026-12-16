@@ -48,7 +48,7 @@ Each unit therefore pays for at most 5 events (`EVENTS_PER_UNIT`). Three things 
 | The eight-vendor comparison C1 | about 20 |
 | A 60-minute task | about 40 |
 | A day-long owner wait | 24 |
-| A 240-second long job, once long jobs ship (submit, about 10 probes, collect, the decision after it) | about 14 |
+| A 240-second long job, with `CHAT_TASK_LONG_JOBS` on (submit, about 10 probes, collect, the decision after it) | about 14 |
 | An hour of waiting for a background slot | about 40 |
 
 250 units allow roughly 6 to 12 tasks a day, the staff pilot's scale. `DAILY_OPERATIONS` (720 per owner, 7,200 for the service) stays as the claim and runaway bound: on Vercel the allowance is always reached first, because every claim happens inside a step.
@@ -59,7 +59,7 @@ Each unit therefore pays for at most 5 events (`EVENTS_PER_UNIT`). Three things 
 |---|---|---|---|---|
 | Workflow events | 50,000 a month; exceeding it pauses the team for 30 days | at most 1,250 a day per database; at most 38,750 in any 31 days | section 4 | Binding; enforced in code |
 | Workflow data written | 1 GB a month | opaque IDs and small enums per step; payloads deleted when a run ends (`experimental_retention: 0`) | negligible | Fits |
-| Sandbox Active CPU | 5 hours a month | 12 machines a day × 45 s = 9 minutes a day, at most 4.65 hours in 31 days at full CPU | jobs about 10 s | Fits, barely; once long jobs ship they count by lifetime, and their idle wait uses no CPU |
+| Sandbox Active CPU | 5 hours a month | 12 machines a day × 45 s = 9 minutes a day, at most 4.65 hours in 31 days at full CPU | jobs about 10 s | Fits, barely; long jobs (`CHAT_TASK_LONG_JOBS`) count by lifetime, and their idle wait uses no CPU |
 | Sandbox creations, concurrency, session | 5,000 a month; 10 at once; 45 minutes | at most 12 a day; at most 4 task slots; 45 s per machine (long jobs: at most 270 s plus at most 5 idle minutes) | — | Fits |
 | Sandbox provisioned memory | 420 GB-hours a month | 12 a day × 2 GB × 1 billed minute = 0.4 GB-hours a day; with long jobs at most 9.5 minutes each, 3.8 GB-hours a day, 118 GB-hours a month | far less | Fits |
 | Functions | 4 CPU-hours Active CPU, 360 GB-hours, 1,000,000 invocations a month | at most 250 worker steps a day per database, plus routes | — | Invocations fit; CPU and memory are measured in the hosted trials |

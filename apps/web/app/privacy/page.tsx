@@ -17,7 +17,7 @@ export default function PrivacyPage() {
         <div className="mx-auto max-w-3xl space-y-3 px-4 pb-6 sm:px-6 lg:px-8">
           <PageNav home />
           <h1 className="app-title">Privacy Policy</h1>
-          <p className="app-lede">Last updated December 15, 2026</p>
+          <p className="app-lede">Last updated December 17, 2026</p>
         </div>
       </header>
 
@@ -43,7 +43,12 @@ export default function PrivacyPage() {
               extracted from them, analyses, notes, decisions, projects and your settings.
               Saved chats can include images, task plans, proposed changes and your responses.
               Background tasks also save instructions, progress, source excerpts, file versions,
-              scripts, test results and limited program output with the chat.
+              scripts, test results and limited program output with the chat. They save a record
+              of each check made on the result, what blocked a requirement, and the assumptions
+              made. A task that uses the browser also saves the text of each page it captured,
+              the page’s address, the steps that led to it and a screenshot. Background tasks,
+              code execution and the browser are off unless the operator enables them for an
+              account.
             </li>
             <li>
               <strong>Temporary chats.</strong> Temporary chats are not saved to SignLoop’s
@@ -98,7 +103,10 @@ export default function PrivacyPage() {
               background tasks. If you enable code execution for a task, SignLoop sends
               the script and copies of selected inputs to a temporary Vercel Sandbox.
               The program runs without network access. SignLoop requests removal of the
-              sandbox after each run.
+              sandbox after each run. SignLoop gives Vercel’s workflow service, which schedules
+              background tasks, only internal identifiers, and asks it to delete each run’s data
+              when the run ends. Vercel can keep details about a run, such as its identifiers,
+              status and times, for up to a year.
             </li>
             <li>
               <strong>Neon</strong>: the database that stores your workspace.
@@ -113,24 +121,41 @@ export default function PrivacyPage() {
               check the work. Chat asks you to
               approve each proposed change to a contract record before applying it.
               Requests go through a model gateway
-              run by SignLoop’s developer, reached through ngrok’s tunneling service, and
-              may be routed to providers such as Google Gemini. OpenRouter is used as a fallback
-              and forwards requests to third-party model providers. Some providers, especially
+              run by SignLoop’s developer, reached through ngrok’s tunneling service. The
+              gateway reaches OpenAI models, and Anthropic models when one is chosen, through
+              accounts run by SignLoop’s developer. OpenRouter is used as a fallback
+              and forwards requests to third-party model providers. SignLoop sends every
+              analysis, chat reply and task step with a setting that asks the provider not to
+              store the request. That is a request, not a guarantee: what a provider keeps
+              depends on its own terms. Some providers, especially
               for free models, may log your prompts, use them to train models, or publish them.
             </li>
             <li>
               <strong>Langfuse (optional diagnostics).</strong> AI chat tracing is disabled by
               default. If the operator explicitly enables content recording, saved-chat prompts,
               replies, and tool inputs/results may be recorded in Langfuse. Temporary chats do
-              not enable AI tracing. Trace retention is configured separately by the operator;
+              not enable AI tracing, and the model calls a background task makes are never
+              traced. Traces are kept until the operator deletes them;
               deleting a workspace item or your account does not automatically delete
               previously collected traces.
             </li>
             <li>
               <strong>Web search and page reading.</strong> When the assistant searches the web or
               reads a page, search queries and page addresses are sent to Firecrawl, Google
-              Gemini with Google Search, or Jina Reader. The assistant may also fetch public web
+              Gemini with Google Search, or Jina Reader. Firecrawl stores data in the United
+              States and may process requests in other countries. SignLoop asks Jina Reader not
+              to cache the pages it reads. The assistant may also fetch public web
               pages directly.
+            </li>
+            <li>
+              <strong>The browser in background tasks.</strong> When a background task uses the
+              browser, SignLoop’s server requests the public web pages it needs, and the files
+              those pages load, directly from the websites that host them, without cookies or
+              sign-in. Those sites see SignLoop’s server rather than you. SignLoop then opens
+              copies of the pages in a temporary Vercel Sandbox, whose network access is switched
+              off before it receives them. The browser never types, signs in, submits forms or
+              downloads files. Page text and screenshots are saved with the task and sent to AI
+              models to check the work.
             </li>
           </ul>
           <p>
@@ -157,8 +182,9 @@ export default function PrivacyPage() {
             <strong>Download my data</strong> in <Link href="/settings" prefetch={false}>Settings</Link>.
             You get one ZIP file with your contracts and their extracted text, analyses, projects,
             reference documents, contract notes and decisions, saved chats with their messages,
-            pending approvals, task plans, progress and code runs, and settings as JSON, plus the
-            original files you uploaded, the files and images in your saved chats, and all
+            pending approvals, task plans, progress, checks and code runs, and settings as JSON,
+            plus the original files you uploaded, the files and images in your saved chats, the
+            screenshots your tasks took in the browser, and all
             saved draft versions. Temporary chats are not included, because SignLoop never stores them.
           </p>
 
@@ -169,6 +195,11 @@ export default function PrivacyPage() {
             database records immediately; stored files are removed by a cleanup job that runs
             daily. Providers’ own logs and backups may persist for limited periods under their
             policies.
+          </p>
+          <p>
+            What a background task saved, including its checks, files and browser screenshots,
+            is kept with its saved chat and deleted when you delete that chat or your account.
+            The copies of web pages that the browser works from are deleted when the task ends.
           </p>
           <p>
             To delete your account entirely, sign in and choose <strong>Delete account</strong>{" "}
