@@ -33,6 +33,8 @@ import { matchesRead, requestedContractWrites } from "./contract-menu";
 import { executeContractMutation } from "./contract-mutations";
 import { reserveUsage, taskTimePhase } from "./budget";
 import { jobs, outputFor, isProgram } from "./compute/jobs";
+import { isSubmittedJob } from "./compute/handle";
+import { planCollect, type ProbeResult } from "./compute/collect";
 import { taskMenu, type MenuOptions, type ToolOutcome } from "./task-tools";
 import { prepareGroup, readGroup, retryAt, RETRY_WAIT } from "./read-groups";
 import { RunError } from "./store";
@@ -348,16 +350,30 @@ function pendingBatch(run: RunRow, ctx: TaskContext) {
   return { batch, action, proposed };
 }
 
-export type ActionOptions = MenuOptions;
+/** The action pendingBatch picks to run next, or undefined when none may run (or the batch is
+ * not runnable, which prepareAction reports). */
+export function batchHead(run: RunRow, ctx: TaskContext): RunAction | undefined {
+  try {
+    return pendingBatch(run, ctx).action;
+  } catch {
+    return undefined;
+  }
+}
+
+export type ActionOptions = MenuOptions & {
+  /** The batch head is a submitted long job, and this is what the worker's probe found. */
+  job?: { id: string; probe: ProbeResult };
+};
 export type PreparedAction = {
   operation: Operation;
   execute: (lease: Lease) => Promise<StepResult | StepCommit>;
 };
 /**
  * The batch's first open action, the only one that may run next, is not due yet: a read whose
- * retry time has not come, or a streamed action's next stage. An uncharged wait, with no claim.
+ * retry time has not come, a streamed action's next stage, or a submitted job still running. An
+ * uncharged wait, with no claim. `message` is the visible wait's text (the read retry's by default).
  */
-export type ActionWait = { waitMs: number };
+export type ActionWait = { waitMs: number; message?: string };
 
 export function prepareAction(
   run: RunRow,
@@ -437,6 +453,20 @@ function planAction(
           undefined,
           { endsAt: options.endsAt, fold: true },
         );
+      },
+    };
+  }
+  // A submitted long job waits on timers, with no decision, until its collect (WP3 §2.3).
+  if (isSubmittedJob(action, run)) {
+    if (options.job?.id !== action.id) throw new RunError("stale");
+    const step = planCollect(run, ctx, action, signal, options.job);
+    if ("waitMs" in step) return step;
+    return {
+      operation: step.operation,
+      async execute(lease: Lease): Promise<StepResult> {
+        return finishAction(run, ctx, batch, action, await step.collect(lease), {
+          endsAt: options.endsAt,
+        });
       },
     };
   }

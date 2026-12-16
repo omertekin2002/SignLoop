@@ -3,6 +3,9 @@
 // trusted renderer opens the process output. No guest pathname is read back.
 export const LAUNCH = String.raw`set -eu
 umask 022
+cpu=8
+if [ "$#" -gt 1 ]; then cpu="$2"; fi
+case "$cpu" in ''|*[!0-9]*) exit 125 ;; esac
 cd /vercel
 mkdir -p /job
 mount -t tmpfs -o size=16m,nr_inodes=512,nodev,nosuid tmpfs /job
@@ -26,7 +29,7 @@ case "$1" in
   js) set -- /usr/local/bin/node --max-old-space-size=192 --no-addons /work/main.js ;;
   *) exit 125 ;;
 esac
-exec /usr/bin/prlimit --core=0 --cpu=8 --fsize=524288 --nofile=64 --nproc=32 --stack=8388608 \
+exec /usr/bin/prlimit --core=0 --cpu="$cpu" --fsize=524288 --nofile=64 --nproc=32 --stack=8388608 \
   /usr/bin/chroot /job /usr/bin/setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs \
     --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
   /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp TMPDIR=/tmp LANG=C.UTF-8 \
@@ -35,17 +38,21 @@ exec /usr/bin/prlimit --core=0 --cpu=8 --fsize=524288 --nofile=64 --nproc=32 --s
 
 // Both stdout and stderr are captured outside the guest root. The parent's
 // timeout is independent of the process's own limits. Large/binary logs fail
-// closed. The SDK never streams untrusted output into runtime logs.
+// closed. The SDK never streams untrusted output into runtime logs. A long job
+// passes its wall limit as a third argument, which is also its CPU limit;
+// without it the limits stay 12 s wall and 8 s CPU.
 export const SUPERVISE = String.raw`import json, subprocess, sys
 from pathlib import Path
 
+timeout = int(sys.argv[3]) if len(sys.argv) > 3 else 12
+cpu = [str(timeout)] if len(sys.argv) > 3 else []
 with open('job.out','wb') as out, open('job.err','wb') as err:
     child = subprocess.Popen([
         '/usr/bin/unshare','--mount','--net','--pid','--fork','--kill-child',
         '/bin/sh','/vercel/launch.sh',sys.argv[1]
-    ], stdin=subprocess.DEVNULL, stdout=out, stderr=err, close_fds=True)
+    ] + cpu, stdin=subprocess.DEVNULL, stdout=out, stderr=err, close_fds=True)
     try:
-        code = child.wait(timeout=12)
+        code = child.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         child.kill()
         child.wait()

@@ -209,7 +209,10 @@ database("task worker fence and starts switch", () => {
   it("allows claims with no identity by default and records the identity of every new claim", async () => {
     const t = await begin();
     const run = await t.read();
-    expect(currentIdentity()).toEqual({ contract: 1, deployment: "local" });
+    expect(currentIdentity()).toEqual({
+      contract: TASK_WORKER_CONTRACT,
+      deployment: "local",
+    });
     expect(await claimWithoutIdentity(run)).toEqual({
       contract: null,
       deployment: null,
@@ -221,7 +224,10 @@ database("task worker fence and starts switch", () => {
     });
 
     const lease = await claimOperation(run, { kind: "decision" });
-    expect(lease.identity).toEqual({ contract: 1, deployment: "local" });
+    expect(lease.identity).toEqual({
+      contract: TASK_WORKER_CONTRACT,
+      deployment: "local",
+    });
     await surrenderAttempt(lease);
     const other = worker("other");
     const second = await claimOperation(
@@ -238,21 +244,21 @@ database("task worker fence and starts switch", () => {
         generation: 1,
         operation: "decision",
         outcome: "uncertain",
-        contract: 1,
+        contract: TASK_WORKER_CONTRACT,
         deployment: "local",
       },
       {
         generation: 2,
         operation: "decision",
         outcome: "saved",
-        contract: 1,
+        contract: TASK_WORKER_CONTRACT,
         deployment: other.deployment,
       },
       {
         generation: 3,
         operation: "decision",
         outcome: "saved",
-        contract: 1,
+        contract: TASK_WORKER_CONTRACT,
         deployment: "dpl_from_env",
       },
     ]);
@@ -278,9 +284,10 @@ database("task worker fence and starts switch", () => {
       claimOperation(run, { kind: "decision" }, worker("old", 0)),
     ).rejects.toMatchObject({ code: "fenced" });
     expect(await footprint(t.id)).toEqual(before);
-    await step(t);
+    const one = worker("one", 1);
+    await step(t, one);
     expect(await attempts(t.id)).toMatchObject([
-      { contract: 1, deployment: "local", outcome: "saved" },
+      { contract: 1, deployment: one.deployment, outcome: "saved" },
     ]);
   });
 

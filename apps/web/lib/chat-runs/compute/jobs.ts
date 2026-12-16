@@ -3,6 +3,7 @@ import { CHAT_FILE_TYPES, computeFormat } from "@/lib/chat-files-constants";
 import { canonicalDigest } from "../store";
 import type { FileRef, RunAction } from "../types";
 import { storableText } from "../text";
+import { jobHandle, wallSeconds } from "./handle";
 import { RUNTIME_IMAGE } from "./sandbox";
 import { matchesNumber, requireTable, type Table } from "./table";
 
@@ -39,6 +40,12 @@ export const runCode = z.strictObject({
   inputIds: z.array(z.uuid()).max(4),
   report: report.optional(),
 });
+/** run_code with long jobs on: an optional wall limit makes the job a submitted long job. */
+export const runLongCode = runCode.extend({
+  timeLimitSeconds: wallSeconds.optional(),
+});
+/** The run_code input schema: today's, or with long jobs on, one that accepts a wall limit. */
+export const runCodeSchema = (long: boolean) => (long ? runLongCode : runCode);
 export const runTests = z.strictObject({
   jobId: z.uuid(),
   assertions: z.array(assertion).min(1).max(8).optional(),
@@ -75,6 +82,10 @@ const receipt = z.object({
     })
     .optional(),
   assertionFailed: z.literal(true).optional(),
+  /** A long job's wall limit; run_tests reuses its build's. */
+  wallSeconds: wallSeconds.optional(),
+  /** Where a submitted long job runs, until it is collected. */
+  handle: jobHandle.optional(),
 });
 export type JobReceipt = z.infer<typeof receipt>;
 export type Job = {

@@ -167,12 +167,22 @@ export async function submitCommand(
         break;
       }
       case "cancel_job": {
-        const live = await db.query(
-          `SELECT 1 FROM chat_run_actions WHERE run_id=$1 AND id=$2 AND state='executing'
+        // A job running under the live lease, or a submitted long job between probes (pending,
+        // or executing after its lease ended), which needs no live lease.
+        const { rows: jobs } = await db.query<{
+          state: string;
+          submitted: boolean;
+        }>(
+          `SELECT state, receipt_json ? 'handle' AS submitted FROM chat_run_actions
+           WHERE run_id=$1 AND id=$2 AND state IN ('pending','executing')
            AND goal_version=$3 AND tool IN ('run_code','run_tests') AND receipt_json->>'status'='running'`,
           [id, action.jobId, run.goalVersion],
         );
-        if (!live.rowCount || !run.leaseLive || run.expiresAt)
+        const job = jobs[0];
+        const live = job?.state === "executing" && run.leaseLive;
+        const submitted =
+          job?.submitted && (job.state === "pending" || !run.leaseLive);
+        if (!job || run.expiresAt || (!live && !submitted))
           throw new RunError("stale");
         status = "paused";
         message = "Cancelling the job. Task paused for up to 24 hours.";
@@ -268,11 +278,12 @@ export async function submitCommand(
         "UPDATE chat_sandbox_cleanup SET due_at=clock_timestamp() WHERE run_id=$1",
         [id],
       );
+      // A submitted long job between probes is pending with its handle.
       await db.query(
         `UPDATE chat_run_actions SET receipt_json=receipt_json ||
           '{"status":"interrupted","summary":"Job interrupted. Its result was discarded."}'::jsonb
-          WHERE run_id=$1 AND state='executing' AND tool IN ('run_code','run_tests')
-          AND receipt_json->>'status'='running'`,
+          WHERE run_id=$1 AND (state='executing' OR (state='pending' AND receipt_json ? 'handle'))
+          AND tool IN ('run_code','run_tests') AND receipt_json->>'status'='running'`,
         [id],
       );
     }

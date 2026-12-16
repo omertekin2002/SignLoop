@@ -71,18 +71,30 @@ const RETRY_JITTER_SECONDS = 15;
 // Worst case for the small pilot is twelve 45-second VMs per UTC day.
 export const DAILY_SANDBOXES = { owner: 10, service: 12 } as const;
 
+/** Reserve `units` of the day's machines: one per 45 seconds of a machine's lifetime, so a long
+ * job counts as several (compute/collect.ts). Both buckets must take all of them; the caller rolls
+ * back its transaction on a refusal. */
 export async function reserveDailySandbox(
   client: TaskAdmissionClient,
   ownerId: string,
+  units = 1,
 ) {
+  if (
+    !Number.isSafeInteger(units) ||
+    units < 1 ||
+    units > DAILY_SANDBOXES.owner
+  )
+    throw new RangeError(
+      `A job reserves 1 to ${DAILY_SANDBOXES.owner} daily machines`,
+    );
   const { principal } = principalLimits(ownerId);
   const result = await client.query(
     `WITH period AS (SELECT date_trunc('day', clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start)
      INSERT INTO chat_request_budgets AS b (bucket,window_start,requests)
-     SELECT name, period.start, 1 FROM period CROSS JOIN (VALUES ('sandbox'),('sandbox:'||$1)) AS buckets(name)
-     ON CONFLICT (bucket,window_start) DO UPDATE SET requests=b.requests+1
-     WHERE b.requests < CASE WHEN b.bucket='sandbox' THEN $2::integer ELSE $3::integer END`,
-    [principal, DAILY_SANDBOXES.service, DAILY_SANDBOXES.owner],
+     SELECT name, period.start, $4::integer FROM period CROSS JOIN (VALUES ('sandbox'),('sandbox:'||$1)) AS buckets(name)
+     ON CONFLICT (bucket,window_start) DO UPDATE SET requests=b.requests+EXCLUDED.requests
+     WHERE b.requests+EXCLUDED.requests <= CASE WHEN b.bucket='sandbox' THEN $2::integer ELSE $3::integer END`,
+    [principal, DAILY_SANDBOXES.service, DAILY_SANDBOXES.owner, units],
   );
   return result.rowCount === 2;
 }

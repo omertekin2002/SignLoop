@@ -220,6 +220,9 @@ database("task drain report and operator changes", () => {
 
   it("counts every category across two owners and says when a worker is ready to retire", async () => {
     const before = await taskDrainReport(1);
+    // Other suites' runs that need contract 2 are parked for contract 1 only, so the
+    // contract-2 comparison has its own baseline.
+    const beforeNewer = await taskDrainReport(2);
     const [first, second] = [await taskOwner(), await taskOwner()];
     const x = worker("x");
     const y = worker("y");
@@ -339,7 +342,7 @@ database("task drain report and operator changes", () => {
     });
     // A newer serving deployment parks nothing.
     expect(
-      delta(before, await taskDrainReport(2))["runs.parked"],
+      delta(beforeNewer, await taskDrainReport(2))["runs.parked"],
     ).toBeUndefined();
     expect(workerOf(report, x)).toMatchObject({
       contract: 1,

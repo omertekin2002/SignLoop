@@ -32,6 +32,7 @@ import {
   type NewCapture,
   type NewDraft,
 } from "./artifacts";
+import { isJobSubmissionReceipt } from "./compute/handle";
 import {
   isFinished,
   type ClaimIdentity,
@@ -221,9 +222,12 @@ async function retireAttempt(
     WHERE run_id=$1 AND generation=$2 AND outcome IS NULL`,
     [run.id, run.generation],
   );
+  // A submitted long job's receipt keeps its handle and stays running: the next wake probes and
+  // collects it (compute/collect.ts).
   const retired = await db.query<{ effect: string }>(
     `UPDATE chat_run_actions SET state=CASE WHEN effect IN ('local','external') THEN 'unknown' ELSE 'pending' END,
        receipt_json=CASE WHEN tool IN ('run_code','run_tests') AND receipt_json->>'status'='running'
+           AND NOT (receipt_json ? 'handle')
          THEN receipt_json || '{"status":"interrupted","summary":"The previous job did not return a verified result."}'::jsonb
          ELSE receipt_json END
     WHERE run_id=$1 AND state='executing' RETURNING effect`,
@@ -710,6 +714,13 @@ export async function saveStep(lease: Lease, step: StepResult | StepCommit) {
       throw new RunError("invalid");
     const group = lease.actionIds;
     const resume = result.action?.resume === true;
+    // Only a delegation stage, or a long job's submit (its handle committed), leaves its action
+    // pending for the next wake.
+    const stage = lease.operation === "read" && lease.streamed;
+    const submitted =
+      lease.operation === "draft" &&
+      !lease.streamed &&
+      isJobSubmissionReceipt(result.action?.receipt);
     if (
       Boolean(result.group) !== Boolean(group) ||
       (group &&
@@ -720,10 +731,8 @@ export async function saveStep(lease: Lease, step: StepResult | StepCommit) {
           !sameMembers(result.group?.ids ?? [], group))) ||
       // A streamed lease saved its captures through commitLeased.
       (lease.streamed && result.action?.sources?.length) ||
-      // Only a delegation stage leaves its action pending for the next wake.
       (resume &&
-        (lease.operation !== "read" ||
-          !lease.streamed ||
+        ((!stage && !submitted) ||
           !lease.actionId ||
           result.action?.retry ||
           result.action?.uncertain ||
@@ -806,7 +815,9 @@ export async function saveStep(lease: Lease, step: StepResult | StepCommit) {
             THEN receipt_json WHEN tool='delegate_research' AND jsonb_typeof($4::jsonb)='null'
             THEN receipt_json ELSE $4::jsonb END,
           state=$5,updated_at=clock_timestamp()
-        WHERE run_id=$1 AND id=$2 AND (NOT $8::boolean OR tool='delegate_research') AND (
+        WHERE run_id=$1 AND id=$2 AND (NOT $8::boolean OR tool='delegate_research'
+          OR (tool IN ('run_code','run_tests') AND $4::jsonb ? 'handle'
+            AND receipt_json->'handle'=$4::jsonb->'handle')) AND (
           (state='executing' AND goal_version=$6 AND $7<>'reconcile') OR
           (tool='send_invitation' AND effect='external' AND approved AND (
             (state='unknown' AND $7='reconcile') OR

@@ -18,6 +18,7 @@ vi.mock("node:crypto", async (importOriginal) => {
 import { timingSafeEqual } from "node:crypto";
 import { GET, POST } from "@/app/api/internal/chat-task-controls/route";
 import { RETIREMENT_SWEEP } from "@/lib/chat-runs/retirement";
+import { TASK_WORKER_CONTRACT } from "@/lib/chat-runs/runtime-fence";
 
 const SECRET = "operator-secret-0123456789abcdefghijklmnop";
 const SERVING = "dpl_serving123";
@@ -151,10 +152,13 @@ describe("authorization", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
     const body = await response.json();
-    expect(body.self).toEqual({ contract: 1, deployment: SERVING });
+    expect(body.self).toEqual({
+      contract: TASK_WORKER_CONTRACT,
+      deployment: SERVING,
+    });
     expect(body.controls).toEqual(controls);
     // The report is read for the serving worker's contract.
-    expect(body.report.queriedWith).toEqual([1]);
+    expect(body.report.queriedWith).toEqual([TASK_WORKER_CONTRACT]);
     expect(
       statements(/set_chat_task_controls|release_chat_task_workers/),
     ).toEqual([]);
@@ -216,11 +220,11 @@ describe("changes", () => {
     const response = await post({});
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
-      self: { contract: 1, deployment: SERVING },
+      self: { contract: TASK_WORKER_CONTRACT, deployment: SERVING },
       controls,
       released: { leasesEnded: 1, schedulersReleased: 0 },
       swept,
-      report: { ...report, queriedWith: [1] },
+      report: { ...report, queriedWith: [TASK_WORKER_CONTRACT] },
     });
     expect(statements(/set_chat_task_controls/)).toEqual([]);
     expect(statements(/release_chat_task_workers/)).toHaveLength(1);
@@ -286,7 +290,7 @@ describe("changes", () => {
     for (const change of [
       { drain: SERVING },
       { fence: SERVING },
-      { minWorkerContract: 2 },
+      { minWorkerContract: TASK_WORKER_CONTRACT + 1 },
       { fence: "dpl_other", drain: SERVING },
     ]) {
       const response = await post(change);
@@ -314,7 +318,7 @@ describe("changes", () => {
     const fenced = await post({ fence: "dpl_bad" });
     expect(fenced.status).toBe(200);
     expect(await fenced.json()).toMatchObject({
-      self: { contract: 1, deployment: "dpl_earlier" },
+      self: { contract: TASK_WORKER_CONTRACT, deployment: "dpl_earlier" },
       released: { leasesEnded: 2, schedulersReleased: 3 },
       swept,
     });

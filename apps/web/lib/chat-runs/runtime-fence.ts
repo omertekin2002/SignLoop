@@ -14,7 +14,12 @@ export type { ClaimIdentity } from "./types";
  * runs that use that state, in the same transaction as the write. A trigger keeps the larger value,
  * so a run's required contract never falls.
  */
-export const TASK_WORKER_CONTRACT = 1;
+export const TASK_WORKER_CONTRACT = 2;
+
+/** Workers that probe and collect submitted long jobs (compute/collect.ts). beginJob raises a run's
+ * required contract to this when it stores a long job's receipt; an older worker would deny the
+ * job as interrupted. */
+export const LONG_JOB_CONTRACT = 2;
 
 /** A deployment identifier as migration 040 accepts it. */
 export const DEPLOYMENT_ID = /^[A-Za-z0-9_.:-]{1,128}$/;

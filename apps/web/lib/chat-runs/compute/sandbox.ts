@@ -1,14 +1,15 @@
 import { z } from "zod";
-import type { Sandbox } from "@vercel/sandbox";
+import type { Sandbox, Session } from "@vercel/sandbox";
 import { MAX_CHAT_GENERATED_FILE_BYTES } from "@/lib/chat-files-constants";
+import { JOB_MARGIN_SECONDS, sandboxName, wallSeconds } from "./handle";
 import { LAUNCH, RENDER, SUPERVISE } from "./runtime";
 import type { renderSpec } from "./table";
 
+export { sandboxName };
 export const SANDBOX_SECONDS = 45;
 export const LOG_BYTES = 16_384;
 export const RUNTIME_IMAGE =
   "vercel/sandbox/universal@sha256:bb88c61f27c6f63dacaafe1443ecd793b004d410493a0d9317a54ef24b91b0c1";
-export const sandboxName = /^sl-c-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/;
 export type Program = {
   language: "py" | "js";
   script: Buffer;
@@ -39,7 +40,7 @@ export type SandboxResult = {
 
 /** No paths, environment, shell arguments, ports or sources come from an
  * upload or model. The VM receives newly named copies of authorized bytes. */
-function bundle(program: Program) {
+export function bundle(program: Program) {
   const { inputs, script, report, language } = program;
   if (
     !["py", "js"].includes(language) ||
@@ -119,8 +120,53 @@ export async function removeSandbox(
   }
 }
 
-export async function readSandboxFile(
+/** The allocation every computation machine must have: the pinned image, one vCPU, no network,
+ * no ports, not persistent, and exactly the requested lifetime. */
+export function sandboxPolicyHolds(
   machine: Sandbox,
+  name: string,
+  timeoutMs: number,
+) {
+  return !(
+    machine.name !== name ||
+    machine.image !== RUNTIME_IMAGE ||
+    machine.architecture !== "amd64" ||
+    machine.persistent !== false ||
+    machine.networkPolicy !== "deny-all" ||
+    machine.networkId ||
+    machine.vcpus !== 1 ||
+    machine.routes.length ||
+    machine.timeout !== timeoutMs
+  );
+}
+
+function createMachine(name: string, timeoutMs: number, signal: AbortSignal) {
+  return import("@vercel/sandbox").then(({ Sandbox }) => {
+    signal.throwIfAborted();
+    return Sandbox.create({
+      name,
+      image: RUNTIME_IMAGE,
+      architecture: "amd64",
+      persistent: false,
+      timeout: timeoutMs,
+      resources: { vcpus: 1 },
+      ports: [],
+      env: {},
+      networkPolicy: "deny-all",
+      signal,
+    });
+  });
+}
+
+const reportFormat = (program: Program) =>
+  program.report
+    ? program.report.name.endsWith(".xlsx")
+      ? "xlsx"
+      : "csv"
+    : "none";
+
+export async function readSandboxFile(
+  machine: Pick<Sandbox, "readFile"> | Pick<Session, "readFile">,
   path: string,
   limit: number,
   signal: AbortSignal,
@@ -142,6 +188,29 @@ export async function readSandboxFile(
   return Buffer.concat(parts);
 }
 
+/** The supervisor's receipt, and the rendered report when the program succeeded within limits. */
+async function readResults(
+  machine: Pick<Sandbox, "readFile"> | Pick<Session, "readFile">,
+  report: boolean,
+  signal: AbortSignal,
+): Promise<Execution> {
+  const bytes = await readSandboxFile(machine, "receipt.json", 112_000, signal);
+  if (!bytes) throw Error("No sandbox receipt");
+  const recorded = receipt.parse(
+    JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+  );
+  const file =
+    report && recorded.exitCode === 0 && !recorded.oversized
+      ? await readSandboxFile(
+          machine,
+          "report",
+          MAX_CHAT_GENERATED_FILE_BYTES,
+          signal,
+        )
+      : undefined;
+  return { ...recorded, file };
+}
+
 /** Runs only after committing the operation reservation and cleanup intent.
  * Any ambiguous result is charged the full VM timeout. Independent cleanup
  * signals still work when the owner cancels or a lease is lost. */
@@ -159,43 +228,21 @@ export async function executeSandbox(
   let removed = false;
   let result: Execution | null = null;
   try {
-    const { Sandbox } = await import("@vercel/sandbox");
-    signal.throwIfAborted();
-    machine = await Sandbox.create({
-      name,
-      image: RUNTIME_IMAGE,
-      architecture: "amd64",
-      persistent: false,
-      timeout: SANDBOX_SECONDS * 1000,
-      resources: { vcpus: 1 },
-      ports: [],
-      env: {},
-      networkPolicy: "deny-all",
-      signal,
-    });
-    if (
-      machine.name !== name ||
-      machine.image !== RUNTIME_IMAGE ||
-      machine.architecture !== "amd64" ||
-      machine.persistent !== false ||
-      machine.networkPolicy !== "deny-all" ||
-      machine.networkId ||
-      machine.vcpus !== 1 ||
-      machine.routes.length ||
-      machine.timeout !== SANDBOX_SECONDS * 1000
-    )
+    machine = await createMachine(name, SANDBOX_SECONDS * 1000, signal);
+    if (!sandboxPolicyHolds(machine, name, SANDBOX_SECONDS * 1000))
       throw Error("Unexpected sandbox policy");
     signal.throwIfAborted();
     await machine.writeFiles(files, { signal });
     signal.throwIfAborted();
-    const format = program.report
-      ? program.report.name.endsWith(".xlsx")
-        ? "xlsx"
-        : "csv"
-      : "none";
     const command = await machine.runCommand({
       cmd: "/usr/bin/python3",
-      args: ["-I", "-B", "/vercel/supervise.py", program.language, format],
+      args: [
+        "-I",
+        "-B",
+        "/vercel/supervise.py",
+        program.language,
+        reportFormat(program),
+      ],
       sudo: true,
       cwd: "/vercel",
       env: {},
@@ -203,26 +250,7 @@ export async function executeSandbox(
       signal,
     });
     if (command.exitCode !== 0) throw Error("Sandbox launcher failed");
-    const bytes = await readSandboxFile(
-      machine,
-      "receipt.json",
-      112_000,
-      signal,
-    );
-    if (!bytes) throw Error("No sandbox receipt");
-    const recorded = receipt.parse(
-      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
-    );
-    const file =
-      program.report && recorded.exitCode === 0 && !recorded.oversized
-        ? await readSandboxFile(
-            machine,
-            "report",
-            MAX_CHAT_GENERATED_FILE_BYTES,
-            signal,
-          )
-        : undefined;
-    result = { ...recorded, file };
+    result = await readResults(machine, !!program.report, signal);
   } catch {
     // Never forward provider exceptions, access tokens or URLs to a checkpoint.
     result = null;
@@ -240,4 +268,207 @@ export async function executeSandbox(
     seconds:
       result && removed ? Math.min(SANDBOX_SECONDS, elapsed) : SANDBOX_SECONDS,
   };
+}
+
+/** A detached start: the supervisor's command ID, with the machine left running, or, after any
+ * failure, no command and whether the machine was removed. */
+export type DetachedStart =
+  { command: string } | { command: null; removed: boolean };
+
+/**
+ * A long job's start: the same machine, files and policy as executeSandbox, with a lifetime of
+ * the wall limit plus JOB_MARGIN_SECONDS, and the supervisor started detached with the wall limit
+ * as its third argument. Runs only after the operation reservation and cleanup intent commit.
+ */
+export async function startSandbox(
+  name: string,
+  program: Program,
+  seconds: number,
+  abort: AbortSignal,
+): Promise<DetachedStart> {
+  abort.throwIfAborted();
+  if (!sandboxName.test(name)) throw Error("Invalid sandbox name");
+  const wall = wallSeconds.parse(seconds);
+  const files = bundle(program);
+  const lifetimeMs = (wall + JOB_MARGIN_SECONDS) * 1000;
+  const signal = AbortSignal.any([abort, AbortSignal.timeout(55_000)]);
+  let machine: Sandbox | undefined;
+  try {
+    machine = await createMachine(name, lifetimeMs, signal);
+    if (!sandboxPolicyHolds(machine, name, lifetimeMs))
+      throw Error("Unexpected sandbox policy");
+    signal.throwIfAborted();
+    await machine.writeFiles(files, { signal });
+    signal.throwIfAborted();
+    const command = await machine.runCommand({
+      cmd: "/usr/bin/python3",
+      args: [
+        "-I",
+        "-B",
+        "/vercel/supervise.py",
+        program.language,
+        reportFormat(program),
+        String(wall),
+      ],
+      sudo: true,
+      cwd: "/vercel",
+      env: {},
+      detached: true,
+      timeoutMs: (wall + 8) * 1000,
+      signal,
+    });
+    signal.throwIfAborted();
+    const id = command.cmdId;
+    if (typeof id !== "string" || !id || id.length > 128)
+      throw Error("Unexpected command");
+    return { command: id };
+  } catch {
+    // Never forward provider exceptions, access tokens or URLs to a checkpoint.
+    return { command: null, removed: await removeSandbox(name, machine) };
+  }
+}
+
+type Attached = { machine: Sandbox; session: Session };
+
+/** The machine's running session, never resumed or replaced: "gone" when the machine or its
+ * session no longer exists or has stopped, "unknown" when the service could not say. */
+async function attach(
+  name: string,
+  signal: AbortSignal,
+): Promise<Attached | "gone" | "unknown"> {
+  if (!sandboxName.test(name)) return "unknown";
+  try {
+    const { Sandbox, APIError } = await import("@vercel/sandbox");
+    let machine: Sandbox;
+    try {
+      machine = await Sandbox.get({ name, resume: false, signal });
+    } catch (error) {
+      return error instanceof APIError && error.response.status === 404
+        ? "gone"
+        : "unknown";
+    }
+    if (machine.name !== name) return "unknown";
+    let session: Session;
+    try {
+      session = machine.currentSession();
+    } catch {
+      return "gone";
+    }
+    if (session.status === "running") return { machine, session };
+    return session.status === "pending" || session.status === "snapshotting"
+      ? "unknown"
+      : "gone";
+  } catch {
+    return "unknown";
+  }
+}
+
+/** The detached command's state, read through the session so a stopped machine is never resumed. */
+async function commandState(
+  session: Session,
+  command: string,
+  signal: AbortSignal,
+): Promise<"running" | "gone" | "unknown" | { exitCode: number }> {
+  try {
+    const { exitCode } = await session.getCommand(command, { signal });
+    if (exitCode === null) return "running";
+    return Number.isSafeInteger(exitCode) ? { exitCode } : "unknown";
+  } catch (error) {
+    try {
+      const { APIError } = await import("@vercel/sandbox");
+      return error instanceof APIError &&
+        [404, 410].includes(error.response.status)
+        ? "gone"
+        : "unknown";
+    } catch {
+      return "unknown";
+    }
+  }
+}
+
+export type MachineProbe =
+  | { state: "running" | "gone" | "unknown" }
+  /** `timeoutMs`: the session's whole timeout after an extension this probe made. */
+  | { state: "finished"; exitCode: number; timeoutMs?: number };
+
+/**
+ * Where a long job stands, without a claim. When the supervisor has finished, the idle machine's
+ * timeout is extended by up to `extendMs`, never beyond `capMs` in all, so its result outlives a
+ * wait for a slot. Each call to the service is bounded by `timeoutMs`.
+ */
+export async function probeSandbox(
+  name: string,
+  command: string,
+  limits: { extendMs: number; capMs: number; timeoutMs: number },
+  abort: AbortSignal,
+): Promise<MachineProbe> {
+  const bounded = () =>
+    AbortSignal.any([abort, AbortSignal.timeout(limits.timeoutMs)]);
+  const attached = await attach(name, bounded());
+  if (typeof attached === "string") return { state: attached };
+  const { session } = attached;
+  const state = await commandState(session, command, bounded());
+  if (typeof state === "string") return { state };
+  const before = session.timeout;
+  const by = Number.isSafeInteger(before)
+    ? Math.min(limits.extendMs, limits.capMs - before)
+    : 0;
+  if (by <= 0) return { state: "finished", exitCode: state.exitCode };
+  try {
+    await session.extendTimeout(by, { signal: bounded() });
+    return {
+      state: "finished",
+      exitCode: state.exitCode,
+      timeoutMs: before + by,
+    };
+  } catch {
+    return { state: "finished", exitCode: state.exitCode };
+  }
+}
+
+export type MachineCollect =
+  /** Still within its limit, or the service could not say: nothing was touched. */
+  | { state: "running" }
+  | { state: "unknown" }
+  | { state: "overdue"; removed: boolean }
+  | { state: "gone"; removed: boolean }
+  | { state: "finished"; result: Execution | null; removed: boolean };
+
+/**
+ * Collect a long job under the caller's claim: read the receipt and report of a finished
+ * supervisor, as executeSandbox does, then remove the machine. A supervisor still running at
+ * `overdueAt` (epoch ms) is stopped with its machine and nothing is read. A machine that is gone is
+ * removed if it still exists. An aborted collect never returns data.
+ */
+export async function collectSandbox(
+  name: string,
+  command: string,
+  report: boolean,
+  overdueAt: number,
+  abort: AbortSignal,
+): Promise<MachineCollect> {
+  abort.throwIfAborted();
+  const signal = AbortSignal.any([abort, AbortSignal.timeout(55_000)]);
+  const attached = await attach(name, signal);
+  if (attached === "unknown") return { state: "unknown" };
+  if (attached === "gone")
+    return { state: "gone", removed: await removeSandbox(name) };
+  const { machine, session } = attached;
+  const state = await commandState(session, command, signal);
+  if (state === "unknown") return { state: "unknown" };
+  if (state === "gone")
+    return { state: "gone", removed: await removeSandbox(name, machine) };
+  if (state === "running") {
+    if (Date.now() < overdueAt) return { state: "running" };
+    return { state: "overdue", removed: await removeSandbox(name, machine) };
+  }
+  let result: Execution | null = null;
+  try {
+    if (state.exitCode !== 0) throw Error("Sandbox launcher failed");
+    result = await readResults(session, report, signal);
+  } catch {
+    result = null;
+  }
+  const removed = await removeSandbox(name, machine);
+  return { state: "finished", result: signal.aborted ? null : result, removed };
 }

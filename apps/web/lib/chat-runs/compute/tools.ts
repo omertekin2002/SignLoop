@@ -8,19 +8,30 @@ import {
 } from "@/lib/chat-files-constants";
 import { requestFor } from "../goal";
 import { requireRequestedReport } from "../verify-files";
-import { taskComputeEnabled } from "../policy";
+import { taskComputeEnabled, taskLongJobsEnabled } from "../policy";
 import { draftOutcome, resolveVersion } from "../workspace";
 import { isAttemptCurrent } from "../operations";
-import type { RunRow, FileRef, Lease } from "../types";
+import type { RunRow, FileRef, Lease, RunAction } from "../types";
 import type { TaskContext } from "../context";
 import type { Capability, ToolOutcome } from "../task-tools";
 import { canonicalDigest, digest, RunError } from "../store";
-import { reserveUsage } from "../budget";
+import { deliveryReserveMs, reserveUsage, type TaskUsage } from "../budget";
 import { acknowledgeRemoval, beginJob, DailySandboxLimit } from "./cleanup";
 import {
+  COLLECT_WINDOW_MS,
+  commitJobHandle,
+  jobMinutes,
+  jobUnits,
+  lifetimeOf,
+  startDetachedJob,
+  submitOutcome,
+} from "./collect";
+import {
   executeSandbox,
+  removeSandbox,
   RUNTIME_IMAGE,
   SANDBOX_SECONDS,
+  type Execution,
   type Program,
 } from "./sandbox";
 import {
@@ -34,6 +45,7 @@ import {
 import { readTable } from "./workbook";
 import {
   runCode,
+  runLongCode,
   runTests,
   jobOutput,
   jobs,
@@ -56,12 +68,29 @@ export const COMPUTE_NOTE = [
   "Submit the checked report. Scripts remain private unless explicitly selected with deliver_file. No execution or passing tests may be claimed without the current receipts.",
 ].join(" ");
 
+/** Added to run_code's description when long jobs are on (the menu note is shared by every task). */
+export const LONG_JOB_NOTE =
+  "For a program that needs more than 12 seconds, set timeLimitSeconds (up to 240). The task waits for it without another decision and shows you its result when it finishes.";
+export const TOO_LATE =
+  "Not enough task time is left for a long job. Run a shorter job or finish with the results you have.";
+const NO_SECONDS =
+  "Not enough computation time is left for a job that long. Run a shorter job or finish with the results you have.";
+const UNCONFIRMED =
+  "The isolated job or its cleanup could not be confirmed. No output was accepted.";
+const RUN_CODE_DESCRIPTION =
+  "Execute one exact selected or drafted Python or JavaScript script offline. Use original selected input IDs in order. For an optional report, print complete JSON rows with an optional new numeric column and/or a Total row.";
 const REFUSED =
   "Job unavailable. Check the current versions and the job parameters.";
 const reservation = {
   sandboxSeconds: SANDBOX_SECONDS,
   storedBytes: 160 * 1024,
 };
+/** A long job's submit: its whole lifetime is checked against the run's computation time, but
+ * nothing is charged until the collect. */
+const submitAmount = (wall: number) => ({
+  sandboxSeconds: lifetimeOf(wall),
+  storedBytes: 8 * 1024,
+});
 const denied = (message: string): ToolOutcome => ({
   failed: true,
   message,
@@ -140,6 +169,7 @@ function planJob(
   prior: Job[],
   input: unknown,
   tests: boolean,
+  long = false,
 ) {
   const initial = {
     kind: "compute-v1",
@@ -165,6 +195,8 @@ function planJob(
       "That report has been replaced. Build it again.",
     );
     validateRepair(prior, { script, inputs, report });
+    // A long build's test is a long job with the same wall limit.
+    const wall = long ? build.record.wallSeconds : undefined;
     const plan: JobReceipt = {
       ...initial,
       script,
@@ -173,11 +205,15 @@ function planJob(
       output,
       buildId: build.id,
       checks: retainedChecks(prior, build, assertions),
-      summary: "Testing the saved version on a fresh machine",
+      summary: "Testing the saved version on a fresh machine" + forUpTo(wall),
+      ...(wall === undefined ? {} : { wallSeconds: wall }),
     };
     return { plan, build };
   }
-  const { scriptId, inputIds, report } = runCode.parse(input);
+  const parsed: z.output<typeof runLongCode> = (
+    long ? runLongCode : runCode
+  ).parse(input);
+  const { scriptId, inputIds, report, timeLimitSeconds: wall } = parsed;
   const script = [...ctx.files, ...ctx.selected].find((f) => f.id === scriptId);
   requireTable(
     script && isProgram(script),
@@ -210,17 +246,28 @@ function planJob(
     inputs,
     report,
     checks: [],
-    summary: "Running the saved program without network access",
+    summary: "Running the saved program without network access" + forUpTo(wall),
+    ...(wall === undefined ? {} : { wallSeconds: wall }),
   };
   validateRepair(prior, plan);
   return { plan, build: undefined };
 }
 
-function finishJob(
+/** A long job's summary names its limit in whole minutes. */
+function forUpTo(wall: number | undefined) {
+  if (wall === undefined) return "";
+  const minutes = jobMinutes(wall);
+  return `, for up to ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+}
+
+/** A job's final receipt and tool outcome. `charge` is the computation time this attempt is
+ * charged: the receipt's seconds, unless a long job's earlier attempts were already charged. */
+export function finishJob(
   id: string,
   record: JobReceipt,
   problem?: string,
   draft?: ToolOutcome,
+  charge = record.seconds,
 ): ToolOutcome {
   record.summary =
     problem ??
@@ -242,44 +289,27 @@ function finishJob(
     receipt: record,
     failed: !!problem,
     message: record.summary,
-    usage: { sandboxSeconds: record.seconds },
+    usage: { sandboxSeconds: charge },
     ...(problem ? {} : { drafts: draft?.drafts }),
   };
 }
 
-async function launch(
-  run: RunRow,
+/**
+ * Accept or refuse a job's result, for a synchronous launch and a long job's collect alike: the
+ * exit code, the output limit, the report checked against its source rows, the reproduction digest
+ * of a test against its build, and the saved assertions. `result` is null when the job or its
+ * machine's removal could not be confirmed.
+ */
+export function settleJob(
   ctx: TaskContext,
-  lease: Lease,
-  signal: AbortSignal,
-  input: unknown,
-  tests: boolean,
-): Promise<ToolOutcome> {
-  const id = lease.actionId!;
-  const prior = jobs(ctx.actions).filter(
-    (j) => j.goalVersion === run.goalVersion,
-  );
-  const { plan, build } = planJob(ctx, prior, input, tests);
-  if (tests) requireRequestedReport(requestFor(run), plan.report);
-  const { program, source } = await materialize(run, ctx, plan);
-  signal.throwIfAborted();
-  const name = await beginJob(lease, plan, signal);
-  if (!taskComputeEnabled(run.userId) || !(await isAttemptCurrent(lease)))
-    throw new RunError("stale");
-  const { result, removed, seconds } = await executeSandbox(
-    name,
-    program,
-    signal,
-  );
-  if (removed) await acknowledgeRemoval(name).catch(() => {});
-  signal.throwIfAborted();
-  const record = { ...plan, seconds };
-  if (!result || !removed)
-    return finishJob(
-      id,
-      record,
-      "The isolated job or its cleanup could not be confirmed. No output was accepted.",
-    );
+  id: string,
+  record: JobReceipt,
+  build: Job | undefined,
+  source: Table | undefined,
+  result: Execution | null,
+  charge?: number,
+): ToolOutcome {
+  if (!result) return finishJob(id, record, UNCONFIRMED, undefined, charge);
   const { exitCode, stdout, stderr, oversized, file } = result;
   Object.assign(record, { exitCode, stdout, stderr });
   if (exitCode !== 0 || oversized)
@@ -289,11 +319,13 @@ async function launch(
       oversized
         ? "The program exceeded the output limit."
         : "The program exited unsuccessfully. Check job_output.",
+      undefined,
+      charge,
     );
   let table: Table | undefined;
   let draft: ToolOutcome | undefined;
   try {
-    const report = plan.report;
+    const report = record.report;
     if (report && source) {
       requireTable(
         file,
@@ -333,19 +365,141 @@ async function launch(
           id,
           record,
           "A fresh run produced different output. Check determinism before testing again.",
+          undefined,
+          charge,
         );
       const problem = runAssertions(record.checks, stdout, table);
       if (problem)
-        return finishJob(id, { ...record, assertionFailed: true }, problem);
+        return finishJob(
+          id,
+          { ...record, assertionFailed: true },
+          problem,
+          undefined,
+          charge,
+        );
     }
-    return finishJob(id, record, undefined, draft);
+    return finishJob(id, record, undefined, draft, charge);
   } catch (e) {
     return finishJob(
       id,
       record,
       e instanceof TableError ? e.message : "The report could not be checked.",
+      undefined,
+      charge,
     );
   }
+}
+
+async function launch(
+  run: RunRow,
+  ctx: TaskContext,
+  lease: Lease,
+  signal: AbortSignal,
+  input: unknown,
+  tests: boolean,
+  long: boolean,
+): Promise<ToolOutcome> {
+  const id = lease.actionId!;
+  const prior = jobs(ctx.actions).filter(
+    (j) => j.goalVersion === run.goalVersion,
+  );
+  const { plan, build } = planJob(ctx, prior, input, tests, long);
+  if (tests) requireRequestedReport(requestFor(run), plan.report);
+  if (plan.wallSeconds !== undefined)
+    return submit(run, ctx, lease, signal, plan, plan.wallSeconds);
+  const { program, source } = await materialize(run, ctx, plan);
+  signal.throwIfAborted();
+  const name = await beginJob(lease, plan, signal);
+  if (!taskComputeEnabled(run.userId) || !(await isAttemptCurrent(lease)))
+    throw new RunError("stale");
+  const { result, removed, seconds } = await executeSandbox(
+    name,
+    program,
+    signal,
+  );
+  if (removed) await acknowledgeRemoval(name).catch(() => {});
+  signal.throwIfAborted();
+  return settleJob(
+    ctx,
+    id,
+    { ...plan, seconds },
+    build,
+    source,
+    removed ? result : null,
+  );
+}
+
+/**
+ * A long job's submit (WP3 §2.3): the time check, the same plan and launch claim as a synchronous
+ * job with the job's daily units, the detached start, and the handle commit. The action goes back
+ * to pending with its handle, and the worker probes it on timers until it is collected.
+ */
+async function submit(
+  run: RunRow,
+  ctx: TaskContext,
+  lease: Lease,
+  signal: AbortSignal,
+  plan: JobReceipt,
+  wall: number,
+): Promise<ToolOutcome> {
+  const id = lease.actionId!;
+  const lifetime = lifetimeOf(wall);
+  // The collect must claim before the delivery phase, which refuses draft claims.
+  if (
+    run.remainingMs - deliveryReserveMs(run.input.budgetMinutes) <
+    lifetime * 1000 + COLLECT_WINDOW_MS
+  )
+    return denied(TOO_LATE);
+  if (!reserveUsage(run.usage, submitAmount(wall))) return denied(NO_SECONDS);
+  const { program } = await materialize(run, ctx, plan);
+  signal.throwIfAborted();
+  const name = await beginJob(lease, plan, signal, jobUnits(wall));
+  if (!taskComputeEnabled(run.userId) || !(await isAttemptCurrent(lease)))
+    throw new RunError("stale");
+  const started = await startDetachedJob(
+    name,
+    program,
+    wall,
+    lease.generation,
+    signal,
+  );
+  if (!started.handle) {
+    if (started.removed) await acknowledgeRemoval(name).catch(() => {});
+    signal.throwIfAborted();
+    return finishJob(id, { ...plan, seconds: lifetime }, UNCONFIRMED);
+  }
+  try {
+    await commitJobHandle(lease, started.handle, signal);
+  } catch (error) {
+    // Without its handle nobody can collect the job: stop its machine now.
+    if (await removeSandbox(name))
+      await acknowledgeRemoval(name).catch(() => {});
+    throw error;
+  }
+  return submitOutcome(id, plan, started.handle);
+}
+
+/** The claim's reservation for one long-mode job: a long job's submit amount when the run's
+ * computation time still has room for it (the tool then refuses a job too long for that room),
+ * else today's. */
+function longModeAmount(
+  run: RunRow,
+  ctx: TaskContext,
+  action: RunAction,
+): Partial<TaskUsage> {
+  const wall =
+    action.tool === "run_code"
+      ? runLongCode.safeParse(action.input).data?.timeLimitSeconds
+      : jobs(ctx.actions).find(
+          (j) => j.id === runTests.safeParse(action.input).data?.jobId,
+        )?.record.wallSeconds;
+  const today =
+    action.tool === "run_code"
+      ? jobAmount(reservation, action.input)
+      : reservation;
+  if (wall === undefined) return today;
+  const amount = submitAmount(wall);
+  return reserveUsage(run.usage, amount) ? amount : today;
 }
 
 export function composeComputeTools(
@@ -354,6 +508,7 @@ export function composeComputeTools(
   signal: AbortSignal,
   tools: Map<string, Capability>,
 ) {
+  const long = taskLongJobsEnabled(run.userId);
   const previous = jobs(ctx.actions);
   if (previous.length)
     tools.set("job_output", {
@@ -388,22 +543,29 @@ export function composeComputeTools(
     tools.set(name, {
       effect: "draft",
       amount,
+      ...(long
+        ? { amountOf: (action: RunAction) => longModeAmount(run, ctx, action) }
+        : {}),
       schema: tests
         ? tool({
             description:
               "Re-run the last successful run_code job, with the same script and original inputs on a fresh machine. Tests match exact stdout (ignoring one terminal newline) or report cell addresses and values. Reuse failed assertions after patching.",
             inputSchema: runTests,
           })
-        : tool({
-            description:
-              "Execute one exact selected or drafted Python or JavaScript script offline. Use original selected input IDs in order. For an optional report, print complete JSON rows with an optional new numeric column and/or a Total row.",
-            inputSchema: runCode,
-          }),
+        : long
+          ? tool({
+              description: RUN_CODE_DESCRIPTION + " " + LONG_JOB_NOTE,
+              inputSchema: runLongCode,
+            })
+          : tool({
+              description: RUN_CODE_DESCRIPTION,
+              inputSchema: runCode,
+            }),
       async run(input, lease) {
         if (!lease?.actionId || !taskComputeEnabled(run.userId))
           return denied(REFUSED);
         try {
-          return await launch(run, ctx, lease, signal, input, tests);
+          return await launch(run, ctx, lease, signal, input, tests, long);
         } catch (error) {
           if (error instanceof DailySandboxLimit) {
             // The launch transaction rolled back. Settle the draft attempt
@@ -427,11 +589,9 @@ export function composeComputeTools(
   }
 }
 
-export function jobAmount(
-  amount: Partial<import("../budget").TaskUsage>,
-  input: unknown,
-) {
-  if (!runCode.safeParse(input).data?.report) return amount;
+export function jobAmount(amount: Partial<TaskUsage>, input: unknown) {
+  // The long-mode schema accepts every input today's does, with the same report.
+  if (!runLongCode.safeParse(input).data?.report) return amount;
   return {
     ...amount,
     draftRevisions: 1,

@@ -12,7 +12,15 @@ import { prepareReadback } from "./calendar/delivery";
 import { taskTimePhase } from "./budget";
 import { taskContext } from "./context";
 import { requestSignals } from "./coverage";
-import { prepareAction, prepareDecision, type ActionWait } from "./decide";
+import { probeJob } from "./compute/collect";
+import { isSubmittedJob, runningHandle } from "./compute/handle";
+import {
+  batchHead,
+  prepareAction,
+  prepareDecision,
+  type ActionOptions,
+  type ActionWait,
+} from "./decide";
 import { BROWSER_FALLBACK, composeEnding, type EndingKind } from "./endings";
 import { countableFault, FAULT_LIMIT, recordFault } from "./faults";
 import { RETRY_WAIT } from "./read-groups";
@@ -88,14 +96,16 @@ type PreparedOperation = {
   execute: (lease: Lease) => Promise<StepResult | StepCommit>;
 };
 
-/** A read that is not yet due: record one visible wait, with no claim and no charge. */
+/** A read that is not yet due, or a submitted job still running: record one visible wait, with no
+ * claim and no charge. */
 async function waitForRead(
   run: RunRow,
   waitMs: number,
   identity: ClaimIdentity,
+  message = RETRY_WAIT,
 ) {
   const delayMs = Math.min(90_000, Math.max(500, Math.ceil(waitMs)));
-  await deferCapacity(run, delayMs, RETRY_WAIT, identity);
+  await deferCapacity(run, delayMs, message, identity);
   return wait(delayMs);
 }
 
@@ -159,12 +169,14 @@ async function prepareOperation(
     case "act": {
       // Only a delegation's child decisions call a model during act, so only its wake
       // resolves the owner's providers.
-      const head = ctx.actions.find(
-        (a) =>
-          a.batch === run.work.batch &&
-          a.goalVersion === run.goalVersion &&
-          (a.state === "pending" || a.state === "executing"),
-      );
+      const head = batchHead(run, ctx);
+      // A submitted long job is probed here, before planning, with no claim or model call.
+      const handle =
+        head && isSubmittedJob(head, run) ? runningHandle(head.receipt) : undefined;
+      const job: ActionOptions["job"] =
+        head && handle
+          ? { id: head.id, probe: await probeJob(handle, signal, run) }
+          : undefined;
       return prepareAction(run, ctx, signal, {
         providers:
           head?.tool === "delegate_research"
@@ -173,6 +185,7 @@ async function prepareOperation(
         checkpoint: services.checkpoint,
         endsAt,
         width,
+        ...(job ? { job } : {}),
       });
     }
     case "verify":
@@ -603,7 +616,8 @@ async function runStep(
   let committed = false;
   try {
     let step = await prepareOperation(run, signal, services, endsAt, recheck);
-    if ("waitMs" in step) return await waitForRead(run, step.waitMs, identity);
+    if ("waitMs" in step)
+      return await waitForRead(run, step.waitMs, identity, step.message);
     signal.throwIfAborted();
     try {
       lease = await claimOperation(run, step.operation, identity);
@@ -613,7 +627,7 @@ async function runStep(
       if (!(error instanceof RunError) || error.code !== "narrow") throw error;
       step = await prepareOperation(run, signal, services, endsAt, recheck, 1);
       if ("waitMs" in step)
-        return await waitForRead(run, step.waitMs, identity);
+        return await waitForRead(run, step.waitMs, identity, step.message);
       signal.throwIfAborted();
       lease = await claimOperation(run, step.operation, identity);
     }

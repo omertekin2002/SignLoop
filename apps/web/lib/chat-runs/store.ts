@@ -556,8 +556,16 @@ export async function getRunSnapshot(
     RunRow &
       Pick<
         RunSnapshot,
-        "sources" | "files" | "queued" | "jobs" | "approvals" | "effects"
-      > & { research: unknown }
+        "sources" | "files" | "queued" | "approvals" | "effects"
+      > & {
+        research: unknown;
+        /** `submitted`: a long job's receipt with a handle; `open`: its action is pending or
+         * executing. Neither is sent to the client. */
+        jobs?: (NonNullable<RunSnapshot["jobs"]>[number] & {
+          submitted: boolean;
+          open: boolean;
+        })[];
+      }
   >(
     `SELECT ${RUN_COLUMNS},
      coalesce((SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(s))) FROM (
@@ -572,7 +580,8 @@ export async function getRunSnapshot(
          receipt_json#>'{script,revision}' AS revision,goal_version AS "goalVersion",
          receipt_json->>'summary' AS summary,receipt_json->'exitCode' AS "exitCode",
          left(coalesce(receipt_json->>'stdout',''),1024) AS stdout,
-         left(coalesce(receipt_json->>'stderr',''),1024) AS stderr
+         left(coalesce(receipt_json->>'stderr',''),1024) AS stderr,
+         receipt_json ? 'handle' AS submitted, state IN ('pending','executing') AS open
        FROM chat_run_actions WHERE run_id=r.id AND tool IN ('run_code','run_tests')
          AND receipt_json->>'kind'='compute-v1' ORDER BY batch DESC, ordinal DESC LIMIT 4) j),'[]') AS jobs,
      (SELECT jsonb_agg((a.approval_json->'preview') ||
@@ -597,8 +606,11 @@ export async function getRunSnapshot(
   if (!run) return null;
   // The next lease holder will reconcile the receipt. Until then a dead
   // worker cannot produce an accepted result or handle a job cancellation.
-  const interrupted =
-    !run.leaseLive && run.jobs?.some((job) => job.status === "running");
+  // A submitted long job runs between probes with no lease, and reads as running until the run
+  // settles without collecting it (its action then is no longer open).
+  const lost = (job: { status: string; submitted: boolean }) =>
+    job.status === "running" && !job.submitted;
+  const interrupted = !run.leaseLive && run.jobs?.some(lost);
   const researchers = researchersOf(run.research, run.goalVersion);
   return {
     id: run.id,
@@ -655,14 +667,20 @@ export async function getRunSnapshot(
       : {}),
     ...(run.input.compute
       ? {
-          jobs: run.jobs?.map((job) =>
-            interrupted && job.status === "running"
+          jobs: run.jobs?.map(({ submitted, open, ...job }) =>
+            interrupted && lost({ ...job, submitted })
               ? {
                   ...job,
                   status: "interrupted" as const,
                   summary: "The worker stopped before verifying this result.",
                 }
-              : job,
+              : submitted && !open && job.status === "running"
+                ? {
+                    ...job,
+                    status: "interrupted" as const,
+                    summary: "Job interrupted. Its result was discarded.",
+                  }
+                : job,
           ),
         }
       : {}),
