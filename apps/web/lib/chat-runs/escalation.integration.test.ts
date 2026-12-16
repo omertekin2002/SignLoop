@@ -576,7 +576,8 @@ database("escalation: a paused reply continued as a background task", () => {
       code: "conflict",
     });
     await release();
-    expect((await escalate(leased, pair)).duplicate).toBe(false);
+    const started = await escalate(leased, pair);
+    expect(started.duplicate).toBe(false);
 
     // Another task's turn: a run is active in the thread for a different turn.
     const busy = await taskOwner();
@@ -585,8 +586,9 @@ database("escalation: a paused reply continued as a background task", () => {
       `INSERT INTO chat_runs(id,thread_id,turn_id,input_json,input_digest,budget_minutes,status,work_json,usage_json,
          started_at,deadline_at,last_message,runtime_version)
        SELECT gen_random_uuid(),$1,gen_random_uuid(),input_json,input_digest,budget_minutes,'working',work_json,usage_json,
-         now(),now()+interval '30 minutes','Working',1 FROM chat_runs LIMIT 1`,
-      [busy.threadId],
+         now(),now()+interval '30 minutes','Working',1 FROM chat_runs WHERE id=$2`,
+      // This test's own run: another suite's row could be a calendar task, which version 1 refuses.
+      [busy.threadId, started.id],
     );
     await expect(escalate(busy, waiting)).rejects.toMatchObject({
       code: "conflict",

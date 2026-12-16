@@ -249,7 +249,8 @@ export function approvalRequest(req: string): string {
 /** H7 (X17): WP4's navigation (a), the fictional sample page (b), one followed link (c). */
 export const BROWSER_REQUESTS = Object.freeze({
   navigation:
-    "Use the browser to open https://example.com/, follow its link for more information, and take a screenshot of the page it reaches. Tell me that page's title.",
+    // example.com no longer links anywhere; the live browser trial proved this page and link.
+    "Use the browser to open https://www.iana.org/help/example-domains, follow its Privacy Policy link, and take a screenshot of the page it reaches. Tell me that page's title.",
   sample:
     "Open https://signloop.vercel.app/sample in the browser, expand all sections, and tell me the total fee in the Payments and fees card. Cite the page you observed.",
   follow:

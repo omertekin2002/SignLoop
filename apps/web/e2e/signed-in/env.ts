@@ -128,8 +128,9 @@ export function createTaskServerSecrets(): TaskServerSecrets {
 
 /**
  * The 3103 server's environment: the 3100 server's, plus the task pilot on for `ownerId` only, with
- * every switch named explicitly. Phase F's switches stay off (Partial delivery, long jobs, browser
- * sessions, escalation) and the operator, dispatch and cron routes have no secret. No worker
+ * every switch named explicitly. Of Phase F's switches only escalation ("Continue in background",
+ * task-runtime.spec.ts) is on; Partial delivery, long jobs and browser sessions stay off, and the
+ * operator, dispatch and cron routes have no secret. No worker
  * identity is set: the task-controls migration fences no deployment by default, so the default
  * identity works on this disposable database. Workflow runs on the local world in `worldDir`,
  * served by this process (the settings tests/workflows/built-task.test.ts uses).
@@ -167,7 +168,7 @@ export function taskServerEnv(
     CHAT_TASK_SPECIALISTS: "0",
     CHAT_TASK_PARTIAL_DELIVERY: "0",
     CHAT_TASK_LONG_JOBS: "0",
-    CHAT_TASK_ESCALATION: "0",
+    CHAT_TASK_ESCALATION: "1",
     CHAT_TASK_DISPATCH_SECRET: "",
     CHAT_TASK_OPERATOR_SECRET: "",
     CRON_SECRET: "",

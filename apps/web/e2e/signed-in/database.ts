@@ -1,12 +1,14 @@
 import { Client } from "pg";
 import { admissionLimits } from "../../lib/inference-policy";
 import { signedInEnv } from "./env";
+import { PAUSED_REPLY_METADATA } from "./paused-reply";
 
 // The signed-in suite's only direct database access, all against E2E_DATABASE_URL, which
 // signedInEnv() restricts to a disposable database on localhost. The task specs need it for what
 // the app cannot do through its routes: find the owner id minted at the first sign-in (to enrol the
-// task server), reset the owner's request windows between projects, and seed state that needs
-// public web reads. Nothing here logs the URL or any row.
+// task server), reset the owner's request windows between projects, seed state that needs public
+// web reads or a reply that ran out of time, and close new task starts as an operator would.
+// Nothing here logs the URL or any row.
 
 /** Runs `work` on a fresh connection to the suite's database and closes it afterwards. */
 export async function withE2EDatabase<T>(work: (client: Client) => Promise<T>): Promise<T> {
@@ -89,4 +91,45 @@ export async function fileFamilyOf(versionId: string): Promise<string> {
   const fileId = rows[0]?.fileId;
   if (!fileId) throw new Error("No saved file version has that id");
   return fileId;
+}
+
+/**
+ * Marks a thread's one saved reply as paused for time, with the finished steps of
+ * e2e/signed-in/paused-reply.ts: the stub model never runs out of time, and "Continue in
+ * background" is offered only on such a reply. The thread must hold exactly one question and its
+ * reply, saved by the app, which keeps everything else it stored. Returns the reply's id.
+ */
+export async function seedPausedReply(threadId: string): Promise<string> {
+  return withE2EDatabase(async (client) => {
+    const { rows: messages } = await client.query<{ id: string; role: string }>(
+      `SELECT id, role FROM chat_messages WHERE thread_id = $1 ORDER BY position`,
+      [threadId],
+    );
+    const [question, reply] = messages;
+    if (messages.length !== 2 || question?.role !== "user" || reply?.role !== "assistant") {
+      throw new Error("The thread to pause must hold one question and its reply");
+    }
+    const updated = await client.query(
+      `UPDATE chat_messages SET metadata_json = COALESCE(metadata_json, '{}'::jsonb) || $2::jsonb
+       WHERE id = $1 AND NOT COALESCE(metadata_json, '{}'::jsonb) ?| ARRAY['paused', 'escalated']`,
+      [reply.id, JSON.stringify(PAUSED_REPLY_METADATA)],
+    );
+    if (updated.rowCount !== 1) throw new Error("The reply is already paused or moved to a task");
+    return reply.id;
+  });
+}
+
+/**
+ * Closes or reopens new task starts for the whole database, as the operator's runbook does
+ * (docs/agent-loop-runbook.md, set_chat_task_controls). A spec that closes them reopens them
+ * before it ends, or every later task spec would be refused.
+ */
+export async function setStartsOpen(open: boolean): Promise<void> {
+  await withE2EDatabase(async (client) => {
+    const { rows } = await client.query<{ open: boolean }>(
+      `SELECT starts_open AS open FROM set_chat_task_controls(p_starts_open => $1)`,
+      [open],
+    );
+    if (rows[0]?.open !== open) throw new Error("The task controls did not change");
+  });
 }

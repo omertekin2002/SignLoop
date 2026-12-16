@@ -26,61 +26,61 @@
         "arm": 11,
         "against": 11
       },
-      "median": 0.8151,
+      "median": 0.8152,
       "ratios": {
         "C1": {
-          "reader-bound": 0.5881,
-          "balanced": 0.804,
-          "balanced-flat": 0.8205,
+          "reader-bound": 0.5883,
+          "balanced": 0.8041,
+          "balanced-flat": 0.8206,
           "balanced-straggler": 0.8866,
-          "model-bound": 0.9299,
+          "model-bound": 0.93,
           "slow-model": 0.9511
         },
         "C2": {
-          "reader-bound": 0.6263,
-          "balanced": 0.8285,
-          "balanced-flat": 0.8437,
-          "balanced-straggler": 0.9011,
+          "reader-bound": 0.6265,
+          "balanced": 0.8286,
+          "balanced-flat": 0.8438,
+          "balanced-straggler": 0.9012,
           "model-bound": 0.9396,
           "slow-model": 0.9585
         },
         "C3": {
-          "reader-bound": 0.7432,
+          "reader-bound": 0.7434,
           "balanced": 0.8922,
-          "balanced-flat": 0.9006,
-          "balanced-straggler": 0.937,
+          "balanced-flat": 0.9007,
+          "balanced-straggler": 0.9371,
           "model-bound": 0.9639,
           "slow-model": 0.9753
         },
         "C4": {
-          "reader-bound": 0.6166,
-          "balanced": 0.8124,
-          "balanced-flat": 0.8285,
-          "balanced-straggler": 0.8988,
+          "reader-bound": 0.6168,
+          "balanced": 0.8125,
+          "balanced-flat": 0.8286,
+          "balanced-straggler": 0.8989,
           "model-bound": 0.9315,
           "slow-model": 0.9519
         },
         "C5": {
-          "reader-bound": 0.5742,
-          "balanced": 0.7916,
-          "balanced-flat": 0.8039,
-          "balanced-straggler": 0.8722,
-          "model-bound": 0.9243,
+          "reader-bound": 0.5743,
+          "balanced": 0.7917,
+          "balanced-flat": 0.804,
+          "balanced-straggler": 0.8723,
+          "model-bound": 0.9244,
           "slow-model": 0.9471
         },
         "C6": {
-          "reader-bound": 0.6156,
-          "balanced": 0.8179,
-          "balanced-flat": 0.8319,
-          "balanced-straggler": 0.892,
+          "reader-bound": 0.6158,
+          "balanced": 0.818,
+          "balanced-flat": 0.832,
+          "balanced-straggler": 0.8921,
           "model-bound": 0.9351,
           "slow-model": 0.9551
         },
         "C7": {
-          "reader-bound": 0.6416,
-          "balanced": 0.8339,
-          "balanced-flat": 0.8488,
-          "balanced-straggler": 0.9036,
+          "reader-bound": 0.6417,
+          "balanced": 0.834,
+          "balanced-flat": 0.8489,
+          "balanced-straggler": 0.9037,
           "model-bound": 0.9415,
           "slow-model": 0.9596
         },
@@ -109,11 +109,11 @@
           "slow-model": 0.9982
         },
         "I5": {
-          "reader-bound": 0.5881,
-          "balanced": 0.804,
-          "balanced-flat": 0.8205,
+          "reader-bound": 0.5883,
+          "balanced": 0.8041,
+          "balanced-flat": 0.8206,
           "balanced-straggler": 0.8866,
-          "model-bound": 0.9299,
+          "model-bound": 0.93,
           "slow-model": 0.9511
         }
       }
@@ -216,20 +216,20 @@
       ],
       "ratios": {
         "C5": {
-          "reader-bound": 1.0997,
-          "balanced": 1.118,
-          "balanced-flat": 1.1195,
-          "balanced-straggler": 1.1125,
-          "model-bound": 1.124,
-          "slow-model": 1.1421
+          "reader-bound": 1.0995,
+          "balanced": 1.1178,
+          "balanced-flat": 1.1193,
+          "balanced-straggler": 1.1123,
+          "model-bound": 1.1238,
+          "slow-model": 1.1419
         },
         "C6": {
-          "reader-bound": 0.9831,
-          "balanced": 0.9792,
-          "balanced-flat": 0.9789,
-          "balanced-straggler": 0.9802,
-          "model-bound": 0.9771,
-          "slow-model": 0.9824
+          "reader-bound": 0.983,
+          "balanced": 0.979,
+          "balanced-flat": 0.9788,
+          "balanced-straggler": 0.98,
+          "model-bound": 0.977,
+          "slow-model": 0.9823
         }
       },
       "verified": {
@@ -247,33 +247,33 @@
       },
       "ratios": {
         "C1": {
-          "reader-bound": 0.5774,
-          "balanced": 0.7858,
-          "balanced-flat": 0.8017,
+          "reader-bound": 0.5776,
+          "balanced": 0.7859,
+          "balanced-flat": 0.8018,
           "balanced-straggler": 0.8679,
-          "model-bound": 0.9063,
+          "model-bound": 0.9064,
           "slow-model": 0.9324
         },
         "C2": {
-          "reader-bound": 0.6157,
-          "balanced": 0.8114,
-          "balanced-flat": 0.826,
-          "balanced-straggler": 0.8836,
-          "model-bound": 0.9181,
+          "reader-bound": 0.6159,
+          "balanced": 0.8115,
+          "balanced-flat": 0.8262,
+          "balanced-straggler": 0.8837,
+          "model-bound": 0.9182,
           "slow-model": 0.9418
         },
         "C3": {
-          "reader-bound": 0.618,
-          "balanced": 0.7649,
-          "balanced-flat": 0.7746,
-          "balanced-straggler": 0.8178,
+          "reader-bound": 0.6182,
+          "balanced": 0.765,
+          "balanced-flat": 0.7748,
+          "balanced-straggler": 0.8179,
           "model-bound": 0.8349,
-          "slow-model": 0.8425
+          "slow-model": 0.8426
         },
         "C4": {
-          "reader-bound": 0.6066,
-          "balanced": 0.7949,
-          "balanced-flat": 0.8104,
+          "reader-bound": 0.6067,
+          "balanced": 0.795,
+          "balanced-flat": 0.8105,
           "balanced-straggler": 0.8821,
           "model-bound": 0.9084,
           "slow-model": 0.9335
@@ -281,25 +281,25 @@
         "C5": {
           "reader-bound": 0.6314,
           "balanced": 0.885,
-          "balanced-flat": 0.9,
-          "balanced-straggler": 0.9704,
-          "model-bound": 1.039,
-          "slow-model": 1.0817
+          "balanced-flat": 0.8999,
+          "balanced-straggler": 0.9703,
+          "model-bound": 1.0388,
+          "slow-model": 1.0816
         },
         "C6": {
-          "reader-bound": 0.6052,
-          "balanced": 0.8009,
+          "reader-bound": 0.6053,
+          "balanced": 0.8008,
           "balanced-flat": 0.8143,
           "balanced-straggler": 0.8743,
-          "model-bound": 0.9137,
+          "model-bound": 0.9136,
           "slow-model": 0.9382
         },
         "C7": {
-          "reader-bound": 0.6341,
+          "reader-bound": 0.6342,
           "balanced": 0.8221,
-          "balanced-flat": 0.8367,
-          "balanced-straggler": 0.8915,
-          "model-bound": 0.9272,
+          "balanced-flat": 0.8366,
+          "balanced-straggler": 0.8914,
+          "model-bound": 0.9271,
           "slow-model": 0.9484
         },
         "K1": {
@@ -327,11 +327,11 @@
           "slow-model": 0.9982
         },
         "I5": {
-          "reader-bound": 0.5774,
-          "balanced": 0.7858,
-          "balanced-flat": 0.8017,
+          "reader-bound": 0.5776,
+          "balanced": 0.7859,
+          "balanced-flat": 0.8018,
           "balanced-straggler": 0.8679,
-          "model-bound": 0.9063,
+          "model-bound": 0.9064,
           "slow-model": 0.9324
         }
       }
@@ -344,28 +344,28 @@
       },
       "ratios": {
         "C1": {
-          "reader-bound": 0.9817,
+          "reader-bound": 0.9818,
           "balanced": 0.9774,
           "balanced-flat": 0.977,
           "balanced-straggler": 0.9789,
           "model-bound": 0.9746,
-          "slow-model": 0.9803
+          "slow-model": 0.9804
         },
         "C2": {
           "reader-bound": 0.9831,
           "balanced": 0.9794,
           "balanced-flat": 0.9791,
           "balanced-straggler": 0.9806,
-          "model-bound": 0.9771,
+          "model-bound": 0.9772,
           "slow-model": 0.9826
         },
         "C3": {
-          "reader-bound": 0.8316,
-          "balanced": 0.8573,
+          "reader-bound": 0.8317,
+          "balanced": 0.8574,
           "balanced-flat": 0.8602,
           "balanced-straggler": 0.8728,
           "model-bound": 0.8662,
-          "slow-model": 0.8638
+          "slow-model": 0.8639
         },
         "C4": {
           "reader-bound": 0.9838,
@@ -376,28 +376,28 @@
           "slow-model": 0.9807
         },
         "C5": {
-          "reader-bound": 1.0997,
-          "balanced": 1.118,
-          "balanced-flat": 1.1195,
-          "balanced-straggler": 1.1125,
-          "model-bound": 1.124,
-          "slow-model": 1.1421
+          "reader-bound": 1.0995,
+          "balanced": 1.1178,
+          "balanced-flat": 1.1193,
+          "balanced-straggler": 1.1123,
+          "model-bound": 1.1238,
+          "slow-model": 1.1419
         },
         "C6": {
-          "reader-bound": 0.9831,
-          "balanced": 0.9792,
-          "balanced-flat": 0.9789,
-          "balanced-straggler": 0.9802,
-          "model-bound": 0.9771,
-          "slow-model": 0.9824
+          "reader-bound": 0.983,
+          "balanced": 0.979,
+          "balanced-flat": 0.9788,
+          "balanced-straggler": 0.98,
+          "model-bound": 0.977,
+          "slow-model": 0.9823
         },
         "C7": {
-          "reader-bound": 0.9884,
-          "balanced": 0.9859,
-          "balanced-flat": 0.9857,
-          "balanced-straggler": 0.9866,
-          "model-bound": 0.9848,
-          "slow-model": 0.9884
+          "reader-bound": 0.9882,
+          "balanced": 0.9858,
+          "balanced-flat": 0.9856,
+          "balanced-straggler": 0.9865,
+          "model-bound": 0.9847,
+          "slow-model": 0.9883
         },
         "K1": {
           "reader-bound": 1,
@@ -424,12 +424,12 @@
           "slow-model": 1
         },
         "I5": {
-          "reader-bound": 0.9817,
+          "reader-bound": 0.9818,
           "balanced": 0.9774,
           "balanced-flat": 0.977,
           "balanced-straggler": 0.9789,
           "model-bound": 0.9746,
-          "slow-model": 0.9803
+          "slow-model": 0.9804
         }
       }
     }

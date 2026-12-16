@@ -145,7 +145,10 @@ describe("request templates (WP6 §4.2)", () => {
   it("words the other trial requests", () => {
     expect(PHASE_A_PROMPTS.haiku(CHAT)).toBe(`Write a haiku about autumn. (${CHAT})`);
     expect(approvalRequest(REQ)).toContain(`'Trial note ${REQ}'`);
-    expect(BROWSER_REQUESTS.navigation).toContain("https://example.com/");
+    expect(BROWSER_REQUESTS.navigation).toContain(
+      "https://www.iana.org/help/example-domains",
+    );
+    expect(BROWSER_REQUESTS.navigation).toContain("Privacy Policy");
     expect(BROWSER_REQUESTS.sample).toContain("https://signloop.vercel.app/sample");
     expect(probeChat(CHAT, 3)).toContain(CHAT);
     expect(suggestedBudget(probeChat(CHAT, 3))).toBeNull();

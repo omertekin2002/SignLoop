@@ -163,7 +163,7 @@ const S_PIN = new URL(
   import.meta.url,
 );
 const S_PIN_SHA256 =
-  "e0687fb714b1fc6914576ffc472e6e8c44bcdf79fe5885cc96d9b2103fd93399";
+  "6e4b83e33331cbdb707f8ec1cc936378ca549321950fb93b1f16781e34b366ba";
 
 const VENDORS = loadFrozenSourceSet("scheduling-vendors");
 const LINKS = loadFrozenSourceSet("scheduling-vendors-links");
@@ -1675,6 +1675,10 @@ database("durable arms: one case set, every arm (design §5)", () => {
       "CHAT_TASK_APPROVALS",
       "CHAT_TASK_CALENDAR",
       "CHAT_TASK_BROWSER",
+      "CHAT_TASK_PARTIAL_DELIVERY",
+      "CHAT_TASK_BROWSER_SESSIONS",
+      "CHAT_TASK_LONG_JOBS",
+      "CHAT_TASK_ESCALATION",
     ])
       vi.stubEnv(name, "0");
   });

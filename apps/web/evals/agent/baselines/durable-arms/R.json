@@ -17,7 +17,7 @@
       "attempts": 16,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 14200,
+      "inputTokens": 15300,
       "modelCalls": 4,
       "outputTokens": 5300,
       "pageReads": 8,
@@ -86,12 +86,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 83300,
-      "balanced": 131700,
+      "reader-bound": 83400,
+      "balanced": 131800,
       "balanced-flat": 129600,
       "balanced-straggler": 141600,
-      "model-bound": 230500,
-      "slow-model": 299500
+      "model-bound": 230700,
+      "slow-model": 299700
     }
   },
   "C1-throttled": {
@@ -112,7 +112,7 @@
       "attempts": 20,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 15000,
+      "inputTokens": 16100,
       "modelCalls": 4,
       "outputTokens": 5300,
       "pageReads": 12,
@@ -182,12 +182,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 97900,
-      "balanced": 140500,
-      "balanced-flat": 136000,
-      "balanced-straggler": 146500,
-      "model-bound": 236200,
-      "slow-model": 304900
+      "reader-bound": 98000,
+      "balanced": 140600,
+      "balanced-flat": 136100,
+      "balanced-straggler": 146600,
+      "model-bound": 236300,
+      "slow-model": 305000
     }
   },
   "C1-timed": {
@@ -208,7 +208,7 @@
       "attempts": 16,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 14200,
+      "inputTokens": 15300,
       "modelCalls": 4,
       "outputTokens": 5300,
       "pageReads": 8,
@@ -277,12 +277,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 83300,
-      "balanced": 131700,
+      "reader-bound": 83400,
+      "balanced": 131800,
       "balanced-flat": 129600,
       "balanced-straggler": 141600,
-      "model-bound": 230500,
-      "slow-model": 299500
+      "model-bound": 230700,
+      "slow-model": 299700
     }
   },
   "C2": {
@@ -303,7 +303,7 @@
       "attempts": 19,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 20800,
+      "inputTokens": 22800,
       "modelCalls": 5,
       "outputTokens": 6100,
       "pageReads": 8,
@@ -368,12 +368,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 97900,
-      "balanced": 155400,
-      "balanced-flat": 153200,
-      "balanced-straggler": 165200,
-      "model-bound": 270800,
-      "slow-model": 356900
+      "reader-bound": 98000,
+      "balanced": 155500,
+      "balanced-flat": 153400,
+      "balanced-straggler": 165400,
+      "model-bound": 271000,
+      "slow-model": 357100
     }
   },
   "C3": {
@@ -394,7 +394,7 @@
       "attempts": 21,
       "draftRevisions": 3,
       "httpFetches": 0,
-      "inputTokens": 24500,
+      "inputTokens": 26700,
       "modelCalls": 6,
       "outputTokens": 7900,
       "pageReads": 8,
@@ -466,12 +466,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 119800,
-      "balanced": 195400,
-      "balanced-flat": 193300,
-      "balanced-straggler": 205300,
-      "model-bound": 345500,
-      "slow-model": 449000
+      "reader-bound": 119900,
+      "balanced": 195600,
+      "balanced-flat": 193400,
+      "balanced-straggler": 205400,
+      "model-bound": 345800,
+      "slow-model": 449300
     }
   },
   "C3k": {
@@ -492,7 +492,7 @@
       "attempts": 26,
       "draftRevisions": 3,
       "httpFetches": 0,
-      "inputTokens": 27100,
+      "inputTokens": 29400,
       "modelCalls": 7,
       "outputTokens": 8900,
       "pageReads": 12,
@@ -566,12 +566,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 145300,
-      "balanced": 226300,
-      "balanced-flat": 221800,
-      "balanced-straggler": 232300,
-      "model-bound": 393600,
-      "slow-model": 514500
+      "reader-bound": 145400,
+      "balanced": 226500,
+      "balanced-flat": 222000,
+      "balanced-straggler": 232500,
+      "model-bound": 393900,
+      "slow-model": 514800
     }
   },
   "C4": {
@@ -592,7 +592,7 @@
       "attempts": 17,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 14400,
+      "inputTokens": 15500,
       "modelCalls": 4,
       "outputTokens": 5300,
       "pageReads": 9,
@@ -663,11 +663,11 @@
     },
     "virtualMs": {
       "reader-bound": 93900,
-      "balanced": 139000,
-      "balanced-flat": 136800,
-      "balanced-straggler": 160800,
-      "model-bound": 235900,
-      "slow-model": 304600
+      "balanced": 139100,
+      "balanced-flat": 136900,
+      "balanced-straggler": 160900,
+      "model-bound": 236000,
+      "slow-model": 304700
     }
   },
   "C5": {
@@ -688,7 +688,7 @@
       "attempts": 22,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 17300,
+      "inputTokens": 18400,
       "modelCalls": 6,
       "outputTokens": 7700,
       "pageReads": 12,
@@ -763,11 +763,11 @@
     },
     "virtualMs": {
       "reader-bound": 121000,
-      "balanced": 192200,
-      "balanced-flat": 190000,
-      "balanced-straggler": 200500,
-      "model-bound": 337800,
-      "slow-model": 441900
+      "balanced": 192300,
+      "balanced-flat": 190100,
+      "balanced-straggler": 200600,
+      "model-bound": 337900,
+      "slow-model": 442000
     }
   },
   "C6": {
@@ -788,7 +788,7 @@
       "attempts": 19,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 15600,
+      "inputTokens": 16700,
       "modelCalls": 5,
       "outputTokens": 6400,
       "pageReads": 10,
@@ -859,12 +859,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 105100,
-      "balanced": 162500,
-      "balanced-flat": 160300,
-      "balanced-straggler": 170800,
-      "model-bound": 282200,
-      "slow-model": 368600
+      "reader-bound": 105200,
+      "balanced": 162600,
+      "balanced-flat": 160400,
+      "balanced-straggler": 170900,
+      "model-bound": 282300,
+      "slow-model": 368700
     }
   },
   "C7": {
@@ -885,7 +885,7 @@
       "attempts": 18,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 15500,
+      "inputTokens": 16600,
       "modelCalls": 5,
       "outputTokens": 6400,
       "pageReads": 9,
@@ -957,11 +957,11 @@
     },
     "virtualMs": {
       "reader-bound": 105000,
-      "balanced": 162300,
-      "balanced-flat": 160200,
-      "balanced-straggler": 170700,
-      "model-bound": 281900,
-      "slow-model": 368300
+      "balanced": 162400,
+      "balanced-flat": 160300,
+      "balanced-straggler": 170800,
+      "model-bound": 282100,
+      "slow-model": 368500
     }
   },
   "I1": {
@@ -982,7 +982,7 @@
       "attempts": 9,
       "draftRevisions": 0,
       "httpFetches": 0,
-      "inputTokens": 7700,
+      "inputTokens": 8600,
       "modelCalls": 4,
       "outputTokens": 4300,
       "pageReads": 1,
@@ -1036,11 +1036,11 @@
     },
     "virtualMs": {
       "reader-bound": 66500,
-      "balanced": 107500,
-      "balanced-flat": 107500,
-      "balanced-straggler": 119500,
-      "model-bound": 187700,
-      "slow-model": 257000
+      "balanced": 107600,
+      "balanced-flat": 107600,
+      "balanced-straggler": 119600,
+      "model-bound": 187800,
+      "slow-model": 257100
     }
   },
   "I2": {
@@ -1061,7 +1061,7 @@
       "attempts": 10,
       "draftRevisions": 0,
       "httpFetches": 0,
-      "inputTokens": 2400,
+      "inputTokens": 2700,
       "modelCalls": 1,
       "outputTokens": 1000,
       "pageReads": 8,
@@ -1107,8 +1107,8 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 28500,
-      "balanced": 33200,
+      "reader-bound": 28600,
+      "balanced": 33300,
       "balanced-flat": 31100,
       "balanced-straggler": 43100,
       "model-bound": 49700,
@@ -1133,7 +1133,7 @@
       "attempts": 24,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 17200,
+      "inputTokens": 18600,
       "modelCalls": 5,
       "outputTokens": 6400,
       "pageReads": 14,
@@ -1206,12 +1206,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 111400,
-      "balanced": 165900,
-      "balanced-flat": 161500,
-      "balanced-straggler": 172000,
-      "model-bound": 283600,
-      "slow-model": 369700
+      "reader-bound": 111500,
+      "balanced": 166000,
+      "balanced-flat": 161600,
+      "balanced-straggler": 172100,
+      "model-bound": 283800,
+      "slow-model": 369900
     }
   },
   "I4": {
@@ -1232,7 +1232,7 @@
       "attempts": 10,
       "draftRevisions": 0,
       "httpFetches": 0,
-      "inputTokens": 2400,
+      "inputTokens": 2700,
       "modelCalls": 1,
       "outputTokens": 1000,
       "pageReads": 8,
@@ -1277,8 +1277,8 @@
       "balanced": 32000,
       "balanced-flat": 29500,
       "balanced-straggler": 41500,
-      "model-bound": 48800,
-      "slow-model": 65900
+      "model-bound": 48900,
+      "slow-model": 66000
     }
   },
   "I5": {
@@ -1299,7 +1299,7 @@
       "attempts": 16,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 14200,
+      "inputTokens": 15300,
       "modelCalls": 4,
       "outputTokens": 5300,
       "pageReads": 8,
@@ -1368,12 +1368,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 83300,
-      "balanced": 131700,
+      "reader-bound": 83400,
+      "balanced": 131800,
       "balanced-flat": 129600,
       "balanced-straggler": 141600,
-      "model-bound": 230500,
-      "slow-model": 299500
+      "model-bound": 230700,
+      "slow-model": 299700
     }
   },
   "I6": {
@@ -1394,7 +1394,7 @@
       "attempts": 22,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 18400,
+      "inputTokens": 19500,
       "modelCalls": 6,
       "outputTokens": 7800,
       "pageReads": 12,
@@ -1468,12 +1468,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 121400,
-      "balanced": 193000,
+      "reader-bound": 121500,
+      "balanced": 193100,
       "balanced-flat": 190900,
       "balanced-straggler": 201400,
-      "model-bound": 339400,
-      "slow-model": 443500
+      "model-bound": 339500,
+      "slow-model": 443600
     }
   },
   "K1": {
@@ -1494,7 +1494,7 @@
       "attempts": 6,
       "draftRevisions": 0,
       "httpFetches": 0,
-      "inputTokens": 4400,
+      "inputTokens": 5100,
       "modelCalls": 3,
       "outputTokens": 3200,
       "pageReads": 1,
@@ -1550,8 +1550,8 @@
       "balanced": 81000,
       "balanced-flat": 81000,
       "balanced-straggler": 93000,
-      "model-bound": 140000,
-      "slow-model": 191900
+      "model-bound": 140100,
+      "slow-model": 192000
     }
   },
   "K3": {
@@ -1572,7 +1572,7 @@
       "attempts": 4,
       "draftRevisions": 0,
       "httpFetches": 0,
-      "inputTokens": 2300,
+      "inputTokens": 2700,
       "modelCalls": 2,
       "outputTokens": 2100,
       "pageReads": 0,
@@ -1623,8 +1623,8 @@
       "balanced": 53000,
       "balanced-flat": 53000,
       "balanced-straggler": 53000,
-      "model-bound": 93800,
-      "slow-model": 128300
+      "model-bound": 93900,
+      "slow-model": 128400
     }
   }
 }

@@ -9,7 +9,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "a96af0f17962a101af2157ed756191a36a01942f96b7ea54c51a815a1ce4d2fe",
+    "promptDigest": "03f046bbd03759d6a59561a1da890a4a7d4f68af2b1f80ec1875005551430e27",
     "served": {
       "total": 8,
       "unique": 8
@@ -18,7 +18,7 @@
       "attempts": 16,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 16558,
+      "inputTokens": 17681,
       "modelCalls": 4,
       "outputTokens": 5394,
       "pageReads": 8,
@@ -86,12 +86,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 144267.9,
-      "balanced": 167604.64,
-      "balanced-flat": 161604.64,
-      "balanced-straggler": 163104.64,
-      "model-bound": 254346.96,
-      "slow-model": 321246.96
+      "reader-bound": 144324.05,
+      "balanced": 167694.48,
+      "balanced-flat": 161694.48,
+      "balanced-straggler": 163194.48,
+      "model-bound": 254481.72,
+      "slow-model": 321381.72
     }
   },
   "C1-throttled": {
@@ -104,7 +104,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "a96af0f17962a101af2157ed756191a36a01942f96b7ea54c51a815a1ce4d2fe",
+    "promptDigest": "03f046bbd03759d6a59561a1da890a4a7d4f68af2b1f80ec1875005551430e27",
     "served": {
       "total": 8,
       "unique": 8
@@ -113,7 +113,7 @@
       "attempts": 16,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 16558,
+      "inputTokens": 17681,
       "modelCalls": 4,
       "outputTokens": 5394,
       "pageReads": 8,
@@ -181,12 +181,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 144267.9,
-      "balanced": 167604.64,
-      "balanced-flat": 161604.64,
-      "balanced-straggler": 163104.64,
-      "model-bound": 254346.96,
-      "slow-model": 321246.96
+      "reader-bound": 144324.05,
+      "balanced": 167694.48,
+      "balanced-flat": 161694.48,
+      "balanced-straggler": 163194.48,
+      "model-bound": 254481.72,
+      "slow-model": 321381.72
     }
   },
   "C1-timed": {
@@ -199,7 +199,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "a96af0f17962a101af2157ed756191a36a01942f96b7ea54c51a815a1ce4d2fe",
+    "promptDigest": "03f046bbd03759d6a59561a1da890a4a7d4f68af2b1f80ec1875005551430e27",
     "served": {
       "total": 8,
       "unique": 8
@@ -208,7 +208,7 @@
       "attempts": 16,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 16558,
+      "inputTokens": 17681,
       "modelCalls": 4,
       "outputTokens": 5394,
       "pageReads": 8,
@@ -276,12 +276,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 144267.9,
-      "balanced": 167604.64,
-      "balanced-flat": 161604.64,
-      "balanced-straggler": 163104.64,
-      "model-bound": 254346.96,
-      "slow-model": 321246.96
+      "reader-bound": 144324.05,
+      "balanced": 167694.48,
+      "balanced-flat": 161694.48,
+      "balanced-straggler": 163194.48,
+      "model-bound": 254481.72,
+      "slow-model": 321381.72
     }
   },
   "C2": {
@@ -294,7 +294,7 @@
       "child2": 0
     },
     "reviews": 0,
-    "promptDigest": "52dd55e7dcc8ae2b7ba5c88f1e713d9e72c32b3922ed4a758c763da1a888682a",
+    "promptDigest": "1c01865f00e7aae3c8529bf367700d545e5130c373bc3d038dc52326186ca243",
     "served": {
       "total": 8,
       "unique": 8
@@ -303,7 +303,7 @@
       "attempts": 19,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 25968,
+      "inputTokens": 27938,
       "modelCalls": 5,
       "outputTokens": 6271,
       "pageReads": 8,
@@ -367,12 +367,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 159008.4,
-      "balanced": 191497.44,
-      "balanced-flat": 185497.44,
-      "balanced-straggler": 186997.44,
-      "model-bound": 294956.16,
-      "slow-model": 378956.16
+      "reader-bound": 159106.9,
+      "balanced": 191655.04,
+      "balanced-flat": 185655.04,
+      "balanced-straggler": 187155.04,
+      "model-bound": 295192.56,
+      "slow-model": 379192.56
     }
   },
   "C3": {
@@ -385,7 +385,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "d547274583de101116e0af7c9a3501d628c6f4df2f6f2768bb86d9e77b508920",
+    "promptDigest": "61a82000fd0f685161594ff660421468d8a082d95f38ba7f0a5ec551ca31cc20",
     "served": {
       "total": 8,
       "unique": 8
@@ -394,7 +394,7 @@
       "attempts": 22,
       "draftRevisions": 3,
       "httpFetches": 0,
-      "inputTokens": 32806,
+      "inputTokens": 35177,
       "modelCalls": 7,
       "outputTokens": 9063,
       "pageReads": 8,
@@ -465,12 +465,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 193770.3,
-      "balanced": 255484.48,
-      "balanced-flat": 249484.48,
-      "balanced-straggler": 250984.48,
-      "model-bound": 413856.72,
-      "slow-model": 532956.72
+      "reader-bound": 193888.85,
+      "balanced": 255674.16,
+      "balanced-flat": 249674.16,
+      "balanced-straggler": 251174.16,
+      "model-bound": 414141.24,
+      "slow-model": 533241.24
     }
   },
   "C3k": {
@@ -483,7 +483,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "33263c1ab9b4d60611651bf91774f48990193a0cf3031d00416d1521ee841390",
+    "promptDigest": "4241cd59be48111617c437f928d98f1bbef4c60b49558e757e9485ecea37073a",
     "served": {
       "total": 9,
       "unique": 8
@@ -492,7 +492,7 @@
       "attempts": 23,
       "draftRevisions": 3,
       "httpFetches": 0,
-      "inputTokens": 32806,
+      "inputTokens": 35177,
       "modelCalls": 7,
       "outputTokens": 9063,
       "pageReads": 9,
@@ -564,12 +564,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 205270.3,
-      "balanced": 261684.48,
-      "balanced-flat": 253684.48,
-      "balanced-straggler": 253684.48,
-      "model-bound": 417156.72,
-      "slow-model": 535956.72
+      "reader-bound": 205388.85,
+      "balanced": 261874.16,
+      "balanced-flat": 253874.16,
+      "balanced-straggler": 253874.16,
+      "model-bound": 417441.24,
+      "slow-model": 536241.24
     }
   },
   "C4": {
@@ -582,7 +582,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "213c4a6747ac4893e0cc8d2dcbc92194a7fc09eaf078dd36be05b4fbd80bf3b4",
+    "promptDigest": "f27b2d2ab51ade05cfa49d7e7a58e0382010a34ceba894a77327a93497f97d6c",
     "served": {
       "total": 9,
       "unique": 8
@@ -591,7 +591,7 @@
       "attempts": 17,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 16759,
+      "inputTokens": 17882,
       "modelCalls": 4,
       "outputTokens": 5394,
       "pageReads": 9,
@@ -659,12 +659,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 154777.95,
-      "balanced": 174820.72,
-      "balanced-flat": 168820.72,
-      "balanced-straggler": 182320.72,
-      "model-bound": 259671.08,
-      "slow-model": 326271.08
+      "reader-bound": 154834.1,
+      "balanced": 174910.56,
+      "balanced-flat": 168910.56,
+      "balanced-straggler": 182410.56,
+      "model-bound": 259805.84,
+      "slow-model": 326405.84
     }
   },
   "C5": {
@@ -677,7 +677,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "d906875ed3afc25f78d7c3709da9cbcb9acd7d145647c009276c420a342e3f0b",
+    "promptDigest": "625b12ee0f3cc680399c67dff50ee215778e6e91b30ffff65771b6c4566ec979",
     "served": {
       "total": 12,
       "unique": 12
@@ -686,7 +686,7 @@
       "attempts": 21,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 24792,
+      "inputTokens": 26217,
       "modelCalls": 5,
       "outputTokens": 6838,
       "pageReads": 12,
@@ -756,12 +756,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 191619.6,
-      "balanced": 217143.36,
-      "balanced-flat": 211143.36,
-      "balanced-straggler": 206643.36,
-      "model-bound": 325095.04,
-      "slow-model": 408495.04
+      "reader-bound": 191690.85,
+      "balanced": 217257.36,
+      "balanced-flat": 211257.36,
+      "balanced-straggler": 206757.36,
+      "model-bound": 325266.04,
+      "slow-model": 408666.04
     }
   },
   "C6": {
@@ -774,7 +774,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "b016af0c17d7a8732dc4eed8184f3e16996e8df2577039d9acf45f2326503b64",
+    "promptDigest": "fc4fe291d3b2f9a1b9f9f7c3bd661e53b0fad200153db43bef22e9053f829e17",
     "served": {
       "total": 10,
       "unique": 10
@@ -783,7 +783,7 @@
       "attempts": 19,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 23350,
+      "inputTokens": 24777,
       "modelCalls": 5,
       "outputTokens": 6552,
       "pageReads": 10,
@@ -851,12 +851,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 173687.5,
-      "balanced": 202908,
-      "balanced-flat": 196908,
-      "balanced-straggler": 195408,
-      "model-bound": 308882,
-      "slow-model": 392882
+      "reader-bound": 173758.85,
+      "balanced": 203022.16,
+      "balanced-flat": 197022.16,
+      "balanced-straggler": 195522.16,
+      "model-bound": 309053.24,
+      "slow-model": 393053.24
     }
   },
   "C7": {
@@ -869,7 +869,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "b166b7ac7a911b29b005ed036c638f2f2f16a95e776b1025a88236f004f90c53",
+    "promptDigest": "603dbb0bd45d252f7367a6ae7add7b47c2db313ff238e28e313f91576e386322",
     "served": {
       "total": 9,
       "unique": 9
@@ -878,7 +878,7 @@
       "attempts": 18,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 22955,
+      "inputTokens": 24383,
       "modelCalls": 5,
       "outputTokens": 6490,
       "pageReads": 9,
@@ -946,12 +946,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 165547.75,
-      "balanced": 197436.4,
-      "balanced-flat": 191436.4,
-      "balanced-straggler": 191436.4,
-      "model-bound": 304054.6,
-      "slow-model": 388354.6
+      "reader-bound": 165619.15,
+      "balanced": 197550.64,
+      "balanced-flat": 191550.64,
+      "balanced-straggler": 191550.64,
+      "model-bound": 304225.96,
+      "slow-model": 388525.96
     }
   },
   "I1": {
@@ -964,7 +964,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "a7b133f51c023f8a9da13e8a444bfab50e28a0073706a89a0c280bb604964776",
+    "promptDigest": "289acc02ab80eb82b30aba72926f110301ebe0721940d50c1315be5d65e711e5",
     "served": {
       "total": 1,
       "unique": 1
@@ -973,7 +973,7 @@
       "attempts": 9,
       "draftRevisions": 0,
       "httpFetches": 0,
-      "inputTokens": 7652,
+      "inputTokens": 8635,
       "modelCalls": 4,
       "outputTokens": 4251,
       "pageReads": 1,
@@ -1024,12 +1024,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 67892.6,
-      "balanced": 108632.16,
-      "balanced-flat": 108632.16,
-      "balanced-straggler": 120632.16,
-      "model-bound": 188458.24,
-      "slow-model": 257458.24
+      "reader-bound": 67941.75,
+      "balanced": 108710.8,
+      "balanced-flat": 108710.8,
+      "balanced-straggler": 120710.8,
+      "model-bound": 188576.2,
+      "slow-model": 257576.2
     }
   },
   "I2": {
@@ -1042,7 +1042,7 @@
       "child2": 0
     },
     "reviews": 0,
-    "promptDigest": "8150e17a7c420bf783f605c4a6d1bfd7d90377b904ba6d48e77ddc886a704d24",
+    "promptDigest": "a5b8a1aad36e37a4fa751ec2be70c2ff8e30bd05dfce5e14034c73e7a9b75db3",
     "served": {
       "total": 3,
       "unique": 3
@@ -1051,7 +1051,7 @@
       "attempts": 5,
       "draftRevisions": 0,
       "httpFetches": 0,
-      "inputTokens": 2008,
+      "inputTokens": 2311,
       "modelCalls": 1,
       "outputTokens": 1178,
       "pageReads": 3,
@@ -1097,12 +1097,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 38880.4,
-      "balanced": 41420.64,
-      "balanced-flat": 41920.64,
-      "balanced-straggler": 50920.64,
-      "model-bound": 58410.96,
-      "slow-model": 74610.96
+      "reader-bound": 38895.55,
+      "balanced": 41444.88,
+      "balanced-flat": 41944.88,
+      "balanced-straggler": 50944.88,
+      "model-bound": 58447.32,
+      "slow-model": 74647.32
     }
   },
   "I3": {
@@ -1115,7 +1115,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "41b0414228b12d5e82c58861dd32bc465ac74c4c890b536fa4f5fef6fd43058e",
+    "promptDigest": "6fb14e39b2e30c3a2a1020c6dcdd4311f4a48828a43fa34c0bf6ea38fce2604f",
     "served": {
       "total": 9,
       "unique": 8
@@ -1124,7 +1124,7 @@
       "attempts": 19,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 18651,
+      "inputTokens": 20076,
       "modelCalls": 5,
       "outputTokens": 6637,
       "pageReads": 9,
@@ -1195,12 +1195,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 170302.55,
-      "balanced": 202232.08,
-      "balanced-flat": 195232.08,
-      "balanced-straggler": 195232.08,
-      "model-bound": 310718.12,
-      "slow-model": 394718.12
+      "reader-bound": 170373.8,
+      "balanced": 202346.08,
+      "balanced-flat": 195346.08,
+      "balanced-straggler": 195346.08,
+      "model-bound": 310889.12,
+      "slow-model": 394889.12
     }
   },
   "I4": {
@@ -1213,7 +1213,7 @@
       "child2": 0
     },
     "reviews": 0,
-    "promptDigest": "8150e17a7c420bf783f605c4a6d1bfd7d90377b904ba6d48e77ddc886a704d24",
+    "promptDigest": "a5b8a1aad36e37a4fa751ec2be70c2ff8e30bd05dfce5e14034c73e7a9b75db3",
     "served": {
       "total": 3,
       "unique": 3
@@ -1222,7 +1222,7 @@
       "attempts": 5,
       "draftRevisions": 0,
       "httpFetches": 0,
-      "inputTokens": 2008,
+      "inputTokens": 2311,
       "modelCalls": 1,
       "outputTokens": 1178,
       "pageReads": 3,
@@ -1265,12 +1265,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 37380.4,
-      "balanced": 40220.64,
-      "balanced-flat": 40720.64,
-      "balanced-straggler": 49720.64,
-      "model-bound": 57610.96,
-      "slow-model": 74110.96
+      "reader-bound": 37395.55,
+      "balanced": 40244.88,
+      "balanced-flat": 40744.88,
+      "balanced-straggler": 49744.88,
+      "model-bound": 57647.32,
+      "slow-model": 74147.32
     }
   },
   "I5": {
@@ -1283,7 +1283,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "a96af0f17962a101af2157ed756191a36a01942f96b7ea54c51a815a1ce4d2fe",
+    "promptDigest": "03f046bbd03759d6a59561a1da890a4a7d4f68af2b1f80ec1875005551430e27",
     "served": {
       "total": 8,
       "unique": 8
@@ -1292,7 +1292,7 @@
       "attempts": 16,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 16558,
+      "inputTokens": 17681,
       "modelCalls": 4,
       "outputTokens": 5394,
       "pageReads": 8,
@@ -1360,12 +1360,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 144267.9,
-      "balanced": 167604.64,
-      "balanced-flat": 161604.64,
-      "balanced-straggler": 163104.64,
-      "model-bound": 254346.96,
-      "slow-model": 321246.96
+      "reader-bound": 144324.05,
+      "balanced": 167694.48,
+      "balanced-flat": 161694.48,
+      "balanced-straggler": 163194.48,
+      "model-bound": 254481.72,
+      "slow-model": 321381.72
     }
   },
   "I6": {
@@ -1378,7 +1378,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "4915ff0a6961e0e60edb5ffb6a5937aa9079b0c7049e098b6002d04f08453821",
+    "promptDigest": "60896f6c47f5a0e84115970d157f03aa9cb9e53d214f63d80e33dc97f0816195",
     "served": {
       "total": 12,
       "unique": 12
@@ -1387,7 +1387,7 @@
       "attempts": 21,
       "draftRevisions": 2,
       "httpFetches": 0,
-      "inputTokens": 26301,
+      "inputTokens": 27727,
       "modelCalls": 5,
       "outputTokens": 6838,
       "pageReads": 12,
@@ -1457,12 +1457,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 191695.05,
-      "balanced": 217264.08,
-      "balanced-flat": 211264.08,
-      "balanced-straggler": 206764.08,
-      "model-bound": 325276.12,
-      "slow-model": 408676.12
+      "reader-bound": 191766.35,
+      "balanced": 217378.16,
+      "balanced-flat": 211378.16,
+      "balanced-straggler": 206878.16,
+      "model-bound": 325447.24,
+      "slow-model": 408847.24
     }
   },
   "K1": {
@@ -1475,7 +1475,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "1c15704718b4edea84b5e2d79ec64e23fe642b84cd62e991632b890c7cc2e66c",
+    "promptDigest": "16b5d4763e7f64387b989ab97e878bcf05d7e88f6b3fe178a9ddcb77ea7e5f44",
     "served": {
       "total": 1,
       "unique": 1
@@ -1484,7 +1484,7 @@
       "attempts": 6,
       "draftRevisions": 0,
       "httpFetches": 0,
-      "inputTokens": 4377,
+      "inputTokens": 5055,
       "modelCalls": 3,
       "outputTokens": 3159,
       "pageReads": 1,
@@ -1534,12 +1534,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 51308.85,
-      "balanced": 80930.16,
-      "balanced-flat": 80930.16,
-      "balanced-straggler": 92930.16,
-      "model-bound": 139985.24,
-      "slow-model": 191885.24
+      "reader-bound": 51342.75,
+      "balanced": 80984.4,
+      "balanced-flat": 80984.4,
+      "balanced-straggler": 92984.4,
+      "model-bound": 140066.6,
+      "slow-model": 191966.6
     }
   },
   "K3": {
@@ -1552,7 +1552,7 @@
       "child2": 0
     },
     "reviews": 1,
-    "promptDigest": "b625dddae8c295c4031facfbb19282720cfe53cffc65b38a6120c35707dbda80",
+    "promptDigest": "92fc08ed9d3293e9dfec90716b52f6b188646c0d2c6016dd47a3d33a65adb41f",
     "served": {
       "total": 0,
       "unique": 0
@@ -1561,7 +1561,7 @@
       "attempts": 4,
       "draftRevisions": 0,
       "httpFetches": 0,
-      "inputTokens": 2297,
+      "inputTokens": 2672,
       "modelCalls": 2,
       "outputTokens": 2139,
       "pageReads": 0,
@@ -1608,12 +1608,12 @@
       "zombieRows": 0
     },
     "virtualMs": {
-      "reader-bound": 31004.85,
-      "balanced": 52963.76,
-      "balanced-flat": 52963.76,
-      "balanced-straggler": 52963.76,
-      "model-bound": 93835.64,
-      "slow-model": 128335.64
+      "reader-bound": 31023.6,
+      "balanced": 52993.76,
+      "balanced-flat": 52993.76,
+      "balanced-straggler": 52993.76,
+      "model-bound": 93880.64,
+      "slow-model": 128380.64
     }
   }
 }
