@@ -774,7 +774,7 @@ export type FreezeCopies = (
   copies: readonly FrozenCopy[],
   attach: readonly CopyAttachment[],
   signal: AbortSignal,
-) => Promise<void>;
+) => Promise<CopyAttachment[]>;
 /** Resolves with the sandbox name; throws `DailySandboxLimit` when the daily cap refuses. */
 export type ReserveSessionLaunch = (
   lease: Lease,

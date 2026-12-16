@@ -78,6 +78,7 @@ export const RECORD_TEXT = Object.freeze({
   affected: "Your update affects this check.",
   review: "Your update needs a fresh review of every requirement.",
   blocker: "Set aside by your update",
+  unresolved: "This check hadn't passed yet. Set aside by your update",
   assumption: "Assumption set aside by your update",
   policy: "Checks were updated after this task started.",
 });
@@ -1420,8 +1421,9 @@ function deliverableFormats(work: RunWork, records: readonly CheckRecord[]) {
  * cannot affect stay, under their old goal version (they never count for publication;
  * the card shows them as kept and the prompt names them). Records in the update's
  * closure, and every record of a requirement that depends on one of theirs, are logged
- * `affected_by_update`; review records, blockers and assumptions are set aside with
- * `goal_changed`. An update with no recognized topic, or with a negation whose clause
+ * `affected_by_update`; review records, mechanical records that had not passed,
+ * blockers and assumptions are set aside with `goal_changed`, so every earlier record
+ * is either kept or logged. An update with no recognized topic, or with a negation whose clause
  * names nothing recognized, affects every mechanical record. Ideas, the working
  * summary and the check sequence carry over.
  * `goalVersion` is the version the update creates.
@@ -1531,6 +1533,11 @@ export function carryForUpdate(
       .filter((r) => affected.has(r))
       .map((r) =>
         invalidation(r, seq, "affected_by_update", RECORD_TEXT.affected),
+      ),
+    ...records
+      .filter((r) => r.family !== "review" && !passing(r))
+      .map((r) =>
+        invalidation(r, seq, "goal_changed", RECORD_TEXT.unresolved),
       ),
     ...records
       .filter((r) => r.family === "review")

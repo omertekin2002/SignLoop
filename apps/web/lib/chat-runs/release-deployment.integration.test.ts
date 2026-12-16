@@ -7,6 +7,7 @@ import { loadFrozenSourceSet } from "@/evals/agent/sources";
 import { taskHookToken } from "@/workflows/chat-task";
 import { getInferenceQuota } from "../server-db";
 import { getActions, latestDrafts } from "./artifacts";
+import { taskTimePhase } from "./budget";
 import { calendarEventId } from "./calendar/google";
 import { submitCommand } from "./commands";
 import { recoverTasks, wakeTask } from "./dispatch";
@@ -19,6 +20,7 @@ import {
 } from "./store";
 import { syntheticCalendar } from "./test-calendar";
 import {
+  PREVIOUS_CHECK_VERSION,
   PREVIOUS_RUN_WORK_KEYS,
   createDeploymentWorld,
   diffFootprints,
@@ -35,7 +37,7 @@ import {
   parkOpenRuns,
 } from "./test-survival";
 import { frozenWeb, task, type Output } from "./test-worker";
-import type { RunInput, RunRow, WorkerIdentity } from "./types";
+import type { RunInput, RunRow, RunWork, WorkerIdentity } from "./types";
 import { advanceTask, type TaskServices } from "./worker";
 
 const workflowApi: WorkflowApiMock = vi.hoisted(() => ({
@@ -146,7 +148,7 @@ function latestStartFor(
   return matches.at(-1);
 }
 
-database("WP5 L218 • deployment change scenarios (D1-D4a, D6, D7, D8a)", () => {
+database("WP5 L218 • deployment change scenarios (D1-D4b, D6, D7, D8a)", () => {
   setupTaskDatabase();
 
   beforeEach(async () => {
@@ -530,6 +532,93 @@ database("WP5 L218 • deployment change scenarios (D1-D4a, D6, D7, D8a)", () =>
       publishedFiles: 2,
       draftRevisions: 2,
       servedReads: web.served.length,
+    });
+  }, 25_000);
+
+  it("D4b • a publish checkpoint in the previous format with under 10% of the budget left is re-verified and reviewed once and completes", async () => {
+    const world = makeWorld({
+      A: { env: { CHAT_TASK_STARTS: "1" } },
+      B: { env: { CHAT_TASK_STARTS: "1" } },
+    });
+    const answer = "The river runs past the mill.\nThe mountains listen still.";
+    const { t, wrunA, aIdentity } = await startOnA(world, {
+      text: "Write a two-line poem. Mention a river.",
+      script: (i) => (i === 0 ? answer : "Unexpected extra step"),
+    });
+
+    // plan, decide (candidate), verify, review: A leaves the run ready to publish.
+    for (let i = 0; i < 4; i++) {
+      expect(await world.step(wrunA, t.services)).toEqual({ state: "advance" });
+    }
+    const ready = (await loadWorkerRun(aIdentity))!;
+    expect(ready.work.next).toBe("publish");
+    expect(t.prompts).toHaveLength(1);
+    expect(t.reviews).toHaveLength(1);
+
+    // The previous release wrote this checkpoint: no policy, coverage or records, and verdicts
+    // under its CHECK_VERSION. Less than 10% of the 30-minute budget remains.
+    await world.toPreviousFormat(t.id);
+    await db().query(
+      "UPDATE chat_runs SET deadline_at=now()+interval '2 minutes', recover_at=now() WHERE id=$1",
+      [t.id],
+    );
+    const legacy = (await loadWorkerRun(aIdentity))!;
+    expect(legacy.work.next).toBe("publish");
+    expect(legacy.work.policy).toBeUndefined();
+    expect(legacy.work.coverage).toBeUndefined();
+    expect(legacy.work.records).toBeUndefined();
+    expect(legacy.work.checks.length).toBe(legacy.work.requirements.length);
+    for (const check of legacy.work.checks) {
+      expect(check.verifier).toBe(PREVIOUS_CHECK_VERSION);
+    }
+    expect(taskTimePhase(legacy.remainingMs, legacy.input.budgetMinutes)).toBe(
+      "delivery",
+    );
+
+    world.kill(wrunA);
+    await world.as("B", () => recoverTasks());
+    const bStart = latestStartFor(world, t.id, "B");
+    expect(bStart, "deployment B recovery start").toBeDefined();
+    expect(bStart!.dispatchKey).not.toBe(aIdentity.dispatchKey);
+    await drainOnWorld(world, bStart!.wrun, t.id, t.services);
+
+    // B re-verified and re-reviewed once, made no decision, and published.
+    const operations = (
+      await db().query<{ operation: string }>(
+        "SELECT operation FROM chat_run_attempts WHERE run_id=$1 AND generation>$2 ORDER BY generation",
+        [t.id, ready.generation],
+      )
+    ).rows.map((row) => row.operation);
+    expect(operations).toEqual(["verify", "review", "finish"]);
+    expect(t.prompts).toHaveLength(1);
+    expect(t.reviews).toHaveLength(2);
+
+    const final = (
+      await db().query<{ work: RunWork }>(
+        "SELECT work_json AS work FROM chat_runs WHERE id=$1",
+        [t.id],
+      )
+    ).rows[0]!.work;
+    expect(final.ending).toBeUndefined();
+    expect(final.coverage).toBeDefined();
+    // The recheck named every verdict of the previous check version as changed by the policy.
+    for (const requirement of final.requirements) {
+      expect(final.invalidations).toContainEqual(
+        expect.objectContaining({
+          requirementId: requirement.id,
+          subject: "review",
+          verifier: PREVIOUS_CHECK_VERSION,
+          reason: "policy_changed",
+        }),
+      );
+    }
+
+    const reply = (await t.turn())![1]!.content;
+    expect(reply).toContain(answer);
+    expect(reply).not.toContain("This task reached its usage limit.");
+    await expectReleaseInvariants(t, {
+      status: "completed",
+      publishedFiles: 0,
     });
   }, 25_000);
 

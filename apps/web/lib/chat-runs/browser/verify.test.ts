@@ -342,10 +342,48 @@ describe("T-V1 evidence digest", () => {
     );
   });
 
-  // The digest's binding of browserSession, browserLocation and browserSteps is settlement.ts's
-  // hunk, which w5-wp4-runtime lands (WP4 §3.4, F2); its tamper cases are I8 there. Whoever lands
-  // it replaces this todo: on a page with `browserSession` set, changing `browserSteps`, then
-  // `browserLocation`, changes `evidenceDigest`; the same pages without `browserSession` keep the
-  // digest above byte for byte.
-  it.todo("changes when a session capture's steps or location change (w5-wp4-runtime)");
+  // The end-to-end tamper cases are I8 in browser-sessions.integration.test.ts.
+  it("changes when a session capture's steps or location change", () => {
+    const session = {
+      id: "s",
+      url: PAGE,
+      title: "Plans",
+      status: 200,
+      digest: "d3",
+      browserState: "Monthly billing selected",
+      screenshotDigest: PNG_DIGEST,
+      browserSession: "session-1",
+      browserLocation: PAGE,
+      browserSteps: [
+        { label: "Opened the page", url: PAGE },
+        { label: "Selected “Monthly”" },
+      ],
+    };
+    const base = evidenceDigest([session], []);
+    expect(
+      evidenceDigest(
+        [{ ...session, browserSteps: session.browserSteps.slice(0, 1) }],
+        [],
+      ),
+    ).not.toBe(base);
+    expect(
+      evidenceDigest([{ ...session, browserLocation: PAGE + "?period=monthly" }], []),
+    ).not.toBe(base);
+    expect(
+      evidenceDigest([{ ...session, browserSession: "session-2" }], []),
+    ).not.toBe(base);
+    // Without a session the same fields are not part of the digest.
+    const {
+      browserSession: _session,
+      browserLocation: _location,
+      browserSteps: _steps,
+      ...plain
+    } = session;
+    expect(
+      evidenceDigest(
+        [{ ...plain, browserLocation: PAGE + "?other", browserSteps: [] }],
+        [],
+      ),
+    ).toBe(evidenceDigest([plain], []));
+  });
 });

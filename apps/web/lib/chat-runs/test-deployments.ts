@@ -52,6 +52,9 @@ export const PREVIOUS_VERDICT_KEYS = [
   "sourceIds",
 ] as const;
 
+/** The `CHECK_VERSION` every previous-release verdict was written under (841aed3). */
+export const PREVIOUS_CHECK_VERSION = "files-v1+review-v1";
+
 /** Previous-release `Requirement` keys (65363ba / 841aed3; WP5 Appendix B). */
 export const PREVIOUS_REQUIREMENT_KEYS = [
   "id",
@@ -163,7 +166,12 @@ function stripWorkToPreviousFormat(value: unknown): unknown {
   const work = pickKeys(value, PREVIOUS_RUN_WORK_KEYS);
   if (Array.isArray(work.checks)) {
     work.checks = work.checks.map((item) =>
-      isRecord(item) ? pickKeys(item, PREVIOUS_VERDICT_KEYS) : item,
+      isRecord(item)
+        ? {
+            ...pickKeys(item, PREVIOUS_VERDICT_KEYS),
+            verifier: PREVIOUS_CHECK_VERSION,
+          }
+        : item,
     );
   }
   if (Array.isArray(work.requirements)) {
@@ -193,8 +201,8 @@ function stripWorkToPreviousFormat(value: unknown): unknown {
 
 /**
  * Rewrites a run's checkpoint and post-036 `chat_runs` columns to the previous release's format
- * (WP5 §2.2.2 D4, Appendix B). Fails if any column added after migration 036 is NOT NULL without
- * a default.
+ * (WP5 §2.2.2 D4, Appendix B), with its verdicts under the previous `CHECK_VERSION`. Fails if any
+ * column added after migration 036 is NOT NULL without a default.
  */
 export async function toPreviousFormat(runId: string): Promise<void> {
   const [runResult, columnsResult] = await Promise.all([

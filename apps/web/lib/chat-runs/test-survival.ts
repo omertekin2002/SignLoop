@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { expect } from "vitest";
 import type { ModelMessage } from "ai";
 import {
@@ -7,11 +8,15 @@ import {
   getRecentChatMessagesForThreadForUser,
 } from "../server-db";
 import { TASK_LIMITS, type TaskDimension, type TaskUsage } from "./budget";
+import { TASK_POLICY_VERSION } from "./policy-version";
+import { CHECK_LIMITS } from "./records";
+import { CHECK_VERSION, allChecked } from "./settlement";
 import { acceptRun, getRunEvents, getRunSnapshot } from "./store";
 import { db, taskOwner } from "./test-database";
 import {
   isFinished,
   type EndStatus,
+  type Invalidation,
   type Requirement,
   type RunInput,
   type RunStatus,
@@ -42,7 +47,10 @@ export type SurvivalFile = {
   digest: string;
 };
 
-export type SurvivalSnapshot = {
+export type SurvivalSnapshot = Pick<
+  RunWork,
+  "records" | "invalidations" | "blockers" | "coverage" | "policy" | "summary"
+> & {
   goalVersion: number;
   requirements: Requirement[];
   amendments: string[];
@@ -244,6 +252,12 @@ export async function survivalOf(runId: string): Promise<SurvivalSnapshot> {
     goalVersion: run.goalVersion,
     requirements: run.work.requirements,
     amendments: run.work.amendments,
+    records: run.work.records,
+    invalidations: run.work.invalidations,
+    blockers: run.work.blockers,
+    coverage: run.work.coverage,
+    policy: run.work.policy,
+    summary: run.work.summary,
     actions: actionsResult.rows,
     usage: run.usage,
     sources: sourcesResult.rows,
@@ -320,6 +334,102 @@ export function expectSurvived(
       filesById.get(file.id),
       `file version ${file.id} (rev ${file.revision}) must stay byte-identical`,
     ).toEqual(file);
+  }
+
+  expectCheckStateSurvived(before, after);
+}
+
+/**
+ * WP2's check state (WP5 §2.0, U9): every save stamps the current policy; every record survives
+ * with an equal or later sequence number unless an invalidation names it; invalidations only
+ * grow, losing their oldest entries only at their cap; blockers stay within a goal version and
+ * are named when an update sets them aside; coverage is unchanged within a goal version; and the
+ * working summary keeps its earlier lines until it reaches its cap.
+ */
+function expectCheckStateSurvived(
+  before: SurvivalSnapshot,
+  after: SurvivalSnapshot,
+): void {
+  expect(before.policy, "policy of the earlier save").toBe(TASK_POLICY_VERSION);
+  expect(after.policy, "policy of the later save").toBe(TASK_POLICY_VERSION);
+
+  const earlierLog = (before.invalidations ?? []).map((entry) =>
+    JSON.stringify(entry),
+  );
+  const log = after.invalidations ?? [];
+  const laterLog = log.map((entry) => JSON.stringify(entry));
+  expect(log.length).toBeLessThanOrEqual(CHECK_LIMITS.invalidations);
+  let dropped = 0;
+  while (
+    dropped < earlierLog.length &&
+    !earlierLog
+      .slice(dropped)
+      .every((entry, index) => laterLog[index] === entry)
+  )
+    dropped += 1;
+  expect(
+    dropped === 0 || log.length === CHECK_LIMITS.invalidations,
+    `invalidations lost ${dropped} earlier entries below their cap of ${CHECK_LIMITS.invalidations}`,
+  ).toBe(true);
+
+  const named = (
+    item: Pick<
+      Invalidation,
+      "goalVersion" | "requirementId" | "subject" | "verifier"
+    >,
+    since: number,
+  ) =>
+    log.some(
+      (entry) =>
+        entry.goalVersion === item.goalVersion &&
+        entry.requirementId === item.requirementId &&
+        entry.subject === item.subject &&
+        entry.verifier === item.verifier &&
+        entry.seq >= since &&
+        !!entry.reason &&
+        !!entry.detail.trim(),
+    );
+  for (const record of before.records ?? []) {
+    const kept = (after.records ?? []).some(
+      (later) =>
+        later.family === record.family &&
+        later.requirementId === record.requirementId &&
+        later.subject === record.subject &&
+        later.goalVersion >= record.goalVersion &&
+        later.seq >= record.seq,
+    );
+    expect(
+      kept || named(record, record.seq),
+      `${record.family} record ${record.subject} (${record.requirementId ?? "reply"}, goal ${record.goalVersion}, seq ${record.seq}) vanished with no invalidation`,
+    ).toBe(true);
+  }
+
+  for (const blocker of before.blockers ?? []) {
+    const kept = (after.blockers ?? []).some((later) =>
+      isDeepStrictEqual(later, blocker),
+    );
+    expect(
+      kept ||
+        (after.goalVersion > blocker.goalVersion &&
+          named({ ...blocker, verifier: "blocker" }, blocker.seq)),
+      `blocker ${blocker.subject} (${blocker.requirementId}, goal ${blocker.goalVersion}) vanished`,
+    ).toBe(true);
+  }
+
+  if (after.goalVersion === before.goalVersion) {
+    expect(after.coverage, "coverage within one goal version").toEqual(
+      before.coverage,
+    );
+  }
+
+  if (before.summary) {
+    const lines = after.summary?.earlier ?? [];
+    expect(lines.length).toBeLessThanOrEqual(CHECK_LIMITS.summaryLines);
+    if (lines.length < CHECK_LIMITS.summaryLines) {
+      for (const line of before.summary.earlier) {
+        expect(lines, "working summary line").toContain(line);
+      }
+    }
   }
 }
 
@@ -405,18 +515,28 @@ export async function expectReleaseInvariants(
       completedAt: string | null;
       userMessageId: string | null;
       assistantMessageId: string | null;
+      goalVersion: number;
       work: RunWork;
       usage: TaskUsage;
     }>(
       `SELECT status, completed_at AS "completedAt",
          user_message_id AS "userMessageId",
          assistant_message_id AS "assistantMessageId",
-         work_json AS work, usage_json AS usage
+         goal_version AS "goalVersion", work_json AS work, usage_json AS usage
        FROM chat_runs WHERE id=$1`,
       [t.id],
     )
   ).rows[0]!;
   expect(runRow.status).toBe(expected.status);
+  if (runRow.status === "completed") {
+    // Published only on checks of the current policy (WP5 §2.1, U9).
+    expect(runRow.work.policy).toBe(TASK_POLICY_VERSION);
+    expect(runRow.work.checks.length).toBeGreaterThan(0);
+    for (const check of runRow.work.checks) {
+      expect(check.verifier).toBe(CHECK_VERSION);
+    }
+    expect(allChecked(runRow.work, runRow.goalVersion)).toBe(true);
+  }
   expect(runRow.completedAt).not.toBeNull();
   expect(runRow.userMessageId).toBe(turn![0]!.id);
   expect(runRow.assistantMessageId).toBe(turn![1]!.id);

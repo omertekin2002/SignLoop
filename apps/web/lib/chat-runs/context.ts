@@ -34,6 +34,7 @@ import { currentCalendar } from "./calendar/access";
 import { verifiedFocus } from "./focus";
 import { primarySources } from "./specialists/scope";
 import { RunError } from "./store";
+import { sessionContext } from "./browser/session";
 import type { RunRow, RunAction, RunWork } from "./types";
 
 // A delegation's input is empty and its report holds only owner-listed names, codes, numbers and
@@ -44,6 +45,8 @@ const PUBLIC = new Set([
   "http_get",
   "read_source",
   "browse_page",
+  "browser_open",
+  "browser_act",
   "delegate_research",
 ]);
 
@@ -183,7 +186,21 @@ export function evidenceContext(ctx: TaskContext, review = false) {
     Math.floor(max / Math.max(ctx.sources.length, 1)),
   );
   const pages = ctx.sources.map(
-    ({ id, url, title, status, passage, actionId, browserState }, index) => {
+    (
+      {
+        id,
+        url,
+        title,
+        status,
+        passage,
+        actionId,
+        browserState,
+        browserSession,
+        browserLocation,
+        browserSteps,
+      },
+      index,
+    ) => {
       const size =
         fresh.has(actionId) || primary.has(id) ? 12_000 : perPage;
       return {
@@ -193,6 +210,13 @@ export function evidenceContext(ctx: TaskContext, review = false) {
         title,
         status,
         browserState,
+        // Only a browser session's capture carries these, so other pages read as before.
+        ...(browserSession
+          ? {
+              browserLocation,
+              steps: browserSteps?.map((step) => step.label),
+            }
+          : {}),
         passage: clip(passage, size),
         truncated: passage.length > size,
       };
@@ -227,9 +251,13 @@ export function evidenceContext(ctx: TaskContext, review = false) {
   const consulted = [...distinct.values()]
     .slice(-16)
     .map(({ tool, input, result }) => ({ tool, input, result }));
+  // The decision prompt lists each browser session's observations and latest menu; a run without
+  // session actions gets no key.
+  const browser = review ? undefined : sessionContext(ctx.actions);
   return fenceUntrusted(
     JSON.stringify({
       pages,
+      ...(browser ? { browser } : {}),
       consulted,
       earlierWindowsOmitted: distinct.size > consulted.length,
     }),

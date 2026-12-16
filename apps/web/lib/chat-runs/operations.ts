@@ -142,7 +142,9 @@ const sameMembers = (ids: readonly string[], group: readonly string[]) =>
 const capturedBytes = (source: NewCapture) =>
   Buffer.byteLength(source.passage) +
   (source.screenshot?.length ?? 0) +
-  Buffer.byteLength(source.browserState ?? "");
+  Buffer.byteLength(source.browserState ?? "") +
+  (source.browserSteps ? Buffer.byteLength(JSON.stringify(source.browserSteps)) : 0) +
+  Buffer.byteLength(source.browserLocation ?? "");
 
 /** A read group or a streamed read charges `units` attempts and daily operations under one
  * lease. Any other combination of these fields is a bug in the caller. */
@@ -758,7 +760,7 @@ export async function saveStep(lease: Lease, step: StepResult | StepCommit) {
         receipt &&
         typeof receipt === "object" &&
         "kind" in receipt &&
-        (receipt.kind === "compute-v1" || receipt.kind === "contract-v1" || receipt.kind === "calendar-v1")
+        (receipt.kind === "compute-v1" || receipt.kind === "contract-v1" || receipt.kind === "calendar-v1" || receipt.kind === "browser-v2")
       ) {
         bytes += Buffer.byteLength(JSON.stringify(receipt));
       }

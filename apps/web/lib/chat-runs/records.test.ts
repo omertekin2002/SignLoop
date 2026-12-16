@@ -1275,6 +1275,55 @@ describe("carryForUpdate", () => {
     expect(checkSummary(next, 2)?.stillValid).toContain("Slotwise price");
   });
 
+  it("logs earlier checks that had not passed instead of dropping them", () => {
+    const unread = rec({
+      subject: "found:Cadence Hub",
+      requirementId: R2.id,
+      family: "evidence",
+      goalVersion: 1,
+      seq: 5,
+      result: "unverified",
+    });
+    const failed = rec({
+      subject: "file:txt",
+      requirementId: R3.id,
+      goalVersion: 1,
+      seq: 5,
+      result: "failed",
+    });
+    const records = [...firstReleaseRecords(1, 5), unread, failed];
+    const carried = carryForUpdate(
+      work({ records, checkSeq: 6 }),
+      TRIAL_STEER,
+      2,
+    );
+    expect(carried.records).not.toContainEqual(unread);
+    expect(carried.records).not.toContainEqual(failed);
+    for (const r of [unread, failed])
+      expect(carried.invalidations).toContainEqual(
+        expect.objectContaining({
+          seq: 7,
+          goalVersion: 1,
+          requirementId: r.requirementId,
+          subject: r.subject,
+          verifier: r.verifier,
+          reason: "goal_changed",
+          detail: "This check hadn't passed yet. Set aside by your update",
+        }),
+      );
+    // Every earlier record is either kept or named by an invalidation.
+    for (const r of records)
+      expect(
+        carried.records!.includes(r) ||
+          carried.invalidations!.some(
+            (i) =>
+              i.subject === r.subject &&
+              i.requirementId === r.requirementId &&
+              i.goalVersion === r.goalVersion,
+          ),
+      ).toBe(true);
+  });
+
   it("invalidates dependents and everything mechanical when no topic is recognized", () => {
     const records = firstReleaseRecords(1, 5);
     const billing = carryForUpdate(work({ records }), "Use annual prices.", 2);

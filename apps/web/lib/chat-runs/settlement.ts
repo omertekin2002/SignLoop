@@ -14,6 +14,7 @@ import {
   taskComputeEnabled,
   taskFilesEnabled,
   taskBrowserEnabled,
+  taskBrowserSessionsEnabled,
   taskPartialDeliveryEnabled,
 } from "./policy";
 import { TASK_POLICY_VERSION } from "./policy-version";
@@ -26,6 +27,7 @@ import { calendarAnswer } from "./calendar/result";
 import { confirmContractResults } from "./contract-results";
 import { contractTarget, verifiedFocus } from "./focus";
 import { promoteFiles } from "./artifacts";
+import { publicUrl } from "./research";
 import { browserDestinations } from "./browser/pages";
 import { coversRequest, requestFor } from "./goal";
 import { assertSameRun, completeAttempt } from "./operations";
@@ -56,16 +58,34 @@ type CheckedPage = Pick<
   | "digest"
   | "browserState"
   | "screenshotDigest"
+  | "browserSession"
+  | "browserLocation"
+  | "browserSteps"
 >;
 type CheckedDocument = { id: string; name: string; digest: string };
-/** A different page, capture order or selected document invalidates both checks. */
+/** A different page, capture order or selected document invalidates both checks. A browser
+ * session's capture also binds its session, the address it showed and the steps taken. */
 export function evidenceDigest(
   pages: readonly CheckedPage[],
   documents: readonly CheckedDocument[],
 ) {
   return canonicalDigest({
     pages: pages.map(
-      ({ id, url, title, status, digest, browserState, screenshotDigest }) => ({
+      ({
+        id,
+        url,
+        title,
+        status,
+        digest,
+        browserState,
+        screenshotDigest,
+        browserSession,
+        browserLocation,
+        browserSteps,
+      }) => ({
+        ...(browserSession
+          ? { browserSession, browserLocation, browserSteps }
+          : {}),
         ...(browserState || screenshotDigest
           ? { browserState, screenshotDigest }
           : {}),
@@ -266,9 +286,18 @@ async function authorizePublication(
     const permitted = new Set(
       browserDestinations(requestFor(row)).map((p) => p.url),
     );
+    // A session capture needs the sessions switch and a public address and location; a Phase D
+    // capture needs its listed destination.
     if (
       !taskBrowserEnabled(row.userId) ||
-      captures.some((p) => !permitted.has(p.url))
+      captures.some((p) =>
+        p.browserSession
+          ? !taskBrowserSessionsEnabled(row.userId) ||
+            !publicUrl(p.url) ||
+            !p.browserLocation ||
+            !publicUrl(p.browserLocation)
+          : !permitted.has(p.url),
+      )
     )
       throw new RunError("unverified");
   }
@@ -334,7 +363,8 @@ export async function settleRun(lease: Lease, finish: Finish) {
     // A rejected candidate is not even included as a partial answer.
     const pages = (
       await db.query<CheckedPage>(
-        `SELECT id,source_url AS url,title,status,digest,browser_state AS "browserState",screenshot_digest AS "screenshotDigest"
+        `SELECT id,source_url AS url,title,status,digest,browser_state AS "browserState",screenshot_digest AS "screenshotDigest",
+          browser_session AS "browserSession",browser_location AS "browserLocation",browser_steps AS "browserSteps"
        FROM chat_run_sources WHERE run_id=$1 ORDER BY captured_at,id FOR SHARE`,
         [row.id],
       )

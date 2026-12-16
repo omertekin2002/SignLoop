@@ -161,9 +161,6 @@ function checkCopy(copy: FrozenCopy) {
  * served. Over 64 entries in a list, or over 24 MiB of copies in the run, it throws
  * `SessionUnavailable("large")` and saves nothing; a document address the run froze as a file
  * gives `unavailable`. Throws `RunError("stale")` when the attempt may no longer use the browser.
- *
- * `session-types.ts` declares `FreezeCopies` as resolving with nothing; the session tool reads
- * these lists, so this is typed by its own signature until that seam is widened to match.
  */
 export async function freezeCopies(
   lease: Lease,

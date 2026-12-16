@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MockLanguageModelV4 } from "ai/test";
 import type { ChatProviderCandidate } from "@repo/chat-engine/routing";
@@ -34,6 +35,8 @@ import type {
 import { CSV, REPORT, workbookBytes } from "./compute/test-workbook";
 import { readTable } from "./compute/workbook";
 import { coversRequest, instructionsFor, requestFor } from "./goal";
+import { TASK_POLICY_VERSION } from "./policy-version";
+import { CHECK_LIMITS } from "./records";
 import { digest, getRunEvents } from "./store";
 import {
   createReductionCounter,
@@ -141,6 +144,68 @@ function parsePromptSection<T>(promptJson: string, heading: string): T {
  */
 function guardDecisionPrompt(promptJson: string, run: RunRow): void {
   expect(currentRequest(firstUserText(promptJson))).toBe(requestFor(run));
+  // The decision's saved state carries the working summary whenever the run has one.
+  const state = parsePromptSection<Pick<RunWork, "summary">>(
+    promptJson,
+    "Saved task state and checker feedback",
+  );
+  expect(state.summary).toEqual(run.work.summary);
+}
+
+/** A summary line's target: a page's host and path, or a document's or draft's name. */
+function summaryTarget(
+  input: Record<string, unknown>,
+  run: RunRow,
+  drafts: readonly { id: string; fileId: string; name: string }[],
+): string {
+  if (typeof input.url === "string") {
+    const url = new URL(input.url);
+    return `${url.hostname}${url.pathname}`;
+  }
+  const named = (id: unknown) =>
+    typeof id === "string"
+      ? (run.input.files.find((file) => file.id === id)?.name ??
+        drafts.find((file) => file.id === id || file.fileId === id)?.name)
+      : undefined;
+  return (
+    named(input.fileId) ??
+    named(input.expectedVersion) ??
+    named(input.id) ??
+    (typeof input.name === "string" ? input.name : "")
+  );
+}
+
+/**
+ * Rebuilds the working summary after a reduction from the committed ledger (WP2 §2.3): one line
+ * "{tool} {target} → {state}" per dropped call, repeats moved to the end, the newest 24 kept. A
+ * refused or lost call keeps its recorded state, never a successful one.
+ */
+async function expectFoldSummary(
+  before: RunRow,
+  after: RunRow,
+  dropped: readonly string[],
+): Promise<void> {
+  const [actions, drafts] = await Promise.all([
+    getActions(after),
+    latestDrafts(after),
+  ]);
+  const lines = [...(before.work.summary?.earlier ?? [])];
+  for (const callId of dropped) {
+    const action = actions.find((entry) => entry.callId === callId);
+    expect(action, `dropped call ${callId} has a ledger entry`).toBeDefined();
+    const target = summaryTarget(
+      (action!.input ?? {}) as Record<string, unknown>,
+      after,
+      drafts,
+    );
+    const line = `${action!.tool}${target ? ` ${target}` : ""} → ${action!.state}`;
+    const at = lines.indexOf(line);
+    if (at >= 0) lines.splice(at, 1);
+    lines.push(line);
+  }
+  expect(after.work.summary?.earlier).toEqual(
+    lines.slice(-CHECK_LIMITS.summaryLines),
+  );
 }
 
 function guardReviewPrompt(promptJson: string, run: RunRow): void {
@@ -446,8 +511,10 @@ database("L220 • three context reductions release checks (R1-R3)", () => {
       const result = await t.advance();
       if (result.state === "done") return { before, after: null, result };
       const after = await t.load();
+      expect(after.work.policy).toBe(TASK_POLICY_VERSION);
       const reduction = counter.observe(before.work, after.work);
       if (reduction) {
+        await expectFoldSummary(before, after, reduction.dropped);
         const snap = await survivalOf(t.id);
         if (currentBaseline) {
           expectSurvived(currentBaseline, snap, {
@@ -487,7 +554,12 @@ database("L220 • three context reductions release checks (R1-R3)", () => {
     await stepOnce(); // d3 decide
     await foldBatch();
 
-    // Steer with owner amendment.
+    // Steer with owner amendment. Every check record from just before it, the document checks
+    // after the eight vendor pages included, must stay under goal version 1 or be named by an
+    // invalidation with its reason.
+    const beforeUpdate = await survivalOf(t.id);
+    expect(beforeUpdate.goalVersion).toBe(1);
+    expect(beforeUpdate.records?.length).toBeGreaterThan(0);
     const beforeSteerSnap = (await t.snapshot())!;
     await t.command(
       {
@@ -498,7 +570,27 @@ database("L220 • three context reductions release checks (R1-R3)", () => {
     );
     await stepOnce(); // plan after steer
     const postSteerBaseline = await survivalOf(t.id);
+    expect(postSteerBaseline.goalVersion).toBe(2);
     expectSurvived(preSteerBaseline, postSteerBaseline, { amended: true });
+    expectSurvived(beforeUpdate, postSteerBaseline, { amended: true });
+    for (const record of beforeUpdate.records ?? []) {
+      const kept = postSteerBaseline.records?.some((later) =>
+        isDeepStrictEqual(later, record),
+      );
+      const invalidated = postSteerBaseline.invalidations?.some(
+        (entry) =>
+          entry.goalVersion === record.goalVersion &&
+          entry.requirementId === record.requirementId &&
+          entry.subject === record.subject &&
+          entry.verifier === record.verifier &&
+          !!entry.reason,
+      );
+      expect(
+        kept || invalidated,
+        `goal 1 record ${record.family} ${record.subject} kept or invalidated by the steer`,
+      ).toBe(true);
+    }
+    expect(postSteerBaseline.summary).toEqual(beforeUpdate.summary);
     currentBaseline = postSteerBaseline;
 
     // d4: create TXT table, create scratch with PROBE, update_plan
@@ -609,6 +701,15 @@ database("L220 • three context reductions release checks (R1-R3)", () => {
     for (const callId of d4CallIds) {
       expect(replayCallIds(runAtD7.work.history)).not.toContain(callId);
     }
+    // The working summary names the dropped d0 reads by host and path, and d7's prompt carries it.
+    const slotwise = new URL((oracleReads[0]!.input as { url: string }).url);
+    const slotwiseLine = `read_url ${slotwise.hostname}${slotwise.pathname} → succeeded`;
+    expect(runAtD7.work.summary?.earlier).toContain(slotwiseLine);
+    const d7State = parsePromptSection<Pick<RunWork, "summary">>(
+      d7PromptJson,
+      "Saved task state and checker feedback",
+    );
+    expect(d7State.summary?.earlier).toContain(slotwiseLine);
 
     // Check d7 prompt carries verbatim request + steer and all 8 source URLs.
     expect(d7PromptJson).toContain(request);
@@ -937,8 +1038,10 @@ database("L220 • three context reductions release checks (R1-R3)", () => {
       const result = await t.advance();
       if (result.state === "done") return { before, after: null, result };
       const after = await t.load();
+      expect(after.work.policy).toBe(TASK_POLICY_VERSION);
       const reduction = counter.observe(before.work, after.work);
       if (reduction) {
+        await expectFoldSummary(before, after, reduction.dropped);
         const snap = await survivalOf(t.id);
         if (currentBaseline) expectSurvived(currentBaseline, snap);
         currentBaseline = snap;
@@ -1013,12 +1116,15 @@ database("L220 • three context reductions release checks (R1-R3)", () => {
     }
     const d8State = parsePromptSection<{
       actions: Array<{ tool: string; state: string }>;
+      summary?: RunWork["summary"];
       declined?: Array<{ tool: string; input: unknown; goal: number }>;
     }>(d8PromptJson, "Saved task state and checker feedback");
     expect(d8State.actions).toHaveLength(24);
     expect(
       d8State.actions.some((action) => action.tool === "set_jurisdiction"),
     ).toBe(false);
+    // The denial is kept beside the working summary, not only inside it.
+    expect(d8State.summary?.earlier).toContain("read_contract → succeeded");
     expect(d8State.declined).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -1308,8 +1414,10 @@ database("L220 • three context reductions release checks (R1-R3)", () => {
       const result = await t.advance();
       if (result.state === "done") return { before, after: null, result };
       const after = await t.load();
+      expect(after.work.policy).toBe(TASK_POLICY_VERSION);
       const reduction = counter.observe(before.work, after.work);
       if (reduction) {
+        await expectFoldSummary(before, after, reduction.dropped);
         const snap = await survivalOf(t.id);
         if (currentBaseline) expectSurvived(currentBaseline, snap);
         currentBaseline = snap;
@@ -1363,6 +1471,9 @@ database("L220 • three context reductions release checks (R1-R3)", () => {
     counter.expectAtLeast(3, "R3 before final run_code");
     const afterReductionsSurvival = await survivalOf(t.id);
     expectSurvived(v1v2Baseline, afterReductionsSurvival);
+    expect(afterReductionsSurvival.summary?.earlier).toContain(
+      `read_file ${dictionaryFile.name} → succeeded`,
+    );
 
     // d8 (run_code on v2) -> d9 (run_tests) -> d10 (answer) -> verify -> review -> publish.
     while (true) {
