@@ -106,6 +106,7 @@ database("chat task recovery backstops", () => {
     expect(handoffs).toBe(0);
     expect(options).toEqual({
       hook: { token: taskHookToken(claim), minRetention: "4h" },
+      experimental_retention: 0,
     });
     expect(await generation(id)).toEqual({
       dispatchKey: claim.dispatchKey,

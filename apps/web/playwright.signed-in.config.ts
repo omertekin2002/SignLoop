@@ -3,6 +3,8 @@ import { E2E_PORT } from "./e2e/placeholder-env";
 import {
   AUTH_STATE_PATH,
   SIGNED_IN_ORIGIN,
+  TASK_AUTH_STATE_PATH,
+  TASK_ORIGIN,
   signedInEnv,
   signedInServerEnv,
 } from "./e2e/signed-in/env";
@@ -138,6 +140,40 @@ export default defineConfig({
       use: { storageState: AUTH_STATE_PATH },
     },
     {
+      // After sign-in: starts a second production server of the same build on 3103, enrolled in
+      // the task pilot for the new owner (e2e/signed-in/task-server.ts), and saves a storage state
+      // for it. Its teardown project stops the server once every project that needs it is done.
+      name: "task-server",
+      testMatch: "task-server.setup.ts",
+      dependencies: ["sign-in"],
+      teardown: "task-server-teardown",
+      // Starting the server may take up to a minute.
+      timeout: 120_000,
+      use: {
+        storageState: AUTH_STATE_PATH,
+        baseURL: TASK_ORIGIN,
+        trace: "off",
+        screenshot: "off",
+        video: "off",
+      },
+    },
+    {
+      name: "task-server-teardown",
+      testMatch: "task-server.teardown.ts",
+      use: { trace: "off", screenshot: "off", video: "off" },
+    },
+    {
+      // Saved background tasks, against the 3103 server only: a task route called on 3100, whose
+      // workers are off, could settle a run there. The stub model answers each task decision with
+      // the script a spec registers under a token in the task's text (e2e/stub-task-mode.ts).
+      // After the workspace checks, which expect an account without chats.
+      name: "saved-tasks",
+      testMatch: ["task-*.spec.ts", "calendar-settings.spec.ts"],
+      dependencies: ["task-server", "workspace"],
+      timeout: 180_000,
+      use: { baseURL: TASK_ORIGIN, storageState: TASK_AUTH_STATE_PATH },
+    },
+    {
       name: "sign-out",
       testMatch: "sign-out.spec.ts",
       dependencies: [
@@ -152,6 +188,7 @@ export default defineConfig({
         "clarify-decisions",
         "draft-comparison",
         "contract-performance",
+        "saved-tasks",
       ],
       use: { storageState: AUTH_STATE_PATH },
     },

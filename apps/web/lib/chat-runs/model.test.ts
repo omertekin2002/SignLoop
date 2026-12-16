@@ -11,6 +11,7 @@ import { EMPTY_USAGE, TASK_LIMITS, type TaskUsage } from "./budget";
 import {
   modelInputBytes,
   prepareModel,
+  retryCandidate,
   type ModelPolicy,
   type ModelRequest,
 } from "./model";
@@ -193,6 +194,44 @@ describe("prepareModel's default policy", () => {
     expect(() => prepareModel(run(), PROVIDERS, { reviewBytes: 0 })).toThrow(
       RunError,
     );
+  });
+});
+
+describe("retryCandidate", () => {
+  it("names the candidate the next retry calls first, as prepareModel rotates the chain", async () => {
+    expect(retryCandidate(run(), PROVIDERS)?.model).toBe("fallback-a");
+    expect(retryCandidate(run({ retries: 0 }), PROVIDERS)?.model).toBe(
+      "fallback-a",
+    );
+    expect(retryCandidate(run({ retries: 1 }), PROVIDERS)?.model).toBe(
+      "fallback-b",
+    );
+    expect(retryCandidate(run({ retries: 2 }), PROVIDERS)?.model).toBe(
+      "primary",
+    );
+    expect(retryCandidate(run({ retries: 4 }), PROVIDERS)?.model).toBe(
+      "fallback-b",
+    );
+    // One provider retries itself; none has no candidate.
+    expect(retryCandidate(run({ retries: 1 }), PROVIDERS.slice(0, 1))).toBe(
+      PROVIDERS[0],
+    );
+    expect(retryCandidate(run(), [])).toBeUndefined();
+    // The retry's own request starts with exactly that candidate.
+    for (const retries of [0, 1, 2, 3]) {
+      const next = await sent(run({ retries: retries + 1 }));
+      expect(next.options.providers[0]).toBe(
+        retryCandidate(run({ retries }), PROVIDERS),
+      );
+    }
+  });
+
+  it("asks the engine for every failed attempt's delay hint, with telemetry still last", async () => {
+    for (const request of [REQUEST, { reviewBytes: INPUT }]) {
+      const { options } = await sent(run(), request);
+      expect(options.reportRetryHints).toBe(true);
+      expect(Object.keys(options).at(-1)).toBe("telemetry");
+    }
   });
 });
 

@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { appAssumptions, withCoverage } from "./coverage";
+import { parseComparisonRequest } from "./pricing-checks";
 import { clip } from "./text";
 import type { Requirement, RunRow, RunWork } from "./types";
 
@@ -153,9 +155,15 @@ export function coversRequest(
   );
 }
 
+/**
+ * The plan step: the requirement list, a seeded checklist, the request's interpretation and
+ * policy version (set together by withCoverage), and app assumptions for silent checker
+ * defaults ahead of any the worker records. Records, invalidations, ideas and the working
+ * summary carried by the checkpoint are kept.
+ */
 export function planTask(run: RunRow): RunWork {
   const requirements = taskRequirements(run);
-  return {
+  const work = withCoverage(run, {
     ...run.work,
     next: "decide",
     requirements,
@@ -164,5 +172,13 @@ export function planTask(run: RunRow): RunWork {
       text: clip(r.criterion, 200),
       status: i === 0 ? "in_progress" : "pending",
     })),
+  });
+  const assumptions = appAssumptions(
+    work.coverage ?? [],
+    run.input.calendar ? null : parseComparisonRequest(requestFor(run)),
+  );
+  return {
+    ...work,
+    assumptions: [...new Set([...assumptions, ...run.work.assumptions])],
   };
 }

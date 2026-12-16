@@ -1,4 +1,3 @@
-import { randomInt } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
 import { isRecord } from "@/lib/utils";
 import type { CalendarTaskApproval } from "@/lib/chat-approval";
@@ -6,6 +5,8 @@ import { checkApproval, claimApproved } from "../approvals";
 import { lockedAttempt, type StepResult } from "../operations";
 import { canonicalDigest, milestone, RunError, runTransaction } from "../store";
 import type { TaskUsage } from "../budget";
+import { nodeDraw } from "../retry-draw";
+import { inlinePause } from "../retry-policy";
 import type { RunRow, RunAction, Lease } from "../types";
 import { currentCalendar, allowsInvitations } from "./access";
 import { calendarAccess } from "./connection";
@@ -19,7 +20,7 @@ import {
 
 /** A short jittered pause before retrying a transient read, under the step's signal. */
 const retryPause = (signal: AbortSignal) =>
-  pause(randomInt(800, 1_601), undefined, { signal });
+  pause(inlinePause(nodeDraw), undefined, { signal });
 
 /** A bearer token for the task's pinned connection. A definite access change
  * (disconnected, revoked, another identity or scope, missing configuration)

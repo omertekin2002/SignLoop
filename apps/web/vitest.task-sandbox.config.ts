@@ -3,12 +3,19 @@ import { defineConfig } from "vitest/config";
 
 // This suite provisions real Vercel resources. It must be selected explicitly
 // with a disposable database and an existing authorized project link.
+// Each SIGNLOOP_LIVE_SANDBOX_TRIAL mode runs exactly one live suite; the
+// comment above each row is the most machines that suite may create.
+const suites = new Map([
+  // Up to six computation machines.
+  ["1", "tests/task-sandbox/computation.test.ts"],
+  // Up to two isolated Chromium machines.
+  ["browser", "tests/task-sandbox/browser.test.ts"],
+  // One machine, left for the cleanup sweep to remove.
+  ["reclaim", "tests/task-sandbox/reclaim.test.ts"],
+]);
 // eslint-disable-next-line turbo/no-undeclared-env-vars -- CLI opt-in only, never part of a Turbo task.
-const live = process.env.SIGNLOOP_LIVE_SANDBOX_TRIAL;
-if (
-  (live !== "1" && live !== "browser") ||
-  !process.env.SIGNLOOP_TEST_DATABASE_URL
-)
+const suite = suites.get(process.env.SIGNLOOP_LIVE_SANDBOX_TRIAL ?? "");
+if (!suite || !process.env.SIGNLOOP_TEST_DATABASE_URL)
   throw Error(
     "Enable the live Sandbox trial and supply a disposable test database.",
   );
@@ -18,11 +25,7 @@ export default defineConfig({
   test: {
     environment: "node",
     testTimeout: 350_000,
-    include: [
-      live === "browser"
-        ? "tests/task-sandbox/browser.test.ts"
-        : "tests/task-sandbox/computation.test.ts",
-    ],
+    include: [suite],
     bail: 1,
     retry: 0,
   },

@@ -24,6 +24,17 @@ export type TaskStep =
  * duplicate start finds the owner instead of becoming a second scheduler. */
 export const TASK_START_RETENTION = "4h";
 
+/** Every chatTask start. The start Hook keeps its token for
+ * TASK_START_RETENTION, even after the run ends, and the World deletes the
+ * run's payloads as soon as it ends: PostgreSQL is authoritative and nothing
+ * reads a task run's result back. */
+export function taskStartOptions(token: string) {
+  return {
+    hook: { token, minRetention: TASK_START_RETENTION },
+    experimental_retention: 0,
+  } as const;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isId = (value: unknown): value is string =>
   typeof value === "string" && UUID.test(value);
@@ -54,9 +65,7 @@ async function launch(
   const token = taskHookToken(claim);
   try {
     const { runId } = await confirmWorkflowStart(token, () =>
-      start(chatTask, [claim, handoffs], {
-        hook: { token, minRetention: TASK_START_RETENTION },
-      }),
+      start(chatTask, [claim, handoffs], taskStartOptions(token)),
     );
     await confirmDispatch({ ...claim, workflowId: runId });
     return true;

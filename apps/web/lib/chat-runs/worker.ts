@@ -1,4 +1,3 @@
-import { randomInt } from "node:crypto";
 import { getChatFileForUser } from "@/lib/server-db";
 import { getActions, openDraft, readSources, savedVersions } from "./artifacts";
 import { browserBarrier } from "./browser/messages";
@@ -14,6 +13,7 @@ import { taskProviders, type TaskProviders } from "./model";
 import {
   claimOperation,
   deferCapacity,
+  deferForCapacity,
   isAttemptCurrent,
   OPERATION_MS,
   saveStep,
@@ -329,8 +329,7 @@ async function runStep(
       if (!current) return done;
       run = current;
     } else if (reconciled === "capacity" && !settling) {
-      const delayMs = randomInt(8_000, 15_001);
-      await deferCapacity(run, delayMs);
+      const delayMs = await deferForCapacity(run);
       return wait(delayMs);
     } else if (reconciled === "unavailable" && !settling) {
       // Never let the model or the action path take over an unresolved send.
@@ -459,8 +458,7 @@ async function runStep(
         // Only a claim wider than one read is narrowed, and that is retried above.
         case "narrow":
         case "capacity": {
-          const delayMs = randomInt(8_000, 15_001);
-          await deferCapacity(run, delayMs);
+          const delayMs = await deferForCapacity(run);
           return wait(delayMs);
         }
         case "calendar":

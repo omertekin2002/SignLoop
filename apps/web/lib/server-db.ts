@@ -3906,9 +3906,44 @@ export type AccountExportRunCheck = {
   sourceIds: string[];
 };
 
+/** The latest result of one check, without the digests of what it read and judged. */
+export type AccountExportRunRecord = {
+  /** null for a check of the whole reply, such as its citations. */
+  requirementId: string | null;
+  /** What was checked, such as "row:<product>" or "file:<name>". */
+  subject: string;
+  goalVersion: number | null;
+  /** The family of checks it belongs to, such as "comparison" or "files". */
+  check: string;
+  result: string;
+  feedback: string | null;
+  note: string | null;
+  /** The ids of the captured sources that support the result. */
+  evidence: string[];
+};
+
+/** An earlier check result that stopped counting, and why. */
+export type AccountExportRunInvalidation = {
+  requirementId: string | null;
+  subject: string;
+  goalVersion: number | null;
+  reason: string;
+  detail: string | null;
+};
+
+/** What kept a requirement from being met, and how to unblock it. */
+export type AccountExportRunBlocker = {
+  requirementId: string;
+  subject: string;
+  goalVersion: number | null;
+  reason: string;
+  unblock: string | null;
+};
+
 const optionalString = (value: unknown) => (typeof value === "string" ? value : null);
 const stringList = (value: unknown) =>
   Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+const optionalVersion = (value: unknown) => (Number.isSafeInteger(value) ? (value as number) : null);
 
 // Named fields only. Anything else a checkpoint keeps beside them stays private.
 function exportRunRequirements(value: unknown): AccountExportRunRequirement[] {
@@ -3940,14 +3975,64 @@ function exportRunChecks(value: unknown): AccountExportRunCheck[] {
   );
 }
 
+// Check records keep their input sets, output digests, verifier, failure kind, verified row and
+// sequence private, as the checkpoint keeps its coverage, review points, strikes and summary.
+function exportRunRecords(value: unknown): AccountExportRunRecord[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) =>
+    isRecord(item) && typeof item.subject === "string" && typeof item.family === "string"
+      && typeof item.result === "string"
+      ? [{
+          requirementId: optionalString(item.requirementId),
+          subject: item.subject,
+          goalVersion: optionalVersion(item.goalVersion),
+          check: item.family,
+          result: item.result,
+          feedback: optionalString(item.feedback),
+          note: optionalString(item.note),
+          evidence: stringList(item.evidence),
+        }]
+      : [],
+  );
+}
+
+function exportRunInvalidations(value: unknown): AccountExportRunInvalidation[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) =>
+    isRecord(item) && typeof item.subject === "string" && typeof item.reason === "string"
+      ? [{
+          requirementId: optionalString(item.requirementId),
+          subject: item.subject,
+          goalVersion: optionalVersion(item.goalVersion),
+          reason: item.reason,
+          detail: optionalString(item.detail),
+        }]
+      : [],
+  );
+}
+
+function exportRunBlockers(value: unknown): AccountExportRunBlocker[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) =>
+    isRecord(item) && typeof item.requirementId === "string" && typeof item.subject === "string"
+      && typeof item.reason === "string"
+      ? [{
+          requirementId: item.requirementId,
+          subject: item.subject,
+          goalVersion: optionalVersion(item.goalVersion),
+          reason: item.reason,
+          unblock: optionalString(item.unblock),
+        }]
+      : [],
+  );
+}
+
 // Owner command kinds. Any other command body is internal and stays out of the export.
 const CHAT_RUN_INSTRUCTION_KINDS = ["cancel_job", "pause", "resume", "stop", "steer", "queue_next", "approval", "reconcile"] as const;
 export type ChatRunInstructionKind = (typeof CHAT_RUN_INSTRUCTION_KINDS)[number];
 
 /**
  * A background task from a saved chat: what the owner asked for, the goal's requirements and
- * checks, and where it got to. Leases, dispatch and workflow state, digests, usage, the private
- * checkpoint and its candidate answers are never read.
+ * checks, its check history, blockers, assumptions and optional ideas, and where it got to.
+ * Leases, dispatch and workflow state, digests, usage, the private checkpoint and its candidate
+ * answers are never read.
  */
 export type AccountExportChatRun = {
   id: string;
@@ -3963,7 +4048,14 @@ export type AccountExportChatRun = {
   requirements: AccountExportRunRequirement[];
   /** Each requirement's checks, without the verifier or the digest of the answer it checked. */
   checks: AccountExportRunCheck[];
+  /** The latest result of each check SignLoop ran on the task's work. */
+  records: AccountExportRunRecord[];
+  /** Earlier check results that stopped counting, and why. */
+  invalidations: AccountExportRunInvalidation[];
+  blockers: AccountExportRunBlocker[];
   assumptions: string[];
+  /** Optional ideas the task suggested and did not do. */
+  improvements: string[];
   userMessageId: string | null;
   assistantMessageId: string | null;
   createdAt: string;
@@ -4033,7 +4125,9 @@ const ACCOUNT_EXPORT_QUERIES = {
       r.budget_minutes AS "budgetMinutes", r.goal_version AS "goalVersion",
       CASE WHEN jsonb_typeof(r.input_json->'text') = 'string' THEN r.input_json->>'text' END AS "requestText",
       r.input_json->'files' AS "requestFiles", r.work_json->'requirements' AS requirements,
-      r.work_json->'checks' AS checks, r.work_json->'assumptions' AS assumptions,
+      r.work_json->'checks' AS checks, r.work_json->'records' AS records,
+      r.work_json->'invalidations' AS invalidations, r.work_json->'blockers' AS blockers,
+      r.work_json->'assumptions' AS assumptions, r.work_json->'improvements' AS improvements,
       r.user_message_id AS "userMessageId",
       r.assistant_message_id AS "assistantMessageId", r.created_at AS "createdAt",
       r.started_at AS "startedAt", r.deadline_at AS "deadlineAt", r.completed_at AS "completedAt"
@@ -4157,11 +4251,19 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
       chatImages: await read(ACCOUNT_EXPORT_QUERIES.chatImages),
       chatRuns: (
         await read<
-          Omit<AccountExportChatRun, "requestFiles" | "requirements" | "checks" | "assumptions"> & {
+          Omit<
+            AccountExportChatRun,
+            "requestFiles" | "requirements" | "checks" | "records" | "invalidations" | "blockers" | "assumptions"
+              | "improvements"
+          > & {
             requestFiles: unknown;
             requirements: unknown;
             checks: unknown;
+            records: unknown;
+            invalidations: unknown;
+            blockers: unknown;
             assumptions: unknown;
+            improvements: unknown;
           }
         >(ACCOUNT_EXPORT_QUERIES.chatRuns)
       ).map((run) => ({
@@ -4170,7 +4272,11 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
         requestFiles: parseChatFileInfos(run.requestFiles),
         requirements: exportRunRequirements(run.requirements),
         checks: exportRunChecks(run.checks),
+        records: exportRunRecords(run.records),
+        invalidations: exportRunInvalidations(run.invalidations),
+        blockers: exportRunBlockers(run.blockers),
         assumptions: stringList(run.assumptions),
+        improvements: stringList(run.improvements),
       })),
       chatRunInstructions: await read(ACCOUNT_EXPORT_QUERIES.chatRunInstructions),
       chatRunProgress: await read(ACCOUNT_EXPORT_QUERIES.chatRunProgress),

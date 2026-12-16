@@ -34,6 +34,10 @@ import { clip as cut } from "./text";
 import type { NewCapture } from "./artifacts";
 import { reserveUsage, TASK_LIMITS, type TaskUsage } from "./budget";
 import { hostOf } from "./pricing-checks";
+import { retryHint } from "./retry-policy";
+
+// The reader's delay hint lives with every other retry delay; callers keep importing it from here.
+export { retryHint };
 
 // Public research and the user's selected documents for a durable task. The decision step sends
 // `tools` (schemas only, no execute) to the model; the worker dispatches each saved proposal through
@@ -252,25 +256,6 @@ function publicMessage(error: unknown, fallback: string): string {
       ? cleanLine(error.publicMessage, MAX_PUBLIC_MESSAGE_CHARACTERS)
       : "";
   return message && !ENVIRONMENT_NAME.test(message) ? message : fallback;
-}
-
-/** A later worker step owns every retry. Never pass through header text or
- * ignore a delay longer than the maximum automatic wait. */
-export function retryHint(
-  status: number,
-  header?: string | null,
-  now = Date.now(),
-): number | undefined {
-  if (![408, 425, 429, 500, 502, 503, 504].includes(status)) return undefined;
-  if (!header) return 0;
-  const delay = /^\d+$/.test(header.trim())
-    ? Number(header) * 1000
-    : Date.parse(header) - now;
-  return !Number.isFinite(delay)
-    ? 0
-    : delay > 89_000
-      ? undefined
-      : Math.max(0, delay);
 }
 
 function httpStatus(value: unknown): number {

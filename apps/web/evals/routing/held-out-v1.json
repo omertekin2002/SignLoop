@@ -1,0 +1,2311 @@
+{
+  "version": 1,
+  "frozenAt": "2026-12-16",
+  "rubric": "A chat assistant receives one user message and must decide, from that message alone, whether to run it as a background task (durable work that keeps running after the user closes the page, with a 30- or 60-minute budget) or to give an ordinary quick reply. \"task\" = the message asks for multiple outputs (for example several files, or the same content in several formats), or explicitly asks for background work (work in the background, keep working while I am away, finish after I close the tab), or asks for an operation that may outlive a single request (broad research across six or more sources, sites or products; a long-running piece of work). \"short\" = everything else, in particular: a request for one deliverable; a definition or explanation, even when it uses the words \"background\", \"task\" or \"PDF\"; a message that explicitly asks for a quick reply or says not to work in the background (the user's explicit choice wins even if the work would otherwise qualify); a question about the user's own contract or agreement; a request to generate or draw an image; a lookup of up to three sources; and near misses that mention files or documents without asking for files to be produced. Budget: for \"task\", 60 when the message explicitly asks for about an hour (60 minutes, one hour) of work, otherwise 30; for \"short\", null. Written from implementation plan line 88 (\"automatically select the durable path for requests with multiple outputs, explicit background work or operations that may outlive a request. Let the user override the choice.\") and the routing rule's doc comment only, never its expressions.",
+  "generator": "gemini-4-neon (Antigravity), from the rubric alone with no access to the repository, the rule or the tuning prompts",
+  "labelers": [
+    "gpt-6.3-astra (Codex), blind to the generator's labels and to the other labeler",
+    "gemini-4-neon (Antigravity), a session separate from the generator's, blind to its labels and to the other labeler"
+  ],
+  "adjudication": "A prompt is kept only when the generator's intended label and budget and both blind labelers agree. No owner adjudication was available, so every disagreement was dropped and is counted in `dropped`.",
+  "dropped": {
+    "invalid": 0,
+    "exactDuplicate": 0,
+    "nearDuplicateOfTuning": 1,
+    "nearDuplicateWithinSet": 0,
+    "labelDisagreement": 0,
+    "budgetDisagreement": 0,
+    "missingLabel": 0
+  },
+  "prompts": [
+    {
+      "id": "h001",
+      "text": "Check whether AlderSync or CurlewSync supports two-way calendar sync.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h002",
+      "text": "compare starter plan limits for DriftwoodHost and VerbenaCloud",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h003",
+      "text": "Build a budget tracker workbook in XLSX plus a separate one-page PDF explaining each expense category.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h004",
+      "text": "Why do portrait painters often keep the background muted?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h005",
+      "text": "Before our study group meets, would you mind pulling together both a JSON flashcard file and a DOCX study guide from these chemistry notes?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h006",
+      "text": "Let this run in the background after I close the window so the polished travel packing database is waiting when I return.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h007",
+      "text": "would it be too much trouble to pack these seminar notes into two seperate docx files, one for instructors and one for students?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h008",
+      "text": "Map out and cross-verify a 50-stop multi-country rail itinerary across Europe, checking transfer buffers, overnight rules, regional pass validity, and backup connections at every leg.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h009",
+      "text": "Check the changelog on https://docs.example.net/releases for the latest bug fixes.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h010",
+      "text": "draw a cozy loft bedroom with hanging plants and a sleeping tabby cat",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h011",
+      "text": "Examine eight different tabletop pottery kilns for home garage installation, comparing electrical draw, max cone temperature, and chamber volume.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h012",
+      "text": "Compare pricing, storage limits, and API quotas across eight fictional cloud storage vendors: VerbenaCloud, DriftwoodHost, LindenVault, HeronBackup, BasaltAuth, FernStack, RowanGrid, and PineboxMail.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h013",
+      "text": "draw a cartoon owl reading a cookbook in a sunny kitchen",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h014",
+      "text": "Generate a minimalist logo for a fictional tea shop called Oakhaven Tea.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h015",
+      "text": "What counts as a force majeure event in our venue booking contract?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h016",
+      "text": "Create a pixel-art sprite of a cheerful otter wearing a yellow raincoat.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h017",
+      "text": "Convert this sourdough starter log into an XLSX spreadsheet and a separate plain-text baking checklist.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h018",
+      "text": "How do I convert a DOCX file to a PDF on Linux without messing up the margins?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h019",
+      "text": "How does a task force work in municipal government?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h020",
+      "text": "I have to close my browser now, so keep working on refactoring these sample SQL queries while I am gone.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h021",
+      "text": "curious if you could do a really compreshensive deep dive into home composting tumblers, smell control, winter insulation, and leachate drainage",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h022",
+      "text": "Scrub 220 donor records from our fictional animal shelter fundraiser, merge duplicate households, verify pledge fulfillment totals, and generate clean acknowledgment groupings.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h023",
+      "text": "Review 120 property inspection checklists from our fictional rental portfolio, tally recurring plumbing and electrical defects, estimate repair buckets, and verify priority rankings.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h024",
+      "text": "In photography, why does a wider aperture blur the background?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h025",
+      "text": "could ya wrap these bike maintenance steps into an html page plus a downloadable pdf card for the garage wall",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h026",
+      "text": "Build and validate a complete twelve-month financial projection model for a fictional neighborhood bakery, checking cash flow, payroll, seasonality, and break-even sensitivity.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h027",
+      "text": "design a simple geometric badge logo for a local cycling club",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h028",
+      "text": "Explain what vector text inside a PDF means compared to a scanned page.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h029",
+      "text": "i just realized my accountant wants an xlsx spredsheet of these freelance mileage logs while my partner wants a clean pdf—could you spin up both for me?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h030",
+      "text": "Handle this in the background while I run errands: check these 40 blog drafts for broken example.com links and missing headings.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h031",
+      "text": "Explain what the non-solicitation clause in my employment contract actually restricts.",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h032",
+      "text": "check delivery regions for Northvale Roasters, Cedarbrook Bakery, and Greenhollow Farms",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h033",
+      "text": "Create a moody oil-painting style picture of a foggy pine forest at dawn.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h034",
+      "text": "if i shut this tab right now, could you keep chewing through these survey comments in the backgorund and sort them by theme?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h035",
+      "text": "Walk through 75 fictional insurance claim files, verify policy effective dates, check deductible arithmetic, flag missing documentation, and compute reserve totals.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h036",
+      "text": "Take 60 minutes to run an in-depth comparison of ten fictional warehouse management tools starting from directory.example.org/wms.",
+      "label": "task",
+      "budget": 60,
+      "category": "research"
+    },
+    {
+      "id": "h037",
+      "text": "how do i split one big csv file into smaller chunks using python?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h038",
+      "text": "Produce an architectural watercolor picture of a brick courtyard cafe with string lights.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h039",
+      "text": "Audit every single one of these 85 student lab submissions against the grading rubric, record missing citations, and verify point arithmetic.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h040",
+      "text": "Don't run this in the background—just give me a quick reply comparing eight fictional CRMs right here in chat.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h041",
+      "text": "Looking at the two invoices attached here, do both have the same tax ID number?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h042",
+      "text": "Does a plain TXT file store font sizes or bold styling?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h043",
+      "text": "Generate one clean PDF invoice for 12 hours of graphic design at $85 per hour.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h044",
+      "text": "Please don't spin up a background task; give me a quick inline draft of both a subject line and a two-sentence invite.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h045",
+      "text": "Compare warranty terms, battery replacement costs, and weight across seven fictional electric cargo bikes from Ironbark Cycling, Sunridge Solar, Millstone Mobility, Windmill Cycles, Greenhollow Rides, Cobblestone Bikes, and Coldwater Gear.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h046",
+      "text": "Sketch a cute sticker-style image of a potted monstera plant wearing sunglasses.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h047",
+      "text": "Translate the indemnification paragraph in this contractor agreement into plain English.",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h048",
+      "text": "Pitch a single 30-second elevator blurb for a fictional neighborhood tool-lending shop.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h049",
+      "text": "No background work needed—just give me an immediate, quick chat reply with a brief overview of nine common bicycle frame materials.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h050",
+      "text": "Process all 240 rows of our fictional hardware store inventory log, normalize SKU codes, flag negative stock counts, and verify category totals.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h051",
+      "text": "Produce an in-depth study of low-water landscaping grasses suitable for rocky hillsides with alkaline soil.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h052",
+      "text": "Pen a single cover letter for an entry-level library assistant role.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h053",
+      "text": "Should I email my resume as a PDF or as a DOCX file?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h054",
+      "text": "How can I merge two PDF documents using a command-line tool?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h055",
+      "text": "Conduct in-depth research into heat-pump water heater efficiency across cold, temperate, and humid climates.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h056",
+      "text": "Work in the background while I walk the dog and summarize these neighborhood zoning minutes.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h057",
+      "text": "im stepping out for a long appointment so feel free to spend about an hour working in the background to build out our fictional bakery's full catering handbook.",
+      "label": "task",
+      "budget": 60,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h058",
+      "text": "Mind churning out a CSV of the choir roster alongside a Markdown sheet we can paste into our club wiki?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h059",
+      "text": "Please keep working while I am away and build a glossary covering every compliance term in our training manual.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h060",
+      "text": "Can the client edit my raw photos under my photography contract?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h061",
+      "text": "I uploaded three short notes files—what date did they agree on for the potluck?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h062",
+      "text": "I am stepping away from my desk—please spend up to 60 minutes working in the background to audit these shipping manifests for duplicates.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h063",
+      "text": "Check shipping rates, return windows, and bulk discounts across these six fictional packaging suppliers: Northvale Roasters Supply, Alderbrook Freight, Silverpine Hardware, Highfield Textiles, Briarwood Furnishings, and Redclay Ceramics.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h064",
+      "text": "Compose one thank-you note to a neighbor who watered my plants while I traveled.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h065",
+      "text": "Do comprehensive research on small-scale hydroponic basil systems, covering lighting, nutrient formulas, water pH, and startup costs.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h066",
+      "text": "Between the two menus I uploaded, which one lists more gluten-free entrees?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h067",
+      "text": "what is pdf metadata and what fields does it usually hold?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h068",
+      "text": "Research ten different commercial espresso grinders for a small cafe and compare burr size, retention, noise level, and maintenance intervals.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h069",
+      "text": "Work on this in the background for one hour while I am at the dentist: cross-check all 90 curriculum outcomes against our lab exercises.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h070",
+      "text": "Will my tutoring agreement let students reschedule with 24 hours notice without a fee?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h071",
+      "text": "Quick reply please—no background processing—what temperature should roast chicken reach?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h072",
+      "text": "Define PDF/A format.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h073",
+      "text": "Am I allowed to sublet a desk in my studio under this lease?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h074",
+      "text": "Answer immediately in this chat without running in the background: give me a rapid take on ten fictional note-taking apps from notes.example.org.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h075",
+      "text": "Find volunteer signup dates on https://park.example.org/events, https://garden.example.com/help, and https://trail.example.net/crew.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h076",
+      "text": "Go ahead and process these inventory notes in the background while I cook dinner.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h077",
+      "text": "Tell me what a tagged PDF is used for in screen readers.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h078",
+      "text": "Review pricing tiers and webhook reliability across six fictional form builders: SorrelForm, GrebeForms, SpireDocs, CloveDesk, PipitSheets, and OspreyDocs.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h079",
+      "text": "Assemble and verify a complete franchise opening checklist spanning site prep, equipment procurement, staff certification, local permits, and soft-launch drills with dependency checks.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h080",
+      "text": "Could you produce both a SQL migration script file and a rollback script file for the new loyalty points table?",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h081",
+      "text": "Outline one 20-minute bodyweight stretching routine for tight shoulders.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h082",
+      "text": "Make a retro travel poster illustration of a fictional mountain railway town.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h083",
+      "text": "Work behind the scenes after I close this browser tab to build a complete pantry rotation plan from these expiration dates.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h084",
+      "text": "Hand me two separate study files for the biology midterm: a Markdown flashcard deck and a printable PDF formula sheet.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h085",
+      "text": "Run this in the background after I close the page: turn my rough lecture notes into structured revision guides.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h086",
+      "text": "I am about to board a regional train with spotty reception and shut down my laptop for the afternoon, so please run this asynchronously in the background after I leave the page and compile a full week-by-week study timeline covering every topic, practice drill, and mock exam for my licensing test.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h087",
+      "text": "Look up the current return policy on https://shop.example.com/returns.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h088",
+      "text": "Output one JSON object representing a sample book record with title, author, and year.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h089",
+      "text": "we're prepping for the farmers market saturday and honestly it would save my life if you could hand me three seperate txt checklists—setup, cashbox, and teardown.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h090",
+      "text": "How do you password-protect a PDF before emailing it to an accountant?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h091",
+      "text": "Does my storage unit lease require me to carry separate insurance?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h092",
+      "text": "What does background radiation mean in physics?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h093",
+      "text": "Parse these 60 recipe cards, convert every measurement to metric grams, scale each recipe for 50 catering portions, and double-check total shopping quantities.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h094",
+      "text": "How many rows does a standard XLSX spreadsheet support at maximum?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h095",
+      "text": "Would you mind doing some genuinely in-depth research on how community-supported fisheries structure seasonal shares and cold-chain pickups?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h096",
+      "text": "Find out the warranty length for the Ironbark Cycling commuter frame.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h097",
+      "text": "Which has better mobile time-tracking, PebbleTrack or FinchTrack?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h098",
+      "text": "Trying to pick a fictional bookkeeping app for my ceramics studio; could you weigh six of them—CopperLedger, BirchLedger, WrenBilling, BrindlePay, TerracottaPay, and MeadowPOS—side by side?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h099",
+      "text": "Why do PDF documents preserve fonts and layout across different computers?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h100",
+      "text": "Two separate DOCX letters please: one requesting a vendor credit and one confirming the revised delivery window.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h101",
+      "text": "Illustrate a whimsical map of a fictional island with a volcano, harbor, and forest.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h102",
+      "text": "Assess seven fictional email marketing services—PineboxMail, OchreMail, PloverMail, NettleChat, SaffronCMS, YarrowNotes, and AlderSync—for deliverability tooling and automation.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h103",
+      "text": "Why are some PDF files searchable while others behave like static pictures?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h104",
+      "text": "make a json schema file and a markdown readme file for my fictional bookstore api",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h105",
+      "text": "explain what an async task queue is in backend engineering",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h106",
+      "text": "Stay in normal quick-reply mode and answer right now: why does my bicycle chain skip on the smallest cog?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h107",
+      "text": "Survey twelve public open-data portals hosted on example.net to see which ones publish municipal transit schedules in machine-readable formats.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h108",
+      "text": "Make a warm chalk-art style header graphic saying \"Fresh Baked Daily\" with wheat stalks.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h109",
+      "text": "Give me an immediate answer now, no background job: list pros and cons of six fictional hosting services—DriftwoodHost, VerbenaCloud, FernStack, RowanGrid, LindenVault, and HeronBackup.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h110",
+      "text": "Generate a realistic tabletop photo-style image of handmade ceramic bowls on linen.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h111",
+      "text": "I need two distinct onboarding manuals saved as separate documents: one tailored for warehouse staff and another for remote support reps.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h112",
+      "text": "In this NDA, how long do the confidentiality obligations stay in effect after we stop working together?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h113",
+      "text": "Spend an hour working through all 300 entries in our community tool library catalog to standardize item names, verify maintenance intervals, and flag retired equipment.",
+      "label": "task",
+      "budget": 60,
+      "category": "long-running"
+    },
+    {
+      "id": "h114",
+      "text": "Start a background job for this so it finishes after I shut my laptop: verify the math across all these quarterly budget drafts.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h115",
+      "text": "Conduct an in-depth investigation into soil remediation methods for urban community gardens with high clay content.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h116",
+      "text": "How much notice do we have to give for ending our office lease early?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h117",
+      "text": "Verify accessibility statements and keyboard navigation notes across nine community websites at site1.example.com through site9.example.com.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h118",
+      "text": "Prepare three standalone TXT email templates for customer refunds, shipping delays, and restock alerts.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h119",
+      "text": "Compare battery life between the Sunridge Solar pocket lantern and the Coldwater Outfitting camp lamp.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h120",
+      "text": "Design a bold screen-print style poster graphic for a summer jazz-in-the-park night.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h121",
+      "text": "Summarize this news article in one crisp paragraph.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h122",
+      "text": "Sketch a botanical line-art drawing of a rosemary sprig on cream paper.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h123",
+      "text": "Illustrate a playful children's book scene of a badger rowing a tiny wooden boat.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h124",
+      "text": "Draft one polite email declining a weekend committee invitation.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h125",
+      "text": "Prepare an in-depth comparative study of six fermentation techniques used in traditional vegetable preservation.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h126",
+      "text": "Why is my exported PDF twenty megabytes when the original document only had three pages?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h127",
+      "text": "Why do people prefer Markdown files over DOCX files for software documentation?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h128",
+      "text": "answer right now in chat and skip any background job: should i prune lavender before or after it blooms?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h129",
+      "text": "Just answer right here right now, no background run: how do I fix a squeaky wooden stair tread?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h130",
+      "text": "In our partnership agreement, how are profits split if one partner reduces their hours?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h131",
+      "text": "Take 60 minutes to audit our entire 200-entry fictional e-commerce product catalog for missing dimensions, inconsistent shipping classes, broken tax codes, and duplicate descriptions.",
+      "label": "task",
+      "budget": 60,
+      "category": "long-running"
+    },
+    {
+      "id": "h132",
+      "text": "Research six fictional continuous-integration runners—DunlinDeploy, CormorantCI, SwiftletDB, CinderDB, QuartzFlow, and FernStack—and verify their self-hosting requirements.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h133",
+      "text": "Package the garden watering schedule into three separate files, one per season from spring through autumn.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h134",
+      "text": "Quick chat answer only, do not run in the background—what is the difference between baking soda and baking powder?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h135",
+      "text": "Generate a friendly mascot character of a smiling coffee bean carrying a mug.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h136",
+      "text": "Compare annual plans for HarborMetrics, ThistleBI, and GorseAnalytics.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h137",
+      "text": "Evaluate features and onboarding timelines for nine fictional payroll platforms: CopperLedger, FennelHR, BrindlePay, WrenBilling, TerracottaPay, BirchLedger, PebbleTrack, MeadowPOS, and BrambleERP.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h138",
+      "text": "Audit fee schedules, settlement speeds, and chargeback rules across six fictional payment processors: BrindlePay, TerracottaPay, WrenBilling, MeadowPOS, CopperLedger, and MossyCart.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h139",
+      "text": "What makes a task board different from a Gantt chart?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h140",
+      "text": "hey no rush at all, just tuck this into a background run after i close the browser: turn my raw gardening journal into a month-by-month planting guide.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h141",
+      "text": "Test 80 candidate scenarios for our fictional calendar sync engine, simulate daylight-saving transitions across twelve time zones, and verify every recurrence rule.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h142",
+      "text": "Does my gym membership contract automatically renew if I forget to cancel?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h143",
+      "text": "Schedule this in the background so I do not need to keep the page open: draft release notes from these 60 changelog bullets.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h144",
+      "text": "Could you slowly work your way through all 90 chapters of my fictional tabletop campaign wiki, check timeline contradictions, and map every character's location?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h145",
+      "text": "Under our commercial lease, am I responsible for HVAC repairs or is the building owner?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h146",
+      "text": "Draft one apology email to a customer whose ceramic mug arrived chipped.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h147",
+      "text": "What late-payment interest rate is listed in my retainer agreement?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h148",
+      "text": "Run this in the background for about an hour while I am out: organize these workshop transcripts into themed study notes.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h149",
+      "text": "Investigate ten different note-taking methodologies used by university researchers and evaluate how well each handles long-term citations.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h150",
+      "text": "Why does my spreadsheet show weird symbols when I open a UTF-8 CSV file?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h151",
+      "text": "Research fifteen budget-friendly digital audio recorders for field interviews and compare them by battery life and preamp noise.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h152",
+      "text": "Draft and verify a complete multi-part grant application package for a youth robotics workshop, including needs assessment, 24-month milestone grid, itemized budget, and evaluation metrics.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h153",
+      "text": "Produce two separate DOCX files from these meeting notes: an executive brief for leadership and a detailed action log for the operations team.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h154",
+      "text": "Bundle a JSON localization file and a companion CSV glossary for the fictional weather widget labels.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h155",
+      "text": "Output the classroom seating chart as a printable PDF and also create a matching CSV roster.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h156",
+      "text": "Do this in the background while I am driving: cluster these customer support tickets by severity and topic.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h157",
+      "text": "Make a single markdown table comparing three roasting temperatures for Brussels sprouts.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h158",
+      "text": "Verify uptime claims and support hours across seven example.org documentation portals: status1.example.org through status7.example.org.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h159",
+      "text": "tell me the seating capacity mentioned on https://hall.example.org/rentals",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h160",
+      "text": "Reply directly in chat instead of running a background task: give me a fast scan of these 30 product titles for obvious typos.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h161",
+      "text": "Design a clean flat-style icon of a watering can for my gardening app.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h162",
+      "text": "Been thinking about switching our small shop's software before the busy autumn season starts, and I wanted to ask if you could size up seven fictional tools—KestrelCRM, StarlingCRM, LoomDesk, CloveDesk, PebbleTrack, QuartzFlow, and AlderSync—on monthly pricing, onboarding friction, mobile support, and custom reporting.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h163",
+      "text": "Continue after I close the tab to turn this conference agenda into speaker prep sheets.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h164",
+      "text": "Develop a multi-step migration plan for a 45-table legacy database schema, mapping every foreign key, checking circular dependencies, and verifying rollback order.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h165",
+      "text": "Can you tell me the main takeaway from the DOCX memo I just shared?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h166",
+      "text": "need both a docx and a txt copy of this scholarship essay draft",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h167",
+      "text": "csv + pdf of my weekly meal plan",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h168",
+      "text": "why wont my word processor open this old docx attachment without showing a compatibility warning?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h169",
+      "text": "Please do not start a background task for this; just paste both a short CSV snippet and a brief summary right here.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h170",
+      "text": "Does our vendor agreement cap liability at twelve months of fees?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h171",
+      "text": "Check the FAQ pages on https://a.example.com/faq, https://b.example.org/faq, and https://c.example.net/faq for student discounts.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h172",
+      "text": "Create and double-check a full 8-week marathon club training handbook covering four pace groups, weekly mileage ramps, taper logic, nutrition timing, and injury substitutions.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h173",
+      "text": "Under this catering agreement, how many days before the event can we change the guest count?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h174",
+      "text": "ugh i have 175 messy expense receipts from our club's spring trip—any way you could slog through all of them, fix the categories, check every subtotal, and flag duplicates?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h175",
+      "text": "From these raw clinic intake counts, generate a cleaned CSV dataset alongside a written summary report file.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h176",
+      "text": "Inspect 65 fictional restaurant health-audit forms, classify critical versus minor violations, track repeat issues across quarters, and verify corrective action dates.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h177",
+      "text": "Mind walking through all 64 apartment maintenance logs from this building, checking warranty dates, tallying vendor costs, and spotting repeat leaks?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h178",
+      "text": "gotta run to the grocery store—just keep grinding on these fixture lists after i leave the page so they're ready later.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h179",
+      "text": "Compile comprehensive research on sleep hygiene interventions studied in shift workers, summarizing key findings and limitations.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h180",
+      "text": "got about 130 messy recipe notes from my grandmother's index cards; can u standardize every unit, group them by meal, check missing oven temps, and flag incomplete ones?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h181",
+      "text": "Do not work on this in the background—just give me a fast top-of-head overview of twelve common tea varieties now.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h182",
+      "text": "Give me a single grocery list for making vegetable lasagna tonight.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h183",
+      "text": "What software can open an ICS calendar file on a desktop computer?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h184",
+      "text": "Does this equipment rental contract cover accidental damage during transport?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h185",
+      "text": "Can you check the opening hours listed at https://library.example.org/hours?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h186",
+      "text": "Keep it short and answer right away without background work: what causes cast-iron pans to lose seasoning?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h187",
+      "text": "Compile my physical therapy stretches into a wall-poster PDF plus a daily tracking spreadsheet.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h188",
+      "text": "Draw a red fox.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h189",
+      "text": "Build one simple weekly chore chart table for a four-person apartment.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h190",
+      "text": "Please run a one-hour background task while I am offline to review these archived bug reports and group them by root cause.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h191",
+      "text": "Don't queue this in the background—give me an instant chat answer covering both a plain-text outline and a short markdown table right here.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h192",
+      "text": "Verify whether BrindlePay supports recurring monthly invoicing.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h193",
+      "text": "Go through all 150 customer feedback transcripts from last quarter, cluster recurring complaints, verify counts per category, and rank the top failure modes.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h194",
+      "text": "Clean and reconcile 180 fictional freelance invoices against the bank ledger, highlight partial payments, compute overdue days, and check every tax line.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h195",
+      "text": "Explain task paralysis and why people experience it with large chores.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h196",
+      "text": "Spend about an hour doing comprehensive research on cold-climate greenhouse insulation materials, thermal mass options, and passive ventilation designs.",
+      "label": "task",
+      "budget": 60,
+      "category": "research"
+    },
+    {
+      "id": "h197",
+      "text": "I only want a quick reply now, not a background run: summarize eight basic principles of urban composting.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h198",
+      "text": "Launch a background task to test all edge cases in my fictional tax bracket rules and summarize any overlaps.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h199",
+      "text": "Give me one SQL query that returns the top ten orders by total amount.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h200",
+      "text": "hoping you can pull together comprehensive research on low-allergen indoor houseplants, pet safety, light needs, and watering cadence",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h201",
+      "text": "Stack up eight fictional project-tracking tools—PebbleTrack, QuartzFlow, LoomDesk, SlatePulse, TernFlow, FinchTrack, JuniperOps, and CurlewSync—on mobile usability and reporting.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h202",
+      "text": "Explain what a background check typically covers when renting an apartment.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h203",
+      "text": "I am reviewing our studio rental terms before signing next week and got confused by section nine: what does the cure period clause in my service agreement actually require if a payment clears two days late?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h204",
+      "text": "bout to close my laptop and head to soccer practice, can you keep plugging away on organizing these 50 reading notes till im back?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h205",
+      "text": "Build a crisp circular avatar illustration of a compass rose in navy and gold.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h206",
+      "text": "Does MossyCart include built-in gift card support on its starter plan?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h207",
+      "text": "Build and verify a multi-tier pricing simulator covering 40 fictional subscription add-ons, volume discounts, annual prepay rules, and proration edge cases.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h208",
+      "text": "Split these product descriptions into five separate Markdown files grouped by department so I can upload them to our storefront.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h209",
+      "text": "Prepare a single DOCX memo announcing the new office recycling bins.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h210",
+      "text": "Write a YAML configuration file and a companion HTML troubleshooting guide for the local staging server.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h211",
+      "text": "Check KestrelCRM pricing.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h212",
+      "text": "In this consulting agreement, who owns the intellectual property created before the project started?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h213",
+      "text": "Any chance you can keep working while I am offline and draft tailored thank-you notes for every sponsor on our community theater list?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h214",
+      "text": "i found eight example.org neighborhood clinics listed under clinics.example.org/list—mind checking all eight for weekend hours, sliding-scale fees, and transit access?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h215",
+      "text": "Process this in the background while I am out at lunch: match each syllabus reading to its weekly discussion prompt.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h216",
+      "text": "Keep working while I am offline and extract every action item from the past six months of committee recaps.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h217",
+      "text": "Save the bakery allergen chart as an HTML page, a plain TXT handout, and a spreadsheet file.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h218",
+      "text": "check whether our software subscription terms include a right to export our data on cancellation",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h219",
+      "text": "Since I will not be at my screen for a while, could you take up to 60 minutes in the background to cross-check every SKU in our fictional pottery catalog?",
+      "label": "task",
+      "budget": 60,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h220",
+      "text": "What is a background thread in operating systems?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h221",
+      "text": "Can the landlord raise rent mid-term under my apartment lease?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h222",
+      "text": "Do not trigger background work for this; just give me a quick side-by-side take on seven fictional invoicing apps now.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h223",
+      "text": "Compare the basic features of PineboxMail and OchreMail for a small newsletter.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h224",
+      "text": "Take a full hour in the background after I close this tab to compile a detailed onboarding handbook for our fictional roastery.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h225",
+      "text": "Put our volunteer shift roster into both an ICS calendar file and a summary PDF for the bulletin board.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h226",
+      "text": "What does \"background knowledge\" mean in reading comprehension research?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h227",
+      "text": "we've got 210 fictional customer tickets dumped from last month and im drowning—could you crunch through all of them, tag root causes, verify resolution times, and summarize trends?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h228",
+      "text": "How does cognitive task switching affect focus during study sessions?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h229",
+      "text": "Construct a full semester-long 16-week introductory statistics curriculum with weekly lectures, problem sets, answer keys, and midterm rubrics, checking alignment across every week.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h230",
+      "text": "Step through 95 archived support threads, trace each incident from initial report to resolution, verify SLA compliance, and compile a defect frequency matrix.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h231",
+      "text": "Craft one warm toast for a couple celebrating their tenth wedding anniversary.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h232",
+      "text": "Would it be possible to piece together and double-check a full 12-module coding bootcamp syllabus with labs, grading rubrics, and prerequisite maps across every unit?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h233",
+      "text": "In this distribution agreement, is the sales territory exclusive or non-exclusive?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h234",
+      "text": "Quick answer only in chat: what are three good substitutes for buttermilk in pancakes?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h235",
+      "text": "Provide a one-paragraph executive summary of these quarterly sales numbers.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h236",
+      "text": "Format this half-marathon training calendar in Markdown, CSV, and printable PDF.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h237",
+      "text": "Do not run this as a durable background job; just give me a quick reply auditing these 20 short expense lines right now.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h238",
+      "text": "For our neighborhood book club, generate a reading schedule PDF and a separate spreadsheet tracking who hosts each month.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h239",
+      "text": "Keep going after I log off and give this about 60 minutes to build a complete competitive pricing grid for fictional cloud backup plans.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h240",
+      "text": "Skip background mode and reply right away with a brief comparison of seven fictional payment tools.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h241",
+      "text": "Create one CSV file containing the twelve months and their standard abbreviations.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h242",
+      "text": "What is the easiest way to shrink the file size of a scanned PDF?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h243",
+      "text": "define background color contrast ratio in web accessibility",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h244",
+      "text": "Render the cafe drink menu in PDF for table tents and in plain TXT for our website accessibility page.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h245",
+      "text": "Draw a clean black-and-white coloring page of a lighthouse surrounded by waves and gulls.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h246",
+      "text": "What is the difference between a CSV file and a TSV file?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h247",
+      "text": "please dont run in the background, just tell me quickly how many grams are in two cups of rolled oats",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h248",
+      "text": "Define \"dual-task interference\" in simple terms.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h249",
+      "text": "could u dig into ten diffrent lightweight backpacking stoves and see how they compare on boil time, wind resistance, and fuel cost?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h250",
+      "text": "Create a minimalist monochrome silhouette picture of hikers on a ridge at twilight.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h251",
+      "text": "Draft two separate policy files in DOCX: a remote equipment return guide and a travel reimbursement checklist.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h252",
+      "text": "Investigate why our fictional warehouse picking throughput dropped over the past 18 months by analyzing daily logs, shift schedules, SKU velocity shifts, and aisle congestion step by step.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h253",
+      "text": "Deliver the freelance rate card in both DOCX and PDF formats so clients can either edit or print it.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h254",
+      "text": "gonna need these camp counselor schedules exported in two formats—ics for calendars and pdf for the cabin clipboard",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h255",
+      "text": "What does the acronym PDF stand for, and why was it invented?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h256",
+      "text": "Keep this as an ordinary quick chat reply, not a background job: summarize the main differences between six popular sourdough flours.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h257",
+      "text": "Compare pricing and free tiers across CopperLedger, BirchLedger, and WrenBilling.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h258",
+      "text": "Perform comprehensive research on acoustic treatment materials for home podcast studios on a modest budget.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h259",
+      "text": "How does noise cancellation separate voices from background hum?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h260",
+      "text": "Which of SorrelForm, GrebeForms, and PipitSheets handles conditional questions best?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h261",
+      "text": "Turn these five bullet points into one polished newsletter announcement.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h262",
+      "text": "Spend roughly an hour in the background once I close the browser drafting a comprehensive quarterly editorial calendar for our gardening newsletter.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h263",
+      "text": "Just give me a fast reply here, don't go off in the background—compare six fictional calendar apps in a few bullets.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h264",
+      "text": "Take care of this in the background while I put the kids to bed—reconcile the club dues sheet against the event signups.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h265",
+      "text": "Write a brief out-of-office auto-reply for a weeklong hiking vacation.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h266",
+      "text": "Normalize 160 multilingual glossary entries for our fictional botany guide, verify Latin binomial spelling, check cross-links between synonyms, and flag untranslated terms.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h267",
+      "text": "hey any chance u could spit out my soup recipes as both a printable pdf and a plain txt file?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h268",
+      "text": "Looking at the two budget spreadsheets I attached, did travel spending go up or down?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h269",
+      "text": "Design, assemble, and stress-test a multi-part disaster recovery playbook for a fictional mid-sized clinic covering backups, phone trees, power outages, and vendor failover.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h270",
+      "text": "i need someone to methodically check every single link, anchor, and code snippet across these 80 markdown doc pages and list every mismatch you find",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h271",
+      "text": "Find the allergen notices on https://bakery.example.com/menu and https://cafe.example.org/allergens.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h272",
+      "text": "What is a flattened PDF in printing terminology?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h273",
+      "text": "When should I store configuration in JSON versus YAML files?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h274",
+      "text": "Carry out comprehensive research on ergonomic desk chair standards, lumbar support mechanisms, and long-term durability tests.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h275",
+      "text": "Kick off a background run to deduplicate this vendor directory and normalize all postal formatting.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h276",
+      "text": "Produce one plain-text packing checklist for a three-day camping trip.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h277",
+      "text": "Queue a background review of these technical documentation pages while I am offline and flag inconsistent terminology.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h278",
+      "text": "Compare the monthly pricing of KestrelCRM and StarlingCRM.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h279",
+      "text": "Render an isometric illustration of a small home woodworking bench with hand tools.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h280",
+      "text": "Design a vintage stamp-style emblem for a neighborhood sourdough bakery.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h281",
+      "text": "Before we commit to a printing partner, might you verify paper stock, turnaround times, and minimum orders across nine fictional print shops on vendors.example.net?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h282",
+      "text": "In the attached CSV, how many rows have the status column marked as overdue?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h283",
+      "text": "Export these birdwatching sightings to CSV and also save a clean Markdown trip log.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h284",
+      "text": "Stack up LoomDesk, CloveDesk, and QuartzFlow for managing a five-person support inbox.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h285",
+      "text": "Share one recipe for crispy chickpeas roasted with smoked paprika and garlic.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h286",
+      "text": "Benchmark six fictional analytics suites—HarborMetrics, ThistleBI, GorseAnalytics, AvocetLogs, StarlingCRM, and KestrelCRM—against our small retail store requirements.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h287",
+      "text": "I attached two files—which one has the more recent revision date at the top?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h288",
+      "text": "In Linux, what does a scheduled cron task actually do?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h289",
+      "text": "Simulate 52 weeks of fictional call-center volume across five staffing patterns, checking busy-period wait targets, overtime thresholds, and holiday spillover at every single week so we can compare service stability and total labor cost side by side.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h290",
+      "text": "write one silly limerick about a sleepy cat on a keyboard",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h291",
+      "text": "What happens if a shipment arrives late according to our supplier agreement?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h292",
+      "text": "Look up the oven-safe temperatures for Redclay Ceramics, Millstone Cookware, and Cobblestone Pans.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h293",
+      "text": "Keep working on this while I am away in a staff workshop—map every recipe ingredient to its pantry aisle.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h294",
+      "text": "Keep churning on this after I step away—draft quiz questions for chapters one through ten of our intro astronomy notes.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h295",
+      "text": "Export the quarterly pantry inventory as both a CSV and a formatted PDF.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h296",
+      "text": "How is a task different from a milestone in project planning?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h297",
+      "text": "no background task plz, just a quick answer now on whether i should repot my fern in winter",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h298",
+      "text": "Trace data lineage across 28 ETL transformation scripts in our fictional analytics pipeline, document every column rename, and check for silent null-handling bugs.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h299",
+      "text": "In the PDF I just uploaded, what is the subtotal listed on page three?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h300",
+      "text": "Put this into a 60-minute background run while I commute home: clean up these survey responses and categorize every free-text comment.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h301",
+      "text": "Rank twelve different trail-running hydration vests for fit, pocket layout, flask capacity, and seam durability.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h302",
+      "text": "Finish this after I leave the tab: draft tailored follow-up messages for each of our twelve fictional wholesale accounts.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h303",
+      "text": "Perform a thorough multi-stage code review across all 35 modules of this fictional billing service, tracing state transitions, checking error handling, and verifying test coverage gaps.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h304",
+      "text": "Any chance you could assemble and verify a complete 30-day rotating menu for a fictional preschool kitchen, checking allergen swaps, calorie ranges, and weekly bulk order totals?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h305",
+      "text": "Cross-check ingredient sourcing statements across eight fictional pet food makers listed on catalog.example.com/brands.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h306",
+      "text": "Turn my road trip itinerary into a printable PDF booklet and a JSON file I can import into my mapping script.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h307",
+      "text": "Create a starter pack of four separate CSV templates covering invoices, expenses, mileage, and petty cash.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h308",
+      "text": "Give me two files for Monday's seminar: a slide outline in Markdown and a student study guide in DOCX.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h309",
+      "text": "Can you explain the formula in cell D12 of the spreadsheet I attached?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h310",
+      "text": "Check shipping fees on https://shop.example.com/shipping versus https://store.example.net/delivery.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h311",
+      "text": "Run an in-depth market study on neighborhood bicycle repair cooperatives, including membership models, insurance hurdles, and tool-lending policies.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h312",
+      "text": "Would you be able to let this simmer in the background while I am away from the computer and tidy up all these messy project milestones?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h313",
+      "text": "Export menu as CSV and PDF.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h314",
+      "text": "Execute this as a background task: categorize every expense in this year's fictional craft-shop ledger.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h315",
+      "text": "Undertake comprehensive research on allergen-safe commercial kitchen workflows for bakeries handling tree nuts, sesame, and dairy.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h316",
+      "text": "Make a single one-page PDF flyer announcing Saturday's community bake sale.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h317",
+      "text": "Paint a pastel sunset over rolling lavender fields with a wooden barn in the distance.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h318",
+      "text": "Write an in-depth research brief examining how regional public libraries run seed-lending programs and track borrower return rates.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h319",
+      "text": "According to our maintenance contract, what is the promised response time for emergency plumbing calls?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h320",
+      "text": "Leave this running in the background while I head to the gym: outline a twelve-week strength progression for beginners.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h321",
+      "text": "Process 90 municipal meeting agendas from the past five years, extract every transit infrastructure vote, trace project status changes chronologically, and verify budget amendments.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h322",
+      "text": "Extract and cross-check bibliographic metadata from 130 historical journal citations, standardize author formatting, flag missing publication years, and verify journal abbreviations.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h323",
+      "text": "Run a full multi-part QA check on our 70-page fictional product manual: verify internal cross-references, check numbering continuity, and test every sample command.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h324",
+      "text": "Analyze all 110 clinical trial abstracts in this dataset, extract sample sizes and endpoints, check for missing control groups, and build a structured synthesis.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h325",
+      "text": "Assemble a full client handoff pack consisting of an executive PDF overview, a detailed XLSX cost model, and a TXT change log so each stakeholder on our fictional renovation project receives the exact format they prefer without manual reformatting or copy-pasting.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h326",
+      "text": "Does my freelance contract allow me to display finished client work in my portfolio?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h327",
+      "text": "Reconcile 140 fictional supplier shipments against purchase orders, identify quantity shortages, recalculate landed unit costs, and summarize discrepancies by warehouse.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    }
+  ]
+}

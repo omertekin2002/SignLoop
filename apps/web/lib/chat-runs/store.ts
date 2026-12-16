@@ -26,6 +26,7 @@ import type { CalendarSelection, CalendarTask } from "./calendar/types";
 import { contractTarget, type ContractTarget } from "./focus";
 import { storableText } from "./text";
 import { EMPTY_USAGE } from "./budget";
+import { requirementStates } from "./records";
 import {
   initialWork,
   type RunInput,
@@ -591,19 +592,34 @@ export async function getRunSnapshot(
       : run.message,
     input: run.input,
     amendments: run.work.amendments,
-    requirements: run.work.requirements.map(({ id, criterion }) => ({
-      id,
-      criterion,
-      checked: run.work.checks.some(
-        (check) =>
-          run.work.candidate?.goalVersion === run.goalVersion &&
-          check.candidateDigest === run.work.reviewedDigest &&
-          check.goalVersion === run.goalVersion &&
-          check.requirementId === id &&
-          (check.status === "passed" || check.status === "exception"),
-      ),
-    })),
+    // `checked` is the current reviewer verdict, as before; `state` adds blockers, failing and
+    // passing checks and results kept from before an update. Notes and interpretation lines are
+    // catalogue text, never checker or reviewer feedback.
+    requirements: requirementStates(run.work, run.goalVersion).map(
+      ({
+        id,
+        criterion,
+        checked,
+        state,
+        note,
+        unblock,
+        interpretation,
+        progress,
+      }) => ({
+        id,
+        criterion,
+        checked,
+        state,
+        ...(note ? { note } : {}),
+        ...(unblock ? { unblock } : {}),
+        ...(interpretation?.length ? { interpretation } : {}),
+        ...(progress ? { progress } : {}),
+      }),
+    ),
     assumptions: run.work.assumptions,
+    ...(run.work.improvements?.length
+      ? { improvements: run.work.improvements }
+      : {}),
     files: run.files.filter((f) => !run.work.discardedDrafts?.includes(f.id)),
     sources: run.sources,
     queued: run.queued,

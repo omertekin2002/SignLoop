@@ -1,6 +1,7 @@
 import { unknownPricePermission } from "./goal";
+import type { RecordFinding } from "./records";
 import { clip } from "./text";
-import type { SourceCapture } from "./types";
+import type { SourceCapture, VerifiedRow } from "./types";
 
 /**
  * Mechanical checks for a price comparison: what the request asks for, what the captured public
@@ -836,7 +837,8 @@ export type ComparisonInput = {
   tableDocuments: readonly ComparisonDocument[];
   /** Where the recommendation must be stated; a file brief must state its figure. */
   briefDocuments: readonly ComparisonDocument[];
-  answer: string;
+  /** null for an inline check of the drafts alone: the reply's own checks are skipped. */
+  answer: string | null;
   sources: readonly SourceCapture[];
 };
 
@@ -852,16 +854,36 @@ type RowState = {
   verified: boolean;
   /** Every successful capture the row cites, for trial checks. */
   evidence: SourceCapture[];
+  /** The page's figure the row matched, when it was verified. */
+  matched?: VerifiedRow;
 };
 
-export function checkComparison(input: ComparisonInput): {
+/**
+ * What a comparison check found: the failure strings (unchanged text and order), the mechanical
+ * exceptions, the rows the pages confirm, and one finding per item it judged. A finding names its
+ * subject ("row:<product>", "table", "trial", "recommendation", "answer:disclosure"), the branch
+ * that fired as its kind ("row:basis", "table:missing") and, when it passed, a short confirmation.
+ */
+export type ComparisonResult = {
   failures: string[];
   exceptions: string[];
-} {
+  rows: VerifiedRow[];
+  findings: RecordFinding[];
+};
+
+export function checkComparison(input: ComparisonInput): ComparisonResult {
   const { spec } = input;
   const failures: string[] = [];
   const exceptions: string[] = [];
+  const findings: RecordFinding[] = [];
   const named = spec.items.filter((item) => item.name);
+  /** Push a failure and its finding together, so the failure order never changes. */
+  const fail = (subject: string, kind: string, message: string) => {
+    failures.push(message);
+    findings.push({ subject, kind, result: "failed", message });
+  };
+  const failed = (subject: string) =>
+    findings.some((f) => f.subject === subject && f.result === "failed");
 
   // Choose the first table that has a product column and, for a pricing request, a cost column.
   let found: {
@@ -886,18 +908,22 @@ export function checkComparison(input: ComparisonInput): {
       const where =
         input.tableDocuments.find((d) => d.kind === "file")?.label ??
         "the reply";
-      failures.push(
+      fail(
+        "table",
+        "table:missing",
         spec.pricing
           ? `No comparison table with a cost column was found in ${where}. Add a Markdown pipe table with one row per requested product and Product, Monthly cost, Currency and Source columns.`
           : `No comparison table was found in ${where}. Add a Markdown pipe table with one row per requested product.`,
       );
     }
-    return { failures, exceptions };
+    return { failures, exceptions, rows: [], findings };
   }
   const { doc, table, columns } = found;
   const where = doc.label;
   if (spec.pricing && columns.source < 0)
-    failures.push(
+    fail(
+      "table",
+      "table:no_source",
       `The table in ${where} has no Source column. Add one with the address of the page each price was read from.`,
     );
 
@@ -935,7 +961,9 @@ export function checkComparison(input: ComparisonInput): {
     });
   }
   for (const name of unrequested.slice(0, 4))
-    failures.push(
+    fail(
+      "table",
+      "table:unrequested",
       `${name}: the table in ${where} has a row for a product the request does not list. Remove it or name the requested product it belongs to.`,
     );
   const byKey = new Map<string, RowState[]>();
@@ -947,14 +975,18 @@ export function checkComparison(input: ComparisonInput): {
   }
   for (const group of byKey.values())
     if (group.length > 1)
-      failures.push(
+      fail(
+        "table",
+        "table:duplicate",
         `${group[0]!.name}: occurs ${group.length} times in the table in ${where}. Keep exactly one row for it.`,
       );
   const unique = [...byKey.values()].map((group) => group[0]!);
   if (spec.items.length) {
     for (const item of spec.items)
       if (![...byKey.keys()].includes(item.url ?? item.name ?? ""))
-        failures.push(
+        fail(
+          "table",
+          "table:missing",
           `${item.name ?? item.url}: missing from the table in ${where}. Add its row${spec.pricing ? ", with its price or Unknown and the page you read" : ""}.`,
         );
   }
@@ -965,12 +997,22 @@ export function checkComparison(input: ComparisonInput): {
     spec.count &&
     spec.count > spec.items.length
   )
-    failures.push(
+    fail(
+      "table",
+      "table:count",
       `The table in ${where} has ${unique.length} product rows; the request asks for ${expected}.`,
     );
+  if (!failed("table"))
+    findings.push({
+      subject: "table",
+      result: "passed",
+      message: `The table in ${where} has one row for each requested product.`,
+    });
 
   if (spec.pricing) {
-    for (const row of unique)
+    for (const row of unique) {
+      const before = findings.length;
+      const subject = `row:${row.name}`;
       checkPrice(row, {
         spec,
         columns,
@@ -978,7 +1020,29 @@ export function checkComparison(input: ComparisonInput): {
         where,
         failures,
         exceptions,
+        fail: (kind, message) => fail(subject, `row:${kind}`, message),
       });
+      const evidence = row.evidence.map((s) => s.id);
+      if (findings.length > before) {
+        for (const finding of findings.slice(before))
+          if (evidence.length) finding.evidence = evidence;
+      } else if (row.matched)
+        findings.push({
+          subject,
+          result: "passed",
+          message: `${row.name}: ${formatMoney(row.matched.total, row.matched.currency)} matches its page.`,
+          evidence: [row.matched.sourceId],
+          row: row.matched,
+        });
+      else if (row.unknown)
+        findings.push({
+          subject,
+          kind: "row:exception",
+          result: "exception",
+          message: `${row.name}: its price is unknown, which the request allows.`,
+          ...(evidence.length ? { evidence } : {}),
+        });
+    }
   }
   if (spec.trialOnly && columns.trial >= 0) {
     for (const row of unique) {
@@ -991,34 +1055,44 @@ export function checkComparison(input: ComparisonInput): {
       const plan = columns.plan >= 0 ? row.cells[columns.plan] : undefined;
       const status = bestTrial(row.evidence, plan);
       if (claimsTrial && status.status !== "confirmed")
-        failures.push(
+        fail(
+          "trial",
+          "trial:unconfirmed",
           `${row.name}: the table says it has a free trial, but its page does not confirm one${status.excerpt ? ` (${quote(status.excerpt)})` : ""}.`,
         );
       else if (deniesTrial && status.status === "confirmed")
-        failures.push(
+        fail(
+          "trial",
+          "trial:denied",
           `${row.name}: the table says it has no free trial, but its page confirms one (${quote(status.excerpt!)}).`,
         );
     }
   }
 
   // The recommendation must name a product from the table and agree with its row.
+  let picked: RowState | null = null;
   if (spec.wantsRecommendation && input.briefDocuments.length) {
     const recommendations = input.briefDocuments.map((brief) => ({
       brief,
       pick: recommendationIn(brief.text, unique),
     }));
     const stated = recommendations.find((r) => r.pick)?.pick ?? null;
+    picked = stated?.row ?? null;
     for (const { brief, pick } of recommendations) {
       if (!pick) {
         if (brief.kind === "file")
-          failures.push(
+          fail(
+            "recommendation",
+            "recommendation:missing",
             `${brief.label} does not state which product from the table it recommends. Name one requested product in a sentence that says you recommend it, with its monthly cost.`,
           );
         continue;
       }
       const row = pick.row;
       if (row.unknown) {
-        failures.push(
+        fail(
+          "recommendation",
+          "recommendation:unknown",
           `${brief.label} recommends ${row.name}, whose price is unknown. Recommend a product with a verified price.`,
         );
         continue;
@@ -1027,14 +1101,18 @@ export function checkComparison(input: ComparisonInput): {
         const plan = columns.plan >= 0 ? row.cells[columns.plan] : undefined;
         const trial = bestTrial(row.evidence, plan);
         if (trial.status !== "confirmed")
-          failures.push(
+          fail(
+            "trial",
+            "trial:ineligible",
             `${brief.label} recommends ${row.name}, but the request only allows products with a confirmed free trial and its page ${trial.excerpt ? `says ${quote(trial.excerpt)}` : "confirms no free trial"}. Recommend an eligible product and update every file that names the recommendation.`,
           );
       }
       if (!row.stated) continue;
       if (!pick.money) {
         if (brief.kind === "file")
-          failures.push(
+          fail(
+            "recommendation",
+            "recommendation:no_cost",
             `${brief.label} recommends ${row.name} without its monthly cost. State ${formatMoney(row.stated.amount, row.stated.currency)} from the table in the recommendation.`,
           );
         continue;
@@ -1045,34 +1123,68 @@ export function checkComparison(input: ComparisonInput): {
         !pick.money.currency ||
         pick.money.currency === row.stated.currency;
       if (!sameAmount || !sameCurrency)
-        failures.push(
+        fail(
+          "recommendation",
+          "recommendation:mismatch",
           `${brief.label} recommends ${row.name} at ${formatMoney(pick.money.amount, pick.money.currency)}, but its table row says ${formatMoney(row.stated.amount, row.stated.currency)}. Make the recommendation match the table.`,
         );
     }
-    const answerPick = recommendationIn(input.answer, unique);
+    const answerPick =
+      input.answer === null ? null : recommendationIn(input.answer, unique);
     if (
       stated &&
       answerPick &&
       answerPick.row !== stated.row &&
       input.briefDocuments.every((b) => b.kind === "file")
     )
-      failures.push(
+      fail(
+        "recommendation",
+        "recommendation:conflict",
         `The reply recommends ${answerPick.row.name}, but ${recommendations.find((r) => r.pick)!.brief.label} recommends ${stated.row.name}. Recommend the same product in both.`,
       );
+    if (picked && !failed("recommendation"))
+      findings.push({
+        subject: "recommendation",
+        result: "passed",
+        message: `The recommendation of ${picked.name} matches its row.`,
+      });
+  }
+  if (spec.trialOnly && !failed("trial")) {
+    const plan =
+      picked && columns.plan >= 0 ? picked.cells[columns.plan] : undefined;
+    if (
+      !spec.wantsRecommendation ||
+      (picked && bestTrial(picked.evidence, plan).status === "confirmed")
+    )
+      findings.push({
+        subject: "trial",
+        result: "passed",
+        message: "Every trial claim agrees with its page.",
+      });
   }
 
   // Every unknown must be disclosed in the final reply.
-  for (const row of unique.filter((r) => r.unknown)) {
-    const pattern = wordPattern(row.name);
-    const disclosed = sentences(input.answer).some(
-      (s) => GAP_WORDS.test(s) && pattern?.test(s),
-    );
-    if (!disclosed)
-      failures.push(
-        `The reply does not say that ${row.name}'s price is unknown and why. State it in the final reply.`,
+  if (input.answer !== null) {
+    const answer = input.answer;
+    for (const row of unique.filter((r) => r.unknown)) {
+      const pattern = wordPattern(row.name);
+      const disclosed = sentences(answer).some(
+        (s) => GAP_WORDS.test(s) && pattern?.test(s),
       );
+      if (!disclosed)
+        fail(
+          "answer:disclosure",
+          "answer:disclosure",
+          `The reply does not say that ${row.name}'s price is unknown and why. State it in the final reply.`,
+        );
+    }
   }
-  return { failures, exceptions };
+  return {
+    failures,
+    exceptions,
+    rows: unique.flatMap((row) => (row.matched ? [row.matched] : [])),
+    findings,
+  };
 }
 
 function bestTrial(
@@ -1142,9 +1254,11 @@ function checkPrice(
     where: string;
     failures: string[];
     exceptions: string[];
+    /** Push one failure with the name of the branch that fired. */
+    fail: (kind: string, message: string) => void;
   },
 ) {
-  const { spec, columns, sources, failures, exceptions } = context;
+  const { spec, columns, sources, exceptions, fail } = context;
   const cost = columns.cost >= 0 ? (row.cells[columns.cost] ?? "") : "";
   const cited =
     columns.source >= 0 ? urlsIn(row.cells[columns.source] ?? "") : [];
@@ -1171,7 +1285,8 @@ function checkPrice(
       }))
       .find((x) => x.c.length);
     if (derivable) {
-      failures.push(
+      fail(
+        "unknown_derivable",
         `${row.name}: marked unknown, but its page ${derivable.s.url} was read and states a ${spec.billing === "monthly" ? "monthly" : "annual"} price (${quote(derivable.c[0]!.excerpts[0]!)}). Compute its cost from that passage.`,
       );
       return;
@@ -1189,7 +1304,8 @@ function checkPrice(
           reads.some((s) => pageKey(s.url) === pageKey(url)),
       )
     ) {
-      failures.push(
+      fail(
+        "no_source",
         `${row.name}: cite the vendor page actually tried for this unavailable price.`,
       );
       return;
@@ -1200,19 +1316,22 @@ function checkPrice(
         ? `${successful[0].url} was read but states no ${spec.billing === "monthly" ? "monthly" : "annual"} price${spec.seats ? ` for ${spec.seats} users` : ""}`
         : null;
     if (!reason) {
-      failures.push(
+      fail(
+        "never_read",
         `${row.name}: marked unknown, but ${target ? `its page ${target}` : "no page for it"} was never read. Read the vendor's pricing page before marking the price unknown.`,
       );
       return;
     }
     if (!spec.unknownAllowed) {
-      failures.push(
+      fail(
+        "unknown_not_permitted",
         `${row.name}: the price is unconfirmed because ${reason}, and the request requires every price to be confirmed. Confirm it from another page on the vendor's site; otherwise the comparison is incomplete and must be reported as such.`,
       );
       return;
     }
     if (cited.length === 0 && target)
-      failures.push(
+      fail(
+        "no_source",
         `${row.name}: marked unknown without the page that was tried. Put ${target} in its Source column.`,
       );
     exceptions.push(
@@ -1224,7 +1343,8 @@ function checkPrice(
   const dollar = pageCurrency(successful.length ? successful : reads);
   const stated = cellAmount(cost, dollar);
   if (!stated) {
-    failures.push(
+    fail(
+      "cost_cell",
       `${row.name}: the cost cell ${quote(cost || "(empty)")} holds no amount. Give the ${spec.seats ? `monthly total for ${spec.seats} users` : "monthly price"} or mark it Unknown.`,
     );
     return;
@@ -1235,12 +1355,14 @@ function checkPrice(
     currencyWord(currencyCell) ?? stated.currency ?? currencyWord(cost);
   row.stated = { amount: stated.amount, currency };
   if (!currency)
-    failures.push(
+    fail(
+      "currency",
       `${row.name}: ${formatMoney(stated.amount, null)} states no currency. Add the currency the page quotes.`,
     );
 
   if (!cited.length) {
-    failures.push(
+    fail(
+      "no_source",
       `${row.name}: ${formatMoney(stated.amount, currency)} cites no page. Put the address of the vendor page you read in its Source column.`,
     );
     return;
@@ -1249,7 +1371,8 @@ function checkPrice(
     row.item?.url &&
     !cited.some((url) => sameSite(hostOf(url), hostOf(row.item!.url!)))
   )
-    failures.push(
+    fail(
+      "off_site",
       `${row.name}: the price cites ${cited[0]}, which is not on the vendor's site (${hostOf(row.item.url)}). Check it against the vendor's own page.`,
     );
   const evidence = successful.filter((s) =>
@@ -1260,7 +1383,8 @@ function checkPrice(
     const failedCite = sources.find((s) =>
       cited.some((url) => pageKey(url) === pageKey(s.url)),
     );
-    failures.push(
+    fail(
+      failedCite ? "no_evidence" : "never_read",
       failedCite
         ? `${row.name}: ${formatMoney(stated.amount, currency)} has no evidence: ${failedCite.url} could not be read (HTTP ${failedCite.status}). ${spec.unknownAllowed ? "Mark it Unknown or cite a page that was read." : "Confirm it from a page on the vendor's site that can be read."}`
         : `${row.name}: ${formatMoney(stated.amount, currency)} cites ${cited[0]}, which was never read. Read that page or cite the page the price came from.`,
@@ -1295,7 +1419,8 @@ function checkPrice(
     );
     if (chosen.length) pool = options.filter((c) => chosen.includes(c.plan));
     else if (distinct.size > 1) {
-      failures.push(
+      fail(
+        "plan_ambiguous",
         `${row.name}: its page lists several plans (${plans.filter(Boolean).slice(0, 4).join(", ") || "unnamed"}) with different prices, and the row does not say which one ${formatMoney(stated.amount, currency)} uses. Name the plan in the row.`,
       );
       return;
@@ -1309,6 +1434,25 @@ function checkPrice(
   );
   if (match) {
     row.verified = true;
+    const page = evidence.find((s) =>
+      candidates(readPricing(s.passage), spec.seats, spec.billing).some(
+        (c) =>
+          c.plan === match.plan &&
+          near(c.total, match.total) &&
+          c.currency === match.currency,
+      ),
+    )!;
+    row.matched = {
+      product: row.name,
+      plan: match.plan || null,
+      total: match.total,
+      currency: match.currency,
+      basis: match.basis,
+      url: page.url,
+      sourceId: page.id,
+      seats: spec.seats,
+      stage: "table",
+    };
     return;
   }
   const show = (c: Candidate) =>
@@ -1335,31 +1479,38 @@ function checkPrice(
   const overLimit = pool.find((c) => c.invalid && near(c.total, stated.amount));
   const fix = " Correct the row and every figure that depends on it.";
   if (currencyOnly && currency)
-    failures.push(
+    fail(
+      "currency",
       `${row.name}: the page quotes ${formatMoney(currencyOnly.total, currencyOnly.currency)}, not ${currency}. Use the currency the page states (${quote(currencyOnly.excerpts[0]!)}).${fix}`,
     );
   else if (noMinimum)
-    failures.push(
+    fail(
+      "minimum",
       `${row.name}: ${formatMoney(stated.amount, currency)} ignores the plan's seat minimum. The page gives ${show(noMinimum)}.${fix}`,
     );
   else if (perUser)
-    failures.push(
+    fail(
+      "per_user",
       `${row.name}: ${formatMoney(stated.amount, currency)} is the per-user rate, not the cost${seatsText}. The page gives ${show(perUser)}.${fix}`,
     );
   else if (wrongBasis)
-    failures.push(
+    fail(
+      "basis",
       `${row.name}: ${formatMoney(stated.amount, currency)} uses the ${wrongBasis.billing === "annual" ? "annual-billing" : "monthly-billing"} price (${quote(wrongBasis.excerpts[0]!)}). ${right ? `On ${spec.billing === "monthly" ? "monthly" : "annual"} billing the page gives ${right}${seatsText}.` : `Find the ${spec.billing === "monthly" ? "monthly" : "annual"} option or document why it is unavailable.`}${fix}`,
     );
   else if (overLimit)
-    failures.push(
+    fail(
+      "over_limit",
       `${row.name}: ${formatMoney(stated.amount, currency)} uses a plan that ${overLimit.invalid} (${quote(overLimit.excerpts[0]!)}), so it does not cover ${spec.seats} users.${fix}`,
     );
   else if (right)
-    failures.push(
+    fail(
+      "mismatch",
       `${row.name}: ${formatMoney(stated.amount, currency)} does not follow from its page. It gives ${right}${seatsText}.${fix}`,
     );
   else
-    failures.push(
+    fail(
+      "unsupported",
       `${row.name}: ${formatMoney(stated.amount, currency)} is not supported by ${evidence[0]!.url}: the captured page states no ${spec.billing === "monthly" ? "monthly-billing" : "annual-billing"} price that gives this figure${seatsText}. Quote the plan's ${spec.billing === "monthly" ? "monthly" : "annual"} rate from the page${spec.unknownAllowed ? " or mark it Unknown with the reason" : ""}.`,
     );
 }

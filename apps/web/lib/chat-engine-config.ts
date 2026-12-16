@@ -36,6 +36,8 @@ export function urlReaderConfig(): UrlReaderConfig {
   return {
     firecrawlApiKey: process.env.FIRECRAWL_API_KEY,
     jinaApiKey: process.env.JINA_API_KEY,
+    // Ask Jina Reader not to cache what SignLoop reads (the gateway does not set this).
+    jinaDoNotTrack: true,
   };
 }
 

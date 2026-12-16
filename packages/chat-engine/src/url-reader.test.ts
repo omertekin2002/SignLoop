@@ -59,6 +59,51 @@ it("uses Jina Reader when Firecrawl is not configured and truncates long pages",
   expect(result.content).toHaveLength(MAX_PAGE_CHARACTERS);
 });
 
+const jinaPage = () =>
+  json({ code: 200, data: { title: "Page", url: "https://site.test/p", content: "Body" } });
+
+it("asks Jina Reader not to cache with DNT: 1 only when jinaDoNotTrack is set", async () => {
+  const fetchMock = vi.fn().mockImplementation(async () => jinaPage());
+  vi.stubGlobal("fetch", fetchMock);
+
+  await readUrl("https://site.test/p", { config: { jinaApiKey: "jina-key", jinaDoNotTrack: true } });
+  expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+    Accept: "application/json",
+    "X-Return-Format": "markdown",
+    Authorization: "Bearer jina-key",
+    DNT: "1",
+  });
+
+  for (const off of [{}, { jinaDoNotTrack: false }]) {
+    fetchMock.mockClear();
+    await readUrl("https://site.test/p", { config: off });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://r.jina.ai/https://site.test/p");
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      Accept: "application/json",
+      "X-Return-Format": "markdown",
+    });
+  }
+  fetchMock.mockClear();
+  await readUrl("https://site.test/p");
+  expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("DNT");
+});
+
+it("sends DNT to Jina Reader on a Firecrawl fallback but never to Firecrawl", async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(json({ success: false }, 500))
+    .mockResolvedValueOnce(jinaPage());
+  vi.stubGlobal("fetch", fetchMock);
+  const result = await readUrl("https://site.test/p", {
+    config: { firecrawlApiKey: "fc-test", jinaDoNotTrack: true, quietFallback: true },
+  });
+  expect(result.provider).toBe("jina");
+  expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.firecrawl.dev/v2/scrape");
+  expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("DNT");
+  expect(fetchMock.mock.calls[1]?.[0]).toBe("https://r.jina.ai/https://site.test/p");
+  expect(fetchMock.mock.calls[1]?.[1]?.headers).toHaveProperty("DNT", "1");
+});
+
 it("prefers Firecrawl when configured and falls back to Jina when it fails", async () => {
   config.firecrawlApiKey = "fc-test";
   const fetchMock = vi

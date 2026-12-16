@@ -1,9 +1,12 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { flushStorageDeletions } from "@/lib/storage-cleanup";
 
-// Vercel Cron calls this once a day (vercel.json). It runs all daily maintenance:
-// the storage-deletion outbox and, beside it, the chat task recovery sweep, the
-// daily backstop for .github/workflows/chat-task-recovery.yml.
+// Vercel Cron calls this once a day (vercel.json), and because Hobby crons run
+// only daily, an operator's timer also triggers it hourly with
+// `vercel crons run /api/cron/storage-cleanup`. Each call runs the
+// storage-deletion outbox and, beside it, the chat task recovery sweep, which is
+// the scheduled recovery for durable tasks. A sweep wakes the database for
+// minutes, so nothing triggers it more often than hourly in production.
 export const maxDuration = 300;
 
 const BATCH_SIZE = 20;

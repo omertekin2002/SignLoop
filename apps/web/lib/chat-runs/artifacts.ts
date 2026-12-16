@@ -23,6 +23,10 @@ type Scope = Pick<RunRow, "userId" | "threadId" | "id">;
 const selector = `JOIN chat_runs r ON r.id=a.run_id JOIN chat_threads t ON t.id=r.thread_id
   WHERE t.user_id=$1 AND t.id=$2 AND r.id=$3`;
 const args = (run: Scope) => [run.userId, run.threadId, run.id];
+/** The owner scope every run-rooted read uses: append it after `FROM <table> a`, pass
+ * `ownedRunArgs(run)` as $1-$3, and number further parameters from $4. */
+export const OWNED_RUN = selector;
+export const ownedRunArgs = args;
 
 export async function getActions(run: Scope, batch?: number) {
   await ensureSchema();
@@ -39,14 +43,31 @@ export async function readSources(run: Scope): Promise<SourceCapture[]> {
   await ensureSchema();
   const result = await sql.query<SourceCapture>(
     `SELECT a.id, a.action_id AS "actionId",a.source_url AS url,a.title,a.status,a.passage,a.digest,
-      a.browser_state AS "browserState",a.screenshot_digest AS "screenshotDigest"
+      a.browser_state AS "browserState",a.screenshot_digest AS "screenshotDigest",
+      a.browser_session AS "browserSession",a.browser_location AS "browserLocation",
+      a.browser_steps AS "browserSteps"
       FROM chat_run_sources a ${selector} ORDER BY a.captured_at,a.id`,
     args(run),
   );
-  return result.rows.map(({ browserState, screenshotDigest, ...source }) =>
-    browserState && screenshotDigest
-      ? { ...source, browserState, screenshotDigest }
-      : source,
+  // Keys are added only when set, so a capture without a browser session reads exactly as it did
+  // before migration 043 (evidence digests and prompts stay byte-identical).
+  return result.rows.map(
+    ({
+      browserState,
+      screenshotDigest,
+      browserSession,
+      browserLocation,
+      browserSteps,
+      ...source
+    }) => ({
+      ...source,
+      ...(browserState && screenshotDigest
+        ? { browserState, screenshotDigest }
+        : {}),
+      ...(browserSession
+        ? { browserSession, browserLocation, browserSteps }
+        : {}),
+    }),
   );
 }
 
@@ -113,6 +134,9 @@ export type NewDraft = {
   expectedVersion?: string;
   object?: StagedChatObject;
 };
+/** A capture to save. A browser session's capture also sets `browserSession` (the
+ * `browser_open` action's ID), `browserLocation` and `browserSteps` (1-9 entries), all three or
+ * none (043's `chat_browser_session` check). */
 export type NewCapture = Omit<
   SourceCapture,
   "actionId" | "digest" | "screenshotDigest"
@@ -160,8 +184,9 @@ export async function saveCapture(
   source: NewCapture,
 ) {
   await db.query(
-    `INSERT INTO chat_run_sources(run_id,action_id,id,source_url,title,passage,status,digest,browser_state,screenshot)
-     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,decode($10,'base64'))`,
+    `INSERT INTO chat_run_sources(run_id,action_id,id,source_url,title,passage,status,digest,browser_state,screenshot,
+       browser_session,browser_location,browser_steps)
+     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,decode($10,'base64'),$11,$12,$13::jsonb)`,
     [
       run.id,
       actionId,
@@ -173,6 +198,9 @@ export async function saveCapture(
       digest(source.passage),
       source.browserState ?? null,
       source.screenshot?.toString("base64") ?? null,
+      source.browserSession ?? null,
+      source.browserLocation ?? null,
+      source.browserSteps ? JSON.stringify(source.browserSteps) : null,
     ],
   );
 }

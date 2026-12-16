@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { canStartTask, canWork, taskContractsEnabled } from "./policy";
 import { answerApproval } from "./approvals";
+import { carryForUpdate } from "./records";
 import { storableText } from "./text";
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
 import {
@@ -214,9 +215,13 @@ export async function submitCommand(
         if (run.work.amendments.length >= 12) throw new RunError("capacity");
         goalVersion++;
         // Invalidate every verdict and proposal. Preserve the source and draft ledgers and
-        // complete exchanges, never a pending call without its result.
+        // complete exchanges, never a pending call without its result. Passing checks the
+        // update cannot affect stay, under their old goal version, so the worker can reuse
+        // their sources; they never count for publication. Every other record, the reviews,
+        // blockers and assumptions are logged as set aside. The check sequence carries over.
         work = {
           ...initialWork(),
+          ...carryForUpdate(run.work, action.text, goalVersion),
           history: run.work.history,
           discardedDrafts: run.work.discardedDrafts,
           amendments: [...run.work.amendments, action.text],

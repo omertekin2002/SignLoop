@@ -165,9 +165,65 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
     status: "passed", feedback: `Matches ${tag}`, sourceIds: ["source-1"],
   };
   const assumptions = [`Prices in USD ${tag}`];
+  // Check history (WP2): each record, invalidation and blocker keeps digests, input sets, its
+  // verifier, failure kind, verified row and sequence beside the named fields, and the checkpoint
+  // keeps coverage, review points, strikes, focus and a working summary. All of it stays private.
+  const records = [
+    {
+      requirementId: "price", subject: `row:Vendor ${tag}`, family: "comparison", goalVersion: 2,
+      inputDigest: secret("record-input"), outputs: [`table.txt@${secret("record-output")}`],
+      outputDigest: secret("record-output-digest"), verifier: secret("record-verifier"), result: "passed",
+      evidence: ["source-1"], feedback: `Row matches ${tag}`, kind: secret("record-kind"),
+      row: { product: secret("row-product"), plan: null, total: 9, currency: "USD", basis: secret("row-basis"),
+        url: `https://vendor.test/${secret("row-url")}`, sourceId: "source-1", seats: null, stage: "table" },
+      seq: 3, secret: secret("record-key"),
+    },
+    {
+      requirementId: null, subject: "answer:citation", family: "answer", goalVersion: 2,
+      inputDigest: secret("answer-input"), outputs: [], outputDigest: secret("answer-output"),
+      verifier: secret("answer-verifier"), result: "failed", evidence: [], feedback: `Cite the page ${tag}`,
+      note: `A citation didn't match ${tag}`, seq: 3,
+    },
+    // Without the fields the export names, an entry is left out whole.
+    { family: "files", result: "failed", feedback: secret("record-without-subject") },
+  ];
+  const invalidations = [
+    {
+      seq: 2, goalVersion: 1, requirementId: "price", subject: `row:Vendor ${tag}`, verifier: secret("invalidation-verifier"),
+      reason: "affected_by_update", detail: `Affected by your update ${tag}`, secret: secret("invalidation-key"),
+    },
+    { seq: 2, goalVersion: 1, subject: "table", detail: secret("invalidation-without-reason") },
+  ];
+  const blockers = [
+    {
+      requirementId: "price", subject: `row:Other ${tag}`, goalVersion: 2, seq: 3, kind: "source_unreadable",
+      reason: `The page could not be read ${tag}`, unblock: `Paste the price ${tag}`, secret: secret("blocker-key"),
+    },
+    { requirementId: null, subject: "answer:citation", goalVersion: 2, reason: secret("blocker-without-requirement") },
+  ];
+  const improvements = [`Add annual prices ${tag}`, { text: secret("improvement-object") }];
   // What the export keeps of them: named fields only.
   const requirements = [{ id: "price", instruction: 0, criterion: requirement.criterion, evidence: requirement.evidence, dependsOn: [], exception: null }];
   const checks = [{ requirementId: "price", goalVersion: 2, status: "passed", feedback: check.feedback, sourceIds: ["source-1"] }];
+  const checkHistory = {
+    records: [
+      {
+        requirementId: "price", subject: `row:Vendor ${tag}`, goalVersion: 2, check: "comparison", result: "passed",
+        feedback: `Row matches ${tag}`, note: null, evidence: ["source-1"],
+      },
+      {
+        requirementId: null, subject: "answer:citation", goalVersion: 2, check: "answer", result: "failed",
+        feedback: `Cite the page ${tag}`, note: `A citation didn't match ${tag}`, evidence: [],
+      },
+    ],
+    invalidations: [
+      { requirementId: "price", subject: `row:Vendor ${tag}`, goalVersion: 1, reason: "affected_by_update", detail: `Affected by your update ${tag}` },
+    ],
+    blockers: [
+      { requirementId: "price", subject: `row:Other ${tag}`, goalVersion: 2, reason: `The page could not be read ${tag}`, unblock: `Paste the price ${tag}` },
+    ],
+    improvements: [`Add annual prices ${tag}`],
+  };
   const completedRunId = (await db.query<{ id: string }>(
     `INSERT INTO chat_runs(thread_id, turn_id, input_json, input_digest, budget_minutes, status, goal_version,
        state_version, work_json, previous_work, usage_json, event_seq, command_seq, last_message, workflow_id,
@@ -181,6 +237,16 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
       "c".repeat(64),
       {
         amendments: [`Amend ${tag}`], requirements: [requirement], checks: [check], assumptions,
+        records, invalidations, blockers, improvements,
+        inputSets: { [secret("input-set-digest")]: [secret("input-set-id")] },
+        coverage: [{ key: "seats:12", kind: "seats", words: secret("coverage-words"), check: secret("coverage-check"), requirementId: "price", by: "check" }],
+        reviewPoints: [secret("review-point")],
+        summary: { earlier: [secret("summary-line")], status: secret("summary-status") },
+        strikes: { [secret("strike-item")]: { kind: secret("strike-kind"), count: 2, inputDigest: secret("strike-input") } },
+        focus: { requirementId: "price", subject: secret("focus-subject") },
+        gaps: [{ requirementId: "price", subject: secret("gap-subject"), goalVersion: 2, seq: 3, kind: "generic", reason: secret("gap-reason"), unblock: secret("gap-unblock") }],
+        ending: { status: "partial", reason: secret("ending-reason"), kind: "partial" },
+        policy: 2, verifiedSeq: 2, checkSeq: 3, best: 4,
         history: [{ role: "assistant", content: secret("history") }], candidate: { text: secret("candidate") },
         next: "finish",
       },
@@ -338,7 +404,7 @@ async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: 
   );
   return {
     completedRunId, activeRunId, runIds: [completedRunId, activeRunId], requestFile, requirements, checks, assumptions,
-    localActionId: actionId("local"), deniedActionId: actionId("external"), sourceId, passage, fileId,
+    checkHistory, localActionId: actionId("local"), deniedActionId: actionId("external"), sourceId, passage, fileId,
     versionIds, drafts, captureId, capture,
     research: { delegationId, childIds, sourceId: researchSourceId, passage: researchPassage },
   };
@@ -5674,20 +5740,23 @@ describe.skipIf(!connectionString)("database integration", () => {
 
       // Tasks: the request, goal, owner instructions, progress, decided changes, captured sources
       // and every draft version, in task order.
-      const { requestFile, requirements, checks, assumptions } = owner.runs;
+      // Its check history, blockers and optional ideas export by name only (WP2).
+      const { requestFile, requirements, checks, assumptions, checkHistory } = owner.runs;
       expect(data.chatRuns).toEqual([
         {
           id: owner.runs.completedRunId, threadId: owner.thread.id, status: "completed",
           statusMessage: `Verified ${owner.tag}`, budgetMinutes: 30, goalVersion: 2,
           requestText: `Compare ${owner.tag}`,
           requestFiles: [{ id: requestFile.id, name: requestFile.name, mediaType: requestFile.mediaType, size: requestFile.size }],
-          requirements, checks, assumptions, userMessageId: owner.turn[0]!.id, assistantMessageId: owner.turn[1]!.id,
+          requirements, checks, assumptions, ...checkHistory,
+          userMessageId: owner.turn[0]!.id, assistantMessageId: owner.turn[1]!.id,
           createdAt: expect.any(Date), startedAt: expect.any(Date), deadlineAt: expect.any(Date), completedAt: expect.any(Date),
         },
         {
           id: owner.runs.activeRunId, threadId: owner.thread.id, status: "working",
           statusMessage: `Working ${owner.tag}`, budgetMinutes: 60, goalVersion: 1,
-          requestText: `Follow up ${owner.tag}`, requestFiles: [], requirements: [], checks: [], assumptions: [],
+          requestText: `Follow up ${owner.tag}`, requestFiles: [], requirements: [], checks: [],
+          records: [], invalidations: [], blockers: [], assumptions: [], improvements: [],
           userMessageId: null, assistantMessageId: null,
           createdAt: expect.any(Date), startedAt: expect.any(Date), deadlineAt: expect.any(Date), completedAt: null,
         },
@@ -5848,6 +5917,8 @@ describe.skipIf(!connectionString)("database integration", () => {
         [owner.runs.completedRunId, `Compare ${owner.tag}`, 2, 2, 2],
         [owner.runs.activeRunId, `Follow up ${owner.tag}`, 0, 1, 0],
       ]);
+      expect(tasksJson[0]).toMatchObject(owner.runs.checkHistory);
+      expect(tasksJson[1]).toMatchObject({ records: [], invalidations: [], blockers: [], improvements: [] });
       const taskFolder = `files/chats/${owner.thread.id}/tasks/${owner.runs.completedRunId}`;
       expect(tasksJson[0]!.sources).toEqual([
         expect.objectContaining({ id: owner.runs.sourceId }),

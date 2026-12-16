@@ -1,5 +1,5 @@
 import { database, db, setupTaskDatabase, taskOwner } from "./test-database";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { task, type Output } from "./test-worker";
 import {
@@ -22,12 +22,19 @@ import {
   storedAnalysis,
 } from "../fixtures/clarify-analysis";
 import { admissionLimits } from "../inference-policy";
-import { acceptRun, getRunSnapshot } from "./store";
+import { acceptRun, getRunEvents, getRunSnapshot } from "./store";
 import { getActions } from "./artifacts";
 import { submitCommand } from "./commands";
 import { claimOperation, saveStep } from "./operations";
 import { prepareAction } from "./decide";
 import { taskContext } from "./context";
+import type { RunWork } from "./types";
+import comparisonCase from "@/evals/agent/cases/vendor-comparison-04.json";
+import oracle from "@/evals/agent/oracle/vendor-comparison-04.json";
+import {
+  frozenReaderResponse,
+  loadFrozenSourceSet,
+} from "@/evals/agent/sources";
 
 const text =
   "Either party may terminate this agreement on thirty days' written notice.";
@@ -351,6 +358,32 @@ database("timed contract turns and signed operations", () => {
         .filter((n) => n === "set_jurisdiction" || n === "save_notes"),
     ).toEqual([]);
     expect(t.reviews).toEqual([]);
+  });
+
+  it("keeps the owner's declined operations, with their inputs, in the next decision's state", async () => {
+    const t = await batch("I made no changes.");
+    await t.decide(false, false);
+    await t.drain();
+    // The prompt holds the state as JSON inside a JSON string, so quotes may be escaped.
+    const state = t.prompts[2]!.replace(/\\+"/g, '"');
+    const declined = state.match(/"declined":(\[.*?\])/)?.[1];
+    expect(declined).toBeDefined();
+    expect(JSON.parse(declined!)).toEqual([
+      {
+        tool: "save_notes",
+        input: { contractId: t.contractId, ...note, expectedUpdatedAt: null },
+        goal: 1,
+      },
+      {
+        tool: "set_jurisdiction",
+        input: {
+          contractId: t.contractId,
+          jurisdiction: "England and Wales",
+          expectedUpdatedAt: null,
+        },
+        goal: 1,
+      },
+    ]);
   });
 
   it("rolls back the mutation and receipt together on a failure between them, then reclaims safely", async () => {
@@ -774,7 +807,18 @@ database("timed contract turns and signed operations", () => {
             : "I recorded your decision and set the confirmed party.",
       { owner, focusContractId: contractId },
     );
+    // The batch's read_contract runs before the approvals appear (WP2 §2.7): plan, two
+    // decisions, two reads of the first batch, then this batch's read.
     await t.advanceMany(5);
+    expect(await t.snapshot()).toMatchObject({
+      status: "working",
+      message: "Working on the independent steps before your approval",
+    });
+    // The clock freezes only once the owner is asked.
+    expect((await t.load()).expiresAt).toBeNull();
+    await t.advanceMany(1);
+    expect((await t.snapshot())?.status).toBe("needs_input");
+    expect((await t.load()).expiresAt).not.toBeNull();
     const approvals = (await t.snapshot())?.approvals;
     expect(approvals).toMatchObject([
       { tool: "record_decision", input: { itemLabel: "Term: Not specified" } },
@@ -881,5 +925,234 @@ database("timed contract turns and signed operations", () => {
         )
       )?.at(-1)?.pendingApprovals,
     ).toEqual(pendingApprovals);
+  });
+});
+
+const sources = loadFrozenSourceSet("scheduling-vendors");
+const comparisonRequest = comparisonCase.turns[0]!.user;
+const reads = oracle.steps[0]!.tool_calls!;
+const NOTES = "Write a TXT note and a PDF summary about spring.";
+
+/** WP2's completion loop through the worker (§2.2, §2.4-§2.7). */
+database("WP2 completion loop", () => {
+  setupTaskDatabase();
+  beforeEach(() => {
+    vi.stubEnv("CHAT_TASK_WORKERS", "1");
+    vi.stubEnv("CHAT_TASK_STARTS", "1");
+    vi.stubEnv("CHAT_TASK_PARALLEL_READS", "0");
+    vi.stubEnv("BRAVE_SEARCH_API_KEY", "");
+    vi.stubEnv("FIRECRAWL_API_KEY", "");
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("JINA_API_KEY", "");
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const res = frozenReaderResponse(
+        sources,
+        input instanceof Request ? input.url : String(input),
+      );
+      if (!res) throw Error("Unexpected network request");
+      return res.response;
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const messages = async (t: { userId: string; id: string }) =>
+    (await getRunEvents(t.userId, t.id, 0))!.events.map((e) => e.message);
+
+  it("checks a draft batch inline with no extra operation, then blocks the item that fails three times", async () => {
+    const t = await task(NOTES, (i) =>
+      i === 0
+        ? [
+            {
+              name: "create_file",
+              input: { name: "note", format: "txt", content: "Spring" },
+            },
+          ]
+        : "Done.",
+    );
+    await t.advanceMany(3);
+    const checked = await t.load();
+    // Plan, decision and draft: the inline check used no claim of its own.
+    expect(checked.usage.attempts).toBe(3);
+    expect(checked.work.next).toBe("decide");
+    expect(checked.work.feedback).toBe(
+      "Fix this first: The request asks for a PDF, and no readable PDF file was created. Create it.",
+    );
+    expect(
+      checked.work.records?.map((r) => `${r.family} ${r.subject} ${r.result}`),
+    ).toEqual(
+      expect.arrayContaining([
+        "files file:pdf failed",
+        "files file:txt passed",
+      ]),
+    );
+    expect(checked.message).toBe(
+      "Checked 0 of 1 requirements so far · 1 to fix.",
+    );
+    await t.drain();
+    expect(t.prompts).toHaveLength(4);
+    expect(t.prompts[1]).toContain("Fix this first");
+    expect(t.prompts[3]).toContain("This approach has stalled");
+    expect((await t.snapshot())?.status).toBe("blocked");
+    expect(t.reviews).toHaveLength(0);
+    expect(await messages(t)).toContain("Blocked: the PDF.");
+  });
+
+  it("writes evidence records after every batch, without opening a draft", async () => {
+    const t = await task(
+      "Use my attached document. Tell me the season.",
+      (i, run) =>
+        i === 0
+          ? [{ name: "read_file", input: { fileId: run.input.files[0]!.id } }]
+          : "Spring.",
+      { document: "The season is spring." },
+    );
+    await t.advanceMany(3);
+    const run = await t.load();
+    const document = run.input.files[0]!.id;
+    expect(run.work.records).toEqual([
+      expect.objectContaining({
+        family: "evidence",
+        subject: `document:${document}`,
+        result: "passed",
+        requirementId: run.work.requirements[0]!.id,
+        verifier: "evidence-v1",
+      }),
+    ]);
+    expect(run.work.coverage?.map((s) => s.kind)).toEqual(["documents"]);
+    await t.drain();
+    expect((await t.snapshot())?.status).toBe("completed");
+  });
+
+  it("names how many vendors' prices serial reads found", async () => {
+    // Slotwise and Bookwell: both pages state one monthly price for 12 people.
+    const t = await task(comparisonRequest, (i) =>
+      i === 0 ? [reads[0]!, reads[2]!] : "Unexpected",
+    );
+    await t.advanceMany(4);
+    expect(await messages(t)).toEqual(
+      expect.arrayContaining([
+        "Prices found for 1 of 8 products",
+        "Prices found for 2 of 8 products",
+      ]),
+    );
+    expect(
+      (await t.load()).work.records?.filter((r) =>
+        r.subject.startsWith("found:"),
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("offers the note tools, records an assumption and an idea, refuses a link and names checklist gaps", async () => {
+    const t = await task(NOTES, (i) =>
+      i === 0
+        ? [
+            {
+              name: "update_plan",
+              input: {
+                items: [{ text: "Write the TXT note", status: "in_progress" }],
+              },
+            },
+            {
+              name: "note_assumption",
+              input: { text: "Spring means the season, not a water source." },
+            },
+            {
+              name: "suggest_improvement",
+              input: { text: "Add a picture from www.example.com." },
+            },
+            {
+              name: "suggest_improvement",
+              input: { text: "Add a short poem about blossoms." },
+            },
+          ]
+        : "Unexpected",
+    );
+    await t.advanceMany(7);
+    expect(t.tools[0]).toEqual(
+      expect.arrayContaining(["note_assumption", "suggest_improvement"]),
+    );
+    expect(t.prompts[0]).toContain(
+      "Never retry an item marked blocked; finish the other items instead.",
+    );
+    const actions = await getActions(t);
+    expect(actions.map((a) => [a.tool, a.state, a.result])).toEqual([
+      ["update_plan", "succeeded", { saved: true, missing: ["1 PDF"] }],
+      ["note_assumption", "succeeded", { saved: true }],
+      [
+        "suggest_improvement",
+        "failed",
+        { error: "Write the idea as plain text without links or identifiers." },
+      ],
+      ["suggest_improvement", "succeeded", { saved: true }],
+    ]);
+    const run = await t.load();
+    expect(run.work.assumptions).toEqual([
+      "Spring means the season, not a water source.",
+    ]);
+    expect(run.work.improvements).toEqual(["Add a short poem about blossoms."]);
+    expect(t.prompts[1]).toContain("Add a short poem about blossoms.");
+    expect(t.prompts[1]).toMatch(/\\?"improvements\\?":/);
+  });
+
+  it("puts uncovered points to the reviewer and records each verdict", async () => {
+    const t = await task(
+      "Draft an email to Alice Smith about the lease renewal.",
+      () => "Dear Alice Smith, shall we renew the lease for another year?",
+    );
+    await t.drain();
+    expect((await t.snapshot())?.status).toBe("completed");
+    expect(t.reviews).toHaveLength(1);
+    expect(t.reviews[0]).toContain(
+      "Points to confirm from the owner's wording",
+    );
+    expect(t.reviews[0]).toMatch(
+      /[0-9a-f]{16}: Alice Smith → Addressed to Alice Smith/,
+    );
+    expect(t.reviews[0]).toContain(
+      "Check each listed point against the result.",
+    );
+    const work = (
+      await db().query<{ work: RunWork }>(
+        "SELECT work_json AS work FROM chat_runs WHERE id=$1",
+        [t.id],
+      )
+    ).rows[0]!.work;
+    expect(work.reviewPoints).toEqual(["recipient:alice smith"]);
+    expect(
+      work.records
+        ?.filter((r) => r.family === "review")
+        .map((r) => [r.requirementId, r.subject, r.result, r.verifier]),
+    ).toEqual(
+      work.requirements.map((r) => [r.id, "review", "passed", "review-v2"]),
+    );
+  });
+
+  it("keeps replay-dropped calls as working-summary lines", async () => {
+    const text = Array.from(
+      { length: 12 },
+      (_, i) => `Section ${i + 1}. ` + "Account details. ".repeat(700),
+    ).join("\n");
+    const t = await task(
+      "Use only my attached document. Report the last section's number.",
+      (i, run) =>
+        i < 6
+          ? [0, 1].map((half) => ({
+              name: "read_file",
+              input: {
+                fileId: run.input.files[0]!.id,
+                offset: (i * 2 + half) * 12_000,
+              },
+            }))
+          : "Section 12.",
+      { document: text },
+    );
+    await t.advanceMany(1 + 6 * 3);
+    const run = await t.load();
+    expect(run.work.summary?.earlier).toEqual([
+      "read_file internal-notes.txt → succeeded",
+    ]);
+    await t.advanceMany(1);
+    expect(t.prompts.at(-1)).toMatch(/\\?"summary\\?":/);
+    expect(t.prompts.at(-1)).toContain("read_file internal-notes.txt");
   });
 });

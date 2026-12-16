@@ -31,6 +31,20 @@ export {
   type WebSearchToolConfig,
 } from "./chat";
 export {
+  allToolNotes,
+  buildToolInstructions,
+  chatInstructionPreamble,
+  composeChatInstructions,
+  mergeAgentMessages,
+  NO_TOOLS_INSTRUCTIONS,
+  planStepTools,
+  SELECTED_STRICT_RESEARCH_INSTRUCTIONS,
+  STRICT_RESEARCH_INSTRUCTIONS,
+  toModelMessages,
+  toolNotesFor,
+  type ToolNoteEntry,
+} from "./chat-prompt";
+export {
   createRoutedModel,
   DEFAULT_FIRST_CHUNK_TIMEOUT_MS,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
@@ -104,6 +118,11 @@ export {
   safeProviderFailureMetadata,
   type SafeProviderFailure,
 } from "./provider-failure";
+export {
+  MAX_RETRY_HINT_MS,
+  parseRetryAfter,
+  providerRetryHint,
+} from "./retry-hint";
 export {
   parseResearchMode,
   RESEARCH_MODES,

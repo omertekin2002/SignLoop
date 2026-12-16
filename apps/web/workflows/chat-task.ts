@@ -1,6 +1,13 @@
 import { createHook, getWorkflowMetadata, sleep } from "workflow";
 import type { TaskStep } from "../lib/chat-runs/dispatch";
+// Import-free, so the Workflow bundle can load it.
+import {
+  stepFailureDelay,
+  TASK_SLEEP_CAP_MS,
+} from "../lib/chat-runs/schedule-policy";
 import type { Dispatch, WorkerIdentity } from "../lib/chat-runs/types";
+
+export { TASK_SLEEP_CAP_MS };
 
 /** Opaque and deterministic per dispatch generation. A rotated key gets a new
  * token, so a fenced run can never receive the next generation's wakes. */
@@ -16,9 +23,6 @@ export type TaskWake = typeof TASK_WAKE;
 export const TASK_MAX_ITERATIONS = 250;
 export const TASK_HANDOFF_ATTEMPTS = 20;
 export const TASK_MAX_HANDOFFS = 6;
-export const TASK_SLEEP_CAP_MS = 15 * 60_000;
-// Together longer than a worker lease, so a lost attempt has expired before the last try.
-const FAILURE_DELAYS_MS = [5_000, 30_000, 120_000];
 
 // Steps load the database and model code lazily. The Workflow bundle never
 // includes them, and dispatch.ts can import this file without an import cycle.
@@ -82,7 +86,9 @@ export async function chatTask(dispatch: Dispatch, handoffs = 0) {
     const next = await advanceStep(worker, bind);
     if (next.state === "done") return { ended: "done" as const };
     if (next.state === "failed") {
-      const delay = FAILURE_DELAYS_MS[failures++];
+      // 5, 30 and 120 s with up to 20 % jitter, together longer than a worker lease, so a lost
+      // attempt has expired before the last try. Math.random is seeded per Workflow run.
+      const delay = stepFailureDelay(failures++, Math.random);
       if (delay === undefined) return { ended: "released" as const };
       await sleep(delay);
       continue;

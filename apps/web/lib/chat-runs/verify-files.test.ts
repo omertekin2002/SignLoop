@@ -909,3 +909,302 @@ describe("pricing evidence", () => {
     expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
+
+describe("verifyTaskFiles: findings", () => {
+  /** "subject kind result" for every finding, sorted. */
+  const shape = (result: Awaited<ReturnType<typeof verify>>) =>
+    (result.findings ?? [])
+      .map((f) => [f.subject, f.kind, f.result].filter(Boolean).join(" "))
+      .sort();
+
+  it("records a passing finding for every item a correct first attempt satisfies", async () => {
+    const result = await verify();
+    expect(shape(result)).toEqual([
+      "file:pdf passed",
+      "file:txt passed",
+      "pages:pdf passed",
+      "recommendation passed",
+      "row:Bookwell passed",
+      "row:Cadence Hub row:exception exception",
+      "row:Calendrome passed",
+      "row:Meetfold passed",
+      "row:Pinpoint Rooms passed",
+      "row:Quorum Book passed",
+      "row:Slotwise passed",
+      "row:Tandem Slots passed",
+      "table passed",
+    ]);
+    // A verified row carries the page's figure and the capture it was read from.
+    expect(
+      result.findings!.find((f) => f.subject === "row:Pinpoint Rooms"),
+    ).toMatchObject({
+      evidence: ["source-7"],
+      row: {
+        product: "Pinpoint Rooms",
+        plan: "Team",
+        total: 120,
+        currency: "EUR",
+        url: "https://pinpointrooms.example.net/pricing",
+        sourceId: "source-7",
+        seats: 12,
+        stage: "table",
+      },
+    });
+    expect(
+      result.findings!.find((f) => f.subject === "file:txt")!.outputs,
+    ).toEqual([expect.stringMatching(/^scheduling-comparison\.txt@[0-9a-f]{16}$/)]);
+  });
+
+  it("names the branch that fired for each failure, beside unchanged failure text", async () => {
+    const annual = await verify({
+      files: [
+        await draft(
+          "txt",
+          table({
+            calendrome:
+              "| Calendrome | Pro | $7 per user per month | 84.00 | USD | No | https://calendrome.example.org/pricing |",
+          }),
+          "scheduling-comparison",
+        ),
+      ],
+    });
+    expect(
+      annual.findings!.filter((f) => f.result === "failed").map((f) => [f.subject, f.kind]),
+    ).toEqual([
+      ["file:pdf", "file:missing"],
+      ["row:Calendrome", "row:basis"],
+    ]);
+    expect(
+      annual.findings!.filter((f) => f.result === "failed").map((f) => f.message),
+    ).toEqual(annual.failures);
+
+    const rows = await verify({
+      files: [
+        await draft(
+          "txt",
+          table({
+            "quorum-book":
+              "| Quorum Book | Workspace | $5 per seat | 60.00 | USD | 14 days | https://quorumbook.example.com/pricing |",
+            meetfold:
+              "| Meetfold | Standard | $9.50 per user per month | 9.50 | USD | 30 days | https://meetfold.example.com/pricing |",
+            "pinpoint-rooms":
+              "| Pinpoint Rooms | Team | $10 per user per month | 120.00 | USD | 21 days | https://pinpointrooms.example.net/pricing |",
+            "tandem-slots":
+              "| Tandem Slots | Team | $6 per user | 72.00 | USD | 7 days | https://tandemslots.example.net/pricing |",
+            slotwise:
+              "| Slotwise | Team | $8 per user per month | 96.00 | USD | 14 days | https://slotwise.example.com/plans |",
+            bookwell:
+              "| Bookwell | Team | $110 per month | 110.00 | USD | No | Vendor website |",
+          }),
+          "scheduling-comparison",
+        ),
+        await draft(
+          "pdf",
+          brief(RECOMMENDATION.replace("62.00", "72.00")),
+          "scheduling-recommendation",
+        ),
+      ],
+    });
+    const kinds = Object.fromEntries(
+      rows.findings!
+        .filter((f) => f.result === "failed")
+        .map((f) => [f.subject, f.kind]),
+    );
+    expect(kinds).toMatchObject({
+      "row:Meetfold": "row:per_user",
+      "row:Tandem Slots": "row:mismatch",
+      "row:Quorum Book": "row:minimum",
+      "row:Pinpoint Rooms": "row:currency",
+      "row:Slotwise": "row:never_read",
+      "row:Bookwell": "row:no_source",
+    });
+
+    const strict = await verify({
+      request: REQUEST.replace(
+        "Mark unavailable prices as unknown.",
+        "Every price must be confirmed.",
+      ),
+    });
+    expect(
+      strict.findings!.find((f) => f.subject === "row:Cadence Hub"),
+    ).toMatchObject({ kind: "row:unknown_not_permitted", result: "failed" });
+
+    const table_ = await verify({
+      files: [
+        await draft(
+          "txt",
+          table({
+            "pinpoint-rooms": null,
+            slotwise: `${ROWS.slotwise}\n${ROWS.slotwise}\n| Zoomly | Team | $3 per user | 36.00 | USD | No | https://zoomly.example.com/pricing |`,
+          }),
+          "scheduling-comparison",
+        ),
+        await draft("pdf", brief(), "scheduling-recommendation"),
+      ],
+    });
+    expect(
+      table_.findings!.filter((f) => f.subject === "table").map((f) => f.kind),
+    ).toEqual(["table:unrequested", "table:duplicate", "table:missing"]);
+    expect(
+      table_.findings!.some((f) => f.subject === "table" && f.result === "passed"),
+    ).toBe(false);
+
+    const undisclosed = await verify({
+      answer: "Both files are attached. Tandem Slots is the cheapest at 62.00 USD.",
+    });
+    expect(
+      undisclosed.findings!.filter((f) => f.result === "failed"),
+    ).toEqual([
+      expect.objectContaining({
+        subject: "answer:disclosure",
+        kind: "answer:disclosure",
+      }),
+    ]);
+  });
+
+  it("records the trial and recommendation checks after the trial steer", async () => {
+    const request = `${REQUEST}\n\n${TRIAL_STEER}`;
+    expect(shape(await verify({ request }))).toEqual(
+      expect.arrayContaining(["trial passed", "recommendation passed"]),
+    );
+    const calendrome =
+      "Recommendation: Calendrome, at 108.00 USD per month on monthly billing.";
+    const ineligible = await verify({
+      request,
+      files: [
+        await draft("txt", table(), "scheduling-comparison"),
+        await draft("pdf", brief(calendrome), "scheduling-recommendation"),
+      ],
+      answer: `${ANSWER} I recommend Calendrome.`,
+    });
+    expect(shape(ineligible)).toEqual(
+      expect.arrayContaining([
+        "trial trial:ineligible failed",
+        "recommendation passed",
+      ]),
+    );
+    const mismatch = await verify({
+      request,
+      answer: `${ANSWER} I recommend Meetfold for its longer trial.`,
+    });
+    expect(shape(mismatch)).toEqual(
+      expect.arrayContaining([
+        "recommendation recommendation:conflict failed",
+        "trial passed",
+      ]),
+    );
+  });
+
+  it("records excluded formats and page limits as findings", async () => {
+    const changed = REQUEST + "\nMake the table a DOCX instead.";
+    const stale = await verify({ request: changed });
+    expect(shape(stale)).toEqual(
+      expect.arrayContaining(["exclude:txt exclude:present failed"]),
+    );
+    const revised = await verify({
+      request: changed,
+      files: [await draft("docx", table()), await draft("pdf", brief())],
+    });
+    expect(shape(revised)).toEqual(
+      expect.arrayContaining(["exclude:txt passed", "file:docx passed"]),
+    );
+    const notes = Array.from(
+      { length: 40 },
+      (_, i) => `- Note ${i + 1}: prices exclude tax unless stated.`,
+    ).join("\n");
+    const long = await verify({
+      files: [
+        await draft("txt", table(), "scheduling-comparison"),
+        await draft(
+          "pdf",
+          brief(RECOMMENDATION, `\n\n## Notes\n\n${notes}`),
+          "scheduling-recommendation",
+        ),
+      ],
+    });
+    expect(shape(long)).toEqual(
+      expect.arrayContaining(["pages:pdf pages:over failed"]),
+    );
+    expect(shape(long)).not.toContain("pages:pdf passed");
+  });
+
+  it("with answer null, never reads the reply as the table or brief and skips the disclosure check", async () => {
+    const files = [
+      await draft("txt", table(), "scheduling-comparison"),
+      await draft("pdf", brief(), "scheduling-recommendation"),
+    ];
+    const inline = await verifyTaskFiles({
+      request: REQUEST,
+      answer: null,
+      files,
+      sources: captures(),
+    });
+    // The undisclosed unknown is a reply check: with no reply there is nothing to fail.
+    expect(inline.failures).toEqual([]);
+    expect(shape(inline)).toEqual(shape(await verify({ files })));
+    // A table the request wants in a file is never found in the reply.
+    const missing = await verifyTaskFiles({
+      request: REQUEST,
+      answer: null,
+      files: [await draft("pdf", brief(), "scheduling-recommendation")],
+      sources: captures(),
+    });
+    expect(shape(missing)).toEqual([
+      "file:pdf passed",
+      "file:txt file:missing failed",
+      "pages:pdf passed",
+    ]);
+    // When the request names no file format for the table, the comparison waits for the reply.
+    const counted =
+      "Compare these eight scheduling products for 12 people. Check the monthly prices against the vendors’ websites. Give me a comparison table and a one-page PDF with your recommendation. Mark unavailable prices as unknown.";
+    const unformatted = await verifyTaskFiles({
+      request: counted,
+      answer: null,
+      files: [await draft("pdf", brief(), "scheduling-recommendation")],
+      sources: captures(),
+    });
+    expect(shape(unformatted)).toEqual(["file:pdf passed", "pages:pdf passed"]);
+    // It says so, so an inline check keeps the comparison's earlier records.
+    expect(unformatted.comparisonDeferred).toBe(true);
+    expect(inline.comparisonDeferred).toBeUndefined();
+    expect(missing.comparisonDeferred).toBeUndefined();
+    expect(
+      (
+        await verifyTaskFiles({
+          request: counted,
+          answer: ANSWER,
+          files: [await draft("pdf", brief(), "scheduling-recommendation")],
+          sources: captures(),
+        })
+      ).comparisonDeferred,
+    ).toBeUndefined();
+  });
+
+  it("returns no findings when nothing was judged", async () => {
+    const result = await verifyTaskFiles({
+      request: "Write a haiku about autumn.",
+      answer: "A short answer.",
+      files: [],
+      sources: [],
+    });
+    expect(result.findings).toBeUndefined();
+  });
+});
+
+describe("requestedFiles: excluded formats", () => {
+  it("lists withdrawn and excluded formats, sorted, only when there are any", () => {
+    expect(requestedFiles(REQUEST).excluded).toBeUndefined();
+    expect(
+      requestedFiles(`${REQUEST}\nMake the table a DOCX instead.`),
+    ).toEqual({ counts: { pdf: 1, docx: 1 }, pdfMaxPages: 1, excluded: ["txt"] });
+    expect(
+      requestedFiles("Write a summary. Skip the PDF and do not include a TXT.")
+        .excluded,
+    ).toEqual(["pdf", "txt"]);
+    expect(requestedFiles("Make a PDF.\nSkip the PDF.")).toEqual({
+      counts: {},
+      pdfMaxPages: null,
+      excluded: ["pdf"],
+    });
+  });
+});

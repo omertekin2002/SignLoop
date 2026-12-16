@@ -83,7 +83,7 @@ describe("dispatchTask", () => {
     expect(api.start).toHaveBeenCalledWith(
       chatTask,
       [{ id: RUN, dispatchKey: KEY }, 0],
-      { hook: { token, minRetention: "4h" } },
+      { hook: { token, minRetention: "4h" }, experimental_retention: 0 },
     );
     expect(store.confirmDispatch).toHaveBeenCalledWith({
       id: RUN,
@@ -302,6 +302,49 @@ describe("handoffTask", () => {
     api.getHookByToken.mockRejectedValue(new Error("private-lookup-detail"));
     // The key rotated, so this run no longer holds a generation either way.
     expect(await handoffTask(bound, 0)).toBe(true);
+  });
+});
+
+describe("Workflow retention", () => {
+  it("asks the World to delete payloads at the end of every start, handoff included", async () => {
+    // A direct dispatch, a wake with no bound run, the queued turn after
+    // settlement, a handoff and the recovery sweep: every path that starts one.
+    const handed = randomUUID();
+    store.claimDispatches
+      .mockResolvedValueOnce([{ id: RUN, dispatchKey: KEY }])
+      .mockResolvedValueOnce([{ id: RUN, dispatchKey: NEXT_KEY }])
+      .mockResolvedValueOnce([{ id: QUEUED, dispatchKey: KEY }])
+      .mockResolvedValueOnce([{ id: QUEUED, dispatchKey: NEXT_KEY }]);
+    expect(await dispatchTask(RUN)).toBe(true);
+    db.query.mockResolvedValueOnce({
+      rows: [{ dispatchKey: KEY, workflowId: null }],
+    });
+    expect(await wakeTask(RUN)).toBe("dispatched");
+    worker.advanceTask.mockResolvedValueOnce({ state: "done", nextId: QUEUED });
+    expect(await advanceOnce(bound, false)).toEqual({ state: "done" });
+    db.query.mockResolvedValueOnce({
+      rows: [{ id: RUN, dispatchKey: handed }],
+    });
+    expect(await handoffTask(bound, 2)).toBe(true);
+    expect(await recoverTasks()).toEqual({
+      claimed: 1,
+      started: 1,
+      failed: false,
+    });
+    expect(api.start.mock.calls.map(([, args]) => args)).toEqual([
+      [{ id: RUN, dispatchKey: KEY }, 0],
+      [{ id: RUN, dispatchKey: NEXT_KEY }, 0],
+      [{ id: QUEUED, dispatchKey: KEY }, 0],
+      [{ id: RUN, dispatchKey: handed }, 3],
+      [{ id: QUEUED, dispatchKey: NEXT_KEY }, 0],
+    ]);
+    for (const [workflow, [claim], options] of api.start.mock.calls) {
+      expect(workflow).toBe(chatTask);
+      expect(options).toEqual({
+        hook: { token: taskHookToken(claim), minRetention: "4h" },
+        experimental_retention: 0,
+      });
+    }
   });
 });
 

@@ -558,6 +558,21 @@ database("saved tasks on independent devices", () => {
     await t.advanceMany(5);
     await button(phone, /Task details/).click();
     await card(phone).getByText("Recent sources").waitFor();
+    // The requirement list with each state and the request's interpretation, the header's
+    // count and the clock (WP2 §2.13). Nothing is checked yet: no draft exists.
+    await card(phone)
+      .getByText(/^SignLoop checks: 8 products: /)
+      .waitFor();
+    await card(phone).getByText("0 of 4 checked", { exact: true }).waitFor();
+    const requirements = card(phone)
+      .getByRole("heading", { name: "Requirements", exact: true })
+      .locator("xpath=following-sibling::ul[1]/li");
+    const listed = await requirements.allTextContents();
+    expect(listed).toHaveLength(4);
+    for (const item of listed) expect(item).toMatch(/^Pending · /);
+    await card(phone)
+      .getByText(/\d+:\d{2} of 30 min/)
+      .waitFor();
     expect(await card(phone).getByRole("link").count()).toBe(3);
     await visibleControls(phone);
     await expectNoA11yViolations(phone, { theme: "light" });

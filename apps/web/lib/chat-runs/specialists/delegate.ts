@@ -1,4 +1,3 @@
-import { randomInt } from "node:crypto";
 import { tool } from "ai";
 import { z } from "zod";
 import { readSources, type NewCapture } from "../artifacts";
@@ -21,6 +20,8 @@ import {
 import { taskSpecialistsEnabled } from "../policy";
 import { pageKey } from "../pricing-checks";
 import { groupsEnabled, runWave, SAVE_MARGIN_MS } from "../read-groups";
+import { nodeDraw } from "../retry-draw";
+import { readRetryDelay } from "../retry-policy";
 import {
   createTaskResearch,
   researchReservation,
@@ -640,13 +641,9 @@ function delegation(
       sends >= MAX_SENDS
     )
       return null;
-    const delayMs = Math.min(
-      89_999,
-      Math.ceil(
-        Math.max(outcome.retryAfterMs, 2000 * 2 ** (sends - 1)) +
-          randomInt(1000),
-      ),
-    );
+    const delayMs = readRetryDelay(sends - 1, outcome.retryAfterMs, nodeDraw, {
+      capMs: 89_999,
+    });
     const remaining = run.remainingMs - elapsed();
     return remaining - delayMs - STAGE_MAX_MS.wave >=
       Math.max(receipt.floorMs, receipt.stopAtRemainingMs)

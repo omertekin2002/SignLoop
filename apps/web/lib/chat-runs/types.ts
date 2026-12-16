@@ -60,6 +60,8 @@ export type RunInput = {
   focusContractId?: string;
   compute?: true;
   calendar?: CalendarTask;
+  /** A short chat reply continued as a background task (the escalated pair). */
+  escalation?: { messageId: string };
 };
 export type RunCommand =
   | { type: "pause" | "resume" | "stop" }
@@ -106,6 +108,10 @@ export type SourceRef = {
   title: string;
   status: number;
   browserState?: string;
+  /** A browser session's steps that led to this capture. Set only for session captures. */
+  browserSteps?: { label: string; url?: string }[];
+  /** The address the page showed. Set only for session captures. */
+  browserLocation?: string;
 };
 export type RunSnapshot = {
   id: string;
@@ -118,8 +124,19 @@ export type RunSnapshot = {
   message: string;
   input: RunInput;
   amendments: string[];
-  requirements: { id: string; criterion: string; checked: boolean }[];
+  requirements: {
+    id: string;
+    criterion: string;
+    checked: boolean;
+    state?: RequirementState;
+    /** Catalogue text only (never checker or reviewer feedback). */
+    note?: string;
+    unblock?: string;
+    interpretation?: string[];
+    progress?: { done: number; total: number; unit: "verified" | "found" };
+  }[];
   assumptions: string[];
+  improvements?: string[];
   files: Pick<FileRef, "name" | "size" | "id" | "revision">[];
   sources: SourceRef[];
   approvals?: TaskApproval[];
@@ -177,6 +194,8 @@ export type RunAction = Proposal & {
   digest: string;
 };
 export type SourceCapture = SourceRef & {
+  /** The browser session that produced this capture. */
+  browserSession?: string;
   screenshotDigest?: string;
   passage: string;
   digest: string;
@@ -219,9 +238,41 @@ export type RunWork = {
   feedback?: string;
   plan?: ChatPlanItem[];
   question?: string;
-  ending?: { status: Exclude<EndStatus, "completed">; reason: string };
+  ending?: {
+    status: Exclude<EndStatus, "completed">;
+    reason: string;
+    kind?: EndingKind;
+  };
   retries?: number;
   readRetries?: number;
+  /** Check records: at most 64, one per (family, requirementId, subject, goalVersion). */
+  records?: CheckRecord[];
+  /** inputDigest → the sorted capture and selected-document version ids (≤ 8 sets × ≤ 64 ids). */
+  inputSets?: Record<string, string[]>;
+  /** Records that stopped counting, and why. The newest 40 are kept. */
+  invalidations?: Invalidation[];
+  /** Items that stay unmet at the current goal version (≤ 24). */
+  blockers?: Blocker[];
+  /** The request's interpretation, computed once per goal version (≤ 48). */
+  coverage?: CoverageSignal[];
+  /** Signal keys put to the reviewer for this candidate (≤ 48). */
+  reviewPoints?: string[];
+  /** Optional ideas beyond the request (≤ 5). Never requirements, checks or progress. */
+  improvements?: string[];
+  summary?: WorkingSummary;
+  /** The TASK_POLICY_VERSION that computed coverage, records and digests. */
+  policy?: number;
+  /** checkSeq at the start of the latest verification (stamped before it writes any
+   * record). Only records with a greater seq, the ones it wrote, count for publication. */
+  verifiedSeq?: number;
+  focus?: { requirementId: string | null; subject: string };
+  /** Item key ("{requirementId ?? "reply"}|{subject}") → its equivalent failures (≤ 48). */
+  strikes?: Record<string, Strike>;
+  checkSeq?: number;
+  /** Most satisfied check signals reached at this goal version. */
+  best?: number;
+  /** Items a Phase 2 delivery reports as not done. */
+  gaps?: Blocker[];
 };
 export const initialWork = (): RunWork => ({
   amendments: [],
@@ -232,6 +283,137 @@ export const initialWork = (): RunWork => ({
   progress: [],
   next: "plan",
 });
+/** How each requirement reads on the card: reviewer verdicts first, then
+ * blockers, failing checks, satisfied check signals and kept records. */
+export type RequirementState =
+  | "checked"
+  | "exception"
+  | "provisional"
+  | "failed"
+  | "blocked"
+  | "pending"
+  | "kept";
+export type CheckResult = "passed" | "failed" | "exception" | "unverified";
+export type CheckFamily =
+  "evidence" | "files" | "comparison" | "answer" | "review";
+export type CheckRecord = {
+  /** null: a check of the whole reply (citations, claims, identifiers). */
+  requirementId: string | null;
+  /** "found:<product>", "row:<product>", "table", "trial", "recommendation", "file:<f>", "exclude:<f>",
+   * "pages:<f>", "sources", "document:<id>", "contract", "browser", "job", "quotation", "action",
+   * "edit", "answer:<check>", "review". */
+  subject: string;
+  family: CheckFamily;
+  goalVersion: number;
+  /** Digest of the sorted capture and selected-document version ids the check read; the list is in inputSets. */
+  inputDigest: string;
+  /** Content digests judged: "<file name>@<sha256 first 16>", "answer@<sha256 first 16>" (≤ 8). */
+  outputs: string[];
+  outputDigest: string;
+  /** "evidence-v1" | "files-v2" | "comparison-v2" | "answer-v2" | "review-v2" */
+  verifier: string;
+  result: CheckResult;
+  /** Capture ids supporting the result (≤ 8; review ≤ 12). */
+  evidence: string[];
+  /** Model-facing: corrective text on failure (≤ 640), confirmation on pass (≤ 160). Never shown to the owner. */
+  feedback: string;
+  /** Normalized failure kind for equivalence, such as "row:basis", "file:missing". */
+  kind?: string;
+  /** Owner line from the catalogue, ≤ 200. */
+  note?: string;
+  row?: VerifiedRow;
+  seq: number;
+};
+export type VerifiedRow = {
+  product: string;
+  plan: string | null;
+  total: number;
+  currency: string | null;
+  basis: string;
+  url: string;
+  sourceId: string;
+  seats: number | null;
+  /** "table": the worker's row matched the page; "page": found on the page only. */
+  stage: "table" | "page";
+};
+export type Invalidation = {
+  seq: number;
+  goalVersion: number;
+  requirementId: string | null;
+  subject: string;
+  verifier: string;
+  reason:
+    | "goal_changed"
+    | "affected_by_update"
+    | "evidence_changed"
+    | "output_changed"
+    | "policy_changed";
+  /** Catalogue text, ≤ 200. */
+  detail: string;
+};
+export type BlockerKind =
+  | "source_unreadable"
+  | "price_unsupported"
+  | "file_unproduced"
+  | "page_limit"
+  | "unsupported_action"
+  | "review_failed"
+  | "document_unread"
+  | "stalled"
+  | "generic";
+export type Blocker = {
+  requirementId: string;
+  subject: string;
+  goalVersion: number;
+  seq: number;
+  kind: BlockerKind;
+  /** Catalogue text, ≤ 300 each. */
+  reason: string;
+  unblock: string;
+};
+export type CoverageSignal = {
+  /** Stable: the kind plus its value, such as "format:pdf" or "seats:12". */
+  key: string;
+  kind: string;
+  /** The owner's wording, ≤ 80. */
+  words: string;
+  /** Owner-facing check text. */
+  check: string;
+  requirementId: string;
+  by: "check" | "review" | "menu";
+};
+export type WorkingSummary = { earlier: string[]; status?: string };
+export type Strike = { kind: string; count: number; inputDigest: string };
+export type EndingKind =
+  | "time"
+  | "verified_late"
+  | "wait"
+  | "budget"
+  | "auth"
+  | "model"
+  | "review"
+  | "compaction"
+  | "timeout"
+  | "unverified"
+  | "publication"
+  | "contract"
+  | "calendar_declined"
+  | "calendar_busy"
+  | "calendar_failed"
+  | "calendar_superseded"
+  | "calendar_access"
+  | "calendar_unknown"
+  | "sandbox_limit"
+  | "browser"
+  | "stall"
+  | "blocked_items"
+  | "answer_rejected"
+  | "failed"
+  | "faults"
+  | "cancelled"
+  | "allowance";
+/** The worker build that claims an operation: its contract number and deployment. */
+export type ClaimIdentity = { contract: number; deployment: string };
 export type RunRow = {
   id: string;
   threadId: string;

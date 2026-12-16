@@ -29,6 +29,8 @@ import { clip } from "./text";
 import { TASK_LIMITS, type TaskUsage } from "./budget";
 import { groupsEnabled } from "./read-groups";
 import { composeSpecialists } from "./specialists/delegate";
+import { planGaps } from "./coverage";
+import { recordNote } from "./notes";
 
 const planSchema = z.strictObject({
   items: z
@@ -49,6 +51,10 @@ const clarifySchema = z.strictObject({
   question: z.string().trim().min(2).max(300),
 });
 const discardSchema = z.strictObject({ id: z.uuid() });
+const noteSchema = z.strictObject({ text: z.string().trim().min(3).max(240) });
+/** The menu paragraph for the note tools: the last entry of the note, only when they are offered. */
+export const NOTE_TOOLS_NOTE =
+  "Record a small, reversible choice the request leaves open with note_assumption, and an optional idea beyond the request with suggest_improvement. Neither changes a requirement, and never do optional work before every requirement is met. When the checker lists items, fix the first one before the others. Never retry an item marked blocked; finish the other items instead.";
 // Small, standalone pilot exports must fit one bounded model response.
 const createSchema = z.strictObject({
   name: z.string().trim().min(1).max(180),
@@ -204,9 +210,11 @@ export function taskMenu(
     }),
     async run(input) {
       const { items } = planSchema.parse(input);
+      // The checklist is compared with the request's interpretation; it never verifies anything.
+      const missing = planGaps(items, run.work.coverage ?? []);
       return {
         change: { plan: items },
-        output: { saved: true },
+        output: { saved: true, ...(missing.length ? { missing } : {}) },
         message: "Updated the checklist",
       };
     },
@@ -327,6 +335,39 @@ export function taskMenu(
   const calendarNote = calendar ? composeCalendarTools(run,ctx,signal,capabilities) : "";
   if (workspace) composeFileTools(run, ctx, signal, capabilities);
   if (compute) composeComputeTools(run, ctx, signal, capabilities);
+  // Calendar tasks keep their pinned menu.
+  if (!calendar) {
+    const note =
+      (kind: "assumption" | "improvement") =>
+      async (input: unknown): Promise<ToolOutcome> => {
+        const { text } = noteSchema.parse(input);
+        const recorded = recordNote(run.work, kind, text);
+        if (!recorded.ok) return denied(recorded.refusal);
+        return {
+          change: recorded.change,
+          output: { saved: true },
+          message: recorded.message,
+        };
+      };
+    capabilities.set("note_assumption", {
+      effect: "draft",
+      schema: tool({
+        description:
+          "Record one assumption you made about a small, reversible choice the request leaves open, such as a date format or rounding. The owner sees it. It cannot drop, narrow or replace any requirement.",
+        inputSchema: noteSchema,
+      }),
+      run: note("assumption"),
+    });
+    capabilities.set("suggest_improvement", {
+      effect: "draft",
+      schema: tool({
+        description:
+          "Record one optional idea beyond the request for the owner to consider. It is not done, not checked and not required.",
+        inputSchema: noteSchema,
+      }),
+      run: note("improvement"),
+    });
+  }
   return {
     tools: Object.fromEntries(
       [...capabilities].map(([name, c]) => [name, c.schema]),
@@ -343,6 +384,7 @@ export function taskMenu(
       workspace ? FILE_TOOL_NOTE : "",
       compute ? COMPUTE_NOTE : "",
       specialistsNote,
+      capabilities.has("note_assumption") ? NOTE_TOOLS_NOTE : "",
     ]
       .filter(Boolean)
       .join(" "),

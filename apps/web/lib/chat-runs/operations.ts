@@ -17,6 +17,8 @@ import {
   type TaskUsage,
 } from "./budget";
 import { lockRun, milestone, RunError, runTransaction } from "./store";
+import { nodeDraw } from "./retry-draw";
+import { capacityWait } from "./retry-policy";
 import {
   saveCapture,
   saveDraft,
@@ -460,6 +462,52 @@ export async function deferCapacity(
       [row.id, message, changed ? 1 : 0, delayMs],
     );
     if (changed) await milestone(db, row.id);
+  });
+}
+
+/** deferCapacity for a busy slot or a spent daily cap, with the retry policy's capacity wait
+ * (capacityWait): the same 8-15 s draw for the first 32 seconds of a wait for a slot, then a
+ * quarter of the time that wait has lasted, at most 90 s. Only the current wait counts, never
+ * an owner wait, a pause, a read's wait or the run's own work before it: a run that was not
+ * already waiting for a slot starts at 0, and a wait that continues counts from its own
+ * milestone, which this function wrote when the wait began (an unchanged wait writes none),
+ * or from a claim since then, whichever is later. A later command's milestone restarts the
+ * count, which can only shorten the wait. Measured on the database clock under the run lock,
+ * with the same checks and update as deferCapacity. Returns the delay, for the worker to sleep. */
+export async function deferForCapacity(snapshot: RunRow): Promise<number> {
+  const message = "Waiting for a background slot";
+  return runTransaction(async (db) => {
+    const row = await lockRun(db, snapshot);
+    assertSameRun(row, snapshot);
+    if (
+      row.leaseLive ||
+      row.generation !== snapshot.generation ||
+      row.expiresAt ||
+      row.status === "stopping"
+    )
+      throw new RunError("stale");
+    const changed = row.status !== "waiting" || row.message !== message;
+    let waited = 0;
+    if (!changed) {
+      const { rows } = await db.query<{ waited: number | string | null }>(
+        `SELECT (extract(epoch FROM clock_timestamp()-greatest(
+            (SELECT e.created_at FROM chat_run_events e WHERE e.run_id=$1 ORDER BY e.seq DESC LIMIT 1),
+            (SELECT max(a.started_at) FROM chat_run_attempts a WHERE a.run_id=$1)))*1000)::double precision
+          AS waited`,
+        [row.id],
+      );
+      waited = Number(rows[0]?.waited ?? 0);
+    }
+    const delayMs = capacityWait(nodeDraw, waited);
+    if (!isDelay(delayMs, 500)) throw new RunError("invalid");
+    await db.query(
+      `UPDATE chat_runs SET status='waiting',last_message=$2,state_version=state_version+$3::integer,
+        next_wake_at=clock_timestamp()+$4::integer*interval '1 millisecond',
+        recover_at=clock_timestamp()+$4::integer*interval '1 millisecond'+interval '3 minutes' WHERE id=$1`,
+      [row.id, message, changed ? 1 : 0, delayMs],
+    );
+    if (changed) await milestone(db, row.id);
+    return delayMs;
   });
 }
 

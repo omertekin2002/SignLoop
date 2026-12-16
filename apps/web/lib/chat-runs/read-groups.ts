@@ -1,4 +1,3 @@
-import { randomInt } from "node:crypto";
 import { getActions, type NewCapture } from "./artifacts";
 import { browserRequested } from "./browser/pages";
 import {
@@ -20,6 +19,8 @@ import {
 } from "./operations";
 import { taskParallelReadsEnabled } from "./policy";
 import { hostOf } from "./pricing-checks";
+import { nodeDraw } from "./retry-draw";
+import { readRetryDelay } from "./retry-policy";
 import { RunError } from "./store";
 import type { MenuOptions, TaskMenu, ToolOutcome } from "./task-tools";
 import type { Lease, RunAction, RunRow } from "./types";
@@ -249,12 +250,13 @@ export async function runWave<T>(o: {
   }
 }
 
-/** Folds a finished batch for the next decision: decide.ts's completeBatch. */
+/** Folds a finished batch for the next decision: decide.ts's settleBatch, which may check the
+ * batch's evidence before it returns. */
 export type BatchFold = (
   updated: RunAction[],
   outcome: StepResult,
   current: NewCapture[],
-) => StepResult;
+) => StepResult | Promise<StepResult>;
 /** The results these members' commits stored, as a later wake loads them, keyed by action. */
 export type StoredResults = (
   ids: readonly string[],
@@ -457,9 +459,7 @@ function retryDelay(
     prior + 1 >= MAX_SENDS
   )
     return null;
-  const ms = Math.ceil(
-    Math.max(outcome.retryAfterMs, 2000 * 2 ** prior) + randomInt(1000),
-  );
+  const ms = readRetryDelay(prior, outcome.retryAfterMs, nodeDraw);
   return reserveUsage(projected, { ...own, attempts: 1 }) &&
     taskTimePhase(run.remainingMs - ms, run.input.budgetMinutes) === "work"
     ? { ms }

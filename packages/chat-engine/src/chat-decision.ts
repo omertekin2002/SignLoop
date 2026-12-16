@@ -19,6 +19,7 @@ import {
   safeProviderFailureMetadata,
   type SafeProviderFailure,
 } from "./provider-failure";
+import { providerRetryHint } from "./retry-hint";
 import {
   createLanguageModel,
   createRoutedModel,
@@ -89,6 +90,8 @@ export type ChatDecisionOptions = {
   telemetry?: TelemetryOptions;
   /** Allowlisted metadata for each failed attempt; defaults to a console warning. */
   onProviderFailure?: (failure: SafeProviderFailure) => void;
+  /** Add the provider's delay hint to a failed attempt as retryAfterMs. Unset leaves attempts unchanged. */
+  reportRetryHints?: boolean;
 };
 
 /** Token counts of the candidate that answered. Failed attempts report none. */
@@ -108,6 +111,11 @@ export type ChatDecisionAttempt = {
   outcome: "responded" | "failed" | "aborted";
   /** Present when the outcome is "failed". */
   failure?: SafeProviderFailure;
+  /**
+   * With reportRetryHints, on a failed attempt whose response asked for a delay (`retry-after-ms`
+   * or `Retry-After`): that delay in whole milliseconds, at most 600,000 (see providerRetryHint).
+   */
+  retryAfterMs?: number;
 };
 
 /** Why a call was rejected before reaching the caller. The SDK has already answered it. */
@@ -536,6 +544,7 @@ function boundedCandidate(
   candidate: ChatProviderCandidate,
   timeoutMs: number | null,
   attempts: ChatDecisionAttempt[],
+  hints: boolean,
 ): ChatProviderCandidate {
   const model = createLanguageModel(candidate);
   const record = (attempt: Omit<ChatDecisionAttempt, "provider" | "model">) =>
@@ -580,6 +589,7 @@ function boundedCandidate(
         const reported: unknown = deadline.signal.aborted
           ? deadline.signal.reason
           : error;
+        const retryAfterMs = hints ? providerRetryHint(reported) : undefined;
         record({
           outcome: "failed",
           failure: safeProviderFailureMetadata(
@@ -587,6 +597,7 @@ function boundedCandidate(
             candidate.model,
             reported,
           ),
+          ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
         });
         throw reported;
       } finally {
@@ -675,7 +686,12 @@ export async function generateChatDecision(
       : options.attemptTimeoutMs;
   const routed = createRoutedModel(
     candidates.map((candidate) =>
-      boundedCandidate(candidate, timeoutMs, attempts),
+      boundedCandidate(
+        candidate,
+        timeoutMs,
+        attempts,
+        options.reportRetryHints === true,
+      ),
     ),
     {
       onProviderFailure: options.onProviderFailure,

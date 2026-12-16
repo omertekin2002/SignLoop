@@ -43,6 +43,7 @@ describe("chat engine tool settings", () => {
     expect(config.urlReaderConfig()).toEqual({
       firecrawlApiKey: "fc-key",
       jinaApiKey: "jina-key",
+      jinaDoNotTrack: true,
     });
     expect(config.httpFetchConfig()).toEqual({
       userAgent: "SignLoop/1.0 (+https://signloop.test)",

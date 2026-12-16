@@ -1,0 +1,1137 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "name": "F1: the chat files route's { file } body gives the new file's ID",
+      "gate": "unit",
+      "check": "uploadBody",
+      "input": {
+        "file": {
+          "id": "3f0c2a4e-8b1d-4c6f-9a2e-5d7b1c0e9f13",
+          "name": "trial-upload.txt",
+          "mediaType": "text/plain",
+          "size": 2114,
+          "url": "/api/chat/threads/6b1e3c9a-2f4d-4a8b-b7c5-0d9e8f1a2b3c/files/3f0c2a4e-8b1d-4c6f-9a2e-5d7b1c0e9f13"
+        }
+      },
+      "expect": "3f0c2a4e-8b1d-4c6f-9a2e-5d7b1c0e9f13"
+    },
+    {
+      "name": "F1: a flat { id } body is read only as a fallback",
+      "gate": "unit",
+      "check": "uploadBody",
+      "input": {
+        "id": "3F0C2A4E-8B1D-4C6F-9A2E-5D7B1C0E9F13"
+      },
+      "expect": "3f0c2a4e-8b1d-4c6f-9a2e-5d7b1c0e9f13"
+    },
+    {
+      "name": "F1: an ID that is not a UUID is no ID",
+      "gate": "unit",
+      "check": "uploadBody",
+      "input": {
+        "file": {
+          "id": "trial-upload"
+        }
+      },
+      "expect": "no file id"
+    },
+    {
+      "name": "F1: an error body has no ID",
+      "gate": "unit",
+      "check": "uploadBody",
+      "input": {
+        "error": "File upload failed. Please try again or start a new chat if its file limit was reached."
+      },
+      "expect": "no file id"
+    },
+    {
+      "name": "F3: a completed turn's reply (no turnId of its own) and its published file",
+      "gate": "unit",
+      "check": "turnReply",
+      "input": {
+        "messages": [
+          {
+            "id": "m1",
+            "role": "user",
+            "content": "Spec request",
+            "turnId": "11111111-1111-4111-8111-111111111111",
+            "position": 1
+          },
+          {
+            "id": "m2",
+            "role": "assistant",
+            "content": "Done",
+            "position": 2,
+            "files": [
+              {
+                "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "name": "specs.csv",
+                "mediaType": "text/csv",
+                "size": 900,
+                "url": "/x"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "role": "user",
+            "content": "Strict request",
+            "turnId": "22222222-2222-4222-8222-222222222222",
+            "position": 3
+          },
+          {
+            "id": "m4",
+            "role": "assistant",
+            "content": "**Blocked.** The unreadable page could not be read. To finish, send it.",
+            "position": 4
+          }
+        ],
+        "turnId": "11111111-1111-4111-8111-111111111111"
+      },
+      "expect": "answer \"Done\"; files: specs.csv; replies 1; tools: none"
+    },
+    {
+      "name": "F3: a blocked turn published nothing, whatever drafts its run kept",
+      "gate": "unit",
+      "check": "turnReply",
+      "input": {
+        "messages": [
+          {
+            "id": "m1",
+            "role": "user",
+            "content": "Spec request",
+            "turnId": "11111111-1111-4111-8111-111111111111",
+            "position": 1
+          },
+          {
+            "id": "m2",
+            "role": "assistant",
+            "content": "Done",
+            "position": 2,
+            "files": [
+              {
+                "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "name": "specs.csv",
+                "mediaType": "text/csv",
+                "size": 900,
+                "url": "/x"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "role": "user",
+            "content": "Strict request",
+            "turnId": "22222222-2222-4222-8222-222222222222",
+            "position": 3
+          },
+          {
+            "id": "m4",
+            "role": "assistant",
+            "content": "**Blocked.** The unreadable page could not be read. To finish, send it.",
+            "position": 4
+          }
+        ],
+        "turnId": "22222222-2222-4222-8222-222222222222"
+      },
+      "expect": "answer \"**Blocked.** The unreadable page could not be read. To finish, send it.\"; files: none; replies 1; tools: none"
+    },
+    {
+      "name": "F3: a turn with no saved reply yet",
+      "gate": "unit",
+      "check": "turnReply",
+      "input": {
+        "messages": [
+          {
+            "id": "m1",
+            "role": "user",
+            "content": "Spec request",
+            "turnId": "11111111-1111-4111-8111-111111111111",
+            "position": 1
+          },
+          {
+            "id": "m2",
+            "role": "assistant",
+            "content": "Done",
+            "position": 2,
+            "files": [
+              {
+                "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "name": "specs.csv",
+                "mediaType": "text/csv",
+                "size": 900,
+                "url": "/x"
+              }
+            ]
+          },
+          {
+            "id": "m3",
+            "role": "user",
+            "content": "Strict request",
+            "turnId": "22222222-2222-4222-8222-222222222222",
+            "position": 3
+          }
+        ],
+        "turnId": "22222222-2222-4222-8222-222222222222"
+      },
+      "expect": "no reply"
+    },
+    {
+      "name": "F3 (H0b): a saved short chat's one reply and its tool call, found from the user message's turn",
+      "gate": "unit",
+      "check": "turnReply",
+      "input": {
+        "messages": [
+          {
+            "id": "m1",
+            "role": "user",
+            "content": "List my contracts and their status.",
+            "turnId": "11111111-1111-4111-8111-111111111111",
+            "position": 1
+          },
+          {
+            "id": "m2",
+            "role": "assistant",
+            "content": "You have no contracts yet.",
+            "position": 2,
+            "toolActivity": [
+              {
+                "toolName": "list_contracts",
+                "state": "done"
+              }
+            ]
+          }
+        ],
+        "turnId": "11111111-1111-4111-8111-111111111111"
+      },
+      "expect": "answer \"You have no contracts yet.\"; files: none; replies 1; tools: list_contracts"
+    },
+    {
+      "name": "F2: payloads are read with --withData and a private value in one is found",
+      "gate": "unit",
+      "check": "workflowData",
+      "input": {
+        "steps": {
+          "plain": [
+            {
+              "runId": "wrun_0123456789ABCDEF",
+              "stepId": "step_0123456789ABCDEF",
+              "stepName": "step//chatTask",
+              "status": "completed",
+              "startedAt": "2026-12-20T10:00:00.000Z",
+              "completedAt": "2026-12-20T10:00:01.000Z"
+            }
+          ],
+          "withData": [
+            {
+              "runId": "wrun_0123456789ABCDEF",
+              "stepId": "step_0123456789ABCDEF",
+              "stepName": "step//chatTask",
+              "status": "completed",
+              "startedAt": "2026-12-20T10:00:00.000Z",
+              "completedAt": "2026-12-20T10:00:01.000Z",
+              "input": {
+                "runId": "11111111-1111-4111-8111-111111111111",
+                "key": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "$retention": 0
+              },
+              "output": "SLTRIAL-REQ-0123456789abcdef"
+            }
+          ]
+        },
+        "events": {
+          "plain": [
+            {
+              "eventId": "evnt_0123456789ABCDEF",
+              "eventType": "step_created",
+              "correlationId": "step_0123456789ABCDEF",
+              "createdAt": "2026-12-20T10:00:00.000Z",
+              "eventData": {
+                "stepName": "step//chatTask"
+              }
+            }
+          ],
+          "withData": [
+            {
+              "eventId": "evnt_0123456789ABCDEF",
+              "eventType": "step_created",
+              "correlationId": "step_0123456789ABCDEF",
+              "createdAt": "2026-12-20T10:00:00.000Z",
+              "eventData": {
+                "stepName": "step//chatTask",
+                "input": {
+                  "runId": "11111111-1111-4111-8111-111111111111",
+                  "delayMs": 0
+                }
+              }
+            }
+          ]
+        }
+      },
+      "expect": "violations 1; not inspected: none"
+    },
+    {
+      "name": "F2: listings that carry no payloads are recorded as not inspected, never as clean",
+      "gate": "unit",
+      "check": "workflowData",
+      "input": {
+        "steps": {
+          "plain": [
+            {
+              "runId": "wrun_0123456789ABCDEF",
+              "stepId": "step_0123456789ABCDEF",
+              "stepName": "step//chatTask",
+              "status": "completed",
+              "startedAt": "2026-12-20T10:00:00.000Z",
+              "completedAt": "2026-12-20T10:00:01.000Z"
+            }
+          ],
+          "withData": [
+            {
+              "runId": "wrun_0123456789ABCDEF",
+              "stepId": "step_0123456789ABCDEF",
+              "stepName": "step//chatTask",
+              "status": "completed",
+              "startedAt": "2026-12-20T10:00:00.000Z",
+              "completedAt": "2026-12-20T10:00:01.000Z"
+            }
+          ]
+        },
+        "events": {
+          "plain": [
+            {
+              "eventId": "evnt_0123456789ABCDEF",
+              "eventType": "step_created",
+              "correlationId": "step_0123456789ABCDEF",
+              "createdAt": "2026-12-20T10:00:00.000Z",
+              "eventData": {
+                "stepName": "step//chatTask"
+              }
+            }
+          ],
+          "withData": [
+            {
+              "eventId": "evnt_0123456789ABCDEF",
+              "eventType": "step_created",
+              "correlationId": "step_0123456789ABCDEF",
+              "createdAt": "2026-12-20T10:00:00.000Z",
+              "eventData": {
+                "stepName": "step//chatTask"
+              }
+            }
+          ]
+        }
+      },
+      "expect": "violations 0; not inspected: steps,events"
+    },
+    {
+      "name": "F2: a run with no steps or events yet has nothing to inspect",
+      "gate": "unit",
+      "check": "workflowData",
+      "input": {
+        "steps": {
+          "plain": [],
+          "withData": []
+        },
+        "events": {
+          "plain": [],
+          "withData": []
+        }
+      },
+      "expect": "violations 0; not inspected: none"
+    },
+    {
+      "name": "F2: expired payloads read <data expired> and pass",
+      "gate": "unit",
+      "check": "workflowData",
+      "input": {
+        "steps": {
+          "plain": [
+            {
+              "runId": "wrun_0123456789ABCDEF",
+              "stepId": "step_0123456789ABCDEF",
+              "stepName": "step//chatTask",
+              "status": "completed",
+              "startedAt": "2026-12-20T10:00:00.000Z",
+              "completedAt": "2026-12-20T10:00:01.000Z"
+            }
+          ],
+          "withData": [
+            {
+              "runId": "wrun_0123456789ABCDEF",
+              "stepId": "step_0123456789ABCDEF",
+              "stepName": "step//chatTask",
+              "status": "completed",
+              "startedAt": "2026-12-20T10:00:00.000Z",
+              "completedAt": "2026-12-20T10:00:01.000Z",
+              "input": "<data expired>",
+              "output": "<data expired>"
+            }
+          ]
+        },
+        "events": {
+          "plain": [
+            {
+              "eventId": "evnt_0123456789ABCDEF",
+              "eventType": "step_created",
+              "correlationId": "step_0123456789ABCDEF",
+              "createdAt": "2026-12-20T10:00:00.000Z",
+              "eventData": {
+                "stepName": "step//chatTask"
+              }
+            }
+          ],
+          "withData": [
+            {
+              "eventId": "evnt_0123456789ABCDEF",
+              "eventType": "step_created",
+              "correlationId": "step_0123456789ABCDEF",
+              "createdAt": "2026-12-20T10:00:00.000Z",
+              "eventData": {
+                "stepName": "step//chatTask",
+                "input": "<data expired>"
+              }
+            }
+          ]
+        }
+      },
+      "expect": "violations 0; not inspected: none"
+    },
+    {
+      "name": "F10: a foreign active run refuses the takeover before the lease is expired",
+      "gate": "unit",
+      "check": "takeover",
+      "input": {
+        "foreignActiveRuns": 1,
+        "key": "k",
+        "claimed": 1,
+        "eventsAfterMs": []
+      },
+      "expect": "Refusing: 1 active runs of other owners exist in the branch database. No sweep was sent."
+    },
+    {
+      "name": "F5: a takeover the run never recovers from still counts",
+      "gate": "unit",
+      "check": "takeover",
+      "input": {
+        "foreignActiveRuns": 0,
+        "key": "rotated",
+        "claimed": 0,
+        "eventsAfterMs": []
+      },
+      "expect": "takeovers 1, recovered 0, every one recovered: false"
+    },
+    {
+      "name": "F5: the run's next event fills in the takeover's recovery",
+      "gate": "unit",
+      "check": "takeover",
+      "input": {
+        "foreignActiveRuns": 0,
+        "key": "rotated",
+        "claimed": 1,
+        "eventsAfterMs": [
+          {
+            "ms": 4000,
+            "status": "running"
+          },
+          {
+            "ms": 9000,
+            "status": "running"
+          }
+        ]
+      },
+      "expect": "takeovers 1, recovered 1, every one recovered: true"
+    },
+    {
+      "name": "F5: no takeover when the step committed first",
+      "gate": "unit",
+      "check": "takeover",
+      "input": {
+        "foreignActiveRuns": 0,
+        "key": null,
+        "claimed": 0,
+        "eventsAfterMs": []
+      },
+      "expect": "the step committed first"
+    },
+    {
+      "name": "F4: H5's edit is graded even when no TXT was delivered",
+      "gate": "unit",
+      "check": "editGrade",
+      "input": {
+        "original": "Notes\n",
+        "files": [
+          {
+            "name": "notes.csv",
+            "text": "a,b\n"
+          }
+        ]
+      },
+      "expect": "file.missing"
+    },
+    {
+      "name": "F4: graded scenarios' completed or partial runs without a grade are reported",
+      "gate": "unit",
+      "check": "ungraded",
+      "input": [
+        {
+          "scenario": "H5",
+          "sample": 1,
+          "status": "completed",
+          "state": "run",
+          "grade": null
+        },
+        {
+          "scenario": "H8.T-a",
+          "sample": 1,
+          "status": "partial",
+          "state": "run",
+          "grade": null
+        },
+        {
+          "scenario": "H6L",
+          "sample": 1,
+          "status": "completed",
+          "state": "run",
+          "grade": null
+        },
+        {
+          "scenario": "H2b",
+          "sample": 1,
+          "status": "blocked",
+          "state": "run",
+          "grade": null
+        },
+        {
+          "scenario": "H10a",
+          "sample": 1,
+          "status": "completed",
+          "state": "run",
+          "grade": {
+            "defects": [],
+            "inaccessible": null
+          }
+        },
+        {
+          "scenario": "H8.T-c",
+          "sample": 1,
+          "status": "completed",
+          "state": "failed",
+          "grade": null
+        }
+      ],
+      "expect": "2 ungraded: {\"H5\":[1],\"H8.T-a\":[1]}"
+    },
+    {
+      "name": "F4: graded, ungraded-by-design, ended and failed runs are not",
+      "gate": "unit",
+      "check": "ungraded",
+      "input": [
+        {
+          "scenario": "H6L",
+          "sample": 1,
+          "status": "completed",
+          "state": "run",
+          "grade": null
+        },
+        {
+          "scenario": "H2b",
+          "sample": 1,
+          "status": "blocked",
+          "state": "run",
+          "grade": null
+        },
+        {
+          "scenario": "H10a",
+          "sample": 1,
+          "status": "completed",
+          "state": "run",
+          "grade": {
+            "defects": [],
+            "inaccessible": null
+          }
+        },
+        {
+          "scenario": "H8.T-c",
+          "sample": 1,
+          "status": "completed",
+          "state": "failed",
+          "grade": null
+        }
+      ],
+      "expect": "0 ungraded"
+    },
+    {
+      "name": "F6: teardown removes every recorded deployment and every preview of the branch in both projects",
+      "gate": "unit",
+      "check": "teardown",
+      "input": {
+        "plan": {
+          "deployments": {
+            "s": {
+              "id": "dpl_S2"
+            },
+            "old": {
+              "id": "dpl_Old2"
+            }
+          },
+          "gatewayDeployments": [],
+          "deploymentHistory": [
+            "dpl_S1",
+            "dpl_Old2",
+            "dpl_P1git"
+          ]
+        },
+        "listings": [
+          {
+            "contextName": "team",
+            "deployments": [
+              {
+                "id": "dpl_S2",
+                "target": null,
+                "meta": {
+                  "githubCommitRef": "feat/persistent-agent"
+                }
+              },
+              {
+                "id": "dpl_P2git",
+                "target": "preview",
+                "meta": {
+                  "githubCommitRef": "feat/persistent-agent"
+                }
+              },
+              {
+                "id": "dpl_Main",
+                "target": "production",
+                "meta": {
+                  "githubCommitRef": "main"
+                }
+              },
+              {
+                "id": "dpl_Other",
+                "target": null,
+                "meta": {
+                  "githubCommitRef": "agent/improvements"
+                }
+              },
+              {
+                "id": "dpl_Promoted",
+                "target": "production",
+                "meta": {
+                  "githubCommitRef": "feat/persistent-agent"
+                }
+              }
+            ]
+          },
+          {
+            "contextName": "team",
+            "deployments": [
+              {
+                "id": "dpl_Gw1",
+                "target": null,
+                "meta": {
+                  "githubCommitRef": "feat/persistent-agent"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": "dpl_Gw1, dpl_Old2, dpl_P1git, dpl_P2git, dpl_S1, dpl_S2"
+    },
+    {
+      "name": "F7: the decision the collect runs straight after is outside the database window",
+      "gate": "unit",
+      "check": "longJob",
+      "input": [
+        {
+          "generation": 1,
+          "operation": "decision",
+          "actionId": null,
+          "tool": null,
+          "outcome": "saved",
+          "startedAt": "2026-12-20T09:59:50Z",
+          "finishedAt": "2026-12-20T09:59:58Z",
+          "sandboxSeconds": 0
+        },
+        {
+          "generation": 2,
+          "operation": "act",
+          "actionId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "tool": "run_code",
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:00:00Z",
+          "finishedAt": "2026-12-20T10:00:05Z",
+          "sandboxSeconds": 0
+        },
+        {
+          "generation": 3,
+          "operation": "act",
+          "actionId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "tool": "run_code",
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:02:00Z",
+          "finishedAt": "2026-12-20T10:02:08Z",
+          "sandboxSeconds": 120
+        },
+        {
+          "generation": 4,
+          "operation": "decision",
+          "actionId": null,
+          "tool": null,
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:02:03Z",
+          "finishedAt": "2026-12-20T10:02:20Z",
+          "sandboxSeconds": 0
+        }
+      ],
+      "expect": "ok"
+    },
+    {
+      "name": "F7: a decision while the job waited is counted",
+      "gate": "unit",
+      "check": "longJob",
+      "input": [
+        {
+          "generation": 1,
+          "operation": "decision",
+          "actionId": null,
+          "tool": null,
+          "outcome": "saved",
+          "startedAt": "2026-12-20T09:59:50Z",
+          "finishedAt": "2026-12-20T09:59:58Z",
+          "sandboxSeconds": 0
+        },
+        {
+          "generation": 2,
+          "operation": "act",
+          "actionId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "tool": "run_code",
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:00:00Z",
+          "finishedAt": "2026-12-20T10:00:05Z",
+          "sandboxSeconds": 0
+        },
+        {
+          "generation": 3,
+          "operation": "act",
+          "actionId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "tool": "run_code",
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:02:00Z",
+          "finishedAt": "2026-12-20T10:02:08Z",
+          "sandboxSeconds": 120
+        },
+        {
+          "generation": 4,
+          "operation": "decision",
+          "actionId": null,
+          "tool": null,
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:02:03Z",
+          "finishedAt": "2026-12-20T10:02:20Z",
+          "sandboxSeconds": 0
+        },
+        {
+          "generation": 5,
+          "operation": "decision",
+          "actionId": null,
+          "tool": null,
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:01:00Z",
+          "finishedAt": "2026-12-20T10:01:09Z",
+          "sandboxSeconds": 0
+        }
+      ],
+      "expect": "h6l.decisions-while-waiting:1"
+    },
+    {
+      "name": "F7: a 100-second job charged twice is caught",
+      "gate": "unit",
+      "check": "longJob",
+      "input": [
+        {
+          "generation": 1,
+          "operation": "decision",
+          "actionId": null,
+          "tool": null,
+          "outcome": "saved",
+          "startedAt": "2026-12-20T09:59:50Z",
+          "finishedAt": "2026-12-20T09:59:58Z",
+          "sandboxSeconds": 0
+        },
+        {
+          "generation": 2,
+          "operation": "act",
+          "actionId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "tool": "run_code",
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:00:00Z",
+          "finishedAt": "2026-12-20T10:00:05Z",
+          "sandboxSeconds": 0
+        },
+        {
+          "generation": 3,
+          "operation": "act",
+          "actionId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "tool": "run_code",
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:02:00Z",
+          "finishedAt": "2026-12-20T10:02:08Z",
+          "sandboxSeconds": 240
+        },
+        {
+          "generation": 4,
+          "operation": "decision",
+          "actionId": null,
+          "tool": null,
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:02:03Z",
+          "finishedAt": "2026-12-20T10:02:20Z",
+          "sandboxSeconds": 0
+        }
+      ],
+      "expect": "h6l.charged-twice:240"
+    },
+    {
+      "name": "F7: an attempt lost after the handle commit charges its reservation once and the collect 0",
+      "gate": "unit",
+      "check": "longJob",
+      "input": [
+        {
+          "generation": 1,
+          "operation": "decision",
+          "actionId": null,
+          "tool": null,
+          "outcome": "saved",
+          "startedAt": "2026-12-20T09:59:50Z",
+          "finishedAt": "2026-12-20T09:59:58Z",
+          "sandboxSeconds": 0
+        },
+        {
+          "generation": 2,
+          "operation": "act",
+          "actionId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "tool": "run_code",
+          "outcome": "uncertain",
+          "startedAt": "2026-12-20T10:00:00Z",
+          "finishedAt": "2026-12-20T10:00:05Z",
+          "sandboxSeconds": 130
+        },
+        {
+          "generation": 3,
+          "operation": "act",
+          "actionId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "tool": "run_code",
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:02:00Z",
+          "finishedAt": "2026-12-20T10:02:08Z",
+          "sandboxSeconds": 0
+        },
+        {
+          "generation": 4,
+          "operation": "decision",
+          "actionId": null,
+          "tool": null,
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:02:03Z",
+          "finishedAt": "2026-12-20T10:02:20Z",
+          "sandboxSeconds": 0
+        }
+      ],
+      "expect": "ok"
+    },
+    {
+      "name": "F7: a job that was never collected",
+      "gate": "unit",
+      "check": "longJob",
+      "input": [
+        {
+          "generation": 1,
+          "operation": "decision",
+          "actionId": null,
+          "tool": null,
+          "outcome": "saved",
+          "startedAt": "2026-12-20T09:59:50Z",
+          "finishedAt": "2026-12-20T09:59:58Z",
+          "sandboxSeconds": 0
+        },
+        {
+          "generation": 2,
+          "operation": "act",
+          "actionId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "tool": "run_code",
+          "outcome": "saved",
+          "startedAt": "2026-12-20T10:00:00Z",
+          "finishedAt": "2026-12-20T10:00:05Z",
+          "sandboxSeconds": 0
+        }
+      ],
+      "expect": "h6l.no-collect-attempt"
+    },
+    {
+      "name": "F8: P1 refuses to stage a W30-size notes file outside the prefix",
+      "gate": "unit",
+      "check": "staging",
+      "input": {
+        "profile": "old",
+        "bytes": 190000
+      },
+      "expect": "Refusing: a 190000-byte upload through old would be staged by P1 outside the trial prefix; upload it through a P2 profile."
+    },
+    {
+      "name": "F8: P2 stages it under the prefix",
+      "gate": "unit",
+      "check": "staging",
+      "input": {
+        "profile": "s",
+        "bytes": 190000
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "F8: P1 keeps a file under 128 KiB inline",
+      "gate": "unit",
+      "check": "staging",
+      "input": {
+        "profile": "old",
+        "bytes": 131072
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "F9: the shipped route answering 200 runs the fence",
+      "gate": "unit",
+      "check": "fencePath",
+      "input": {
+        "routeShipped": true,
+        "status": 200
+      },
+      "expect": "fence"
+    },
+    {
+      "name": "F9: a shipped route that refuses (404) stops H8 before P1 is removed",
+      "gate": "unit",
+      "check": "fencePath",
+      "input": {
+        "routeShipped": true,
+        "status": 404
+      },
+      "expect": "stop: Refusing: the trial commit ships the operator route, but it answered 404; H8 stops before removing P1."
+    },
+    {
+      "name": "F9: a transient 5xx does not fall back to removing P1",
+      "gate": "unit",
+      "check": "fencePath",
+      "input": {
+        "routeShipped": true,
+        "status": 503
+      },
+      "expect": "stop: Refusing: the trial commit ships the operator route, but it answered 503; H8 stops before removing P1."
+    },
+    {
+      "name": "F9: without the route at the trial commit P1 is removed instead",
+      "gate": "unit",
+      "check": "fencePath",
+      "input": {
+        "routeShipped": false,
+        "status": 404
+      },
+      "expect": "remove"
+    },
+    {
+      "name": "F11: machines that came and went between polls are counted from the owner's bucket",
+      "gate": "unit",
+      "check": "launches",
+      "input": {
+        "limit": 3,
+        "namesSeen": 1,
+        "bucketDelta": 4
+      },
+      "expect": "launches:4"
+    },
+    {
+      "name": "F11: within the limit",
+      "gate": "unit",
+      "check": "launches",
+      "input": {
+        "limit": 3,
+        "namesSeen": 2,
+        "bucketDelta": 3
+      },
+      "expect": "ok"
+    },
+    {
+      "name": "F11: without a bucket reading the names seen still count",
+      "gate": "unit",
+      "check": "launches",
+      "input": {
+        "limit": 3,
+        "namesSeen": 4,
+        "bucketDelta": null
+      },
+      "expect": "launches:4"
+    },
+    {
+      "name": "F12: a real pull request, or a draft from before the trial, is never adopted",
+      "gate": "unit",
+      "check": "pullRequest",
+      "input": {
+        "trialCreatedAt": "2026-12-20T08:00:00Z",
+        "open": [
+          {
+            "number": 41,
+            "isDraft": false,
+            "createdAt": "2026-12-20T09:00:00Z"
+          },
+          {
+            "number": 40,
+            "isDraft": true,
+            "createdAt": "2026-12-19T09:00:00Z"
+          }
+        ]
+      },
+      "expect": "none adopted"
+    },
+    {
+      "name": "F12: the draft opened during the trial is adopted",
+      "gate": "unit",
+      "check": "pullRequest",
+      "input": {
+        "trialCreatedAt": "2026-12-20T08:00:00Z",
+        "open": [
+          {
+            "number": 41,
+            "isDraft": false,
+            "createdAt": "2026-12-20T09:00:00Z"
+          },
+          {
+            "number": 40,
+            "isDraft": true,
+            "createdAt": "2026-12-19T09:00:00Z"
+          },
+          {
+            "number": 42,
+            "isDraft": true,
+            "createdAt": "2026-12-20T09:30:00Z"
+          }
+        ]
+      },
+      "expect": "#42"
+    },
+    {
+      "name": "F13: the run the sweep started after the loss is counted",
+      "gate": "unit",
+      "check": "workflowRuns",
+      "input": [
+        {
+          "status": "running",
+          "workflowId": "wrun_A0000000"
+        },
+        {
+          "status": "running",
+          "workflowId": "wrun_A0000000"
+        },
+        {
+          "status": "running",
+          "workflowId": "wrun_B0000000"
+        },
+        {
+          "status": "completed",
+          "workflowId": "wrun_B0000000"
+        }
+      ],
+      "expect": "2 Workflow runs; completed"
+    },
+    {
+      "name": "F14: under 300 credits left, H1 runs on s with no Firecrawl gate",
+      "gate": "unit",
+      "check": "h1Gate",
+      "input": {
+        "monthRemaining": 250,
+        "spent": 0
+      },
+      "expect": "s"
+    },
+    {
+      "name": "F14: with the reserve intact, H1 runs on s-fc",
+      "gate": "unit",
+      "check": "h1Gate",
+      "input": {
+        "monthRemaining": 400,
+        "spent": 0
+      },
+      "expect": "s-fc"
+    },
+    {
+      "name": "F14: on s-fc the trial's Firecrawl cap still gates the block",
+      "gate": "unit",
+      "check": "h1Gate",
+      "input": {
+        "monthRemaining": 400,
+        "spent": 100
+      },
+      "expect": "s-fc: Refusing: firecrawlCredits leaves less than twice this block's estimate."
+    },
+    {
+      "name": "F14: on s no Firecrawl credit is estimated, so the spent cap does not refuse H1",
+      "gate": "unit",
+      "check": "h1Gate",
+      "input": {
+        "monthRemaining": 250,
+        "spent": 100
+      },
+      "expect": "s"
+    },
+    {
+      "name": "F15: the documented launch passes",
+      "gate": "unit",
+      "check": "launcher",
+      "input": [
+        "/home/trial/.bun/bin/bun",
+        "--no-env-file",
+        "run",
+        "trial:hosted",
+        "status"
+      ],
+      "expect": "ok"
+    },
+    {
+      "name": "F15: bun run without the flag is refused",
+      "gate": "unit",
+      "check": "launcher",
+      "input": [
+        "bun",
+        "run",
+        "trial:hosted",
+        "status"
+      ],
+      "expect": "refused"
+    },
+    {
+      "name": "F15: the flag after run is refused (only the documented form is accepted)",
+      "gate": "unit",
+      "check": "launcher",
+      "input": [
+        "bun",
+        "run",
+        "--no-env-file",
+        "trial:hosted"
+      ],
+      "expect": "refused"
+    },
+    {
+      "name": "F15: another launcher is refused",
+      "gate": "unit",
+      "check": "launcher",
+      "input": [
+        "node",
+        "--no-env-file",
+        "run",
+        "trial:hosted"
+      ],
+      "expect": "refused"
+    }
+  ]
+}

@@ -71,7 +71,62 @@ export function validateObservation(
 
 /** The first stage can get only the frozen public packages and knows nothing
  * about the task. Both the VM's active and stored network policies must be
- * locked down before the page arrives. Never resume a browser session. */
+ * locked down before any page byte arrives. `created` receives the machine as
+ * soon as it exists, so the caller removes it by reference whatever happens
+ * next and never looks it up by name. Shared by `visitPage` and the session
+ * runtime (`session-sandbox.ts`). */
+export async function startBrowserMachine(
+  name: string,
+  signal: AbortSignal,
+  created: (machine: Sandbox) => void,
+): Promise<Sandbox> {
+  const { Sandbox } = await import("@vercel/sandbox");
+  signal.throwIfAborted();
+  const bootstrap = { allow: ["registry.npmjs.org"] };
+  const machine = await Sandbox.create({
+    name,
+    image: RUNTIME_IMAGE,
+    architecture: "amd64",
+    persistent: false,
+    timeout: SANDBOX_SECONDS * 1000,
+    resources: { vcpus: 1 },
+    ports: [],
+    env: {},
+    networkPolicy: bootstrap,
+    signal,
+  });
+  created(machine);
+  if (
+    machine.name !== name ||
+    machine.image !== RUNTIME_IMAGE ||
+    machine.architecture !== "amd64" ||
+    machine.persistent !== false ||
+    JSON.stringify(machine.networkPolicy) !== JSON.stringify(bootstrap) ||
+    machine.networkId ||
+    machine.vcpus !== 1 ||
+    machine.routes.length ||
+    machine.timeout !== SANDBOX_SECONDS * 1000
+  )
+    throw Error("Unexpected browser policy");
+  await machine.writeFiles(
+    [file("package.json", BROWSER_MANIFEST), file("bun.lock", BROWSER_LOCK)],
+    { signal },
+  );
+  const install = await machine.runCommand({
+    cmd: "/usr/local/bin/bun",
+    args: ["install", "--frozen-lockfile", "--ignore-scripts"],
+    cwd: "/vercel",
+    timeoutMs: 12000,
+    signal,
+  });
+  if (install.exitCode !== 0) throw Error("Browser unavailable");
+  await machine.update({ networkPolicy: "deny-all" }, { signal });
+  if (machine.networkPolicy !== "deny-all") throw Error("Browser not offline");
+  signal.throwIfAborted();
+  return machine;
+}
+
+/** Never resume a browser session. */
 export async function visitPage(
   name: string,
   input: PageBundle,
@@ -88,49 +143,9 @@ export async function visitPage(
   let result: BrowserVisit | null = null;
   let removed = false;
   try {
-    const { Sandbox } = await import("@vercel/sandbox");
-    signal.throwIfAborted();
-    const bootstrap = { allow: ["registry.npmjs.org"] };
-    machine = await Sandbox.create({
-      name,
-      image: RUNTIME_IMAGE,
-      architecture: "amd64",
-      persistent: false,
-      timeout: SANDBOX_SECONDS * 1000,
-      resources: { vcpus: 1 },
-      ports: [],
-      env: {},
-      networkPolicy: bootstrap,
-      signal,
+    machine = await startBrowserMachine(name, signal, (created) => {
+      machine = created;
     });
-    if (
-      machine.name !== name ||
-      machine.image !== RUNTIME_IMAGE ||
-      machine.architecture !== "amd64" ||
-      machine.persistent !== false ||
-      JSON.stringify(machine.networkPolicy) !== JSON.stringify(bootstrap) ||
-      machine.networkId ||
-      machine.vcpus !== 1 ||
-      machine.routes.length ||
-      machine.timeout !== SANDBOX_SECONDS * 1000
-    )
-      throw Error("Unexpected browser policy");
-    await machine.writeFiles(
-      [file("package.json", BROWSER_MANIFEST), file("bun.lock", BROWSER_LOCK)],
-      { signal },
-    );
-    const install = await machine.runCommand({
-      cmd: "/usr/local/bin/bun",
-      args: ["install", "--frozen-lockfile", "--ignore-scripts"],
-      cwd: "/vercel",
-      timeoutMs: 12000,
-      signal,
-    });
-    if (install.exitCode !== 0) throw Error("Browser unavailable");
-    await machine.update({ networkPolicy: "deny-all" }, { signal });
-    if (machine.networkPolicy !== "deny-all")
-      throw Error("Browser not offline");
-    signal.throwIfAborted();
     await machine.writeFiles(
       [page, file("observe.mjs", OBSERVE), file("browser.sh", BROWSER_LAUNCH)],
       { signal },

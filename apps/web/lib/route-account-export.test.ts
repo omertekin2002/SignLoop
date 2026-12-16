@@ -55,6 +55,20 @@ const stored = new Map<string, Uint8Array<ArrayBuffer>>([
   ["context/p1/brief.docx", contextDocx],
 ]);
 
+// A task's check history, blockers and optional ideas, as getAccountExportForUser names them.
+const checkHistory = {
+  records: [
+    { requirementId: "price", subject: "row:Vendor", goalVersion: 2, check: "comparison", result: "passed", feedback: "Matches the page", note: null, evidence: ["s1"] },
+    { requirementId: null, subject: "answer:citation", goalVersion: 2, check: "answer", result: "failed", feedback: "Cite the pricing page", note: "A citation didn't match its page.", evidence: [] },
+  ],
+  invalidations: [
+    { requirementId: "price", subject: "row:Vendor", goalVersion: 1, reason: "affected_by_update", detail: "Affected by your update" },
+  ],
+  blockers: [
+    { requirementId: "price", subject: "row:Other", goalVersion: 2, reason: "The pricing page could not be read.", unblock: "Paste the price into the chat." },
+  ],
+};
+
 const workspace: AccountExportData = {
   contracts: [
     { id: "c1", projectId: "p1", title: "Lease", status: "ANALYZED", textContent: "Clause 1.", extractionWarning: null, confirmedJurisdiction: "Ontario", jurisdictionConfirmedAt: at, confirmedParty: "Example Studio Ltd", partyConfirmedAt: at, revisionOf: null, createdAt: at, updatedAt: at },
@@ -100,12 +114,15 @@ const workspace: AccountExportData = {
       requestText: "Compare eight products", requestFiles: [{ id: "cf1", name: "notes.txt", mediaType: "text/plain", size: chatText.length }],
       requirements: [{ id: "price", instruction: 0, criterion: "Monthly price per vendor", evidence: "Vendor pricing page", dependsOn: [], exception: null }],
       checks: [{ requirementId: "price", goalVersion: 2, status: "passed", feedback: "Matches the page", sourceIds: ["s1"] }],
+      ...checkHistory,
       assumptions: ["Prices in USD"],
+      improvements: ["Add annual prices"],
       userMessageId: "m1", assistantMessageId: "m2", createdAt: at, startedAt: at, deadlineAt: at, completedAt: at,
     },
     {
       id: "r2", threadId: "t1", status: "queued", statusMessage: "Starting your task", budgetMinutes: 60, goalVersion: 1,
-      requestText: "Then draft an email", requestFiles: [], requirements: [], checks: [], assumptions: [],
+      requestText: "Then draft an email", requestFiles: [], requirements: [], checks: [],
+      records: [], invalidations: [], blockers: [], assumptions: [], improvements: [],
       userMessageId: null, assistantMessageId: null, createdAt: at, startedAt: null, deadlineAt: null, completedAt: null,
     },
   ],
@@ -253,7 +270,9 @@ describe("GET /api/account/export", () => {
             id: "r1", status: "completed", statusMessage: "Verified 8 of 8 prices", budgetMinutes: 30, goalVersion: 2,
             requirements: [{ id: "price", instruction: 0, criterion: "Monthly price per vendor", evidence: "Vendor pricing page", dependsOn: [], exception: null }],
             checks: [{ requirementId: "price", goalVersion: 2, status: "passed", feedback: "Matches the page", sourceIds: ["s1"] }],
+            ...checkHistory,
             assumptions: ["Prices in USD"],
+            improvements: ["Add annual prices"],
             userMessageId: "m1", assistantMessageId: "m2", createdAt: at, startedAt: at, deadlineAt: at, completedAt: at,
             request: { text: "Compare eight products", files: [{ id: "cf1", name: "notes.txt", mediaType: "text/plain", size: chatText.length }] },
             instructions: [
@@ -273,7 +292,8 @@ describe("GET /api/account/export", () => {
           },
           {
             id: "r2", status: "queued", statusMessage: "Starting your task", budgetMinutes: 60, goalVersion: 1,
-            requirements: [], checks: [], assumptions: [], userMessageId: null, assistantMessageId: null,
+            requirements: [], checks: [], records: [], invalidations: [], blockers: [], assumptions: [], improvements: [],
+            userMessageId: null, assistantMessageId: null,
             createdAt: at, startedAt: null, deadlineAt: null, completedAt: null,
             request: { text: "Then draft an email", files: [] },
             instructions: [], progress: [], actions: [], sources: [], files: [],
@@ -298,6 +318,17 @@ describe("GET /api/account/export", () => {
     expect(readme).toContain('"confirmedParty" is the');
     expect(readme).toContain('"plan" is the');
     expect(readme).toContain('"tasks" are the background tasks');
+    // The note names what a task exports, and each check-history field by its JSON name.
+    const prose = readme.replace(/\s+/g, " ");
+    expect(prose).toContain("its requirements, checks, check history, blockers, assumptions and optional ideas,");
+    // "published" describes file versions, so it follows them before the check-history fields.
+    expect(prose).toContain(
+      'every version of its files. "published" is true for a version it delivered to the chat. The others are provisional drafts. "records"',
+    );
+    expect(prose).toContain('"records" holds the latest result of each check');
+    expect(prose).toContain('"invalidations" when and why an earlier result stopped counting.');
+    expect(prose).toContain('"blockers" says what kept a requirement from being met and how to unblock it.');
+    expect(prose).toContain('"improvements" are optional ideas it suggested and did not do.');
     expect(readme).toContain("files/chats/<chat id>/tasks/<task id>/");
     expect(readme).toContain("These files were deleted or could not be found");
     expect(readme).toContain("  files/contracts/unlinked/old.pdf");

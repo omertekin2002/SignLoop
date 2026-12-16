@@ -1070,10 +1070,14 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Tasks require a saved, named, streaming turn." }, { status: 400 });
     }
     if (userId && turnId && latestUserMessage && choice !== undefined) {
+      const routed = choice === "auto" && !requestedFocusId && Boolean(taskAccess(userId)?.automatic);
       const budget = choice === 30 || choice === 60 ? choice
-        : choice === "auto" && !requestedFocusId && taskAccess(userId)?.automatic
-          ? suggestedBudget(latestUserMessage.content)
-          : null;
+        : routed ? suggestedBudget(latestUserMessage.content) : null;
+      // Content-free routing label for "Generation timings" (scripts/short-latency-report.ts).
+      // "auto-*" only when the rule ran: a `task: "auto"` turn it did not route (automatic
+      // selection off, or a contract chat) carries no label.
+      if (taskAccess(userId) && (choice !== "auto" || routed))
+        timings.selection = choice === "short" ? "short" : routed ? (budget ? "auto-task" : "auto-short") : "task";
       if (budget) {
         if (requestedFocusId && (compute || !taskContractsEnabled(userId))) return NextResponse.json({ error: "Use a quick reply in this contract chat." }, { status: 400 });
         const { acceptRun, getRunSnapshot, RunError } = await import("@/lib/chat-runs/store");

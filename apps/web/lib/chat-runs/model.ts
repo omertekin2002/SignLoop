@@ -80,6 +80,19 @@ function cap(allowance: Partial<TaskUsage> | undefined, key: TaskDimension) {
   return Math.max(0, value);
 }
 
+/**
+ * The candidate a retry of this run's decision or review calls first: the chain rotated by the
+ * retry count that retry will have, as prepareModel's default policy rotates it. Undefined with no
+ * providers. Only this candidate's delay hint applies to the retry (retry-policy.ts decisionHint).
+ */
+export function retryCandidate(
+  run: RunRow,
+  providers: TaskProviders,
+): ChatProviderCandidate | undefined {
+  if (!providers.length) return undefined;
+  return providers[(count(run.work.retries, 0) + 1) % providers.length];
+}
+
 /** Reserve each possible provider attempt, including a conservative UTF-8/token
  * bound and schema overhead. A failure with no usage never gets a refund. */
 export function prepareModel(
@@ -151,6 +164,8 @@ export function prepareModel(
         ),
         maxOutputTokens: output,
         onProviderFailure: () => {}, // The ledger records attempted calls. No prompt or provider body in logs.
+        // Each failed attempt carries its provider's delay hint for the retry policy (decisionHint).
+        reportRetryHints: true,
         // Last, so no request overrides it: no integration sees this call's prompt or reply.
         telemetry: taskTelemetryOptions(),
       });

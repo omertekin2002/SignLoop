@@ -21,7 +21,8 @@
     "test:e2e:perf": "playwright test --config playwright.perf.config.ts",
     "check:ocr-trace": "node ./scripts/check-ocr-trace.mjs",
     "bench:parse": "bun ./scripts/bench-parse.ts",
-    "storage:cleanup": "bun ./db/cleanup-storage.ts"
+    "storage:cleanup": "bun ./db/cleanup-storage.ts",
+    "trial:hosted": "bun --no-env-file ./tests/hosted-trial/run.ts"
   },
   "dependencies": {
     "@ai-sdk/openai": "^4.0.62",

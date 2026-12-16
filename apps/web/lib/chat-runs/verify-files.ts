@@ -16,6 +16,7 @@ import {
   sentences,
   type ComparisonDocument,
 } from "./pricing-checks";
+import type { RecordFinding } from "./records";
 import { clip } from "./text";
 import type { SourceCapture } from "./types";
 
@@ -28,11 +29,20 @@ import type { SourceCapture } from "./types";
  * gap the owner's own words permit. A request that asks for no file passes with no failures.
  */
 
+/** One judged item: "file:<f>", "exclude:<f>", "pages:<f>" or a comparison subject (pricing-checks.ts). */
+export type Finding = RecordFinding;
+
 export type VerifiedFiles = {
   failures: string[];
   exceptions: string[];
   /** Text recovered from each readable file's bytes, for a reviewer. Binary data never appears. */
   opened: { id: string; text: string; pages?: number }[];
+  /** What each check found, failing or passing; present only when any check judged something. */
+  findings?: Finding[];
+  /** The request is a comparison whose table may be in the reply, and this inline check (no
+   * reply) left it to the verification: nothing here judged the comparison, so earlier comparison
+   * records stand. Present only when true. */
+  comparisonDeferred?: true;
 };
 
 /** Preferred shapes for files the grader can check. Short enough to add to a worker's instructions. */
@@ -234,6 +244,8 @@ export type RequestedFiles = {
   counts: Partial<Record<ChatFileFormat, number>>;
   /** Page limit for the requested PDF, when one is stated and applies unambiguously. */
   pdfMaxPages: number | null;
+  /** Formats the request withdrew or excludes, sorted; present only when there are any. */
+  excluded?: ChatFileFormat[];
 };
 
 const FILE_MENTION =
@@ -490,8 +502,12 @@ export function requireRequestedReport(request: string, report?: Report) {
 }
 
 export function requestedFiles(request: string): RequestedFiles {
-  const { counts, pdfMaxPages } = deliverables(request);
-  return { counts, pdfMaxPages };
+  const { counts, pdfMaxPages, excluded } = deliverables(request);
+  return {
+    counts,
+    pdfMaxPages,
+    ...(excluded.size ? { excluded: [...excluded].sort() } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -507,20 +523,54 @@ const ARTICLE: Record<ChatFileFormat, string> = {
   csv: "a CSV file",
 };
 
+/** The format a draft is saved as, for its finding's subject ("other" when it cannot be delivered). */
+const formatOfFile = (file: Opened) =>
+  file.format ??
+  ((file.file.name.toLowerCase().match(/\.([a-z0-9]{1,8})$/)?.[1] ??
+    "other") as ChatFileFormat | "other");
+
+/**
+ * Check the drafts against the request. `answer` is the submitted reply, or null for an inline
+ * check of the drafts alone: then the reply is never read as a table or brief, the reply's own
+ * disclosure check is skipped, and the comparison runs only when the request names the table's
+ * file format.
+ */
 export async function verifyTaskFiles(input: {
   request: string;
-  answer: string;
+  answer: string | null;
   files: readonly Draft[];
   sources: readonly SourceCapture[];
 }): Promise<VerifiedFiles> {
   const failures: string[] = [];
   const exceptions: string[] = [];
+  const findings: Finding[] = [];
   const opened: Opened[] = [];
+  const outputOf = (file: Opened) =>
+    `${file.file.name}@${file.file.digest.slice(0, 16)}`;
+  /** Push a failure and its finding together, so the failure order never changes. */
+  const fail = (
+    subject: string,
+    kind: string,
+    message: string,
+    outputs?: string[],
+  ) => {
+    failures.push(message);
+    findings.push({
+      subject,
+      kind,
+      result: "failed",
+      message,
+      ...(outputs?.length ? { outputs } : {}),
+    });
+  };
   for (const file of input.files) opened.push(await openFile(file));
   for (const file of opened)
     if (file.error)
-      failures.push(
+      fail(
+        `file:${formatOfFile(file)}`,
+        "file:unreadable",
         `${file.file.name} cannot be delivered: ${file.error}. Export it again.`,
+        [outputOf(file)],
       );
   const readable = opened.filter((file) => file.text !== null);
   const ofFormat = (format: ChatFileFormat) =>
@@ -528,10 +578,20 @@ export async function verifyTaskFiles(input: {
 
   const requested = deliverables(input.request);
   for (const format of requested.excluded) {
-    if (ofFormat(format).length)
-      failures.push(
+    const present = ofFormat(format);
+    if (present.length)
+      fail(
+        `exclude:${format}`,
+        "exclude:present",
         `The latest request excludes the ${FORMAT_LABEL[format]} file. Use discard_draft to remove it from delivery.`,
+        present.map(outputOf),
       );
+    else
+      findings.push({
+        subject: `exclude:${format}`,
+        result: "passed",
+        message: `No ${FORMAT_LABEL[format]} file is current.`,
+      });
   }
   for (const [format, count] of Object.entries(requested.counts) as [
     ChatFileFormat,
@@ -539,39 +599,70 @@ export async function verifyTaskFiles(input: {
   ][]) {
     const files = ofFormat(format);
     const label = FORMAT_LABEL[format];
+    const subject = `file:${format}`;
+    const outputs = files.map(outputOf);
     if (!files.length)
-      failures.push(
+      fail(
+        subject,
+        "file:missing",
         `The request asks for ${count > 1 ? `${count} ${label} files` : ARTICLE[format]}, and no readable ${label} file was created. Create it.`,
       );
     else if (files.length < count)
-      failures.push(
+      fail(
+        subject,
+        "file:count",
         `The request asks for ${count} ${label} files, and only ${files.length} exists (${files.map((f) => f.file.name).join(", ")}).`,
+        outputs,
       );
     else if (files.length > count)
-      failures.push(
+      fail(
+        subject,
+        "file:extra",
         `The request asks for ${count === 1 ? `one ${label} file` : `${count} ${label} files`}, but ${files.length} ${label} drafts are current (${files.map((f) => f.file.name).join(", ")}). Deliver ${count === 1 ? "a single file" : "only the requested files"}.`,
+        outputs,
       );
+    else
+      findings.push({
+        subject,
+        result: "passed",
+        message: `${count} readable ${label} ${count === 1 ? "file" : "files"}: ${files.map((f) => f.file.name).join(", ")}.`,
+        outputs,
+      });
   }
   if (requested.pdfMaxPages !== null) {
-    for (const file of ofFormat("pdf"))
+    const pdfs = ofFormat("pdf");
+    for (const file of pdfs)
       if (file.pages !== undefined && file.pages > requested.pdfMaxPages)
-        failures.push(
+        fail(
+          "pages:pdf",
+          "pages:over",
           `${file.file.name} has ${file.pages} pages; the request asks for at most ${requested.pdfMaxPages === 1 ? "one page" : `${requested.pdfMaxPages} pages`}. Shorten it and export it again.`,
+          [outputOf(file)],
         );
+    if (
+      pdfs.length &&
+      !findings.some((f) => f.subject === "pages:pdf" && f.result === "failed")
+    )
+      findings.push({
+        subject: "pages:pdf",
+        result: "passed",
+        message: `Each PDF is within ${requested.pdfMaxPages === 1 ? "one page" : `${requested.pdfMaxPages} pages`}.`,
+        outputs: pdfs.map(outputOf),
+      });
   }
 
   const spec = parseComparisonRequest(input.request);
+  let comparisonDeferred = false;
   if (spec && (spec.pricing || spec.wantsTable)) {
     const asDocument = (file: Opened): ComparisonDocument => ({
       label: file.file.name,
       text: file.text!,
       kind: "file",
     });
-    const answer: ComparisonDocument = {
-      label: "the reply",
-      text: input.answer,
-      kind: "answer",
-    };
+    const reply: ComparisonDocument[] =
+      input.answer === null
+        ? []
+        : [{ label: "the reply", text: input.answer, kind: "answer" }];
     const wanted = (format: ChatFileFormat) =>
       Boolean(requested.counts[format]);
     // The table belongs in the requested text file; the recommendation in the requested PDF.
@@ -591,7 +682,7 @@ export async function verifyTaskFiles(input: {
           ...ofFormat("pdf"),
         ]
           .map(asDocument)
-          .concat(answer);
+          .concat(reply);
     const briefFormat: ChatFileFormat | null = wanted("pdf")
       ? "pdf"
       : wanted("docx") && tableFormat !== "docx"
@@ -599,9 +690,11 @@ export async function verifyTaskFiles(input: {
         : null;
     const briefDocuments = briefFormat
       ? ofFormat(briefFormat).map(asDocument)
-      : [answer];
+      : reply;
     const tableMissing = tableFormat !== null && !tableDocuments.length;
-    if (!tableMissing) {
+    // An inline check judges a table only in the file format the request names for it.
+    if (input.answer === null && tableFormat === null) comparisonDeferred = true;
+    else if (!tableMissing) {
       const result = checkComparison({
         spec,
         tableDocuments,
@@ -611,6 +704,7 @@ export async function verifyTaskFiles(input: {
       });
       failures.push(...result.failures);
       exceptions.push(...result.exceptions);
+      findings.push(...result.findings);
     }
   }
 
@@ -624,5 +718,7 @@ export async function verifyTaskFiles(input: {
       text: file.text!,
       ...(file.pages !== undefined ? { pages: file.pages } : {}),
     })),
+    ...(findings.length ? { findings } : {}),
+    ...(comparisonDeferred ? { comparisonDeferred: true as const } : {}),
   };
 }

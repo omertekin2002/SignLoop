@@ -23,6 +23,8 @@ export type UrlReaderConfig = {
   jinaApiKey?: string | null;
   /** Keep a fallback's upstream error text out of a durable worker's logs. */
   quietFallback?: boolean;
+  /** Send Jina Reader `DNT: 1`, which asks it not to cache the request's result. Off by default. */
+  jinaDoNotTrack?: boolean;
 };
 
 /** The provider status is distinct from the origin site's response. */
@@ -138,6 +140,7 @@ async function readWithFirecrawl(
 async function readWithJina(
   url: URL,
   apiKey: string | null,
+  doNotTrack: boolean,
   signal: AbortSignal,
 ): Promise<Omit<ReadUrlResult, "truncated">> {
   const response = await fetch(`${JINA_READER_URL}${url.href}`, {
@@ -145,6 +148,7 @@ async function readWithJina(
       Accept: "application/json",
       "X-Return-Format": "markdown",
       ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...(doNotTrack ? { DNT: "1" } : {}),
     },
     signal,
   });
@@ -189,7 +193,12 @@ export async function readUrl(
         );
       }
     }
-    result ??= await readWithJina(url, jinaKey, signal);
+    result ??= await readWithJina(
+      url,
+      jinaKey,
+      options?.config?.jinaDoNotTrack === true,
+      signal,
+    );
     const truncated = result.content.length > MAX_PAGE_CHARACTERS;
     return {
       ...result,

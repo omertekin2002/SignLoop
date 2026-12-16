@@ -5,10 +5,14 @@ import { useMessage } from "@assistant-ui/react";
 import { readTask } from "@/lib/chat-runs/client";
 import {
   ArrowRight,
+  Ban,
   ChevronDown,
   Circle,
+  CircleAlert,
   CircleCheck,
+  CircleMinus,
   Clock,
+  History,
   Pause,
   Play,
   Square,
@@ -17,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { formatFileSize, cn, isUuid } from "@/lib/utils";
 import {
   isFinished,
+  type RequirementState,
   type RunSnapshot,
   type RunStatus,
   type SourceRef,
@@ -391,6 +396,120 @@ function TaskResearchers({ task }: { task: RunSnapshot }) {
   );
 }
 
+type TaskRequirement = RunSnapshot["requirements"][number];
+
+/** Each state spelled out beside its icon, so colour never carries it alone. */
+const requirementStates: Record<
+  RequirementState,
+  { label: string; icon: typeof Circle; tone: string }
+> = {
+  checked: { label: "Checked", icon: CircleCheck, tone: "text-success" },
+  provisional: {
+    label: "Checked so far",
+    icon: CircleCheck,
+    tone: "text-muted-foreground",
+  },
+  failed: { label: "Needs work", icon: CircleAlert, tone: "text-highlight" },
+  blocked: { label: "Blocked", icon: Ban, tone: "text-highlight" },
+  exception: {
+    label: "Allowed exception",
+    icon: CircleMinus,
+    tone: "text-muted-foreground",
+  },
+  kept: {
+    label: "Still valid from before your update",
+    icon: History,
+    tone: "text-muted-foreground",
+  },
+  pending: { label: "Pending", icon: Circle, tone: "text-muted-foreground" },
+};
+
+/** A requirement's state. An older server sends only the reviewer's `checked`. */
+function stateOf(item: TaskRequirement): RequirementState {
+  return item.state && Object.hasOwn(requirementStates, item.state)
+    ? item.state
+    : item.checked
+      ? "checked"
+      : "pending";
+}
+
+/** "3 of 4 checked so far · 1 blocked": reviewed, allowed and provisionally checked
+ * requirements count; "so far" while any is checked only by SignLoop's own checks. */
+function checkedSummary(requirements: readonly TaskRequirement[]) {
+  const states = requirements.map(stateOf);
+  const done = states.filter(
+    (state) =>
+      state === "checked" || state === "exception" || state === "provisional",
+  ).length;
+  const stuck = states.filter((state) => state === "blocked").length;
+  return [
+    `${done} of ${requirements.length} checked`,
+    states.includes("provisional") ? " so far" : "",
+    stuck ? ` · ${stuck} blocked` : "",
+  ].join("");
+}
+
+function progressText(progress: TaskRequirement["progress"]) {
+  if (
+    !progress ||
+    !Number.isSafeInteger(progress.done) ||
+    !Number.isSafeInteger(progress.total) ||
+    progress.total <= 0
+  )
+    return undefined;
+  return ` · ${progress.done} of ${progress.total} prices ${
+    progress.unit === "found" ? "found" : "verified"
+  }`;
+}
+
+/** A blocked item's unblocking step. The blocker catalogue's steps already open with
+ * "To finish, …" (records.ts `blockerText`), as in the reply, so they are shown as written;
+ * only a step that doesn't name itself gets the "To unblock:" label. */
+function unblockLine(unblock: string) {
+  const step = unblock.trim();
+  return /^to (?:finish|unblock)\b/i.test(step) ? step : `To unblock: ${step}`;
+}
+
+/** Catalogue and interpretation text only: checker and reviewer feedback never reach the card. */
+function TaskRequirementItem({ item }: { item: TaskRequirement }) {
+  const state = stateOf(item);
+  const { label, icon: Icon, tone } = requirementStates[state];
+  const checks = Array.isArray(item.interpretation)
+    ? item.interpretation.filter(
+        (line): line is string => typeof line === "string" && !!line.trim(),
+      )
+    : [];
+  return (
+    <li className="flex items-start gap-2">
+      <Icon aria-hidden className={cn("mt-1 size-4 shrink-0", tone)} />
+      <div className="min-w-0">
+        <p>
+          <span className={tone}>{label} · </span>
+          {item.criterion}
+          {progressText(item.progress) && (
+            <span className="text-muted-foreground">
+              {progressText(item.progress)}
+            </span>
+          )}
+        </p>
+        {checks.length > 0 && (
+          <p className="text-xs text-muted-foreground">
+            SignLoop checks: {checks.join(" · ")}
+          </p>
+        )}
+        {item.note && (
+          <p className="text-xs text-muted-foreground">{item.note}</p>
+        )}
+        {state === "blocked" && item.unblock?.trim() && (
+          <p className="text-xs text-muted-foreground">
+            {unblockLine(item.unblock)}
+          </p>
+        )}
+      </div>
+    </li>
+  );
+}
+
 function TaskDetails({ task }: { task: RunSnapshot }) {
   return (
     <div className="space-y-3 border-t px-4 py-3 text-sm [overflow-wrap:anywhere]">
@@ -418,25 +537,7 @@ function TaskDetails({ task }: { task: RunSnapshot }) {
           <h2 className="font-medium">Requirements</h2>
           <ul className="mt-1 space-y-1.5">
             {task.requirements.map((item) => (
-              <li key={item.id} className="flex items-start gap-2">
-                {item.checked ? (
-                  <CircleCheck
-                    className="mt-1 size-4 shrink-0 text-success"
-                    aria-hidden
-                  />
-                ) : (
-                  <Circle
-                    className="mt-1 size-4 shrink-0 text-muted-foreground"
-                    aria-hidden
-                  />
-                )}
-                <span>
-                  <span className="text-muted-foreground">
-                    {item.checked ? "Checked" : "Pending"} ·{" "}
-                  </span>
-                  {item.criterion}
-                </span>
-              </li>
+              <TaskRequirementItem key={item.id} item={item} />
             ))}
           </ul>
         </div>
@@ -445,6 +546,17 @@ function TaskDetails({ task }: { task: RunSnapshot }) {
         <div>
           <h2 className="font-medium">Assumptions</h2>
           {task.assumptions.map((text, index) => (
+            <p key={index}>{text}</p>
+          ))}
+        </div>
+      )}
+      {!!task.improvements?.length && (
+        <div>
+          <h2 className="font-medium">Optional ideas</h2>
+          <p className="text-xs text-muted-foreground">
+            Not part of your request. Ask for any you want.
+          </p>
+          {task.improvements.map((text, index) => (
             <p key={index}>{text}</p>
           ))}
         </div>
@@ -713,7 +825,6 @@ export function ChatTaskCard({
   const decidedText =
     decided && controls ? decidedNote(decided, waits) : undefined;
   const note = task && editor ? editorNote(task, editor, approving) : undefined;
-  const checked = task?.requirements.filter((item) => item.checked).length ?? 0;
   const actionClass = "min-h-9 px-2.5 [@media(pointer:coarse)]:min-h-11";
   return (
     <section
@@ -738,7 +849,7 @@ export function ChatTaskCard({
               {state && <BudgetClock {...state} />}
               {task && task.requirements.length > 0 && (
                 <span className="text-xs text-muted-foreground">
-                  {checked} of {task.requirements.length} checked
+                  {checkedSummary(task.requirements)}
                 </span>
               )}
             </span>

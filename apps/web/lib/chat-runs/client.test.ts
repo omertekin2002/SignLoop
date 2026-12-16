@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import { readChatApiResponse } from "../chat-api-response";
 import { readTask, sendTaskCommand, taskEvents } from "./client";
 import { suggestedBudget, validChoice } from "./choice";
-import comparison from "@/evals/agent/cases/vendor-comparison-04.json";
-import confirmAll from "@/evals/agent/cases/vendor-confirm-all-05.json";
+import {
+  TUNING_SHORT_PROMPTS,
+  TUNING_TASK_PROMPTS,
+} from "@/evals/routing/tuning";
 
 const id = randomUUID(),
   threadId = randomUUID(),
@@ -185,38 +187,10 @@ describe("saved task subscription", () => {
   });
 });
 
-const durableExamples = [
-  comparison.turns[0]!.user,
-  confirmAll.turns[0]!.user,
-  "Research the vendors in the background.",
-  "Work on this in the background.",
-  "Keep working while I'm away.",
-  "Prepare an outline in the background, please.",
-  "Compare six vendor websites for compliance.",
-  "Investigate 10 public sources for the story.",
-  "Do deep research into mangroves.",
-  "Give me two separate files.",
-  "Write a table and export a one-page PDF.",
-  "Create a TXT index and a DOCX report.",
-  "Finish the report after I close the tab.",
-  "Run a background task for one hour.",
-];
-const shortExamples = [
-  "Write a haiku.",
-  "What is background radiation?",
-  "Explain the difference between PDF and DOCX.",
-  "Summarize this contract.",
-  "What is a background task in Linux?",
-  "Make a PDF of the attached agreement.",
-  "Quick reply. Check eight vendor websites.",
-  "No background work. Create a PDF and a TXT.",
-  "Please don't run this in the background.",
-  "Draw me two files in a cabinet.",
-  "Review these two products.",
-  "List a dozen words.",
-  "Read the table in this PDF.",
-  "Write a two-line poem, please.",
-];
+// The tuning prompts live in evals/routing/tuning.ts so the held-out routing
+// set can prove it shares none of them.
+const durableExamples = TUNING_TASK_PROMPTS;
+const shortExamples = TUNING_SHORT_PROMPTS;
 describe("local choice before a turn", () => {
   it("recognizes only the four supported wire values", () => {
     expect(

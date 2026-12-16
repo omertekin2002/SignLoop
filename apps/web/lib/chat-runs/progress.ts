@@ -1,11 +1,28 @@
-import { randomInt } from "node:crypto";
 import { z } from "zod";
-import { detectStall, type TaskUsage } from "./budget";
+import { detectStall, taskTimePhase, type TaskUsage } from "./budget";
+import { nodeDraw } from "./retry-draw";
+import { decisionRetryDelay, RETRY, retryPhaseFits } from "./retry-policy";
+import {
+  blockItems,
+  focusedFeedback,
+  itemLabel,
+  STALLED_FEEDBACK,
+  strikeItems,
+  unresolved,
+  type BlockDetail,
+  type UnresolvedItem,
+} from "./records";
 import { clip } from "./text";
 import { canonicalDigest } from "./store";
 import type { NewCapture } from "./artifacts";
 import type { TaskContext } from "./context";
-import type { RunAction, RunRow, RunWork } from "./types";
+import type {
+  Blocker,
+  CheckRecord,
+  RunAction,
+  RunRow,
+  RunWork,
+} from "./types";
 import type { StepResult } from "./operations";
 
 const documentWindow = z.object({
@@ -162,101 +179,284 @@ export function batchProgress(
   };
 }
 
+export type Stall = "continue" | "change_strategy" | "blocked";
+
 /** Only durable evidence, a changed deliverable or new verdicts count toward progress.
- * Skip short-lived call IDs, server timestamps and prose when detecting repeated failures. */
+ * Skip short-lived call IDs, server timestamps and prose when detecting repeated failures.
+ * Appends the progress entry and reports the stall decision; it never finishes the run
+ * (applyStall is the one policy for what a stall does). */
 export function recordProgress(
   run: RunRow,
   work: RunWork,
   key: unknown,
   progress: boolean,
-): RunWork {
+): { work: RunWork; stall: Stall } {
   const fingerprint = canonicalDigest(key);
   const goalVersion = run.goalVersion;
   const stall = progress
     ? "continue"
     : detectStall(work.progress, goalVersion, fingerprint);
-  const next = {
-    ...work,
-    progress: [
-      ...work.progress.slice(-15),
-      { fingerprint, goalVersion, progress },
-    ],
+  return {
+    work: {
+      ...work,
+      progress: [
+        ...work.progress.slice(-15),
+        { fingerprint, goalVersion, progress },
+      ],
+    },
+    stall,
   };
-  if (stall === "blocked")
-    return {
-      ...next,
-      next: "finish",
-      ending: {
-        status: "blocked",
-        reason: "A different approach still left required work unverified.",
-      },
-    };
-  if (stall === "change_strategy")
-    return {
-      ...next,
-      feedback: clip(
-        [
-          "This approach has stalled. Try one materially different source or method. Continue independent work first.",
-          next.feedback,
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        2600,
-      ),
-    };
-  return next;
 }
 
+const STALL_REASON = "Repeated attempts made no further progress.";
+const BLOCKED_ITEMS_REASON =
+  "I finished the work I could do, but some items can't be completed.";
+const ANSWER_REJECTED_REASON =
+  "The answer kept failing SignLoop's checks of its links, citations or claims.";
+
+const blockersAt = (work: RunWork, goalVersion: number) =>
+  (work.blockers ?? []).filter((b) => b.goalVersion === goalVersion);
+
+const finishWith = (
+  work: RunWork,
+  kind: "stall" | "blocked_items" | "answer_rejected",
+  reason: string,
+): RunWork => ({
+  ...work,
+  next: "finish",
+  pending: undefined,
+  pendingCalls: undefined,
+  batch: undefined,
+  ending: { status: "blocked", reason, kind },
+});
+
+/**
+ * The single stall policy, for every caller of recordProgress (the invalid-proposal path,
+ * settleBatch and repair). `change_strategy` asks for a materially different approach, naming
+ * the focused item. `blocked` blocks the focused item when it belongs to a requirement and keeps
+ * going while unresolved, unblocked items remain; with nothing failing it ends the run.
+ */
+export function applyStall(
+  run: Pick<RunRow, "goalVersion">,
+  work: RunWork,
+  stall: Stall,
+  records: readonly CheckRecord[] = [],
+): { work: RunWork; message?: string } {
+  void records;
+  const goalVersion = run.goalVersion;
+  if (stall === "continue") return { work };
+  if (stall === "change_strategy") {
+    const focus = work.focus;
+    const label = focus
+      ? itemLabel(work, focus.requirementId, focus.subject)
+      : null;
+    const line = label
+      ? `${STALLED_FEEDBACK} The stalled item: ${label}.`
+      : STALLED_FEEDBACK;
+    // Focused feedback already holds the line when the item failed twice the same way.
+    if (work.feedback?.includes(STALLED_FEEDBACK)) return { work };
+    return {
+      work: {
+        ...work,
+        feedback: clip([line, work.feedback].filter(Boolean).join("\n"), 2600),
+      },
+    };
+  }
+  const open = unresolved(work, goalVersion);
+  const focus = work.focus;
+  const item =
+    focus?.requirementId != null
+      ? open.find(
+          (i) =>
+            i.requirementId === focus.requirementId &&
+            i.subject === focus.subject,
+        )
+      : undefined;
+  if (!item)
+    return {
+      work: finishWith(work, "stall", STALL_REASON),
+      message: STALL_REASON,
+    };
+  const blocked = blockItems(
+    work,
+    [{ ...item, detail: { kind: "stalled" } }],
+    goalVersion,
+  );
+  const rest = unresolved(blocked.work, goalVersion);
+  if (rest.length)
+    return {
+      work: {
+        ...blocked.work,
+        next: "decide",
+        feedback: focusedFeedback(blocked.work, goalVersion),
+        focus: {
+          requirementId: rest[0]!.requirementId,
+          subject: rest[0]!.subject,
+        },
+      },
+      message: blocked.message,
+    };
+  return {
+    work: finishWith(blocked.work, "blocked_items", BLOCKED_ITEMS_REASON),
+    message: blocked.message,
+  };
+}
+
+export type RepairOptions = {
+  /** The failure texts of this verification, for the repair fingerprint (today's key). */
+  failures?: readonly string[];
+  /** App-derived values for a blocked item's catalogue text (host, HTTP status, permission). */
+  detail?: (item: UnresolvedItem) => BlockDetail | undefined;
+  /** A reply-level item that fails only because of blocked items (the reply cites their pages
+   * that could not be read): it never ends the run as answer_rejected and never keeps it open,
+   * so the blocked items decide the ending (blocked_items, or P1's gaps). */
+  symptom?: (item: UnresolvedItem, blockers: readonly Blocker[]) => boolean;
+  /** Phase 2 (CHAT_TASK_PARTIAL_DELIVERY): deliver the verified part with the blocked items
+   * reported as not done, once, instead of finishing report-only. */
+  partialDelivery?: boolean;
+};
+
+const GAP_FEEDBACK = (labels: string) =>
+  `These items stay unmet: ${labels}. Submit your answer now. Keep every verified part, mark each unmet item as not done (write Unknown for a price and say why), and do not claim any of them.`;
+
+/**
+ * A failed verification or review. `work` already holds this check's records; `records` are the
+ * records it wrote, which take strikes: the second equivalent failure of an item asks for a
+ * different approach (focused feedback), the third blocks it (or, for a reply-level item, ends
+ * the run). Batch-level stall detection keeps today's repair fingerprint. The run ends when only
+ * blocked items remain; otherwise the next decision gets the smallest unresolved item first.
+ */
 export function repair(
   run: RunRow,
-  failures: string[],
+  records: readonly CheckRecord[],
   work: RunWork = run.work,
+  options: RepairOptions = {},
 ): StepResult {
-  const feedback = clip([...new Set(failures)].slice(0, 12).join("\n"), 2400);
-  const next = recordProgress(
+  const goalVersion = run.goalVersion;
+  const failures =
+    options.failures ??
+    records.filter((r) => r.result === "failed").map((r) => r.feedback);
+  const deliverable =
+    (work.candidate?.files.length ?? 0) > 0 ||
+    (work.coverage ?? []).some((s) => s.kind === "format");
+  let next: RunWork = {
+    ...work,
+    next: "decide",
+    reviewedDigest: undefined,
+    verifiedDigest: undefined,
+    retries: 0,
+    candidate: undefined,
+    exceptions: undefined,
+    reviewBytes: undefined,
+    evidenceDigest: undefined,
+    effectDigest: undefined,
+    calendarDigest: undefined,
+    quoteChecks: undefined,
+    computeProof: undefined,
+  };
+  const struck = strikeItems(next, records);
+  next = struck.work;
+  let message = "";
+  const blockable = struck.reached.filter((i) => i.requirementId !== null);
+  if (blockable.length) {
+    const blocked = blockItems(
+      next,
+      blockable.map((item) => ({ ...item, detail: options.detail?.(item) })),
+      goalVersion,
+    );
+    next = blocked.work;
+    message = blocked.message;
+  }
+  const blockers = blockersAt(next, goalVersion);
+  const symptom = (item: UnresolvedItem) =>
+    item.requirementId === null &&
+    blockers.length > 0 &&
+    !!options.symptom?.(item, blockers);
+  const open = unresolved(next, goalVersion).filter((item) => !symptom(item));
+  next = {
+    ...next,
+    feedback:
+      focusedFeedback(next, goalVersion) ||
+      clip([...new Set(failures)].slice(0, 12).join("\n"), 2400),
+    ...(open.length
+      ? {
+          focus: {
+            requirementId: open[0]!.requirementId,
+            subject: open[0]!.subject,
+          },
+        }
+      : {}),
+  };
+  const recorded = recordProgress(
     run,
-    {
-      ...work,
-      next: "decide",
-      feedback,
-      reviewedDigest: undefined,
-      verifiedDigest: undefined,
-      retries: 0,
-      candidate: undefined,
-      exceptions: undefined,
-      reviewBytes: undefined,
-      evidenceDigest: undefined,
-      effectDigest: undefined,
-      calendarDigest: undefined,
-      quoteChecks: undefined,
-      computeProof: undefined,
-    },
+    next,
     [
       "repair",
       failures.map((f) => f.replace(/\b[0-9a-f-]{30,}\b/gi, "<id>")).sort(),
     ],
     false,
   );
+  next = recorded.work;
+  // A reply-level item is never blocked: its third equivalent failure ends the run, unless it
+  // only repeats a blocked item's unreadable page.
+  if (struck.reached.some((i) => i.requirementId === null && !symptom(i)))
+    return {
+      work: finishWith(next, "answer_rejected", ANSWER_REJECTED_REASON),
+      failure: true,
+      message: ANSWER_REJECTED_REASON,
+    };
+  const stalled = applyStall(run, next, recorded.stall, records);
+  next = stalled.work;
+  message = stalled.message ?? message;
+  if (
+    next.next !== "finish" &&
+    !open.length &&
+    blockersAt(next, goalVersion).length
+  ) {
+    if (options.partialDelivery && deliverable && !next.gaps?.length) {
+      const gaps = blockersAt(next, goalVersion);
+      next = {
+        ...next,
+        gaps,
+        feedback: GAP_FEEDBACK(
+          gaps
+            .map((g) => itemLabel(next, g.requirementId, g.subject))
+            .join("; "),
+        ),
+      };
+    } else next = finishWith(next, "blocked_items", BLOCKED_ITEMS_REASON);
+  }
   return {
     work: next,
     failure: true,
     message:
-      next.next === "finish"
+      message ||
+      (next.next === "finish"
         ? "Required work is still unverified"
-        : "Found a gap. Checking a correction.",
+        : "Found a gap. Checking a correction."),
   };
 }
 
 /** At most two new attempts after a failed operation. Each starts at a new,
- * charged checkpoint. Switching providers in one attempt is metered separately. */
+ * charged checkpoint. Switching providers in one attempt is metered separately.
+ * `hintMs` is the delay the retry's own provider asked for (retry-policy.ts
+ * decisionHint). It is honoured only while the retry still starts in the phase
+ * it needs: work time for a decision, before expiry for a review, which may run
+ * in the delivery phase. Otherwise the wait is the hint-free one. `elapsedMs` is
+ * the time this step has used since it was prepared (the failed call included),
+ * which the wait starts after: `run.remainingMs` was read before it. It only
+ * moves that phase check, so a delay without a hint never depends on it. */
 export function retryDecision(
   run: RunRow,
   usage: Partial<TaskUsage>,
   permanent = false,
+  hintMs?: number,
+  elapsedMs = 0,
 ): StepResult {
   const retries = (run.work.retries ?? 0) + 1;
   const review = run.work.next === "review";
-  if (permanent || retries > 2) {
+  const spent = Number.isFinite(elapsedMs) && elapsedMs > 0 ? elapsedMs : 0;
+  if (permanent || retries > RETRY.decision.retries) {
     const reason = review
       ? "The independent reviewer could not verify every requirement."
       : "The model could not produce a usable next step.";
@@ -264,6 +464,8 @@ export function retryDecision(
       work: {
         ...run.work,
         next: "finish",
+        // The kind ("model" or "review") is recovered from this unchanged reason
+        // (endings.ts kindOfReason), so the stored ending keeps its pinned shape.
         ending: { status: "blocked", reason },
       },
       message: reason,
@@ -274,7 +476,15 @@ export function retryDecision(
   return {
     work: { ...run.work, retries },
     status: "waiting",
-    delayMs: 1000 * 2 ** retries + randomInt(1000),
+    delayMs: decisionRetryDelay(retries, nodeDraw, hintMs, (delayMs) =>
+      retryPhaseFits(
+        taskTimePhase(
+          run.remainingMs - spent - delayMs,
+          run.input.budgetMinutes,
+        ),
+        review,
+      ),
+    ),
     message: review
       ? "Retrying the independent check"
       : "Retrying the model request",

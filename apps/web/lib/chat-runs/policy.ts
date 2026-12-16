@@ -10,12 +10,21 @@ export function canWork(userId: string) {
       .includes(userId)
   );
 }
+/** Phase 2 delivery: a checked result whose only unmet items are blocked, or whose delivery
+ * missed the time limit, is published as Partial instead of ending report-only. */
+export function taskPartialDeliveryEnabled(userId: string) {
+  return process.env.CHAT_TASK_PARTIAL_DELIVERY === "1" && canWork(userId);
+}
 export function taskFilesEnabled(userId: string) {
   return process.env.CHAT_TASK_FILES === "1" && canWork(userId);
 }
 
 export function taskComputeEnabled(userId: string) {
   return process.env.CHAT_TASK_COMPUTE === "1" && taskFilesEnabled(userId);
+}
+/** Long computation jobs (submit, probe, collect) run inside computation tasks only. */
+export function taskLongJobsEnabled(userId: string) {
+  return process.env.CHAT_TASK_LONG_JOBS === "1" && taskComputeEnabled(userId);
 }
 
 export function taskContractsEnabled(userId: string) {
@@ -34,6 +43,10 @@ export function taskCalendarSendEnabled(userId: string) {
 export function taskBrowserEnabled(userId: string) {
   return process.env.CHAT_TASK_BROWSER === "1" && canWork(userId);
 }
+/** Open-web browser sessions replace the Phase D interactive page and need its switch too. */
+export function taskBrowserSessionsEnabled(userId: string) {
+  return process.env.CHAT_TASK_BROWSER_SESSIONS === "1" && taskBrowserEnabled(userId);
+}
 export function taskParallelReadsEnabled(userId: string) {
   return process.env.CHAT_TASK_PARALLEL_READS === "1" && canWork(userId);
 }
@@ -49,10 +62,15 @@ export function taskAccess(userId: string) {
         ...(taskContractsEnabled(userId) ? { contracts: true } : {}),
         ...(taskFilesEnabled(userId) ? { files: true } : {}),
         ...(taskComputeEnabled(userId) ? { compute: true } : {}),
+        ...(taskEscalationEnabled(userId) ? { escalation: true } : {}),
       }
     : undefined;
 }
 
 export function canStartTask(userId: string) {
   return process.env.CHAT_TASK_STARTS === "1" && canWork(userId);
+}
+/** "Continue in background" turns a paused saved reply into a task, so it is a task start. */
+export function taskEscalationEnabled(userId: string) {
+  return process.env.CHAT_TASK_ESCALATION === "1" && canStartTask(userId);
 }

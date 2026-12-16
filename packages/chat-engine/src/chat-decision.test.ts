@@ -682,6 +682,97 @@ describe("generateChatDecision", () => {
     expect(JSON.stringify(result)).not.toContain("private upstream detail");
   });
 
+  describe("provider delay hints", () => {
+    const limited = (headers?: Record<string, string>) => async () => {
+      throw new APICallError({
+        message: "Rate limited: private upstream detail",
+        url: "https://primary.test/v1/responses",
+        requestBodyValues: {},
+        statusCode: 429,
+        isRetryable: true,
+        ...(headers ? { responseHeaders: headers } : {}),
+      });
+    };
+    const failure = (provider: string, statusCode: number) => ({
+      provider,
+      model: `${provider}-model`,
+      errorClass: "AI_APICallError",
+      statusCode,
+    });
+    /** Today's attempts for a hinted 429, an unhinted 429 and an answer. */
+    const today = [
+      {
+        provider: "primary",
+        model: "primary-model",
+        outcome: "failed",
+        failure: failure("primary", 429),
+      },
+      {
+        provider: "second",
+        model: "second-model",
+        outcome: "failed",
+        failure: failure("second", 429),
+      },
+      { provider: "fallback", model: "fallback-model", outcome: "responded" },
+    ];
+    const chain = () => [
+      candidate("primary", limited({ "retry-after": "7" })).candidate,
+      candidate("second", limited({ "x-request-id": "req_1" })).candidate,
+      candidate("fallback", answer("From the fallback.")).candidate,
+    ];
+
+    it("adds a failed attempt's delay hint only with reportRetryHints", async () => {
+      const { tools } = spiedTools();
+      const reported = expectSuccess(
+        await decide(chain(), tools, { reportRetryHints: true }),
+      );
+      expect(reported.attempts).toStrictEqual([
+        { ...today[0], retryAfterMs: 7000 },
+        today[1],
+        today[2],
+      ]);
+      // The hint never reaches the failure metadata callers log.
+      expect(reported.attempts[0]!.failure).toStrictEqual(
+        failure("primary", 429),
+      );
+
+      // Without the option the attempts are exactly today's.
+      for (const extra of [{}, { reportRetryHints: false }]) {
+        const plain = expectSuccess(await decide(chain(), tools, extra));
+        expect(plain.attempts).toStrictEqual(today);
+      }
+    });
+
+    it("reports a hint on a failed decision and none for a deadline", async () => {
+      const { tools } = spiedTools();
+      const failed = await decide(
+        [
+          candidate("primary", limited({ "retry-after-ms": "2500" })).candidate,
+          candidate("slow", () => new Promise<never>(() => {})).candidate,
+        ],
+        tools,
+        { reportRetryHints: true, attemptTimeoutMs: 20 },
+      );
+      expect(failed).toMatchObject({
+        ok: false,
+        failure: { kind: "provider_failed" },
+      });
+      expect(failed.attempts).toHaveLength(2);
+      expect(failed.attempts[0]).toMatchObject({
+        provider: "primary",
+        outcome: "failed",
+        retryAfterMs: 2500,
+      });
+      expect(failed.attempts[1]).toMatchObject({
+        provider: "slow",
+        outcome: "failed",
+        failure: { errorClass: "ChatDecisionAttemptTimeoutError" },
+      });
+      expect(failed.attempts[1]).not.toHaveProperty("retryAfterMs");
+      expect(JSON.stringify(failed)).not.toContain("private upstream detail");
+    });
+  });
+
   describe("circuit limits", () => {
     const unavailable = async () => {
       throw new APICallError({

@@ -1,0 +1,88 @@
+{
+  "schema": 1,
+  "status": "provisional",
+  "reviewedBy": null,
+  "note": "Provisional key written before reader conformance (WP6 4.1). Facts are unchecked: RC reads every page through Jina and writes the frozen key (rc --write-key) with each snapshot's digest and date; a reviewer from another model family checks it before it is committed. specKey() refuses this file until then.",
+  "pages": [
+    {
+      "url": "https://semver.org/",
+      "host": "semver.org",
+      "title": "Semantic Versioning 2.0.0",
+      "titleAliases": ["Semantic Versioning"],
+      "version": "2.0.0",
+      "person": "Tom Preston-Werner",
+      "digest": null,
+      "date": null
+    },
+    {
+      "url": "https://keepachangelog.com/en/1.1.0/",
+      "host": "keepachangelog.com",
+      "title": "Keep a Changelog",
+      "titleAliases": [],
+      "version": "1.1.0",
+      "person": "Olivier Lacan",
+      "digest": null,
+      "date": null
+    },
+    {
+      "url": "https://toml.io/en/v1.0.0",
+      "host": "toml.io",
+      "title": "TOML: Tom's Obvious Minimal Language",
+      "titleAliases": ["TOML", "Tom's Obvious Minimal Language", "TOML v1.0.0"],
+      "version": "1.0.0",
+      "person": "Tom Preston-Werner",
+      "digest": null,
+      "date": null
+    },
+    {
+      "url": "https://www.rfc-editor.org/info/rfc8259",
+      "host": "www.rfc-editor.org",
+      "title": "The JavaScript Object Notation (JSON) Data Interchange Format",
+      "titleAliases": [],
+      "version": "RFC 8259",
+      "person": "T. Bray",
+      "digest": null,
+      "date": null
+    },
+    {
+      "url": "https://datatracker.ietf.org/doc/rfc7807/",
+      "host": "datatracker.ietf.org",
+      "title": "Problem Details for HTTP APIs",
+      "titleAliases": [],
+      "version": "RFC 7807",
+      "person": "Mark Nottingham",
+      "digest": null,
+      "date": null
+    },
+    {
+      "url": "https://peps.python.org/pep-0020/",
+      "host": "peps.python.org",
+      "title": "PEP 20 – The Zen of Python",
+      "titleAliases": ["The Zen of Python"],
+      "version": "20",
+      "person": "Tim Peters",
+      "digest": null,
+      "date": null
+    },
+    {
+      "url": "https://12factor.net/config",
+      "host": "12factor.net",
+      "title": "III. Config",
+      "titleAliases": ["Config", "Store config in the environment"],
+      "version": "III",
+      "person": null,
+      "digest": null,
+      "date": null
+    },
+    {
+      "url": "https://editorconfig.org/",
+      "host": "editorconfig.org",
+      "title": "EditorConfig",
+      "titleAliases": [],
+      "version": null,
+      "person": null,
+      "digest": null,
+      "date": null
+    }
+  ]
+}
