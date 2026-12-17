@@ -486,7 +486,8 @@ Each gate ran lint, type checks, the workspace unit tests with the gateway contr
 | 8 | `74881b0` | 704 | — |
 | 9 | `51857d7` | 729 | Saved-task browser 36 of 36 |
 | 10 | `fb4263e` | 733, all passing against the new pins | Signed-in suite 67 of 67 |
-| 11 | this commit | 733 | Smoke suite 41 of 41 on a build made as CI makes it |
+| 11 | `1b7e0d0` | 733 | Smoke suite 41 of 41 on a build made as CI makes it |
+| 12 | `84be453` | 733 | Full 17-step final local validation (`bun update vite` to 8.4.4 clearing `GHSA-p4f5-76q4-ffq7`; audit 0 high/critical; lint, types, unit, CI-like build, integration 733/733, OCR trace, parse benchmark, workflow 12/12 + restart, task-browser 36/36, e2e 41/41, e2e-perf 1/1, quick timed trial 3/3, signed-in 67/67, gateway bundle/probe; 0 failures, 0 flakes) |
 
 Gate failures and their fixes:
 - Wave 4: a signed-in expectation for a steered task's stored question was wrong about behaviour that predates Phase F.
@@ -495,14 +496,82 @@ Gate failures and their fixes:
 - Wave 9: one component test timed out under load in the root run and passed three times alone. A new browser case read focus before the dialog had closed, and now polls as the rest of its file does.
 - Wave 10: an escalation test seeded a busy run by copying an arbitrary row, which could be another suite's calendar task. It now copies the run it created.
 - Wave 11: a second component test timed out under load in the root run (0.4 seconds alone). The smoke suite's two redirect checks fail on an ordinary local build, which inlines the developer's sign-in callback, and pass on a build made without `apps/web/.env.local`, as CI builds.
+- Wave 12: `bun audit --audit-level=high` failed on a newly published critical advisory in `vite` 8.1.6 (`GHSA-p4f5-76q4-ffq7`, transitive via `vitest`). `bun update vite` updated `vite` to 8.4.4 within existing ranges, and all 17 steps of final local validation passed from step 1 with zero failures and zero flakes.
+
+### Phase F: hosted trials
+
+Trial `62f8ac87` ran on 16–17 December 2026 against Vercel previews of `feat/persistent-agent` (P1 `841aed3`, P2 `84be453`, plus hosted-trial driver fixes `96ab38e`, `fadcc57`, and this commit) on the Vercel-managed Neon preview branch (`preview/feat/persistent-agent`), WorkOS Staging, and the private Vercel Blob store under `BLOB_KEY_PREFIX=trial-62f8ac87`. Production task switches stayed off throughout.
+
+**Execution boundary.** After `H1` and `H2a` ran on the primary model path, the primary provider hit multi-day usage-limit cooldowns. Trial owners were then switched via `PUT /api/settings` to `openrouter/free` to execute remaining lower-prompt-size scenarios (`H0b`, `H7a`, `H7b`, `H6L`, `H9`, `H1`). Free-tier endpoints succeeded on small prompts (`H0b`, `H7a`, `H6L` submission) but rejected large multi-page decision prompts (46,639–124,695 input tokens) immediately in 0 s and timed out contract analysis (`H9`) at 270 s. The owner chose to stop heavy multi-hour blocks, run final privacy inspection and verified teardown, and record the results here.
+
+#### Scenario results
+
+| Scenario | Profile | Planned / run / excluded | Outcome | Key measures & readers | Failures / deferrals |
+|---|---|---|---|---|---|
+| **RC** reader conformance | local | 13 checks / 2 passes | **Passed** (pass 2) | 13/13 checks passed; key frozen in [live-specs.json](../apps/web/evals/hosted/live-specs.json); 18 Firecrawl credits; R-1 origin-404 confirmed and fixed; F14: 5 of 8 concurrent Firecrawl scrapes returned 429 | Pass 1 fixed 4 provisional key facts |
+| **S1** live Sandbox reclaim | local (`reclaim`) | 1 / 1 / 0 | **Passed** | 1 real Sandbox removed (`removed: 1`, `clearedAbsent: 1`, `keptFresh: 1`); wait 49.31 s, sweep 0.881 s | None |
+| **H0** preflight | all 10 profiles | 1 / 2 / 0 | **Passed** | Workflow units left: 2,000 → 1,751; Firecrawl credits left: 901 → 884; item 10 (`minRetention`) proven locally by [start-retention.test.ts](../apps/web/tests/workflows/start-retention.test.ts) | Second run initially refused on non-empty Blob prefix, cleared after flush |
+| **H0b** Phase A regression | `s` | 2 chats / 3 passes (6 chats) | **Passed** | All 3 passes (across primary and `openrouter/free`): `haiku` 1 reply / 0 tools; `contracts` 1 reply / `list_contracts` | None |
+| **H1** smoke, isolation & Firecrawl | `s-fc` | 1 / 3 / 2 excluded | **Blocked** (isolation & readers passed) | `H1-1` (excluded, primary): resubmission idempotent, B 404 everywhere, A export ZIP verified, 0 SQL invariant violations, 24 reads (`mixed: 17 of 24 via Firecrawl`), 151 attempts, 32 model calls, 568,937 in / 6,495 out tokens, 153 Workflow units / 309 events. `H1-3` (run, `openrouter/free`): 0 SQL invariant violations, 9 reads (`mixed: 8 of 9 via Firecrawl`), 15 attempts, 6 model calls, 508,839 in / 66,095 out tokens, 17 units / 38 events | `H1-1` looped 92× on `read_source` without `create_file` (`blocked` on `file:txt`); `H1-2` hit primary 429; `H1-3` rejected by free endpoint at 124,695-token decision |
+| **H2a** takeover, steer & reconnect | `s` | 1 / 2 / 2 excluded | **Blocked** (takeover & invariants passed) | `H2a-1` (excluded, primary): real PostgreSQL worker across hosted Workflow steps, TAKEOVER + sweep + rotated key + old attempt retired `uncertain` + phone disconnect/reconnect with 0 cursor gaps + desktop steer; mechanism recovery latency **5,376 ms** (`continued`); 16/16 reads via `jina` (0 Firecrawl credits); 66 attempts, 18 model calls, 914,204 in / 133,339 out tokens, 72 units / 150 events, 0 SQL invariant violations | Primary provider hit usage-limit cooldown mid-run (`H2a-1`, `H2a-2`) |
+| **H2b / H2c** strict & no extra decision | `s` | 2 / 4 / 4 excluded | **Blocked** (invariants passed) | Honest `blocked` endings with 0 unverified files published and 0 SQL invariant violations | Hit primary 429 stop rule before reading |
+| **H5** private Blob, export & deletion | `s` | 2 (A, D) / 4 / 4 excluded | **Partial** (Blob & thread deletion passed; edit blocked) | Owner A: 24-section notes staged at private Blob under `trial-62f8ac87/chat-workspace/` with matching size/SHA-256, authenticated `head` 200, anonymous `GET` non-2xx, export ZIP verified, thread deletion + cron flush left 0 Blob objects | Model blocked on 429 before producing edited TXT; D's `DELETE /api/account` returned 400 until driver sent `{ confirm: "DELETE" }` (fixed and verified for all 6 owners in teardown) |
+| **H7a** WP4 browser navigation | `tools` | 1 / 1 / 0 | **Passed** (`completed`) | `completed` on `openrouter/free`; 2 session captures (`iana.org/help/example-domains` `"Opened the page"` and `icann.org/en/data-protection/privacy-policy` `"Followed “Privacy Policy”"`), both with stored screenshots, independently verified; 14 attempts, 7 model calls, 35,004 in / 1,905 out tokens, **38 `sandboxSeconds`**, `cleanup_left: 0`, `vercel sandbox list --all` empty | Driver post-check failed on `vercel sandbox list --no-color` (fixed in this commit; Sandbox absence confirmed directly) |
+| **H7b** `/sample` interaction | `tools` | 1 / 1 / 0 | **Blocked** (capture passed) | Captured `signloop.vercel.app/sample` + screenshot; **20 `sandboxSeconds`**, `cleanup_left: 0`, Sandbox removed | `openrouter/free` rejected the 46,639-token follow-up decision in 0 s |
+| **H6L** live long job (~100 s Python) | `tools-long` | 1 / 1 / 0 | **Failed live gate** | Valid 100 s `count_sleep.py` submitted in 0.78 s (`sandboxSeconds: 0`); uncharged probes ran with **0 `decision` attempts** during the 4-minute wait (`"Your program is still running"` at +11 s); collect charged `sandboxSeconds` once (**248 s**) and removed Sandbox (`cleanup_left: 0`, absent in `vercel sandbox list`) | Detached Sandbox command (`session.getCommand`) never reported `exitCode !== null` and timed out as `overdue` at 240 s (`exitCode: null`). **`CHAT_TASK_LONG_JOBS` stays off.** |
+| **H9** contract approvals | `tools` | 1 / 1 / 0 | **Failed (provider)** | Contract uploaded on `tools` | `POST /api/contracts/<id>/analyze` aborted at 270 s timeout under `openrouter/free` |
+| **PI** privacy inspection | all | continuous + final + local | **Passed** (hosted) / **Advisory** (local) | 0 violations and 0 needle hits across 30 runtime log scans, 60 request scans, and 6 Blob scans; **all 13 ended Workflow runs confirmed `<data expired>`** (`experimental_retention: 0` proven live); local developer-proxy error logs had 12 needle hits across 10 files (counts only) | `notInspected: 13` (runs finished before active-run step inspection; see W6-17 below) |
+| **H3** timed workloads (`c`, `W30`, `W60`, `x`, `r`, `f`) | `s`, `s-badfc`, `down` | 8 / 0 / 0 | **Deferred** | — | Deferred due to primary provider cooldown and free-tier prompt-size rejections |
+| **H4** P against S | `s`, `p` | 8 pairs (16) / 0 / 0 | **Deferred** | — | Deferred; **`CHAT_TASK_PARALLEL_READS` stays off** |
+| **H8** deployment change (P1→P2) | `old`, `s` | 3 / 0 / 0 | **Deferred** | — | Deferred (local compiled C1/C2 passed in Wave 12) |
+| **H10** unaided recovery | `s` | 2 / 0 / 0 | **Deferred** | — | Deferred |
+| **L1–L4** repeated runs & auto TTFO | `s`, `auto` | 14 tasks + 24 pairs / 0 / 0 | **Deferred** | — | Deferred; **`CHAT_TASK_AUTO` stays off** |
+| **H6, H7c, L5b** (optional) | `tools`, `spec` | 0 planned | **Not enabled** | — | Optional scenarios not enabled in `consent.json` |
+
+#### Live measures (plan L228)
+
+- **Verified completion:** 1 of 4 non-excluded task runs (`H7a` completed; `H1-3`, `H7b` blocked by free-tier prompt rejection; `H6L` failed live long-job gate): 25.0 % (Wilson 95 % CI 4.6 %–69.9 %); on `H7a` specifically, 1 of 1 (100.0 %, Wilson 95 % CI 20.7 %–100.0 %). Excluded runs (`H1-1`, `H1-2`, `H2a-1`, `H2a-2`, `H2b-1`, `H2b-2`, `H2c-1`, `H2c-2`, `H5-1`..`H5-4`, 12 runs total) were excluded because of primary provider usage-limit cooldowns or model-path switch.
+- **False success:** **0 of 16** executed task runs (13 recorded in `runs/` plus `H7a`, `H7b`, `H6L`): 0.0 % (Wilson 95 % CI 0.0 %–19.4 %; 0 of 13 in `runs/`: 0.0 %, CI 0.0 %–22.8 %). Every blocked or overdue run published zero unverified files.
+- **Unnecessary interventions:** 0 on `H7a` (and 0 unexpected interventions across executed runs; `L1`–`L3` deferred).
+- **Cost per verified task:** `H7a` ran on `openrouter/free` ($0 model list price; 38 `sandboxSeconds`, 35,004 input / 1,905 output tokens). Subscription-path API-list equivalent cost per verified task was not computed because no subscription-path task completed before cooldown.
+- **Time to first output (TTFO):** `L4` (24 paired `short` vs `auto` chats and RTT) was deferred; no live client or server `selection` TTFO delta was measured.
+- **Step durations (recorded runs):** `H1-1` (152 steps): p50 38 ms, p95 6,633 ms, max 8,801 ms. `H1-3` (16 steps): p50 458 ms, p95 40,153 ms, max 40,153 ms. `H2a-1` (67 steps): p50 61 ms, p95 6,900 ms, max 9,049 ms. Every measured step stayed well below the 300 s function limit.
+- **Recovery latency:** `H2a-1` mechanism recovery (TAKEOVER + sweep) measured **5,376 ms** (`continued`, 0 cursor gaps, 0 natural losses). Unaided recovery (`H10`) was deferred.
+
+#### Feature gate verdicts
+
+- **`CHAT_TASK_LONG_JOBS` — FAIL, stays off (`0`).** `H6L` verified job submission, uncharged polling (0 model decisions during the 4-minute wait), single `sandboxSeconds` billing (248 s), and Sandbox cleanup, but the detached Sandbox command (`session.getCommand`) for a valid ~100 s Python script never reported `exitCode !== null` and timed out as `overdue` at 240 s.
+- **`CHAT_TASK_PARALLEL_READS` — DEFERRED, stays off (`0`).** `H4` (8 seeded P-vs-S pairs) did not run.
+- **`CHAT_TASK_AUTO` — FAIL / DEFERRED, stays off (`0`).** Failed the WP3 held-out routing missed-task gate (118 of 160 missed, 73.75 %, Wilson 95 % UB 79.95 % vs 20 % gate; false tasks 2 of 167, UB 4.26 % vs 5 % gate), and `L4`'s live ≤ 50 ms TTFO check was deferred.
+- **W6-17 (keep Vercel Workflow + hourly backstop vs move to a dedicated PostgreSQL worker) — OPEN for owner decision.** Proposed keep rule ([hosted-trials.md](hosted-trials.md#84-reporting-adjudication-and-feature-gates)): mechanism latency p95 ≤ 2 min, every takeover recovered, 0 natural losses, and 0 private values in Workflow data/metadata/hooks/attributes with 0 uninspected active runs. Observed data: 1 of 1 takeover recovered in 5,376 ms (`H2a-1`), 0 natural losses, 0 privacy violations across logs/requests/Blob, and 13 of 13 ended Workflow runs confirmed `<data expired>` (`experimental_retention: 0` proven live). Missing data: active-run Workflow step payload inspection (`notInspected: 13`, because runs finished before `pi` polled active steps), unaided recovery (`H10`), and sustained 30/60-minute workloads (`H3`).
+
+#### Product and driver findings
+
+- **Detached Sandbox command completion (`H6L`):** Investigate why `session.getCommand` did not observe `exitCode !== null` within 240 s for a ~100 s offline Python script on a live Vercel Sandbox before re-attempting `H6L` or enabling `CHAT_TASK_LONG_JOBS`.
+- **Repeated `read_source` loop (`H1-1`):** On the primary model path, the model called `read_source` 92 times across 151 attempts (568,937 input tokens) without calling `create_file` and stalled as `blocked` on `file:txt`.
+- **Free-tier prompt-size ceiling (`H1-3`, `H7b`, `H9`):** `openrouter/free` handled short chats and small browser-navigation prompts (`< 35K` total input tokens across calls) cleanly, but rejected single decision prompts of 46,639–124,695 tokens in 0 s and timed out contract analysis at 270 s.
+- **Product finding P-1 (egress guard on long cited URLs):** Carried forward from Phase F design; not triggered in executed runs and unchanged pending owner decision.
+- **Local developer-proxy error logs (`PI --local`):** 12 needle hits across 10 log files (counts only, zero hits on any hosted surface), reinforcing item 2 of the owner checklist in [provider-data-and-plan.md](provider-data-and-plan.md#7-owner-only-checklist) (purge local proxy logs and disable keeping failed request bodies before customer data).
+- **Hosted-trial driver fixes landed:** `96ab38e` (read deployment metadata via `vercel api /v13/deployments/<id>` for Vercel CLI 64.5 and parse `redeploy` URLs from stdout+stderr), `fadcc57` (include `PRIMARY_LLM_MODEL` in `BASE_SET`, qualify `application_users` and `chat_admissions` in `OWNER_RESIDUE`, accept HTTP 404 for unenrolled control `C` in `H1`), and this commit (`vercel sandbox list` without `--no-color`, send `{ confirm: "DELETE" }` in `DELETE /api/account`, delete all six owners including `D` in teardown).
+
+#### Verified teardown
+
+Completed and independently verified on 17 December 2026 (`bun --no-env-file run trial:hosted teardown`, exit 0):
+- All 6 trial accounts (`A`–`F`) deleted through the app and the storage-deletion outbox flushed (`200`).
+- Blob prefix `trial-62f8ac87/` confirmed empty (`0` objects remaining).
+- All 6 WorkOS Staging users (`A`–`F`) confirmed deleted (`404`).
+- Zero branch-scoped Preview environment variables left on `feat/persistent-agent` (`vercel env ls preview feat/persistent-agent` empty).
+- All 24 preview deployments of `feat/persistent-agent` removed across `signloop` and `signloop-chat-api`; zero previews left in either project.
+- Neon preview branch `preview/feat/persistent-agent` confirmed absent in `neonctl branches list`.
+- `vercel sandbox list --all` confirmed empty.
+- Temporary draft pull request `#289` closed (`CLOSED`).
+- Local `secrets/`, `workflow/`, and `logs/` directories deleted from `~/.local/state/signloop-trials/62f8ac87/`; non-secret trial records retained.
 
 ### What has not run
 
-- **Final validation** of the whole branch from a clean tree: the audit, every suite above in one sequence, the parse benchmark, the performance suite and the gateway build.
-- **Hosted trials** on a preview with the real model and readers: the 30- and 60-minute workloads, P against S with real readers, private Blob, recovery with no help, the deployment change across two real deployments, a live long job, live browser navigation, the Workflow payload privacy inspection and the live metrics. Until they pass, `CHAT_TASK_PARALLEL_READS`, `CHAT_TASK_LONG_JOBS` and `CHAT_TASK_AUTO` stay off.
-- **The live Sandbox reclaim trial**, which belongs to the hosted-trial step.
+- **Deferred hosted trial blocks** (pending healthy paid/API model quota): `H3` (`c`, `W30`, `W60`, `x`, `r`, `f`), `H4` (P against S with real readers), `H8` (live P1→P2 deployment change), `H10` (unaided recovery), `L1`–`L4` (repeated runs and live `auto` TTFO), `H9` (contract approvals), and active-run Workflow payload inspection (`PI` while a long run is in flight). Until `H4`, `H6L`, and `CHAT_TASK_AUTO`'s gates pass, `CHAT_TASK_PARALLEL_READS`, `CHAT_TASK_LONG_JOBS`, and `CHAT_TASK_AUTO` stay off.
 - **Live Google Calendar**, which stays a release gate.
-- A live gateway smoke and provider token costs. Every model response in these tests was scripted, except in reader conformance, which calls no model.
+- A live gateway smoke and subscription-path provider token costs per verified task.
 
 ### Phase F rollout limits
 

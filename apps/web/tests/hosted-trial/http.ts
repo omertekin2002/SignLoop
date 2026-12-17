@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
+import { ACCOUNT_DELETION_CONFIRMATION } from "@/lib/account-deletion";
 import type { RunEvent, RunSnapshot } from "@/lib/chat-runs/types";
 import type { Profile } from "./config";
 
@@ -317,7 +318,11 @@ export class AppClient {
   }
 
   deleteAccount() {
-    return this.json("/api/account", { method: "DELETE" });
+    return this.json("/api/account", {
+      method: "DELETE",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ confirm: ACCOUNT_DELETION_CONFIRMATION }),
+    });
   }
 
   async createContract(title: string): Promise<string> {

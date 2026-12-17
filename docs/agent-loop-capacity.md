@@ -103,7 +103,37 @@ Each value below is the code's, and [workflow-allowance.test.ts](../apps/web/lib
 
 ## 7. Measured values
 
-None yet. The hosted trials ([hosted-trials.md](hosted-trials.md)) record Workflow units, events and runs per task, function CPU and memory, Sandbox use, Blob use and Neon compute here.
+Recorded from Phase F hosted trial `62f8ac87` (16–17 December 2026) on Vercel previews of `feat/persistent-agent` (`CHAT_TASK_WORKFLOW_UNITS=2000` preview override, private Blob prefix `trial-62f8ac87/`, production task switches off). Heavy multi-hour blocks (`H3` W30/W60, `H4`, `H8`, `H10`, `L1`–`L4`) were deferred after primary provider usage-limit cooldowns and free-tier prompt-size rejections, so sustained-load deltas remain unmeasured; see [agent-loop-validation.md](agent-loop-validation.md#phase-f-hosted-trials) for full scenario details.
+
+### Workflow units and events per run
+
+| Run | Profile | Steps | Workflow units | Workflow events | Events / unit | Notes |
+|---|---|---|---|---|---|---|
+| `H1-3` (`spec`, 9 reads, blocked on model rejection) | `s-fc` | 16 | 17 | 38 | 2.24 | Well inside the 5-event/unit bound (§2) |
+| `H2a-1` (`spec`, 16 reads, 1 takeover + steer, blocked on model limit) | `s` | 67 | 72 | 150 | 2.08 | Mechanism recovery latency 5,376 ms (`continued`) |
+| `H1-1` (`spec`, 24 reads, 92× `read_source` loop, blocked) | `s-fc` | 152 | 153 | 309 | 2.02 | Worst-case observed loop; ~2.0 events/unit |
+
+Across the first hosted batch, the preview database's daily allowance counter moved from 2,000 units remaining to 1,751 remaining (249 units consumed). Observed ratio across all recorded runs was 2.02–2.24 Workflow events per unit, confirming substantial headroom under the `EVENTS_PER_UNIT = 5` worst-case bound. All 13 ended Workflow runs confirmed `<data expired>` under `experimental_retention: 0`.
+
+### Sandbox use (live Vercel Sandboxes)
+
+| Scenario | Sandboxes | Measured `sandboxSeconds` | Cleanup | Outcome |
+|---|---|---|---|---|
+| `S1` (local reclaim) | 1 | 49.31 s wait; 0.881 s sweep | Removed and confirmed absent (`clearedAbsent: 1`, `keptFresh: 1`) | Passed |
+| `H7a` (2-page WP4 browser navigation + screenshots) | ≤ 3 | 38 s | `cleanup_left: 0`; absent in `vercel sandbox list --all` | Passed (`completed`) |
+| `H7b` (`/sample` capture before model rejection) | ≤ 2 | 20 s | `cleanup_left: 0`; absent in `vercel sandbox list --all` | Capture passed; follow-up blocked |
+| `H6L` (long-job gate, 240 s overdue timeout) | 1 | 0 s on submit (0.78 s); 248 s charged once on collect | `cleanup_left: 0`; absent in `vercel sandbox list --all` | Failed live gate (`CHAT_TASK_LONG_JOBS` stays off); 0 model decisions during 4-min probe wait |
+
+### Readers and Blob
+
+- **Firecrawl credits:** 43 credits spent in total across reader conformance (`RC`, 18 credits across 2 passes) and `H1` (`H1-1` `mixed: 17 of 24 via Firecrawl`; `H1-3` `mixed: 8 of 9 via Firecrawl`), leaving 884 of 1,000 monthly credits (inside the 100-credit trial hard stop). Five of eight concurrent Firecrawl scrapes returned 429 in `RC` (F14).
+- **Jina Reader:** `H2a-1` completed 16 of 16 reads via Jina at 0 Firecrawl credits.
+- **Private Blob (`H5`):** 24-section notes staged under `trial-62f8ac87/chat-workspace/`, authenticated `head` 200, anonymous `GET` non-2xx, export ZIP verified, and thread deletion + cron flush removed all objects (`0` left).
+
+### Team Hobby baseline snapshot and unmeasured items
+
+- **Baseline snapshot (17 December 2026, before heavy blocks):** Workflow events 100 / 50,000; Functions 4,578 invocations / 1,000,000, 0.2 CPU-hours / 4, 1.8 GB-hours / 360; Sandboxes 20 creations / 5,000, 10 CPU-minutes / 300; Neon 0 CU-hours / 100.
+- **Deferred (not yet measured on hosted infrastructure):** per-task function Active CPU and GB-hours delta during 30/60-minute workloads (`H3` W30/W60), Neon compute under sustained multi-task concurrency, and `H4` P-vs-S read-phase latency ratio.
 
 ## 8. Plan and other notes
 

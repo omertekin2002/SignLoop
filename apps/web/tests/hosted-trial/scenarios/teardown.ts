@@ -8,7 +8,7 @@
  */
 import { rmSync } from "node:fs";
 import { OWNERS } from "@/evals/hosted/metrics";
-import { allTrialVariables, ENROLLED, TRIAL_BRANCH, TRIAL_PROJECT, type Owner, type Plan } from "../config";
+import { allTrialVariables, TRIAL_BRANCH, TRIAL_PROJECT, type Owner, type Plan } from "../config";
 import type { Options, TrialContext } from "../context";
 import { deleteWorkosUser, workosUserStatus } from "../owners";
 import { branchDeploymentListing, envNames, envRemove, exec, GATEWAY_PROJECT, inspect, removeDeployment } from "../vercel";
@@ -51,12 +51,15 @@ export async function run(ctx: TrialContext, options: Options): Promise<boolean>
     if (!ok) failed.push(name);
   };
 
-  // 1. Accounts through the app (D was deleted in H5), then the outbox flush.
-  const owners: Owner[] = [...ENROLLED.filter((o) => o !== "D"), "C"];
+  // 1. Accounts through the app (D may already have been deleted in H5), then the outbox flush.
+  const owners: Owner[] = [...OWNERS];
   if (ctx.plan.deployments.s) {
     for (const owner of owners) {
       const answer = await ctx.client("s", owner).deleteAccount().catch(() => ({ status: 0 }));
-      step(`account ${owner} deleted`, answer.status === 200 || answer.status === 204);
+      step(
+        `account ${owner} deleted`,
+        answer.status === 200 || answer.status === 204 || (owner === "D" && answer.status === 401),
+      );
     }
     const flush = await ctx.cron("s").catch(() => ({ status: 0 }));
     step("storage outbox flushed", flush.status === 200);

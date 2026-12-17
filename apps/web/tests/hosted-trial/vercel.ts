@@ -294,7 +294,8 @@ export async function usage(): Promise<unknown> {
  * a machine the app removed is not listed (the CLI's view of `Sandbox.get` → 404). */
 export async function sandboxExists(name: string, project: { id: string; orgId: string }): Promise<boolean> {
   if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(name)) throw new RangeError("Not a Sandbox name");
-  const result = await vercel(["sandbox", "list", "--all", "--name-prefix", name, "--project", project.id, "--scope", project.orgId]);
+  // `vercel sandbox list` rejects the global `--no-color` flag that `vercel()` appends.
+  const result = await exec("vercel", ["sandbox", "list", "--all", "--name-prefix", name, "--project", project.id, "--scope", project.orgId]);
   if (result.code !== 0) throw new ToolError("vercel sandbox list", result);
   return result.stdout.split(/\s+/).includes(name);
 }
