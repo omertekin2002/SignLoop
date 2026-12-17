@@ -211,23 +211,25 @@ const InspectJson = z
     state: z.string().optional(),
     createdAt: z.union([z.number(), z.string()]).optional(),
     meta: z.record(z.string(), z.unknown()).optional(),
+    gitSource: z.object({ ref: z.string().optional(), sha: z.string().optional() }).loose().optional(),
     project: z.object({ name: z.string().optional() }).loose().optional(),
     errorMessage: z.string().nullable().optional(),
   })
   .loose();
 
-/** `vercel inspect <url> --json`, reduced to the facts `guards.checkDeployment` reads. */
+/** `vercel api /v13/deployments/<id-or-host>`, reduced to the facts `guards.checkDeployment` reads.
+ * (`vercel inspect --json` in CLI 64.5 omits `meta`, so git ref and SHA come from the API.) */
 export async function inspect(urlOrId: string): Promise<DeploymentFacts & { url: string; createdAt: string; error: string | null }> {
-  const out = await ok("vercel inspect", vercel(["inspect", urlOrId, "--json"]));
-  const raw = InspectJson.parse(JSON.parse(out));
+  const idOrHost = urlOrId.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+  const raw = InspectJson.parse(await api(`/v13/deployments/${encodeURIComponent(idOrHost)}`));
   const meta = raw.meta ?? {};
   const created = raw.createdAt ?? Date.now();
   return {
     id: raw.id,
     project: raw.project?.name ?? raw.name ?? "",
     target: raw.target ?? null,
-    ref: typeof meta.githubCommitRef === "string" ? meta.githubCommitRef : null,
-    sha: typeof meta.githubCommitSha === "string" ? meta.githubCommitSha : null,
+    ref: typeof meta.githubCommitRef === "string" ? meta.githubCommitRef : (raw.gitSource?.ref ?? null),
+    sha: typeof meta.githubCommitSha === "string" ? meta.githubCommitSha : (raw.gitSource?.sha ?? null),
     readyState: raw.readyState ?? raw.state ?? null,
     url: raw.url ? (raw.url.startsWith("http") ? raw.url : `https://${raw.url}`) : "",
     createdAt: new Date(typeof created === "number" ? created : Date.parse(created)).toISOString(),
@@ -237,8 +239,9 @@ export async function inspect(urlOrId: string): Promise<DeploymentFacts & { url:
 
 /** Rebuilds a deployment for Preview with the branch's current variables; returns its URL. */
 export async function redeploy(urlOrId: string): Promise<string> {
-  const out = await ok("vercel redeploy", vercel(["redeploy", urlOrId, "--target", "preview"], { timeoutMs: 40 * 60_000 }));
-  const url = out.split(/\s+/).find((token) => /^https:\/\/[^\s]+\.vercel\.app\/?$/.test(token));
+  const done = await vercel(["redeploy", urlOrId, "--target", "preview"], { timeoutMs: 40 * 60_000 });
+  if (done.code !== 0) throw new ToolError("vercel redeploy", done);
+  const url = `${done.stdout}\n${done.stderr}`.split(/\s+/).find((token) => /^https:\/\/[^\s]+\.vercel\.app\/?$/.test(token));
   if (!url) throw new Error("vercel redeploy printed no deployment URL");
   return url.replace(/\/$/, "");
 }
