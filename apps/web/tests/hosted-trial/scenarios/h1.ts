@@ -42,9 +42,9 @@ export async function run(ctx: TrialContext, options: Options) {
   const exposure = await crossOwnerExposure(ctx.client(profile, "B"), handle, snapshot);
   if (exposure) checks.push(`isolation.exposed:${exposure}`);
 
-  // 4. C is refused and holds no run.
+  // 4. C is refused (404 hidden feature, or 400/403) and holds no run.
   const refused = await submitTurn(ctx.client(profile, "C"), { text: request.text, task: 30 });
-  if (refused.status !== 400 && refused.status !== 403) checks.push(`control.status:${refused.status}`);
+  if (refused.status !== 400 && refused.status !== 403 && refused.status !== 404) checks.push(`control.status:${refused.status}`);
   const db = await ctx.db();
   const cId = ctx.plan.owners.C.userId;
   if ((await db.activeTrialRuns()).some((r) => r.owner === cId) || refused.run) checks.push("control.run");

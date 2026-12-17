@@ -278,6 +278,7 @@ export const BASE_SET: Readonly<Record<string, VarValue>> = Object.freeze({
   CHAT_TASK_OPERATOR_SECRET: { secret: "operator-secret" },
   BLOB_KEY_PREFIX: { literal: "<prefix>" },
   FIRECRAWL_API_KEY: { firecrawlBlank: true },
+  PRIMARY_LLM_MODEL: { literal: "<primaryModel>" },
   // X13: the preview database's daily Workflow units (the app honours it on previews only).
   CHAT_TASK_WORKFLOW_UNITS: { literal: "2000" },
 });

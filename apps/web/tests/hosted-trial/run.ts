@@ -304,7 +304,9 @@ function resolveValue(ctx: TrialContext, value: VarValue): { value: string; sens
   if ("secret" in value) return { value: ctx.secrets.read(value.secret), sensitive: true };
   if ("owners" in value) return { value: ownerIds(ctx.state, value.owners).join(","), sensitive: false };
   if ("firecrawlBlank" in value) return { value: ctx.plan.firecrawlBlank, sensitive: false };
-  return { value: value.literal === "<prefix>" ? ctx.plan.prefix : value.literal, sensitive: false };
+  if (value.literal === "<prefix>") return { value: ctx.plan.prefix, sensitive: false };
+  if (value.literal === "<primaryModel>") return { value: ctx.plan.primaryModel, sensitive: false };
+  return { value: value.literal, sensitive: false };
 }
 
 async function waitReady(url: string) {

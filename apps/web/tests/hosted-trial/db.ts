@@ -94,8 +94,8 @@ SELECT (SELECT count(*) FROM chat_threads, o WHERE user_id = o.id)
   + (SELECT count(*) FROM projects, o WHERE user_id = o.id)
   + (SELECT count(*) FROM user_settings, o WHERE user_id = o.id)
   + (SELECT count(*) FROM auth_identities, o WHERE user_id = o.id)
-  + (SELECT count(*) FROM application_users, o WHERE id = o.id)
-  + (SELECT count(*) FROM chat_admissions, o WHERE principal = o.principal)
+  + (SELECT count(*) FROM application_users u, o WHERE u.id = o.id)
+  + (SELECT count(*) FROM chat_admissions a, o WHERE a.principal = o.principal)
   + (SELECT count(*) FROM chat_request_budgets, o WHERE bucket IN (o.principal, 'tasks:' || o.principal, 'sandbox:' || o.principal))
   + (SELECT count(*) FROM generation_operations, o
        WHERE left(entity_key, length(entity_key) - 37) IN ('contract:' || o.id, 'chat:' || o.id)) AS rows`,
