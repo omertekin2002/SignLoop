@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   EMPTY_USAGE,
+  MAX_NO_PROGRESS_STREAK,
   TASK_LIMITS,
   addUsage,
   deliveryReserveMs,
@@ -447,6 +448,19 @@ describe("detectStall", () => {
     expect(detectStall([...threeCycle, entry("step:a")], 1, "step:b")).toBe(
       "blocked",
     );
+  });
+
+  it("escalates long streaks of distinct non-progressing steps (e.g. cycling 24 captured sources)", () => {
+    const history: ProgressEntry[] = [];
+    for (let i = 0; i < MAX_NO_PROGRESS_STREAK; i++) {
+      expect(detectStall(history, 1, `read_source:s-${i}`)).toBe("continue");
+      history.push(entry(`read_source:s-${i}`));
+    }
+    expect(detectStall(history, 1, "read_source:s-next")).toBe(
+      "change_strategy",
+    );
+    history.push(entry("read_source:s-next"));
+    expect(detectStall(history, 1, "read_source:s-another")).toBe("blocked");
   });
 
   it("resets after real progress or a goalVersion change", () => {

@@ -18,6 +18,7 @@ import {
   getInferenceQuota,
 } from "../server-db";
 import { getActions, latestDrafts, readSources } from "./artifacts";
+import { MAX_NO_PROGRESS_STREAK } from "./budget";
 import { claimOperation } from "./operations";
 import {
   acceptRun,
@@ -653,6 +654,59 @@ database("B5 • durable decision, action, verification and settlement", () => {
     expect(t.prompts[2]).toContain("This approach has stalled");
     expect(t.prompts[3]).toContain("The season is spring.");
     expect((await t.snapshot())?.status).toBe("completed");
+  });
+
+  it("stops cycling over captured evidence across restarts after one change of strategy", async () => {
+    const t = await task("Research Slotwise pricing.", async (i, run) => {
+      if (!i) return reads.slice(0, 1);
+      const [page] = await readSources(run);
+      return [{ name: "read_source", input: { id: page!.id, offset: i - 1 } }];
+    });
+    await t.advanceMany(10);
+    await t.restart();
+    await t.drain(50);
+    expect(served).toHaveLength(1);
+    const reopened = (await getActions(t)).filter((a) => a.tool === "read_source");
+    expect(reopened).toHaveLength(MAX_NO_PROGRESS_STREAK + 2);
+    expect(reopened.every((a) => a.state === "succeeded")).toBe(true);
+    expect(t.prompts.at(-1)).toContain("This approach has stalled");
+    expect((await t.snapshot())?.status).toBe("blocked");
+  });
+
+  it("shows the repeated-source warning and refuses another identical read after a restart", async () => {
+    const t = await task("Research Slotwise pricing.", async (i, run) => {
+      if (!i) return reads.slice(0, 1);
+      const [page] = await readSources(run);
+      return [{ name: "read_source", input: { id: page!.id } }];
+    });
+    await t.advanceMany(7);
+    await t.restart();
+    await t.drain();
+    const reopened = (await getActions(t)).filter((a) => a.tool === "read_source");
+    expect(reopened.map((a) => a.state)).toEqual(["succeeded", "succeeded", "failed"]);
+    expect(reopened[1]?.result).toMatchObject({ alreadyRead: true });
+    expect(reopened[2]?.result).toMatchObject({ error: expect.stringContaining("already read") });
+    expect(t.prompts.at(-1)).toContain("This approach has stalled");
+    expect(served).toHaveLength(1);
+    expect((await t.snapshot())?.status).toBe("blocked");
+  });
+
+  it("also limits duplicate source windows within one parallel group", async () => {
+    const t = await task("Research Slotwise pricing.", async (i, run) => {
+      if (!i) return reads.slice(0, 1);
+      if (i > 1) return "Slotwise pricing is listed on its website [1].";
+      const [page] = await readSources(run);
+      return [0, 1, 2].map((ordinal) => ({
+        name: "read_source", input: { id: page!.id, ...(ordinal ? { offset: 0 } : {}) },
+      }));
+    }, { arm: "P" });
+    await t.advanceMany(5);
+    const reopened = (await getActions(t)).filter((a) => a.tool === "read_source");
+    expect(reopened.map((a) => a.state)).toEqual(["succeeded", "succeeded", "failed"]);
+    expect(reopened[1]?.result).toMatchObject({ alreadyRead: true });
+    expect(reopened[2]?.result).toMatchObject({ error: expect.stringContaining("already read") });
+    await t.drain();
+    expect(served).toHaveLength(1);
   });
 
   it("does not count a window already covered by two previous reads as new progress", async () => {

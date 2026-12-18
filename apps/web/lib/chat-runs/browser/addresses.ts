@@ -65,6 +65,14 @@ function trimAddress(text: string) {
   return text.slice(0, end);
 }
 
+/** Public addresses written in owner prose, with the same boundaries as browser requests. */
+export function* publicAddresses(request: string) {
+  for (const match of request.matchAll(ADDRESS)) {
+    const url = publicUrl(trimAddress(match[0]));
+    if (url) yield url.href;
+  }
+}
+
 /**
  * The public http(s) pages the owner named in the request and its amendments, normalized like a
  * session address (fragment dropped, query kept), in order of first mention, at most 8, and only
@@ -76,10 +84,9 @@ function trimAddress(text: string) {
 export function namedPages(request: string): string[] {
   const named: string[] = [];
   if (!browserRequested(request)) return named;
-  for (const match of request.matchAll(ADDRESS)) {
-    const url = publicUrl(trimAddress(match[0]));
-    if (!url || named.includes(url.href)) continue;
-    named.push(url.href);
+  for (const address of publicAddresses(request)) {
+    if (named.includes(address)) continue;
+    named.push(address);
     if (named.length === SESSION_LIMITS.namedPages) break;
   }
   return named;

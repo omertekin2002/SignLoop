@@ -487,26 +487,78 @@ export function ComputeChoice({
 
 export function TemporaryTaskOffer({
   onCopy,
+  onPromote,
+  promoting = false,
+  promoteError = null,
 }: {
   onCopy: (draft: SavedDraft) => void;
+  onPromote?: (draft: SavedDraft) => void;
+  promoting?: boolean;
+  promoteError?: string | null;
 }) {
   const text = useAuiState((s) => s.composer.text);
-  const budget = suggestedBudget(text);
-  if (!budget) return null;
-  return (
-    <div className="mx-auto mb-2 flex max-w-3xl flex-wrap items-center justify-between gap-1 rounded-card border bg-card px-3 py-2 text-sm">
-      <p className="min-w-0 flex-1 basis-60">
-        Background work needs a saved chat. Copy only this draft text and review
-        before sending.
-      </p>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        onClick={() => onCopy({ text, budget })}
-      >
-        Copy to saved chat
-      </Button>
+  const hasMessages = useAuiState((s) => s.thread.messages.length > 0);
+  const running = useAuiState((s) => s.thread.isRunning);
+  const moveButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    // Disabling a focused button during a save can leave focus on the page.
+    if (promoteError && !promoting && document.activeElement === document.body)
+      moveButton.current?.focus();
+  }, [promoteError, promoting]);
+  if (!text.trim()) return null;
+  const suggestion = suggestedBudget(text);
+  const budget = suggestion ?? 30;
+  const canPromote = Boolean(onPromote && hasMessages);
+  const offer = (
+    <div data-task-offer="" className="mx-auto mb-2 max-w-3xl space-y-2 rounded-card border bg-card px-3 py-2 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="min-w-0 flex-1 basis-60">
+          {canPromote
+            ? "Copy just the draft, or save the messages and web excerpts too. Files can’t move."
+            : "Background work needs a saved chat. Copy just the draft text."}
+          {" "}You can edit the draft and the {budget}-minute limit before sending.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={canPromote ? "ghost" : "outline"}
+            className="[@media(pointer:coarse)]:min-h-11"
+            disabled={promoting}
+            onClick={() => onCopy({ text, budget })}
+          >
+            Copy to saved chat
+          </Button>
+          {canPromote && (
+            <Button
+              ref={moveButton}
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-auto max-w-full whitespace-normal py-2 [@media(pointer:coarse)]:min-h-11"
+              disabled={promoting || running}
+              onClick={() => onPromote?.({ text, budget })}
+            >
+              {promoting ? "Moving…" : "Move conversation to saved chat"}
+            </Button>
+          )}
+        </div>
+      </div>
+      {promoteError ? (
+        <p className="text-xs text-destructive" role="alert">
+          {promoteError}
+        </p>
+      ) : null}
     </div>
+  );
+  // A missed suggestion must still leave a way to request background work.
+  if (suggestion) return offer;
+  return (
+    <details className="mx-auto mb-2 max-w-3xl text-sm">
+      <summary className="cursor-pointer rounded-button py-2 text-subtle-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-11">
+        Background task options
+      </summary>
+      {offer}
+    </details>
   );
 }

@@ -65,6 +65,7 @@ import {
   POST as createThread,
 } from "@/app/api/chat/threads/route";
 import { GET as thread } from "@/app/api/chat/threads/[id]/route";
+import { POST as promote } from "@/app/api/chat/threads/promote/route";
 import { POST as escalate } from "@/app/api/chat/threads/[id]/escalate/route";
 import { GET as file } from "@/app/api/chat/threads/[id]/files/[fileId]/route";
 import { GET as screenshot } from "@/app/api/chat/runs/[id]/sources/[sourceId]/screenshot/route";
@@ -143,6 +144,7 @@ const servers: Server[] = [];
 const params = (id: string) => ({ params: Promise.resolve({ id }) });
 type Faults = {
   loseAcceptance?: boolean;
+  losePromotion?: boolean;
   loseFinal?: boolean;
   loseControl?: boolean;
 };
@@ -173,10 +175,23 @@ async function bridge(request: Request, theme: string, faults: Faults) {
   else if (path === "/api/calendar" && request.method === "DELETE") response = await disconnectCalendar(request);
   else if (path === "/api/chat/files") response = await upload(request);
   else if (path === "/api/chat") {
+    if ((await request.clone().json()).temporary === true) {
+      requests.push("temporary");
+      return new Response(JSON.stringify({
+        type: "done", message: "The blue room.", mode: "chat", persisted: false,
+      }) + "\n", { headers: { "content-type": "application/x-ndjson" } });
+    }
     requests.push("send");
     response = await send(request);
     if (faults.loseAcceptance && response.status === 202) {
       faults.loseAcceptance = false;
+      return null;
+    }
+  } else if (path === "/api/chat/threads/promote") {
+    requests.push("move");
+    response = await promote(request);
+    if (faults.losePromotion && response.ok) {
+      faults.losePromotion = false;
       return null;
     }
   } else if (path === "/api/chat/threads")
@@ -486,6 +501,66 @@ database("saved tasks on independent devices", () => {
   });
   afterAll(async () => {
     await browser?.close();
+  });
+
+  it.each([
+    { theme: "light", draft: "Work in the background and repeat the room name.", suggested: true },
+    { theme: "dark", draft: "Please repeat the room name.", suggested: false },
+  ] as const)("moves a temporary conversation by keyboard at 320 px in $theme mode and retries a lost acknowledgement", async ({ theme, draft, suggested }) => {
+    vi.stubEnv("CHAT_TASK_AUTO", "0");
+    const phone = await device(320, theme, { losePromotion: true }, "/#temporary");
+    const first = "Which room are we in?";
+    await input(phone).fill(first);
+    await button(phone, "Send message").press("Enter");
+    await phone.getByText("The blue room.", { exact: true }).first().waitFor();
+    await input(phone).fill(draft);
+    const move = button(phone, "Move conversation to saved chat");
+    if (!suggested) {
+      const options = phone.getByText("Background task options", { exact: true });
+      await options.waitFor();
+      expect(await move.count()).toBe(0);
+      await options.press("Enter");
+    }
+    await move.waitFor();
+    expect(requests).toEqual(["temporary"]);
+    for (const control of [move, button(phone, "Copy to saved chat")]) {
+      const bounds = await control.boundingBox();
+      expect(bounds!.height).toBeGreaterThanOrEqual(44);
+      expect(bounds!.x).toBeGreaterThanOrEqual(0);
+      expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320);
+      expect(await control.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
+    await expectNoA11yViolations(phone, { theme });
+    await move.press("Enter");
+    await phone.getByText(/Could not confirm the save/).waitFor();
+    expect(await input(phone).inputValue()).toBe(draft);
+    await expect.poll(() => move.evaluate((el) => document.activeElement === el)).toBe(true);
+    await phone.keyboard.press("Enter");
+    // The button becomes "Moving…" while the save is pending. Wait for the
+    // saved composer's focus, which also requires its thread to have loaded.
+    await expect.poll(() => input(phone).evaluate((el) => document.activeElement === el)).toBe(true);
+    expect(await move.count()).toBe(0);
+    await phone.getByText(first, { exact: true }).first().waitFor();
+    expect(await input(phone).inputValue()).toBe(draft);
+    expect(await mode(phone).inputValue()).toBe("30");
+    expect(requests).toEqual(["temporary", "move", "move"]);
+    expect((await getInferenceQuota(owner.userId)).account.used).toBe(0);
+    const { rows } = await db().query(
+      "SELECT id FROM chat_threads WHERE user_id = $1 AND id <> $2",
+      [owner.userId, owner.threadId],
+    );
+    expect(rows).toHaveLength(1);
+    owner.threadId = rows[0]!.id;
+    expect(await getActiveRunId(owner)).toBeFalsy();
+    await phone.keyboard.press("Enter");
+    await button(phone, "Pause").waitFor();
+    const t = await task(draft, () => "We are in the blue room.", { accepted: await accepted() });
+    await t.drain();
+    expect(t.prompts[0]).toContain(first);
+    expect(t.prompts[0]).toContain("The blue room.");
+    await phone.getByText("We are in the blue room.", { exact: true }).first().waitFor();
+    expect((await getInferenceQuota(owner.userId)).account.used).toBe(1);
+    expect(requests.filter((value) => value === "send")).toHaveLength(1);
   });
 
   it("opens observed billing evidence on a phone and downloads it after completion on a second device", async () => {

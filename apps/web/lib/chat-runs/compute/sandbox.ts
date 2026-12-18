@@ -165,6 +165,8 @@ const reportFormat = (program: Program) =>
       : "csv"
     : "none";
 
+class ResultTooLarge extends Error {}
+
 export async function readSandboxFile(
   machine: Pick<Sandbox, "readFile"> | Pick<Session, "readFile">,
   path: string,
@@ -182,10 +184,38 @@ export async function readSandboxFile(
     signal.throwIfAborted();
     const bytes = Buffer.from(part);
     size += bytes.length;
-    if (size > limit) throw Error("Result too large");
+    if (size > limit) throw new ResultTooLarge("Result too large");
     parts.push(bytes);
   }
   return Buffer.concat(parts);
+}
+
+type RecordedReceipt = z.output<typeof receipt>;
+
+/** An absent or incomplete receipt is not proof of completion. Keep a transport
+ * failure distinct so an unavailable file service cannot cause an overdue kill. */
+async function readReceipt(
+  machine: Pick<Sandbox, "readFile"> | Pick<Session, "readFile">,
+  signal: AbortSignal,
+): Promise<RecordedReceipt | null> {
+  const bytes = await readSandboxFile(
+    machine,
+    "receipt.json",
+    112_000,
+    signal,
+  ).catch((error: unknown) => {
+    if (error instanceof ResultTooLarge) return undefined;
+    throw error;
+  });
+  if (!bytes) return null;
+  try {
+    const parsed = receipt.safeParse(
+      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+    );
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The supervisor's receipt, and the rendered report when the program succeeded within limits. */
@@ -193,12 +223,10 @@ async function readResults(
   machine: Pick<Sandbox, "readFile"> | Pick<Session, "readFile">,
   report: boolean,
   signal: AbortSignal,
-): Promise<Execution> {
-  const bytes = await readSandboxFile(machine, "receipt.json", 112_000, signal);
-  if (!bytes) throw Error("No sandbox receipt");
-  const recorded = receipt.parse(
-    JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
-  );
+  preloaded?: RecordedReceipt,
+): Promise<Execution | null> {
+  const recorded = preloaded ?? (await readReceipt(machine, signal));
+  if (!recorded) return null;
   const file =
     report && recorded.exitCode === 0 && !recorded.oversized
       ? await readSandboxFile(
@@ -363,16 +391,24 @@ async function attach(
   }
 }
 
-/** The detached command's state, read through the session so a stopped machine is never resumed. */
+type CommandState =
+  | "running"
+  | "gone"
+  | "unknown"
+  | { exitCode: number; recorded?: RecordedReceipt };
+
+/** The detached command's state, read through the session so a stopped machine is never resumed.
+ * When `session.getCommand` leaves `exitCode` null (non-waiting query on Vercel Sandbox), falls
+ * back to checking `/vercel/receipt.json`, which `supervise.py` writes atomically after any report
+ * rendering completes. */
 async function commandState(
   session: Session,
   command: string,
   signal: AbortSignal,
-): Promise<"running" | "gone" | "unknown" | { exitCode: number }> {
+): Promise<CommandState> {
+  let exitCode: number | null;
   try {
-    const { exitCode } = await session.getCommand(command, { signal });
-    if (exitCode === null) return "running";
-    return Number.isSafeInteger(exitCode) ? { exitCode } : "unknown";
+    ({ exitCode } = await session.getCommand(command, { signal }));
   } catch (error) {
     try {
       const { APIError } = await import("@vercel/sandbox");
@@ -383,6 +419,16 @@ async function commandState(
     } catch {
       return "unknown";
     }
+  }
+  if (exitCode !== null)
+    return Number.isSafeInteger(exitCode) ? { exitCode } : "unknown";
+  try {
+    const recorded = await readReceipt(session, signal);
+    // The atomic rename is the supervisor's final success step. The program's
+    // own exit code (possibly nonzero) stays in the receipt for settlement.
+    return recorded ? { exitCode: 0, recorded } : "running";
+  } catch {
+    return "unknown";
   }
 }
 
@@ -437,7 +483,7 @@ export type MachineCollect =
 /**
  * Collect a long job under the caller's claim: read the receipt and report of a finished
  * supervisor, as executeSandbox does, then remove the machine. A supervisor still running at
- * `overdueAt` (epoch ms) is stopped with its machine and nothing is read. A machine that is gone is
+ * `overdueAt` (epoch ms) is stopped with its machine and no output is accepted. A machine that is gone is
  * removed if it still exists. An aborted collect never returns data.
  */
 export async function collectSandbox(
@@ -463,11 +509,15 @@ export async function collectSandbox(
     return { state: "overdue", removed: await removeSandbox(name, machine) };
   }
   let result: Execution | null = null;
-  try {
-    if (state.exitCode !== 0) throw Error("Sandbox launcher failed");
-    result = await readResults(session, report, signal);
-  } catch {
-    result = null;
+  if (state.exitCode === 0) {
+    try {
+      result = await readResults(session, report, signal, state.recorded);
+    } catch (error) {
+      // A completed job can still lose the connection while transferring its
+      // report or receipt. Leave the same machine for the next collect.
+      if (!abort.aborted && !(error instanceof ResultTooLarge))
+        return { state: "unknown" };
+    }
   }
   const removed = await removeSandbox(name, machine);
   return { state: "finished", result: signal.aborted ? null : result, removed };

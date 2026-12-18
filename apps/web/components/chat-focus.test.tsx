@@ -182,6 +182,122 @@ describe("choosing background work", () => {
     });
   });
 
+  it("moves only the completed turns with explicit consent and retries a lost reply with the same id", async () => {
+    const copy = vi.fn();
+    const promoted = vi.fn();
+    enrolled = true;
+    const baseFetch = globalThis.fetch;
+    const saves: { promotionId: string; messages: unknown[] }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (input !== "/api/chat/threads/promote") return baseFetch(input, init);
+      const payload = JSON.parse(String(init?.body));
+      saves.push(payload);
+      if (saves.length === 1) throw Error("Response lost");
+      return respond({ data: { id: payload.promotionId } }, 201);
+    }));
+    const user = userEvent.setup();
+    const view = renderPanel({ temporary: true, onCopyDraft: copy, onPromotedThread: promoted });
+    await user.type(composer(), "First question");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("Clause 9 allows it.");
+    const followUp = "Create a PDF and a TXT.";
+    await user.type(composer(), followUp);
+    const moveButton = screen.getByRole("button", { name: "Move conversation to saved chat" });
+    expect(saves).toHaveLength(0);
+    await user.click(moveButton);
+    await screen.findByText(/Could not confirm the save/);
+    expect(promoted).not.toHaveBeenCalled();
+    expect(composer()).toHaveValue(followUp);
+    await user.click(moveButton);
+    const id = saves[0]!.promotionId;
+    expect(id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(saves).toEqual(Array(2).fill({
+      promotionId: id,
+      messages: [
+        { role: "user", content: "First question" },
+        { role: "assistant", content: "Clause 9 allows it." },
+      ],
+    }));
+    await waitFor(() => expect(promoted).toHaveBeenCalledExactlyOnceWith({
+      threadId: id, draft: { text: followUp, budget: 30 },
+    }));
+    expect(copy).not.toHaveBeenCalled();
+    view.unmount();
+    threadMessages = [message("q", 1, "user", "First question"), message("a", 2, "assistant", "Clause 9 allows it.")];
+    renderPanel({ selectedThreadId: threadId, copiedDraft: promoted.mock.calls[0]![0].draft });
+    await screen.findByText("Clause 9 allows it.");
+    await waitFor(() => expect(composer()).toHaveValue(followUp));
+    expect(composer()).toHaveFocus();
+    expect(screen.getByRole("combobox", { name: "Reply mode" })).toHaveValue("30");
+    expect(chatPosts()).toHaveLength(1);
+  });
+
+  it("freezes the draft during a move and ignores a late success after a reset", async () => {
+    enrolled = true;
+    const baseFetch = globalThis.fetch;
+    let finish!: () => void;
+    let signal: AbortSignal | null | undefined;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (input !== "/api/chat/threads/promote") return baseFetch(input, init);
+      signal = init?.signal;
+      const { promotionId } = JSON.parse(String(init?.body));
+      return new Promise<Response>((resolve) => {
+        finish = () => resolve(respond({ data: { id: promotionId } }, 201));
+      });
+    }));
+    const props = { temporary: true, onCopyDraft: vi.fn(), onPromotedThread: vi.fn() };
+    const user = userEvent.setup();
+    const view = renderPanel(props);
+    await user.type(composer(), "First question");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("Clause 9 allows it.");
+    await user.type(composer(), "Create a PDF and a TXT.");
+    await user.click(screen.getByRole("button", { name: "Move conversation to saved chat" }));
+    expect(composer()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Copy to saved chat" })).toBeDisabled();
+    view.rerenderPanel({ ...props, temporarySessionKey: 1 });
+    expect(signal?.aborted).toBe(true);
+    finish();
+    await user.type(composer(), "Replacement draft");
+    expect(composer()).toHaveValue("Replacement draft");
+    expect(props.onPromotedThread).not.toHaveBeenCalled();
+    expect(chatPosts()).toHaveLength(1);
+  });
+
+  it("hides the offer while task starts are paused", async () => {
+    enrolled = true;
+    usageTasks = { automatic: false, paused: "closed" };
+    renderPanel({ temporary: true, onCopyDraft: vi.fn(), onPromotedThread: vi.fn() });
+    await userEvent.setup().type(composer(), "Create a PDF and a TXT.");
+    expect(screen.queryByRole("button", { name: "Copy to saved chat" })).toBeNull();
+    expect(screen.queryByText("Background task options")).toBeNull();
+  });
+
+  it("lets the owner choose background work when a draft gets no suggestion", async () => {
+    enrolled = true;
+    usageTasks = { automatic: false };
+    const copy = vi.fn();
+    const move = vi.fn();
+    const user = userEvent.setup();
+    renderPanel({ temporary: true, onCopyDraft: copy, onPromotedThread: move });
+    expect(screen.queryByText("Background task options")).toBeNull();
+    await user.type(composer(), "First question");
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await screen.findByText("Clause 9 allows it.");
+    const text = "Please finish the list.";
+    await user.type(composer(), text);
+    const toggle = screen.getByText("Background task options");
+    expect(toggle.closest("details")).not.toHaveAttribute("open");
+    await user.click(toggle);
+    expect(screen.getByRole("button", { name: "Move conversation to saved chat" })).toBeVisible();
+    expect(screen.getByText(/30-minute limit/)).toBeVisible();
+    expect(copy).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Copy to saved chat" }));
+    expect(copy).toHaveBeenCalledExactlyOnceWith({ text, budget: 30 });
+    expect(move).not.toHaveBeenCalled();
+    expect(requests.map((r) => r.url)).toEqual(["/api/chat"]);
+  });
+
   it("keeps the selector out of focused contract chat, including for enrolled owners", async () => {
     enrolled = true;
     renderPanel({ focusContract: { contractId, title: "Office lease" } });

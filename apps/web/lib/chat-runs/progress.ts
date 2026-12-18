@@ -180,6 +180,7 @@ export function batchProgress(
 }
 
 export type Stall = "continue" | "change_strategy" | "blocked";
+const MAX_PROGRESS_HISTORY = 64;
 
 /** Only durable evidence, a changed deliverable or new verdicts count toward progress.
  * Skip short-lived call IDs, server timestamps and prose when detecting repeated failures.
@@ -200,7 +201,7 @@ export function recordProgress(
     work: {
       ...work,
       progress: [
-        ...work.progress.slice(-15),
+        ...work.progress.slice(-(MAX_PROGRESS_HISTORY - 1)),
         { fingerprint, goalVersion, progress },
       ],
     },

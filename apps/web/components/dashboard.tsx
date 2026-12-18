@@ -417,7 +417,7 @@ const Dashboard = ({
   const [isTemporaryChatSelected, setIsTemporaryChatSelected] =
     useState(startTemporary);
   const [temporaryChatKey, setTemporaryChatKey] = useState(0);
-  const [copiedDraft, setCopiedDraft] = useState<SavedDraft>();
+  const [copiedDraft, setCopiedDraft] = useState<SavedDraft & { threadId?: string }>();
   const [hasTemporaryContent, setHasTemporaryContent] = useState(false);
   const [confirmNewTemporary, setConfirmNewTemporary] = useState(false);
   const [isRefreshingModels, setIsRefreshingModels] = useState(false);
@@ -660,6 +660,7 @@ const Dashboard = ({
   }, [initialFocusContractId, initialFocusThreadId]);
 
   const selectSavedChatThread = (threadId: string) => {
+    if (threadId !== selectedChatThreadId) setCopiedDraft(undefined);
     closeMobileSidebar();
     setFocusContractId(null);
     setIsTemporaryChatSelected(false);
@@ -682,6 +683,7 @@ const Dashboard = ({
   }, []);
 
   const selectTemporaryChat = () => {
+    setCopiedDraft(undefined);
     closeMobileSidebar();
     setFocusContractId(null);
     setActiveTab("chat");
@@ -1658,14 +1660,24 @@ const Dashboard = ({
                   startNewChat();
                   setCopiedDraft(draft);
                 } : undefined}
+                onPromotedThread={canUseSavedWorkspace ? ({ threadId, draft }) => {
+                  setCopiedDraft({ ...draft, threadId });
+                  onSavedThreadSelected(threadId);
+                  setHasTemporaryContent(false);
+                  setTemporaryChatKey((current) => current + 1);
+                } : undefined}
                 initialPrompt={temporaryChatKey === 0 ? initialTemporaryPrompt : undefined}
               />
             </div>
             {canUseSavedWorkspace && (
               <div className={cn("h-full min-h-0", isTemporaryChatSelected && "hidden")}>
                 <ChatPanel
-                  key={savedChatKey}
-                  copiedDraft={isNewSavedChatSelected ? copiedDraft : undefined}
+                  key={copiedDraft?.threadId === selectedChatThreadId ? selectedChatThreadId : savedChatKey}
+                  copiedDraft={
+                    isNewSavedChatSelected || copiedDraft?.threadId === selectedChatThreadId
+                      ? copiedDraft
+                      : undefined
+                  }
                   active={!isTemporaryChatSelected}
                   selectedThreadId={selectedChatThreadId}
                   focusContract={focusContract}

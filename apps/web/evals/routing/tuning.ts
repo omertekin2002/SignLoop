@@ -1,7 +1,7 @@
 /**
  * The prompts `suggestedBudget` (`lib/chat-runs/routing-rule.ts`) was tuned against. They are
- * not a measurement: the held-out set (`held-out-v1.json`) was written without them, and
- * `held-out.test.ts` refuses any held-out prompt that is a near duplicate of one of these.
+ * separate from the measurements. The shared scorer in `held-out.ts` rejects near
+ * duplicates of these prompts in every held-out set.
  * `lib/chat-runs/client.test.ts` checks the rule on every one.
  */
 import comparison from "../agent/cases/vendor-comparison-04.json";

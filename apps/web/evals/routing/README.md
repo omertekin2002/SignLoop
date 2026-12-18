@@ -1,17 +1,21 @@
 # Routing evaluation
 
-`suggestedBudget` in [`lib/chat-runs/routing-rule.ts`](../../lib/chat-runs/routing-rule.ts) is the local rule that turns a saved-chat message sent with `task: "auto"` into a 30- or 60-minute background task, or leaves it a quick reply. It picks that route only while `CHAT_TASK_AUTO=1`. Whatever `CHAT_TASK_AUTO` is set to, it already decides, for every owner with task access, when a temporary chat's draft shows the "Copy to saved chat" offer (`TemporaryTaskOffer` in `components/chat-task-choice.tsx`), so its misses and false tasks below affect that offer today. The implementation plan (step 6) allows automatic selection only "after measuring missed tasks and short-chat latency". This folder holds the missed-task measurement; the latency measurement is [below](#short-chat-latency).
+`suggestedBudget` in [`lib/chat-runs/routing-rule.ts`](../../lib/chat-runs/routing-rule.ts) is the local rule that turns a saved-chat message sent with `task: "auto"` into a 30- or 60-minute background task, or leaves it a quick reply. It picks that route only while `CHAT_TASK_AUTO=1`. In a temporary chat, [the composer](../../components/chat-task-choice.tsx) uses this rule to expand the transfer options and suggest a budget. Owners with task access can also open **Background task options** manually for any nonempty draft. Neither path saves anything without an explicit choice. The implementation plan (step 6) allows automatic selection only "after measuring missed tasks and short-chat latency". This folder holds the missed-task measurement; the latency measurement is [below](#short-chat-latency).
 
-`CHAT_TASK_AUTO` stays `0` (`.env.local.example`, checked by `held-out.test.ts`). Turning it on in production is an owner action, and only after the gate below passes and the owner approves the result.
+`CHAT_TASK_AUTO` stays `0` (`.env.local.example`, checked by `held-out-v2.test.ts`). Turning it on in production is an owner action, and only after the gate below passes and the owner approves the result.
 
 ## Files
 
 | Path | Contents |
 | --- | --- |
 | `tuning.ts` | The prompts the rule was tuned against. `lib/chat-runs/client.test.ts` checks the rule on each. They are not a measurement. |
-| `held-out-v1.json` | Held-out set v1: the rubric, who wrote and labelled it, what was dropped, and 327 prompts (`id`, `text`, `label`, `budget`, `category`). |
-| `held-out.test.ts` | Checks the set and the rule against pinned SHA-256s (of their text with LF line endings, so a CRLF checkout still matches), that `lib/chat-runs/choice.ts` re-exports the hashed function itself rather than a wrapper, the set's size and composition, that no prompt is a near duplicate of a tuning prompt, and pins the result. |
-| `result-v1.json` | The pinned result: missed tasks, false tasks, budget mismatches and per-category errors, each with a Wilson 95 % interval and the prompt ids, and the gate. |
+| `held-out-v1.json`, `held-out-v2.json` | Each frozen set includes its rubric, generator, labelers, exclusions and prompts. |
+| `held-out.ts` | Shared scorer. Checks the rule and set SHA-256 values before scoring. Checks composition, uniqueness and token overlap against tuning, earlier sets and the current set. |
+| `held-out.test.ts`, `v1/routing-rule.ts` | Reproduce v1 with the archived rule and its original pins. |
+| `held-out-v2.test.ts` | Pins v2 and the current rule. Checks that the composer and chat route use that exact function and the sample configuration leaves automatic routing off. |
+| `result-v1.json`, `result-v2.json` | Pinned counts, Wilson 95 % intervals, error IDs by category and gate decisions. |
+
+Run `bun run test evals/routing --maxWorkers=1` from `apps/web` to reproduce both measurements.
 
 ## Rubric
 
@@ -29,7 +33,7 @@ Categories (at least 15 prompts each): task `formats`, `background`, `research`,
 3. **Labelled** blind by two labelers who saw only the ids and texts: GPT-6.3 Astra, and Gemini 4 Neon in a session separate from the generator's. Neither saw the generator's labels, the categories or the other labeler's work.
 4. **Adjudicated**: a prompt is kept only when the generator and both labelers agree on the label and the budget. No owner adjudication was available, so a disagreement would have been dropped and counted under `dropped`. All 327 agreed.
 
-The set is single-use. `held-out.test.ts` fails when the text of `routing-rule.ts` or `held-out-v1.json` changes, line endings aside, or when `choice.ts` exports anything but that rule ("Held-out set v1 was measured against an earlier rule set. Write held-out set v2 before measuring again."). Never edit v1, never re-pin its digests, and never tune the rule on its prompts. To measure a changed rule, write `held-out-v2.json` the same way with new prompts (a fresh generator session, two fresh labelers, near duplicates of v1 and of the tuning prompts removed), add its test and `result-v2.json`, and record both results.
+Each set is single-use for developing a rule. Never tune on a held-out prompt, change an existing set or replace a pinned digest. For a changed rule, archive the previous one and make v3 with the same rubric, a fresh generator and two independent blind labelers. Filter against both earlier sets and the tuning prompts. Pin the rule and the set before measuring.
 
 ## Result (v1, 16 December 2026)
 
@@ -43,7 +47,23 @@ Measured against the rule at SHA-256 `7e3ed2c2…306c84d4`:
 
 Missed tasks by category: `long-running` 32/32, `paraphrase` 27/32, `formats` 23/32, `research` 22/32, `background` 14/32. Both false tasks are `quick-reply` prompts whose decline the rule does not read ("Reply directly in chat instead of running a background task", "please dont run in the background"). The budget mismatches ask for "a one-hour", "about an hour" or "a full hour" task. `result-v1.json` lists every prompt id.
 
-**The rule fails the missed-task gate, so `CHAT_TASK_AUTO` stays `0`.** The rule recognises explicit wording well and rarely starts a task the owner did not ask for, but it misses most tasks phrased any other way. Improving it needs a changed rule and a new held-out set (v2); v1 must not be used to tune it. The third gate, the live median time-to-first-output difference (auto-short − short) of at most 50 ms, is measured in WP6's hosted trial.
+The v1 rule failed the missed-task gate. Its [archived source](v1/routing-rule.ts) reproduces this measurement.
+
+## Result (v2, 18 December 2026)
+
+Grok 4.7 wrote 328 synthetic prompts from the same rubric. Claude Sonnet 5.5 and Gemini 4 Neon independently labelled the shuffled texts without seeing the intended answers. All three agreed on every label and budget, including 137 half-hour and 23 hour-long tasks. No prompt reached the 0.7 token Jaccard exclusion threshold against the tuning set, v1 or another v2 prompt. Each rule was measured on a different sample.
+
+The [current rule](../../lib/chat-runs/routing-rule.ts) at SHA-256 `e117a958…6589fdeb` produced the [v2 result](result-v2.json).
+
+| Measure | Count | Rate | Wilson 95 % | Required upper bound |
+| --- | --- | --- | --- | --- |
+| False tasks | 2 of 168 | 1.19 % | 0.33–4.24 % | ≤ 5 %, passes |
+| Missed tasks | 85 of 160 | 53.13 % | 45.41–60.69 % | ≤ 20 %, fails |
+| Budget mismatches among tasks correctly routed | 1 of 75 | 1.33 % | 0.24–7.17 % | Unspecified |
+
+Of the 32 prompts in each task category, the rule missed 17 format requests, 14 background requests, 15 research tasks, 21 long-running tasks and 18 paraphrases. One definition and one quick-reply request were routed to a task.
+
+**Keep `CHAT_TASK_AUTO=0`.** The rule still misses over half of task requests. The separate live latency check (L4) remains deferred. It requires the median time to first output for automatic short turns to be within 50 ms of ordinary short turns.
 
 ## Short-chat latency
 

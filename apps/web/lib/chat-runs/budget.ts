@@ -226,13 +226,22 @@ function validateFingerprint(value: unknown, label: string): string {
 }
 
 /**
- * Detect repeated failures and short cycles since the last real progress on the
- * current goal version.
+ * Maximum consecutive distinct non-progressing steps on one goal version before
+ * `detectStall` asks for a strategy change (and blocks on the next non-progressing step).
+ * Prevents unbounded cycling across many distinct no-progress calls (e.g. reopening 24
+ * captured sources one by one without writing deliverables).
+ */
+export const MAX_NO_PROGRESS_STREAK = 12;
+
+/**
+ * Detect repeated failures, short cycles, and long non-progressing streaks since the
+ * last real progress on the current goal version.
  *
  * - First failure for a fingerprint (with no prior strategy change triggered): `"continue"`.
- * - Second equivalent failure (or start of a repeat cycle) since progress: `"change_strategy"`.
+ * - Second equivalent failure (or start of a repeat cycle, or reaching `MAX_NO_PROGRESS_STREAK`
+ *   consecutive non-progressing steps) since progress: `"change_strategy"`.
  * - Any further non-progressing failure after a strategy change was already triggered
- *   (repeated failure, failed fallback strategy, or completed short cycle): `"blocked"`.
+ *   (repeated failure, failed fallback strategy, completed cycle, or streak exceeded): `"blocked"`.
  */
 export function detectStall(
   history: readonly ProgressEntry[],
@@ -256,6 +265,7 @@ export function detectStall(
 
   // Collect contiguous non-progressing fingerprints for the current goal since last progress.
   const seenInTail = new Set<string>();
+  let tailCount = 0;
   let strategyChangeTriggered = false;
 
   for (let i = history.length - 1; i >= 0; i--) {
@@ -263,6 +273,7 @@ export function detectStall(
     if (entry.progress || entry.goalVersion !== currentGoal) {
       break;
     }
+    tailCount++;
     if (seenInTail.has(entry.fingerprint)) {
       strategyChangeTriggered = true;
     } else {
@@ -270,8 +281,11 @@ export function detectStall(
     }
   }
 
-  if (strategyChangeTriggered) {
+  if (strategyChangeTriggered || tailCount > MAX_NO_PROGRESS_STREAK) {
     return "blocked";
   }
-  return seenInTail.has(currentFingerprint) ? "change_strategy" : "continue";
+  return seenInTail.has(currentFingerprint) ||
+    tailCount >= MAX_NO_PROGRESS_STREAK
+    ? "change_strategy"
+    : "continue";
 }

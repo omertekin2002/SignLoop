@@ -32,6 +32,7 @@ import {
 } from "@/lib/chat-files-shared";
 import { clip as cut } from "./text";
 import type { NewCapture } from "./artifacts";
+import type { TaskEgressGuard } from "./task-egress";
 import { reserveUsage, TASK_LIMITS, type TaskUsage } from "./budget";
 import { hostOf } from "./pricing-checks";
 import { retryHint } from "./retry-policy";
@@ -271,7 +272,7 @@ const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
 export type TaskResearchOptions = {
   /** Seeded by the caller from replay. Selected documents' names and text are added here too. */
-  guard: ContractEgressGuard;
+  guard: TaskEgressGuard;
   /** The user-selected documents for this run, already loaded and owner-checked by the caller. */
   documents: readonly ChatDocument[];
   /** Aborts every read in flight; `execute` then rejects instead of returning a result. */
@@ -703,8 +704,10 @@ export function createTaskResearch(options: TaskResearchOptions): TaskResearch {
     if (!target) return refuse(ERRORS.invalidAddress, name);
     if (sites && !inScope(hostOf(target.href), sites))
       return refuse(ERRORS.outOfScope, name);
-    if (guard.check(raw) || guard.check(target.href))
-      return refuse(ERRORS.privateText, name);
+    const allowed = guard.allowsReadUrl
+      ? guard.allowsReadUrl(raw, target.href)
+      : !guard.check(raw) && !guard.check(target.href);
+    if (!allowed) return refuse(ERRORS.privateText, name);
     return target;
   };
 

@@ -19,5 +19,5 @@ export function validChoice(value: unknown): value is TaskChoice {
 }
 
 // The routing rule lives in its own module so the held-out routing set
-// (evals/routing/held-out.test.ts) can hash it alone.
+// (evals/routing/held-out-v2.test.ts) can hash it alone.
 export { suggestedBudget } from "./routing-rule";

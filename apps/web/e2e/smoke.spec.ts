@@ -309,6 +309,21 @@ for (const path of ["/dashboard", "/sign-in"]) {
 }
 
 const privateTask = "/api/chat/runs/11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+test("unauthenticated viewers cannot save a temporary conversation", async ({ request }) => {
+  const response = await request.post("/api/chat/threads/promote", {
+    data: {
+      promotionId: "a317a47a-9d93-49c5-9390-9f3a5a44e340",
+      messages: [
+        { role: "user", content: "Which room?" },
+        { role: "assistant", content: "The blue room." },
+      ],
+    },
+    maxRedirects: 0,
+  });
+  expect(response.status()).toBe(401);
+  expect(await response.json()).toEqual({ error: "Unauthorized" });
+});
+
 test("unauthenticated viewers cannot stop a saved task", async ({ request }) => {
   const response = await request.post(privateTask + "/commands", {
     data: { action: { type: "stop" } }, maxRedirects: 0,

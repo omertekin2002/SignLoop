@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -994,6 +994,34 @@ describe("keeping the chat steady while the sidebar is used", () => {
       .map(([props]) => props as Record<string, unknown>)
       .filter((props) => !props.temporary)
       .at(-1);
+
+  it("opens the moved thread with its draft and clears the old temporary conversation", async () => {
+    serveList("/chat/threads");
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Dashboard startTemporary />
+      </QueryClientProvider>,
+    );
+    const temporaryPanel = () => mocks.chatPanel.mock.calls
+      .map(([props]) => props as React.ComponentProps<typeof import("./chat-panel").ChatPanel>)
+      .filter((props) => props.temporary)
+      .at(-1)!;
+    const text = "Create a PDF and a TXT.";
+    expect(temporaryPanel().active).toBe(true);
+    await act(async () => temporaryPanel().onPromotedThread!({
+      threadId: "moved", draft: { text, budget: 30 },
+    }));
+    expect(savedPanel()).toMatchObject({
+      active: true, selectedThreadId: "moved", focusContract: null,
+      copiedDraft: { text, budget: 30 },
+    });
+    expect(temporaryPanel()).toMatchObject({ active: false, temporarySessionKey: 1 });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open sidebar" }));
+    await user.click(await screen.findByText("Lease renewal"));
+    expect(savedPanel()?.selectedThreadId).toBe(renewal.id);
+    expect(savedPanel()?.copiedDraft).toBeUndefined();
+  });
 
   it("does not re-render the chat panels on each keystroke in the sidebar search, and keeps their callbacks", async () => {
     serveList("/chat/threads");

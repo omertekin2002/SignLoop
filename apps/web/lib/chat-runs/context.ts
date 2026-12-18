@@ -1,13 +1,7 @@
 import type { ModelMessage } from "ai";
-import {
-  replayedPrivateText,
-  replayedPrivatePhrases,
-  type ChatMessage,
-} from "@repo/chat-engine/chat";
-import {
-  createContractEgressGuard,
-  fenceUntrusted,
-} from "@repo/chat-engine/chat-tools";
+import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
+import { requestFor } from "./goal";
+import { taskEgressGuard } from "./task-egress";
 import {
   compactAgentMessages,
   parseAgentMessages,
@@ -36,19 +30,6 @@ import { primarySources } from "./specialists/scope";
 import { RunError } from "./store";
 import { sessionContext } from "./browser/session";
 import type { RunRow, RunAction, RunWork } from "./types";
-
-// A delegation's input is empty and its report holds only owner-listed names, codes, numbers and
-// hosts, so it never seeds the guard with page text.
-const PUBLIC = new Set([
-  "search_web",
-  "read_url",
-  "http_get",
-  "read_source",
-  "browse_page",
-  "browser_open",
-  "browser_act",
-  "delegate_research",
-]);
 
 /** Re-read live history and re-seed privacy from every private tool, including ones
  * absent from the current step. Compaction need not preserve raw results for this. */
@@ -97,36 +78,13 @@ export async function taskContext(run: RunRow) {
         }),
     );
   }
-  const replay: ChatMessage[] = [
-    ...messages,
+  const guard = taskEgressGuard(
+    messages,
     { role: "assistant", content: "", agentMessages: run.work.history },
-  ];
-  const names = new Set<string>();
-  for (const message of replay)
-    for (const exchange of message.agentMessages ?? []) {
-      if (!Array.isArray(exchange.content)) continue;
-      for (const part of exchange.content)
-        if (
-          (part.type === "tool-call" || part.type === "tool-result") &&
-          !PUBLIC.has(part.toolName)
-        )
-          names.add(part.toolName);
-    }
-  const guard = createContractEgressGuard(
-    () => replayedPrivateText(replay, names),
-    () => replayedPrivatePhrases(replay, names),
+    actions,
+    requestFor(run),
+    sources,
   );
-  // createTaskResearch protects all selected documents before offering a reader.
-  for (const action of actions) {
-    if (!PUBLIC.has(action.tool)) {
-      guard.addContractText(
-        JSON.stringify([action.input, action.result]).replace(
-          /\\(?:u[0-9a-fA-F]{4}|.)/g,
-          " ",
-        ),
-      );
-    }
-  }
   for (const file of files) guard.addPrivatePhrase(file.name);
   // Assistant text based on account data can only be used in a turn that carries
   // its revisions. General tasks get plain conversation context and selected files.
@@ -143,8 +101,11 @@ export async function taskContext(run: RunRow) {
         !m.interrupted &&
         !m.paused,
     )
-    .map(({ role, content }) => ({ role, content }))
-    .slice(-6);
+    .slice(-6)
+    .map(({ role, content, temporaryReads }) => ({
+      role,
+      content: temporaryReads ? [content, temporaryReads].join("\n\n") : content,
+    }));
   for (const m of previous) guard.addContractText(m.content);
   return {
     guard,

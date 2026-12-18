@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CalendarConnection } from "@/components/calendar-connection";
+import type { SavedDraft } from "@/components/chat-task-choice";
 import { ChatPanel } from "@/components/chat-panel";
 import { acknowledgePrivacyConsent } from "@/lib/privacy-consent";
 
@@ -32,6 +33,25 @@ function FocusedChat() {
   );
 }
 
+function TemporaryChat() {
+  const [saved, setSaved] = useState<{ threadId: string; draft: SavedDraft }>();
+  return saved ? (
+    <ChatPanel
+      key={saved.threadId}
+      selectedThreadId={saved.threadId}
+      copiedDraft={saved.draft}
+    />
+  ) : (
+    <ChatPanel
+      temporary
+      onCopyDraft={() => {
+        throw Error("Unexpected copy");
+      }}
+      onPromotedThread={setSaved}
+    />
+  );
+}
+
 createRoot(document.getElementById("workspace")!).render(
   <QueryClientProvider client={client}>
     {hash.has("calendar-settings") ? (
@@ -39,6 +59,8 @@ createRoot(document.getElementById("workspace")!).render(
         <h1>Settings</h1>
         <CalendarConnection enabled result={null} />
       </div>
+    ) : hash.has("temporary") ? (
+      <TemporaryChat />
     ) : focusContract ? (
       <FocusedChat />
     ) : (

@@ -8,6 +8,7 @@ import {
   type ReadablePage,
 } from "@/evals/agent/sources";
 import { EMPTY_USAGE, TASK_LIMITS, type TaskUsage } from "./budget";
+import { taskEgressGuard } from "./task-egress";
 import {
   createTaskResearch,
   MAX_CAPTURE_BYTES,
@@ -114,6 +115,97 @@ const nothingSent = () => {
 };
 
 describe("task research", () => {
+  it("reopens only exact public citations from this task after drafting (P-1)", async () => {
+    const url =
+      "https://terms.example.org/vendor/standard/legal/terms/revision?year=2026";
+    const draft = {
+      tool: "create_file",
+      input: { name: "comparison.txt", content: url },
+      result: { ok: true },
+    };
+    const current = {
+      role: "assistant" as const,
+      content: "",
+      agentMessages: [
+        {
+          role: "assistant" as const,
+          content: [
+            {
+              type: "tool-call" as const,
+              toolName: draft.tool,
+              toolCallId: "draft",
+              input: draft.input,
+            },
+          ],
+        },
+      ],
+    };
+    const makeGuard = (request = "", status = 200) =>
+      taskEgressGuard([], current, [draft], request, [{ url, status }]);
+
+    const guard = makeGuard();
+    expect(guard.check(url)).not.toBeNull();
+    const task = research({ guard });
+    for (const address of [
+      url + "&extra=value",
+      url + "#details",
+      url + "/extra",
+      url.replace("2026", "2025"),
+    ]) {
+      expect((await task.execute("read_url", { url: address })).failed).toBe(
+        true,
+      );
+    }
+    expect((await task.execute("search_web", { query: url })).failed).toBe(
+      true,
+    );
+    expect(
+      (
+        await research({ guard: makeGuard("", 403) }).execute("http_get", {
+          url,
+        })
+      ).failed,
+    ).toBe(true);
+    expect(
+      (
+        await research({ guard, sites: ["other.example.org"] }).execute(
+          "read_url",
+          { url },
+        )
+      ).failed,
+    ).toBe(true);
+    nothingSent();
+    http.answer = () => Response.json({ edition: 1 });
+    expect(
+      (
+        await task.execute("http_get", {
+          url: url.replace("terms.example.org", "TERMS.EXAMPLE.ORG"),
+        })
+      ).failed,
+    ).toBe(false);
+    expect(http.calls).toEqual([url]);
+    // The owner supplied this exact address. The fake reader records the attempt even
+    // though this page has no frozen response.
+    await research({ guard: makeGuard(`Read ${url}.`, 0) }).execute(
+      "read_url",
+      { url },
+    );
+    expect(fetched).toEqual([`https://r.jina.ai/${url}`]);
+
+    guard.addPrivatePhrase("Vendor Standard Legal");
+    expect((await task.execute("http_get", { url })).failed).toBe(true);
+    const attached = research({
+      guard: makeGuard(),
+      documents: [{ ...DOCUMENT, text: url }],
+    });
+    expect((await attached.execute("http_get", { url })).failed).toBe(true);
+    const history = taskEgressGuard([current], current, [draft], url, []);
+    expect(
+      (await research({ guard: history }).execute("http_get", { url })).failed,
+    ).toBe(true);
+    expect(http.calls).toEqual([url]);
+  });
+
   it("offers only the research tools that are configured, attached and within budget", () => {
     const full = research({ documents: [DOCUMENT] });
     expect(Object.keys(full.tools)).toEqual([

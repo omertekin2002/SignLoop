@@ -51,9 +51,10 @@ export default function PrivacyPage() {
               account.
             </li>
             <li>
-              <strong>Temporary chats.</strong> Temporary chats are not saved to SignLoop’s
-              database. They stay in your browser, but their messages are still sent to AI
-              providers to generate replies.
+              <strong>Temporary chats.</strong> Temporary chats stay in your browser. Their messages
+              are sent to AI providers to generate replies. If you choose to move a conversation
+              to a saved chat, SignLoop stores its messages and limited excerpts from web results
+              in your account. Copying only the draft leaves the conversation temporary.
               Files attached to temporary chats are processed to extract text and then kept
               only in your browser conversation. Saved-chat files and generated downloads
               are kept with the chat and removed when you delete it.
@@ -185,7 +186,8 @@ export default function PrivacyPage() {
             pending approvals, task plans, progress, checks and code runs, and settings as JSON,
             plus the original files you uploaded, the files and images in your saved chats, the
             screenshots your tasks took in the browser, and all
-            saved draft versions. Temporary chats are not included, because SignLoop never stores them.
+            saved draft versions. The export includes messages you moved to a saved chat.
+            Conversations that remain temporary stay in your browser.
           </p>
 
           <h2>Retention and deletion</h2>

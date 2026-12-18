@@ -15,19 +15,10 @@ import {
 } from "./store";
 import { storableText } from "./text";
 import { initialWork, type RunWork } from "./types";
+import { CITATION_MARKER, ESCALATION_TOOLS } from "./replay-policy";
 import { workflowStartsAllowed } from "./workflow-allowance";
 
-/** A paused reply can move to the background only when every tool it used is one of these: public
- * reads, reads of the question's own files, and the plan. Anything else (contract tools, writes,
- * image generation, file creation) keeps the reply in the quick-reply loop. */
-export const ESCALATION_TOOLS: readonly string[] = [
-  "search_web",
-  "read_url",
-  "http_get",
-  "read_file",
-  "update_plan",
-  "find_tools",
-];
+export { ESCALATION_TOOLS } from "./replay-policy";
 
 /** Tools whose results the quick reply numbered as citable sources. */
 const NUMBERED_TOOLS: readonly string[] = ["read_url", "http_get"];
@@ -43,8 +34,6 @@ export const MAX_ESCALATION_SEED_BYTES = 480_000;
 const EXCERPT_SUFFIX =
   "\n[Replay excerpt; read the source again for more detail.]";
 const EXCERPT_CHARACTERS = 2_000;
-// The marker a task's checker reads as a citation (verify.ts).
-const CITATION_MARKER = /\[(\d+)\](?!\()/g;
 // A clipped result is its serialized JSON: an unescaped "number" key is the result's own field,
 // while page text that happens to hold the same characters is escaped inside a string.
 const SERIALIZED_NUMBER = /"number":\s*-?\d+(?:\.\d+)?\s*,?/g;
@@ -93,6 +82,8 @@ export function stripReplayedSources(
         const output = part.output;
         if (output.type === "json" || output.type === "error-json") {
           const value = withoutNumbers(output.value);
+          // Keep our notice first even when an untrusted result supplied its own.
+          if (numbered && isRecord(value)) delete value.notice;
           return {
             ...part,
             output: {
@@ -127,6 +118,20 @@ export function stripReplayedSources(
   });
 }
 
+/** Measure the replay before JSON escaping can hide invalid PostgreSQL text. */
+export function replayBytes(value: unknown): number | null {
+  let storable = true;
+  const json = JSON.stringify(value, (key, value: unknown) => {
+    if (
+      !storableText(key) ||
+      (typeof value === "string" && !storableText(value))
+    )
+      storable = false;
+    return value;
+  });
+  return storable ? Buffer.byteLength(json) : null;
+}
+
 /**
  * The history an escalated run starts from: exactly what Continue would replay for this paused
  * reply (the engine's resumed prefix), with its source numbers and citation markers removed.
@@ -146,18 +151,10 @@ export function escalationSeed(reply: {
   ]).resumedAgentPrefix;
   if (!prefix.length) return null;
   const seed = stripReplayedSources(prefix);
-  let storable = true;
-  const json = JSON.stringify(seed, (key, value: unknown) => {
-    if (
-      !storableText(key) ||
-      (typeof value === "string" && !storableText(value))
-    )
-      storable = false;
-    return value;
-  });
+  const bytes = replayBytes(seed);
   if (
-    !storable ||
-    Buffer.byteLength(json) >= MAX_ESCALATION_SEED_BYTES ||
+    bytes === null ||
+    bytes >= MAX_ESCALATION_SEED_BYTES ||
     validateChatDecisionHistory([{ role: "user", content: "." }, ...seed])
   )
     return null;

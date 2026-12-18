@@ -1,6 +1,6 @@
 "use client";
 
-import { extractMessageText, toApiMessages } from "@/lib/chat-message-client";
+import { extractMessageText, promotionBody, toApiMessages } from "@/lib/chat-message-client";
 import type { ChatToolActivity } from "@/lib/chat";
 import { chatAttachmentAdapter, uploadChatFile } from "@/lib/chat-files-client";
 import { pasteChatFiles } from "@/lib/chat-clipboard";
@@ -937,6 +937,7 @@ type ChatPanelProps = {
   initialPrompt?: string;
   copiedDraft?: SavedDraft;
   onCopyDraft?: (draft: SavedDraft) => void;
+  onPromotedThread?: (result: { threadId: string; draft: SavedDraft }) => void;
   active?: boolean;
   onContentChange?: (hasContent: boolean) => void;
   /**
@@ -1038,7 +1039,13 @@ async function mapWithConcurrency<T, R>(
 }
 
 /** Manage saved and temporary chat lifecycles, authenticated attachments, streaming, and cancellation. */
-export const ChatPanel = memo(function ChatPanel({
+export const ChatPanel = memo(function ChatPanel(props: ChatPanelProps) {
+  // A temporary reset must unmount the old message subscriptions before discarding
+  // their runtime. Otherwise a late render can read an index from the new empty list.
+  return <ChatSession key={props.temporary ? props.temporarySessionKey ?? 0 : "saved"} {...props} />;
+});
+
+function ChatSession({
   selectedThreadId = null,
   onThreadSelected,
   temporary = false,
@@ -1046,6 +1053,7 @@ export const ChatPanel = memo(function ChatPanel({
   initialPrompt,
   copiedDraft,
   onCopyDraft,
+  onPromotedThread,
   active = true,
   onContentChange,
   focusContract = null,
@@ -1064,6 +1072,10 @@ export const ChatPanel = memo(function ChatPanel({
   const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
+  const promotion = useRef<{ lastId: string; promotionId: string } | null>(null);
+  const saving = useRef<AbortController | null>(null);
+  const [isPromoting, setIsPromoting] = useState(false);
+  const [promoteError, setPromoteError] = useState<string | null>(null);
   const [busyApproval, setBusyApproval] = useState<{
     approvalId: string;
     decision: "approve" | "deny";
@@ -1217,6 +1229,7 @@ export const ChatPanel = memo(function ChatPanel({
       ? availableTasks.paused ? pausedFocusedTaskAccess[availableTasks.paused] : focusedTaskAccess
       : undefined;
   const filePicker = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const attachmentAdapter = useMemo(() => chatAttachmentAdapter(!!taskAccess?.compute), [taskAccess?.compute]);
   // While new background tasks are paused, every message is a quick reply.
   const taskChoice: TaskChoice = taskAccess?.paused ? "short"
@@ -1822,26 +1835,27 @@ export const ChatPanel = memo(function ChatPanel({
     previousActiveThreadIdRef.current = activeThreadId;
   }, [activeThreadId]);
 
-  useEffect(() => {
-    if (!temporary) {
-      return;
-    }
+  useLayoutEffect(() => {
+    promotion.current = null;
+    setPromoteError(null);
+  }, [temporarySessionKey, user?.id]);
 
-    const signature = `temporary:${temporarySessionKey}`;
-    if (hydratedSignatureRef.current === signature) {
-      return;
-    }
+  useLayoutEffect(() => {
+    setIsPromoting(false);
+    return () => {
+      saving.current?.abort();
+      saving.current = null;
+    };
+  }, [active, privacyAcknowledged, temporary, temporarySessionKey, user?.id]);
 
-    runtime.thread.cancelRun();
-    runtime.thread.reset([]);
-    void runtime.thread.composer.reset();
-    hydratedSignatureRef.current = signature;
-    newlyCreatedThreadIdsRef.current.clear();
-  }, [runtime, temporary, temporarySessionKey]);
-
+  // An explicitly moved draft belongs to the new saved thread. Wait for its
+  // history before exposing the draft or giving keyboard focus back to it.
+  const waitingForHistory = Boolean(
+    copiedDraft && selectedThreadId && activeThreadQuery.data?.id !== selectedThreadId,
+  );
   useEffect(() => {
     const prompt = temporary ? initialPrompt?.trim() : copiedDraft?.text;
-    if (!prompt || !privacyAcknowledged) return;
+    if (!prompt || !privacyAcknowledged || waitingForHistory) return;
     const signature = `temporary-prompt:${prompt}`;
     let canceled = false;
     // A URL supplies a draft; only the user can submit it. Defer past Strict Mode replay.
@@ -1849,11 +1863,67 @@ export const ChatPanel = memo(function ChatPanel({
       if (canceled || initialPromptSignatureRef.current === signature) return;
       initialPromptSignatureRef.current = signature;
       runtime.thread.composer.setText(prompt);
+      if (copiedDraft && document.activeElement === document.body)
+        inputRef.current?.focus();
     });
     return () => {
       canceled = true;
     };
-  }, [initialPrompt, copiedDraft, privacyAcknowledged, runtime, temporary]);
+  }, [initialPrompt, copiedDraft, privacyAcknowledged, runtime, temporary, waitingForHistory]);
+
+  const promoteTemporaryConversation = useCallback(
+    async (draft: SavedDraft) => {
+      if (!temporary || !active || !user || !onPromotedThread || saving.current) return;
+      const { messages, isRunning } = runtime.thread.getState();
+      const last = messages.at(-1);
+      if (!last || isRunning) return;
+      // A lost acknowledgement must not make retry create a second chat.
+      if (promotion.current?.lastId !== last.id) {
+        promotion.current = { lastId: last.id, promotionId: crypto.randomUUID() };
+      }
+      const { promotionId } = promotion.current;
+      const payload = promotionBody(
+        promotionId,
+        messages,
+        runtime.thread.composer.getState().attachments.length > 0,
+      );
+      if ("error" in payload) {
+        setPromoteError(payload.error);
+        return;
+      }
+      const controller = new AbortController();
+      saving.current = controller;
+      setIsPromoting(true);
+      setPromoteError(null);
+      const failure = "Could not confirm the save. Try again with this conversation.";
+      try {
+        const response = await fetch("/api/chat/threads/promote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: payload.body,
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
+        });
+        const body = (await response.json().catch(() => null)) as
+          | { data?: { id?: string }; error?: string }
+          | null;
+        if (controller.signal.aborted) return;
+        if (!response.ok || body?.data?.id !== promotionId) {
+          setPromoteError(typeof body?.error === "string" ? body.error : failure);
+          return;
+        }
+        void invalidateAfterWrite(queryClient, ["chat-threads"]);
+        onPromotedThread({ threadId: promotionId, draft });
+      } catch {
+        if (!controller.signal.aborted) setPromoteError(failure);
+      } finally {
+        if (saving.current === controller) {
+          saving.current = null;
+          setIsPromoting(false);
+        }
+      }
+    },
+    [active, onPromotedThread, queryClient, runtime, temporary, user],
+  );
 
   // A chat about a contract starts with an editable draft naming it. Only the user sends it.
   const draftTitle =
@@ -2325,7 +2395,6 @@ export const ChatPanel = memo(function ChatPanel({
     }
   };
 
-  const inputRef = useRef<HTMLTextAreaElement>(null);
   const addQuestion = (question: string) => {
     const composer = runtime.thread.composer;
     const draft = composer.getState().text;
@@ -2335,6 +2404,7 @@ export const ChatPanel = memo(function ChatPanel({
   };
   const composerDisabled =
     Boolean(activeRun) ||
+    isPromoting ||
     !privacyAcknowledged ||
     busyApproval !== null ||
     busyContinue ||
@@ -2363,9 +2433,9 @@ export const ChatPanel = memo(function ChatPanel({
             </Button>
           )}
           {/* Only the messages scroll, except that the whole column scrolls while the intro shows
-              or while the calendar fields are open: those fields can make the composer taller than
+              or the task or calendar options are present. These can make the composer taller than
               a phone's screen, and touch can't scroll a column that hides its overflow. */}
-          <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col overflow-hidden has-[[data-calendar-fields]]:overflow-y-auto has-[[data-chat-intro]]:overflow-y-auto has-[[data-chat-intro]]:before:my-auto has-[[data-chat-intro]]:after:my-auto has-[[data-chat-intro]]:after:pb-8">
+          <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col overflow-hidden has-[[data-task-offer]]:overflow-y-auto has-[[data-calendar-fields]]:overflow-y-auto has-[[data-chat-intro]]:overflow-y-auto has-[[data-chat-intro]]:before:my-auto has-[[data-chat-intro]]:after:my-auto has-[[data-chat-intro]]:after:pb-8">
             <ReplyStatusAnnouncer />
             <ChatViewport>
               {isHydratingThread ? (
@@ -2445,10 +2515,18 @@ export const ChatPanel = memo(function ChatPanel({
               className="shrink-0 bg-transparent px-4 pb-2 pt-1 sm:px-6 sm:pb-3 sm:pt-2"
               // Enter submits the form directly, so the zero-quota guard sits here as well as on Send.
               onSubmit={(event) => {
-                if (quotaExhausted) event.preventDefault();
+                if (quotaExhausted || saving.current) event.preventDefault();
+                else if (temporary) setPromoteError(null);
               }}
             >
-              {temporary && usageQuery.data?.tasks && onCopyDraft && <TemporaryTaskOffer onCopy={onCopyDraft} />}
+              {temporary && privacyAcknowledged && usageQuery.data?.tasks && !usageQuery.data.tasks.paused && onCopyDraft && (
+                <TemporaryTaskOffer
+                  onCopy={onCopyDraft}
+                  onPromote={onPromotedThread ? (draft) => void promoteTemporaryConversation(draft) : undefined}
+                  promoting={isPromoting}
+                  promoteError={promoteError}
+                />
+              )}
               {scopeFocus && !isHydratingThread && !isThreadUnavailable ? (
                 <ChatScopeLine focus={scopeFocus} started={Boolean(threadFocus)} />
               ) : null}
@@ -2659,4 +2737,4 @@ export const ChatPanel = memo(function ChatPanel({
       </CardContent>
     </Card>
   );
-});
+}

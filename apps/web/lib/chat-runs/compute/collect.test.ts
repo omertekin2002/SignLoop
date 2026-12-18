@@ -352,6 +352,12 @@ describe("constants, schemas and the handle", () => {
       "timeout = int(sys.argv[3]) if len(sys.argv) > 3 else 12",
     );
     expect(SUPERVISE).toContain("code = child.wait(timeout=timeout)");
+    expect(SUPERVISE).toContain(
+      "os.replace('receipt.json.tmp','receipt.json')",
+    );
+    expect(SUPERVISE.indexOf("/vercel/render.py")).toBeLessThan(
+      SUPERVISE.indexOf("os.replace('receipt.json.tmp','receipt.json')"),
+    );
     expect(LAUNCH).toContain('--cpu="$cpu"');
     expect(spawnSync("sh", ["-n"], { input: LAUNCH }).status).toBe(0);
     const python = spawnSync(
@@ -686,6 +692,23 @@ describe("probe", () => {
     expect(await probe()).toEqual({ state: "finished", exitCode: 1 });
     expect(db.query).not.toHaveBeenCalled();
   });
+
+  it("treats a valid atomic receipt as finished when getCommand leaves exitCode null, and ignores corrupt or partial receipts", async () => {
+    // Partial/corrupt receipt stays running (fail closed).
+    vm.session.readFile.mockResolvedValueOnce(
+      Readable.from([Buffer.from('{"exitCode":0')]),
+    );
+    expect(await probe()).toEqual({ state: "running" });
+    expect(vm.session.extendTimeout).not.toHaveBeenCalled();
+
+    // Valid atomic receipt proves supervisor completion even when exitCode is null.
+    vm.session.readFile.mockResolvedValueOnce(stream(receipt()));
+    expect(await probe()).toEqual({ state: "finished", exitCode: 0 });
+    expect(vm.session.extendTimeout).toHaveBeenCalledExactlyOnceWith(
+      COLLECT_WINDOW_MS,
+      { signal: expect.any(AbortSignal) },
+    );
+  });
 });
 
 describe("plan from the probe", () => {
@@ -903,53 +926,57 @@ describe("collect", () => {
     expect(statements(/DELETE FROM chat_sandbox_cleanup/)).toEqual([]);
   });
 
-  it("checks a report against its source rows, saves it as a staged draft and reads only bounded bytes", async () => {
-    const input = {
-      ...version,
-      id: randomUUID(),
-      fileId: randomUUID(),
-      name: "Sales.csv",
-    };
-    const source = readTable(CSV, "csv");
-    mocks.materialize.mockResolvedValue({ program, source });
-    const file = workbookBytes();
-    finished([receipt({ stdout: "" }), file]);
-    const a = action({
-      input: {
-        scriptId: version.id,
-        inputIds: [input.id],
-        report: REPORT,
-        timeLimitSeconds: WALL,
-      },
-      receipt: { ...plan({ inputs: [input], report: REPORT }), handle },
-    });
-    const outcome = await collect(a);
-    expect(outcome).toMatchObject({
-      failed: false,
-      message: "Checked the provisional report against its original rows",
-      output: { output: { name: REPORT.name } },
-    });
-    expect(mocks.materialize).toHaveBeenCalledOnce();
-    expect(mocks.materialize.mock.calls[0]![2]).not.toHaveProperty("handle");
-    expect(vm.session.readFile.mock.calls.map(([f]) => f.path)).toEqual([
-      "/vercel/receipt.json",
-      "/vercel/report",
-    ]);
-    expect(outcome.drafts).toHaveLength(1);
-    expect(outcome.drafts![0]!.object).toEqual({ key: "staged" });
-    expect(mocks.stageChatObject).toHaveBeenCalledExactlyOnceWith(
-      run.userId,
-      CHAT_FILE_TYPES.xlsx,
-      file,
-      expect.any(AbortSignal),
-    );
-    expect((outcome.receipt as JobReceipt).sheet).toEqual({
-      rows: 2,
-      formulas: 3,
-      total: "26",
-    });
-    removed();
-  });
+  it.each([0, null])(
+    "checks and stages the report once with a supervisor exit code of %s",
+    async (exitCode) => {
+      const input = {
+        ...version,
+        id: randomUUID(),
+        fileId: randomUUID(),
+        name: "Sales.csv",
+      };
+      const source = readTable(CSV, "csv");
+      mocks.materialize.mockResolvedValue({ program, source });
+      const file = workbookBytes();
+      finished([receipt({ stdout: "" }), file]);
+      vm.session.getCommand.mockResolvedValue({ exitCode });
+      const a = action({
+        input: {
+          scriptId: version.id,
+          inputIds: [input.id],
+          report: REPORT,
+          timeLimitSeconds: WALL,
+        },
+        receipt: { ...plan({ inputs: [input], report: REPORT }), handle },
+      });
+      const outcome = await collect(a);
+      expect(outcome).toMatchObject({
+        failed: false,
+        message: "Checked the provisional report against its original rows",
+        output: { output: { name: REPORT.name } },
+      });
+      expect(mocks.materialize).toHaveBeenCalledOnce();
+      expect(mocks.materialize.mock.calls[0]![2]).not.toHaveProperty("handle");
+      expect(vm.session.readFile.mock.calls.map(([f]) => f.path)).toEqual([
+        "/vercel/receipt.json",
+        "/vercel/report",
+      ]);
+      expect(outcome.drafts).toHaveLength(1);
+      expect(outcome.drafts![0]!.object).toEqual({ key: "staged" });
+      expect(mocks.stageChatObject).toHaveBeenCalledExactlyOnceWith(
+        run.userId,
+        CHAT_FILE_TYPES.xlsx,
+        file,
+        expect.any(AbortSignal),
+      );
+      expect((outcome.receipt as JobReceipt).sheet).toEqual({
+        rows: 2,
+        formulas: 3,
+        total: "26",
+      });
+      removed();
+    },
+  );
 
   it("refuses a report whose source cannot be reopened, still removing the machine", async () => {
     const { TableError } = await import("./table");
@@ -1041,6 +1068,7 @@ describe("collect", () => {
 
   it("stops a job still running five seconds past its limit and accepts nothing", async () => {
     vi.setSystemTime(T0 + (WALL + 6) * 1000);
+    vm.session.readFile.mockResolvedValueOnce(null);
     const outcome = await collect(action(), undefined, { state: "running" });
     expect(outcome).toMatchObject({
       failed: true,
@@ -1049,7 +1077,96 @@ describe("collect", () => {
       usage: { sandboxSeconds: WALL + 6 },
     });
     expect(outcome).not.toHaveProperty("resume");
-    expect(vm.session.readFile).not.toHaveBeenCalled();
+    expect(vm.session.readFile).toHaveBeenCalledExactlyOnceWith(
+      { path: "/vercel/receipt.json" },
+      { signal: expect.any(AbortSignal) },
+    );
+    removed();
+  });
+
+  it("collects a finished receipt even when getCommand leaves exitCode null and overdueAt has passed", async () => {
+    vi.setSystemTime(T0 + (WALL + 6) * 1000);
+    vm.session.getCommand.mockResolvedValue({ exitCode: null });
+    vm.session.readFile.mockResolvedValueOnce(stream(receipt()));
+    const outcome = await collect(action(), undefined, { state: "running" });
+    expect(outcome).toMatchObject({
+      failed: false,
+      message: "The program finished. Its result still needs a test.",
+      output: { jobId: JOB, status: "passed", exitCode: 0 },
+      usage: { sandboxSeconds: WALL + 6 },
+    });
+    // Receipt was read once during commandState and reused without a duplicate read.
+    expect(vm.session.readFile).toHaveBeenCalledExactlyOnceWith(
+      { path: "/vercel/receipt.json" },
+      { signal: expect.any(AbortSignal) },
+    );
+    removed();
+  });
+
+  it("keeps a nonzero program exit in the atomic receipt distinct from a launcher failure", async () => {
+    vm.session.readFile.mockResolvedValueOnce(
+      stream(receipt({ exitCode: 3, stderr: "failed" })),
+    );
+    expect(await collect()).toMatchObject({
+      failed: true,
+      message: "The program exited unsuccessfully. Check job_output.",
+      usage: { sandboxSeconds: 20 },
+    });
+    expect(vm.session.readFile).toHaveBeenCalledOnce();
+    removed();
+  });
+
+  it("leaves an overdue machine intact when the receipt service is unavailable", async () => {
+    vi.setSystemTime(T0 + (WALL + 6) * 1000);
+    vm.session.readFile.mockRejectedValue(
+      new service.APIError({ status: 503 }),
+    );
+    await expect(
+      collect(action(), undefined, { state: "unknown" }),
+    ).rejects.toMatchObject({ code: "stale" });
+    expect(vm.machine.stop).not.toHaveBeenCalled();
+    expect(vm.machine.delete).not.toHaveBeenCalled();
+    expect(db.query).not.toHaveBeenCalled();
+  });
+
+  it("retries a receipt transfer after the launcher has already exited without resubmitting", async () => {
+    vm.session.getCommand.mockResolvedValue({ exitCode: 0 });
+    vm.session.readFile.mockRejectedValueOnce(
+      new service.APIError({ status: 503 }),
+    );
+    await expect(collect()).rejects.toMatchObject({ code: "stale" });
+    expect(vm.machine.delete).not.toHaveBeenCalled();
+    expect(db.query).not.toHaveBeenCalled();
+    vm.session.readFile.mockResolvedValueOnce(stream(receipt()));
+    expect(await collect()).toMatchObject({ failed: false });
+    expect(service.Sandbox.create).not.toHaveBeenCalled();
+    removed();
+  });
+
+  it("retains a rendered report when its transfer fails and stages it once on retry", async () => {
+    const job = action({
+      input: {
+        scriptId: version.id,
+        inputIds: [],
+        report: REPORT,
+        timeLimitSeconds: WALL,
+      },
+      receipt: { ...plan({ report: REPORT }), handle },
+    });
+    mocks.materialize.mockResolvedValue({
+      program,
+      source: readTable(CSV, "csv"),
+    });
+    vm.session.readFile
+      .mockResolvedValueOnce(stream(receipt({ stdout: "" })))
+      .mockRejectedValueOnce(new service.APIError({ status: 503 }))
+      .mockResolvedValueOnce(stream(receipt({ stdout: "" })))
+      .mockResolvedValueOnce(stream(workbookBytes()));
+    await expect(collect(job)).rejects.toMatchObject({ code: "stale" });
+    expect(vm.machine.delete).not.toHaveBeenCalled();
+    expect(mocks.stageChatObject).not.toHaveBeenCalled();
+    expect(await collect(job)).toMatchObject({ failed: false });
+    expect(mocks.stageChatObject).toHaveBeenCalledOnce();
     removed();
   });
 

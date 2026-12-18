@@ -184,11 +184,35 @@ export function taskMenu(
           "Reopen a passage from this task's captured source by ID. No network request.",
         inputSchema: sourceSchema,
       }),
-      async run(input) {
+      async run(input, lease, action) {
         const { id, offset = 0 } = sourceSchema.parse(input);
         const source = ctx.sources.find((s) => s.id === id);
         if (!source) return denied("No source with this ID was captured.");
         const { url, title, status, passage, browserState } = source;
+        const startOf = (at: number) =>
+          at < passage.length && /[\udc00-\udfff]/.test(passage[at]!) ? at + 1 : at;
+        const sliceStart = startOf(offset);
+        if (sliceStart > 0 && sliceStart >= passage.length)
+          return denied("There is no further text in this captured source.");
+        // Members of a parallel group share a snapshot. Earlier members in the
+        // same lease count too, even before their results have been committed.
+        const priorReads = ctx.actions.filter((a) => {
+          if (a.tool !== "read_source") return false;
+          const earlierInGroup = action && a.ordinal < action.ordinal && lease?.actionIds?.includes(a.id);
+          if (a.state !== "succeeded" && !earlierInGroup) return false;
+          const prior = sourceSchema.safeParse(a.input);
+          return (
+            prior.success &&
+            prior.data.id === id &&
+            startOf(prior.data.offset ?? 0) === sliceStart
+          );
+        }).length;
+        if (priorReads >= 2)
+          return denied(
+            "This source passage was already read multiple times in this task and adds no new evidence. Use the captured evidence and move to the remaining work.",
+          );
+        const chunk = clip(passage.slice(sliceStart), 12_000);
+        const end = sliceStart + chunk.length;
         return {
           output: {
             id,
@@ -207,10 +231,14 @@ export function taskMenu(
                   ),
                 }
               : {}),
-            nextOffset: null,
-            content: fenceUntrusted(
-              clip(passage.slice(offset).replace(/^\p{Cs}/u, ""), 12000),
-            ),
+            nextOffset: end < passage.length ? end : null,
+            ...(priorReads > 0
+              ? {
+                  alreadyRead: true,
+                  note: "This passage was already read in this task and adds no new evidence. Proceed with the remaining work instead of rereading it.",
+                }
+              : {}),
+            content: fenceUntrusted(chunk),
           },
           message: "Rechecked a captured source",
         };

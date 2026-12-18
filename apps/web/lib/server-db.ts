@@ -1,3 +1,4 @@
+import { CITATION_MARKER } from "./chat-runs/replay-policy";
 import { MAX_SCREENSHOT, validScreenshot } from "./chat-runs/browser/png";
 import {
   analysisCoverageOf,
@@ -629,6 +630,8 @@ export type ChatMessageRole = "system" | "user" | "assistant";
 export type ChatTurnInterruption = "stopped" | "error";
 
 export type ChatMessageRecord = {
+  /** Unverified excerpts for task context only. Never part of an SDK exchange or source catalog. */
+  temporaryReads?: string;
   /** Fetch job evidence on demand from a saved assistant reply. */
   computation?: { id: string; threadId: string };
   taskDetails?: { id: string; threadId: string; kind: "browser" };
@@ -3809,7 +3812,7 @@ export type AccountExportData = {
     /** The chat's working checklist (update_plan), or null. */
     plan: ChatPlan | null;
   }>;
-  chatMessages: Array<Omit<ChatMessageRecord, "agentMessages" | "contractEvidence">>;
+  chatMessages: Array<Omit<ChatMessageRecord, "agentMessages" | "contractEvidence" | "temporaryReads">>;
   chatFiles: Array<{
     id: string;
     fileId: string;
@@ -4465,6 +4468,7 @@ function mapChatMessageRow(
   const paused =
     role === "assistant" && !expired && !pendingApprovals && metadata.paused === "out_of_time";
   const escalation = role === "assistant" && isRecord(metadata.escalated) ? metadata.escalated : null;
+  const promoted = replayState === "include" && role === "assistant" && metadata.promotedFromTemporary === true;
   const escalatedStatus = ESCALATION_STATUSES.find((status) => status === escalation?.status);
 
   return {
@@ -4475,7 +4479,9 @@ function mapChatMessageRow(
       ? STALE_CONTRACT_REPLY
       : expired
         ? [row.content, "This step expired because a contract changed or became unavailable. Ask again to use the current contract."].filter(Boolean).join("\n\n")
-        : row.content,
+        : promoted ? row.content.replace(CITATION_MARKER, "") : row.content,
+    ...(promoted && typeof metadata.temporaryReads === "string"
+      ? { temporaryReads: metadata.temporaryReads } : {}),
     position: row.position,
     createdAt: row.createdAt,
     ...(replayState === "include"
@@ -4816,6 +4822,8 @@ export async function getRecentChatMessagesForThreadForUser(
         m.position,
         m.created_at as "createdAt",
         jsonb_build_object(
+          'promotedFromTemporary', m.metadata_json->'promotedFromTemporary',
+          'temporaryReads', left(m.metadata_json->>'temporaryReads', 4000),
           'contractEvidence', m.metadata_json->'contractEvidence',
           'contractEvidenceInvalid', m.metadata_json->'contractEvidenceInvalid',
           'toolActivity', m.metadata_json->'toolActivity',
@@ -4845,7 +4853,13 @@ export async function getRecentChatMessagesForThreadForUser(
   }
 
   const metadata = rows.map((row) => parseJsonObject(row.metadata));
-  for (const item of metadata) if (item.contractEvidence === null) delete item.contractEvidence;
+  // The excerpts can seed the first follow-up only. As soon as a new turn
+  // exists, keep just the moved conversation's visible text in model history.
+  const firstFollowUp = metadata.at(-1)?.promotedFromTemporary === true;
+  for (const item of metadata) {
+    if (item.contractEvidence === null) delete item.contractEvidence;
+    if (!firstFollowUp) delete item.temporaryReads;
+  }
   const revisions = await currentContractRevisions(userId, metadata);
   const checkedRows = rows.map((row, index) => ({
     ...row, metadata: validateContractReplay(metadata[index]!, revisions),

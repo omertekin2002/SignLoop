@@ -41,7 +41,7 @@ exec /usr/bin/prlimit --core=0 --cpu="$cpu" --fsize=524288 --nofile=64 --nproc=3
 // closed. The SDK never streams untrusted output into runtime logs. A long job
 // passes its wall limit as a third argument, which is also its CPU limit;
 // without it the limits stay 12 s wall and 8 s CPU.
-export const SUPERVISE = String.raw`import json, subprocess, sys
+export const SUPERVISE = String.raw`import json, os, subprocess, sys
 from pathlib import Path
 
 timeout = int(sys.argv[3]) if len(sys.argv) > 3 else 12
@@ -66,10 +66,11 @@ large = len(stderr)>limit or len(stdout)>(500000 if report else limit)
 result = dict(exitCode=code, oversized=large,
               stdout='' if report or large else stdout.decode('utf-8'),
               stderr='' if large else stderr.decode('utf-8'))
-Path('receipt.json').write_text(json.dumps(result,ensure_ascii=True))
 if code==0 and report and not large:
     subprocess.run(['/usr/bin/python3','-I','-B','/vercel/render.py',sys.argv[2]], check=True,
                    timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+Path('receipt.json.tmp').write_text(json.dumps(result,ensure_ascii=True))
+os.replace('receipt.json.tmp','receipt.json')
 `;
 
 // The worker supplies only a calculation descriptor. All data, including
