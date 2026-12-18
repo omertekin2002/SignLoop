@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 20
     services:
       # An empty database for the signed-in end-to-end tests, which apply every migration on first
-      # use; the database integration tests create their own signloop_test database beside it. The Neon driver needs a password in the URL; trust authentication ignores it.
+      # use. The Workflow and database integration tests share a separate signloop_test database.
       postgres:
         image: postgres:16
         env:
@@ -78,21 +78,26 @@ jobs:
       - name: Test
         run: bun run test
 
-      # The database suites run here, against their own empty database in this job's PostgreSQL
-      # service; the signed-in suite below keeps signloop_e2e to itself. A separate job spent half a
-      # minute starting a runner, a container and an install for about seven seconds of tests. The
-      # suites refuse any database but localhost/signloop_test and apply every migration first.
+      # apps/gateway has no build task. The task recovery test starts this web build twice.
+      - name: Build
+        run: bun run build
+
+      # Run the sweep before other suites leave synthetic runs in the outbox. The local
+      # Neon proxy expects a password in the URL. The CI service uses trust authentication.
+      - name: Workflow integration tests
+        working-directory: apps/web
+        env:
+          SIGNLOOP_TEST_DATABASE_URL: postgresql://signloop_e2e:unused@localhost:5432/signloop_test
+        run: |
+          createdb -h localhost -U signloop_e2e signloop_test
+          bun run test:workflow
+
+      # The suites require localhost/signloop_test and recheck the migrations on startup.
       - name: Database integration tests
         working-directory: apps/web
         env:
           SIGNLOOP_TEST_DATABASE_URL: postgresql://signloop_e2e@localhost:5432/signloop_test
-        run: |
-          createdb -h localhost -U signloop_e2e signloop_test
-          bun run test:integration
-
-      # apps/gateway has no build task; its Vercel bundle is built by the next step.
-      - name: Build
-        run: bun run build
+        run: bun run test:integration
 
       # The gateway deploys as a Node.js Vercel Function bundled by build:vercel, while its tests
       # run its TypeScript sources. Build the bundle, serve it with Node and a placeholder key (no
@@ -121,6 +126,11 @@ jobs:
         working-directory: apps/web
         run: bun run check:ocr-trace
 
+      - name: Recover a checked workflow after process loss
+        working-directory: apps/web
+        timeout-minutes: 3
+        run: bun run test:workflow:restart
+
       # The parse-only function's parser on synthetic fixtures (lib/parse-bench/fixtures.ts), each in
       # its own Node process: wall time and peak RSS against budgets of 80% of the parse deadline and
       # of Vercel's 2 GB function memory. Needs no build or network; the table goes to the summary.
@@ -148,6 +158,12 @@ jobs:
       - name: Install Playwright Chromium
         working-directory: apps/web
         run: bunx playwright install --only-shell chromium
+
+      - name: Saved task recovery on mobile and desktop
+        working-directory: apps/web
+        env:
+          SIGNLOOP_TEST_DATABASE_URL: postgresql://signloop_e2e@localhost:5432/signloop_test
+        run: bun run test:task-browser
 
       - name: End-to-end smoke
         working-directory: apps/web

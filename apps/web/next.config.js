@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants.js";
+import { withWorkflow } from "workflow/next";
 import { contentSecurityPolicy } from "./lib/content-security-policy.js";
 import {
   ENGLISH_MODEL_DIRECTORY,
@@ -56,12 +57,14 @@ const ocrRouteKeys = OCR_ROUTES.map(
  * @param {string} phase
  * @returns {import('next').NextConfig}
  */
-const nextConfig = (phase) => ({
+export const nextConfig = (phase) => ({
   // Workspace packages ship TypeScript source; Next compiles them with the app.
   transpilePackages: ["@repo/chat-engine"],
   // Loaded with Node's require at runtime, so the paths these packages derive from __dirname are
   // the deployed ones. Bundling them baked build-machine paths into the OCR worker location.
   serverExternalPackages: [
+    // Workflow's codec loads an optional native accelerator relative to its package.
+    "cbor-x",
     "tesseract.js",
     "tesseract.js-core",
     "@tesseract.js-data/eng",
@@ -69,6 +72,11 @@ const nextConfig = (phase) => ({
   outputFileTracingIncludes: {
     "/api/**/*": ["./db/migrations/*.sql"],
     "/api/chat/route": ["./lib/fonts/DejaVuSans.ttf"],
+    // Workflow 5 serves the orchestrator and steps from the same flow route.
+    "/.well-known/workflow/v1/flow/route": [
+      "./db/migrations/*.sql",
+      "./lib/fonts/DejaVuSans.ttf",
+    ],
     "/callback": ["./db/migrations/*.sql"],
     ...Object.fromEntries(ocrRouteKeys.map((key) => [key, ocrFiles])),
   },
@@ -111,4 +119,7 @@ const nextConfig = (phase) => ({
   },
 });
 
-export default nextConfig;
+// Invoke the wrapper with Next's phase and context. Keep headers phase-dependent.
+export default withWorkflow(async (phase) => nextConfig(phase), {
+  workflows: { sourcemap: false },
+});

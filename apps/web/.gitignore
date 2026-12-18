@@ -11,6 +11,9 @@
 
 # next.js
 /.next/
+/.workflow-data/
+/.workflow-vitest/
+/app/.well-known/workflow/
 /out/
 
 # production
@@ -41,3 +44,4 @@ next-env.d.ts
 
 # Parse benchmark results (bun run bench:parse)
 /.bench/
+/.swc

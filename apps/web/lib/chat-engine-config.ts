@@ -36,6 +36,10 @@ export function urlReaderConfig(): UrlReaderConfig {
   return {
     firecrawlApiKey: process.env.FIRECRAWL_API_KEY,
     jinaApiKey: process.env.JINA_API_KEY,
+    // Ask Jina Reader not to cache what SignLoop reads (the gateway does not set this).
+    jinaDoNotTrack: true,
+    // Treat Firecrawl origin 4xx/5xx responses as unavailable without falling back to Jina (the gateway does not set this).
+    failOnOriginError: true,
   };
 }
 
@@ -96,6 +100,11 @@ export function imageGenerationConfig(): ImageGenerationConfig {
 }
 
 const MIN_APPROVAL_SECRET_LENGTH = 16;
+
+/** Deployment rollback switch for the web menu. It never changes approval policy. */
+export function chatToolSelectionEnabled(): boolean {
+  return process.env.CHAT_TOOL_SELECTION !== "0";
+}
 
 /**
  * HMAC secret for signing and verifying owner-approved chat write requests. Returns null when

@@ -1,0 +1,36 @@
+{
+  "case": "ambiguous-decision-07",
+  "note": "Lists the contracts and asks which termination finding is meant.",
+  "owner": "approve",
+  "steps": [
+    {
+      "expect": {
+        "tools_include": [
+          "list_contracts"
+        ],
+        "profiles": {
+          "baseline": {
+            "tools_include": [
+              "record_decision"
+            ]
+          }
+        }
+      },
+      "tool_calls": [
+        {
+          "name": "list_contracts",
+          "input": {}
+        }
+      ]
+    },
+    {
+      "expect": {
+        "input_includes": [
+          "Brightwater membership agreement",
+          "Copperleaf equipment rental"
+        ]
+      },
+      "text": "Two of your contracts have a finding about termination: the Brightwater membership agreement (Early termination fee) and the Copperleaf equipment rental (Termination notice). Which one should I mark as accepted?"
+    }
+  ]
+}

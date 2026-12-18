@@ -58,6 +58,9 @@ import {
   deleteContractForUser,
   deleteProjectForUser,
   getChatImageForUser,
+  getChatRunFileForUser,
+  getChatRunScreenshotForUser,
+  isVerifiedChatRunScreenshot,
   saveChatFileForUser,
   getChatFileForUser,
   getChatDocumentsForUser,
@@ -110,6 +113,8 @@ import { boundCanonicalChatHistory } from "./chat-history-bounds";
 import { admissionLimits, type AdmissionResult } from "./inference-policy";
 import { createAccountExport } from "./account-export";
 import { json, unzip } from "./test-unzip";
+import { createHash, randomBytes } from "node:crypto";
+import { screenshotPng } from "./chat-runs/browser/fixtures";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -123,7 +128,7 @@ if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
 
 const TEST_OWNERS = [
   "analysis-search-intruder", "analysis-search-owner", "approval-intruder", "approval-owner", "analysis-search-paging-owner",
-  "plan-intruder", "plan-owner",
+  "plan-intruder", "plan-owner", "object-owner-a", "object-owner-b", "job-owner-a", "job-owner-b",
   "analysis-search-scale-owner", "another-user", "bounded-followup-owner", "chat-owner", "chat-pagination-owner",
   "chat-message-search-intruder", "chat-message-search-owner", "chat-message-search-scale-owner",
   "chat-search-intruder", "chat-search-owner", "chat-search-paging-owner",
@@ -140,7 +145,511 @@ const TEST_OWNERS = [
   "text-search-owner", "text-search-paging-owner", "title-owner", "title-update-owner", "turn-intruder", "turn-owner",
 ];
 
+/**
+ * Seed every migration-030 table for one chat: a finished task with commands, events, read and
+ * decided actions, an attempt, a passage source, a browser capture with its screenshot
+ * (migration 033), a research delegation with its stage attempt and a page its researchers read,
+ * a browser session capture with its address and steps (migration 043), two draft versions (the
+ * second published as the chat download with its id), and a leased task still working with a
+ * frozen browser page copy in chat_browser_copies. Every value an export must leave out contains
+ * "-secret-".
+ */
+async function seedChatRuns(threadId: string, tag: string, messageIds?: { user: string; assistant: string }) {
+  const db = pool.current!;
+  const secret = (name: string) => `${name}-secret-${tag}`;
+  const requestFile = { id: crypto.randomUUID(), name: "brief.txt", mediaType: "text/plain", size: 5, text: secret("file-text") };
+  const requirement = {
+    id: "price", instruction: 0, criterion: `Monthly price ${tag}`, evidence: "The vendor's pricing page",
+    dependsOn: [], note: secret("requirement"),
+  };
+  const check = {
+    requirementId: "price", goalVersion: 2, verifier: secret("verifier"), candidateDigest: secret("candidate-digest"),
+    status: "passed", feedback: `Matches ${tag}`, sourceIds: ["source-1"],
+  };
+  const assumptions = [`Prices in USD ${tag}`];
+  // Check history (WP2): each record, invalidation and blocker keeps digests, input sets, its
+  // verifier, failure kind, verified row and sequence beside the named fields, and the checkpoint
+  // keeps coverage, review points, strikes, focus and a working summary. All of it stays private.
+  const records = [
+    {
+      requirementId: "price", subject: `row:Vendor ${tag}`, family: "comparison", goalVersion: 2,
+      inputDigest: secret("record-input"), outputs: [`table.txt@${secret("record-output")}`],
+      outputDigest: secret("record-output-digest"), verifier: secret("record-verifier"), result: "passed",
+      evidence: ["source-1"], feedback: `Row matches ${tag}`, kind: secret("record-kind"),
+      row: { product: secret("row-product"), plan: null, total: 9, currency: "USD", basis: secret("row-basis"),
+        url: `https://vendor.test/${secret("row-url")}`, sourceId: "source-1", seats: null, stage: "table" },
+      seq: 3, secret: secret("record-key"),
+    },
+    {
+      requirementId: null, subject: "answer:citation", family: "answer", goalVersion: 2,
+      inputDigest: secret("answer-input"), outputs: [], outputDigest: secret("answer-output"),
+      verifier: secret("answer-verifier"), result: "failed", evidence: [], feedback: `Cite the page ${tag}`,
+      note: `A citation didn't match ${tag}`, seq: 3,
+    },
+    // Without the fields the export names, an entry is left out whole.
+    { family: "files", result: "failed", feedback: secret("record-without-subject") },
+  ];
+  const invalidations = [
+    {
+      seq: 2, goalVersion: 1, requirementId: "price", subject: `row:Vendor ${tag}`, verifier: secret("invalidation-verifier"),
+      reason: "affected_by_update", detail: `Affected by your update ${tag}`, secret: secret("invalidation-key"),
+    },
+    { seq: 2, goalVersion: 1, subject: "table", detail: secret("invalidation-without-reason") },
+  ];
+  const blockers = [
+    {
+      requirementId: "price", subject: `row:Other ${tag}`, goalVersion: 2, seq: 3, kind: "source_unreadable",
+      reason: `The page could not be read ${tag}`, unblock: `Paste the price ${tag}`, secret: secret("blocker-key"),
+    },
+    { requirementId: null, subject: "answer:citation", goalVersion: 2, reason: secret("blocker-without-requirement") },
+  ];
+  const improvements = [`Add annual prices ${tag}`, { text: secret("improvement-object") }];
+  // What the export keeps of them: named fields only.
+  const requirements = [{ id: "price", instruction: 0, criterion: requirement.criterion, evidence: requirement.evidence, dependsOn: [], exception: null }];
+  const checks = [{ requirementId: "price", goalVersion: 2, status: "passed", feedback: check.feedback, sourceIds: ["source-1"] }];
+  const checkHistory = {
+    records: [
+      {
+        requirementId: "price", subject: `row:Vendor ${tag}`, goalVersion: 2, check: "comparison", result: "passed",
+        feedback: `Row matches ${tag}`, note: null, evidence: ["source-1"],
+      },
+      {
+        requirementId: null, subject: "answer:citation", goalVersion: 2, check: "answer", result: "failed",
+        feedback: `Cite the page ${tag}`, note: `A citation didn't match ${tag}`, evidence: [],
+      },
+    ],
+    invalidations: [
+      { requirementId: "price", subject: `row:Vendor ${tag}`, goalVersion: 1, reason: "affected_by_update", detail: `Affected by your update ${tag}` },
+    ],
+    blockers: [
+      { requirementId: "price", subject: `row:Other ${tag}`, goalVersion: 2, reason: `The page could not be read ${tag}`, unblock: `Paste the price ${tag}` },
+    ],
+    improvements: [`Add annual prices ${tag}`],
+  };
+  const completedRunId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_runs(thread_id, turn_id, input_json, input_digest, budget_minutes, status, goal_version,
+       state_version, work_json, previous_work, usage_json, event_seq, command_seq, last_message, workflow_id,
+       started_at, deadline_at, completed_at, user_message_id, assistant_message_id)
+     VALUES ($1, gen_random_uuid(), $2, $3, 30, 'completed', 2, 4, $4, $5, $6, 2, 3, $7, $8,
+       now() - interval '20 minutes', now() + interval '10 minutes', now(), $9, $10)
+     RETURNING id`,
+    [
+      threadId,
+      { text: `Compare ${tag}`, files: [requestFile], replay: secret("input") },
+      "c".repeat(64),
+      {
+        amendments: [`Amend ${tag}`], requirements: [requirement], checks: [check], assumptions,
+        records, invalidations, blockers, improvements,
+        inputSets: { [secret("input-set-digest")]: [secret("input-set-id")] },
+        coverage: [{ key: "seats:12", kind: "seats", words: secret("coverage-words"), check: secret("coverage-check"), requirementId: "price", by: "check" }],
+        reviewPoints: [secret("review-point")],
+        summary: { earlier: [secret("summary-line")], status: secret("summary-status") },
+        strikes: { [secret("strike-item")]: { kind: secret("strike-kind"), count: 2, inputDigest: secret("strike-input") } },
+        focus: { requirementId: "price", subject: secret("focus-subject") },
+        gaps: [{ requirementId: "price", subject: secret("gap-subject"), goalVersion: 2, seq: 3, kind: "generic", reason: secret("gap-reason"), unblock: secret("gap-unblock") }],
+        ending: { status: "partial", reason: secret("ending-reason"), kind: "partial" },
+        policy: 2, verifiedSeq: 2, checkSeq: 3, best: 4,
+        history: [{ role: "assistant", content: secret("history") }], candidate: { text: secret("candidate") },
+        next: "finish",
+      },
+      { candidate: secret("previous") },
+      { modelCalls: 3, note: secret("usage") },
+      `Verified ${tag}`,
+      secret("workflow"),
+      messageIds?.user ?? crypto.randomUUID(),
+      messageIds?.assistant ?? crypto.randomUUID(),
+    ],
+  )).rows[0]!.id;
+  const actions = (await db.query<{ id: string; effect: string }>(
+    `INSERT INTO chat_run_actions(run_id, goal_version, batch, ordinal, call_id, tool, input_json, digest, effect,
+       state, result_json, receipt_json)
+     VALUES ($1, 1, 1, 1, 'call-read', 'read_page', $2, 'digest-read', 'read', 'succeeded', $3, NULL),
+       ($1, 2, 2, 1, 'call-save', 'save_notes', $2, 'digest-save', 'local', 'succeeded', $3, $4),
+       ($1, 2, 2, 2, 'call-send', 'send_email', $2, 'digest-send', 'external', 'denied', NULL, NULL)
+     RETURNING id, effect`,
+    [
+      completedRunId,
+      { arguments: secret("action-input") },
+      { output: secret("action-result") },
+      { summary: `Saved note ${tag}`, signature: secret("receipt"), revision: 3 },
+    ],
+  )).rows;
+  const actionId = (effect: string) => actions.find((action) => action.effect === effect)!.id;
+  await db.query(
+    `UPDATE chat_run_actions SET approval_json=$3, approved=true, decided_at=now()
+     WHERE run_id=$1 AND id=$2`,
+    [completedRunId,actionId("local"),{
+      approvalId: secret("sdk-id"), binding: secret("binding"), signature:secret("sdk-signature"),
+      preview: {operationId:actionId("local"),goalVersion:2,kind:"contract",cost:0,
+        tool:"save_notes",contractTitle:"Agreement "+tag,expiresAt:"2027-01-01T00:00:00Z",
+        input:{contractId:crypto.randomUUID(),acceptanceReasons:"Reviewed "+tag,openQuestions:"",expectedUpdatedAt:null}},
+    }],
+  );
+  await db.query(
+    `INSERT INTO chat_run_commands(run_id, command_id, seq, digest, body, applied_version)
+     SELECT $1, gen_random_uuid(), seq, 'digest-command', body, seq + 1
+     FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS t(body, seq)`,
+    [completedRunId, JSON.stringify([
+      { type: "steer", text: `Amend ${tag}`, signature: secret("command") },
+      { type: "approval", actionId: actionId("local"), decision: "approve", token: secret("approval") },
+      { type: "internal_wake", text: secret("internal") },
+    ])],
+  );
+  await db.query(
+    `INSERT INTO chat_run_events(run_id, seq, state_version, status, message)
+     VALUES ($1, 1, 2, 'working', $2), ($1, 2, 4, 'completed', $3)`,
+    [completedRunId, `Reading ${tag}`, `Verified ${tag}`],
+  );
+  await db.query(
+    `INSERT INTO chat_run_attempts(run_id, generation, action_id, operation, reservation, charged, outcome, finished_at)
+     VALUES ($1, 1, $2, 'read_page', $3, $3, 'saved', now())`,
+    [completedRunId, actionId("read"), { pageReads: 1, slot: secret("reservation") }],
+  );
+  const passage = `Costs $9 a month ${tag}`;
+  const sourceId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_sources(run_id, action_id, source_url, title, passage, status, digest)
+     VALUES ($1, $2, $3, $4, $5, 200, encode(sha256(convert_to($5, 'UTF8')), 'hex'))
+     RETURNING id`,
+    [completedRunId, actionId("read"), `https://vendor.test/${tag}`, `Pricing ${tag}`, passage],
+  )).rows[0]!.id;
+  const capture = {
+    passage: `Annual plan $90 ${tag}`,
+    browserState: `Annual billing selected ${tag}`,
+    screenshot: screenshotPng(4, 3, tag),
+  };
+  const captureId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_sources(run_id, action_id, source_url, title, passage, status, digest, browser_state, screenshot)
+     VALUES ($1, $2, $3, $4, $5, 200, encode(sha256(convert_to($5, 'UTF8')), 'hex'), $6, $7)
+     RETURNING id`,
+    [
+      completedRunId, actionId("read"), `https://vendor.test/${tag}/annual`, `Annual pricing ${tag}`,
+      capture.passage, capture.browserState, capture.screenshot,
+    ],
+  )).rows[0]!.id;
+  // A research delegation keeps its researchers' records in its receipt and its report in its
+  // result. Only the owner projection is ever shown, and only the pages they read are exported.
+  const childIds = [crypto.randomUUID(), crypto.randomUUID()];
+  const delegationId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_actions(run_id, goal_version, batch, ordinal, call_id, tool, input_json, digest, effect,
+       state, result_json, receipt_json)
+     VALUES ($1, 2, 3, 1, 'call-delegate', 'delegate_research', '{}', 'digest-delegate', 'read', 'succeeded', $2, $3)
+     RETURNING id`,
+    [
+      completedRunId,
+      { researchers: [{ label: "Researcher 1", products: [{ name: secret("report"), status: "found", sources: [3] }] }] },
+      {
+        kind: "research-v1", goalVersion: 2, requirementIds: [secret("requirement-id")],
+        facets: { price: true, trial: false, seats: 5, billing: "monthly", unknownAllowed: false },
+        floorMs: 120_000, stopAtRemainingMs: 480_000, savedGeneration: 3,
+        retryAt: { [`https://research.test/${secret("retry")}`]: "2026-12-15T10:00:00.000Z" },
+        children: childIds.map((id, index) => ({
+          id, ordinal: index + 1, sites: [secret(`site-${index + 1}`)],
+          items: [{ name: secret(`product-${index + 1}`), url: `https://research.test/${secret(`listed-${index + 1}`)}` }],
+          share: { modelCalls: 2, pageReads: 6 }, spent: { modelCalls: 1, pageReads: 1 }, rounds: 1,
+          pending: [`https://research.test/${secret(`follow-up-${index + 1}`)}`],
+        })),
+        owner: [
+          { label: "Researcher 1", status: "reported", products: 1, pagesRead: 1, unreadable: [] },
+          { label: "Researcher 2", status: "reported", products: 1, pagesRead: 0, unreadable: ["research.test"] },
+        ],
+      },
+    ],
+  )).rows[0]!.id;
+  await db.query(
+    `INSERT INTO chat_run_attempts(run_id, generation, action_id, operation, reservation, charged, outcome, finished_at)
+     VALUES ($1, 3, $2, 'read', $3, $3, 'saved', now())`,
+    [completedRunId, delegationId, { pageReads: 2, attempts: 2, slot: secret("stage-reservation") }],
+  );
+  const researchPassage = `Team plan $12 a month ${tag}`;
+  const researchSourceId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_sources(run_id, action_id, source_url, title, passage, status, digest)
+     VALUES ($1, $2, $3, $4, $5, 200, encode(sha256(convert_to($5, 'UTF8')), 'hex'))
+     RETURNING id`,
+    [completedRunId, delegationId, `https://research.test/${tag}/pricing`, `Research pricing ${tag}`, researchPassage],
+  )).rows[0]!.id;
+  // A browser session capture (migration 043) records the browser_open action as its session,
+  // the observed address and the confirmed steps alongside browser_state and screenshot.
+  const sessionActionId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_actions(run_id, goal_version, batch, ordinal, call_id, tool, input_json, digest, effect,
+       state, result_json, receipt_json)
+     VALUES ($1, 2, 4, 1, 'call-session', 'browser_open', $2, 'digest-session', 'read', 'succeeded', $3, $4)
+     RETURNING id`,
+    [
+      completedRunId,
+      { url: `https://vendor.test/${tag}/session`, note: secret("session-input") },
+      { output: secret("session-result") },
+      { kind: "browser-v2", summary: secret("session-receipt") },
+    ],
+  )).rows[0]!.id;
+  const sessionCapture = {
+    url: `https://vendor.test/${tag}/session`,
+    title: `Session pricing ${tag}`,
+    passage: `Monthly session plan $15 ${tag}`,
+    browserState: `Monthly billing selected ${tag}`,
+    browserLocation: `https://vendor.test/${tag}/session?billing=monthly`,
+    browserSteps: [
+      { label: "Opened the page", url: `https://vendor.test/${tag}/session` },
+      { label: "Selected \u201cMonthly\u201d" },
+    ],
+    screenshot: screenshotPng(5, 4, `session-${tag}`),
+  };
+  const sessionCaptureId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_sources(run_id, action_id, source_url, title, passage, status, digest, browser_state,
+       screenshot, browser_session, browser_location, browser_steps)
+     VALUES ($1, $2, $3, $4, $5, 200, encode(sha256(convert_to($5, 'UTF8')), 'hex'), $6, $7, $8, $9, $10::jsonb)
+     RETURNING id`,
+    [
+      completedRunId, sessionActionId, sessionCapture.url, sessionCapture.title, sessionCapture.passage,
+      sessionCapture.browserState, sessionCapture.screenshot, sessionActionId, sessionCapture.browserLocation,
+      JSON.stringify(sessionCapture.browserSteps),
+    ],
+  )).rows[0]!.id;
+  const drafts = [Buffer.from(`Draft ${tag}`), Buffer.from(`Checked ${tag}`)];
+  const fileId = crypto.randomUUID();
+  const versionIds = (await db.query<{ id: string }>(
+    `INSERT INTO chat_run_files(run_id, file_id, revision, filename, media_type, file_data, text_content)
+     VALUES ($1, $2, 1, 'draft.txt', 'text/plain', $3, 'Draft'), ($1, $2, 2, 'draft.txt', 'text/plain', $4, 'Checked')
+     RETURNING id`,
+    [completedRunId, fileId, drafts[0], drafts[1]],
+  )).rows.map((row) => row.id);
+  // Publishing delivers the checked version as the chat download with the same id.
+  await db.query(
+    `INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content)
+     SELECT id, $2, filename, media_type, file_data, text_content FROM chat_run_files WHERE id = $1`,
+    [versionIds[1], threadId],
+  );
+  const activeRunId = (await db.query<{ id: string }>(
+    `INSERT INTO chat_runs(thread_id, turn_id, input_json, input_digest, budget_minutes, status, last_message,
+       work_json, started_at, deadline_at, lease_generation, lease_until, slot_token, workflow_id)
+     VALUES ($1, gen_random_uuid(), $2, $3, 60, 'working', $4, $5, now(), now() + interval '60 minutes', 1,
+       now() + interval '1 minute', gen_random_uuid(), $6)
+     RETURNING id`,
+    [
+      threadId,
+      { text: `Follow up ${tag}` },
+      "e".repeat(64),
+      `Working ${tag}`,
+      { candidate: secret("active-candidate") },
+      secret("active-workflow"),
+    ],
+  )).rows[0]!.id;
+  await db.query(
+    "INSERT INTO chat_run_events(run_id, seq, state_version, status, message) VALUES ($1, 1, 1, 'working', $2)",
+    [activeRunId, `Working ${tag}`],
+  );
+  await db.query(
+    "INSERT INTO chat_run_attempts(run_id, generation, operation, reservation) VALUES ($1, 1, 'model', $2)",
+    [activeRunId, { modelCalls: 1, slot: secret("active-reservation") }],
+  );
+  // Frozen page copies live on non-terminal runs only (migration 043's trigger clears them when a
+  // run finishes); they cascade with the run/thread/account and are never exported.
+  const frozenMarker = secret("frozen");
+  await db.query(
+    `INSERT INTO chat_browser_copies(run_id, url, kind, media_type, body, resources)
+     VALUES ($1, $2, 'document', 'text/html', $3, ARRAY[]::text[])`,
+    [
+      activeRunId,
+      `https://vendor.test/${secret("frozen-url")}`,
+      Buffer.from(`<!doctype html><title>${frozenMarker}</title>`),
+    ],
+  );
+  return {
+    completedRunId, activeRunId, runIds: [completedRunId, activeRunId], requestFile, requirements, checks, assumptions,
+    checkHistory, localActionId: actionId("local"), deniedActionId: actionId("external"), sourceId, passage, fileId,
+    versionIds, drafts, captureId, capture, sessionActionId, sessionCaptureId, sessionCapture, frozenMarker,
+    research: { delegationId, childIds, sourceId: researchSourceId, passage: researchPassage },
+  };
+}
+
+/**
+ * A Google Calendar connection and a pending consent (migration 035), with placeholder
+ * ciphertexts and digests. Without a usable encryption key, removing them asks Google nothing.
+ * Every text value an export must leave out contains "-secret-".
+ */
+async function seedCalendar(userId: string, tag: string) {
+  const db = pool.current!;
+  const email = `calendar-${tag}@example.test`;
+  const { rows: [connection] } = await db.query<{ id: string }>(
+    `INSERT INTO calendar_connections(user_id, id, email, can_send, subject_digest, scope, refresh_token,
+       access_token, access_expires_at)
+     VALUES ($1, gen_random_uuid(), $2, true, $3, $4, $5, $6, now() + interval '1 hour') RETURNING id`,
+    [userId, email, randomBytes(32), `scope-secret-${tag}`, randomBytes(64), randomBytes(64)],
+  );
+  await db.query(
+    `INSERT INTO calendar_oauth_states(user_id, state_digest, nonce_digest, verifier, can_send, expires_at)
+     VALUES ($1, $2, $3, $4, false, now() + interval '10 minutes')`,
+    [userId, randomBytes(32), randomBytes(32), randomBytes(64)],
+  );
+  return { email, connectionId: connection!.id };
+}
+
+/** Rows in each migration-030 table for these tasks, by run id so a missed cascade shows up. */
+async function chatRunRows(runIds: string[]) {
+  const count = async (table: string, where = "true") =>
+    (await pool.current!.query<{ count: number }>(
+      `SELECT count(*)::integer AS count FROM ${table}
+       WHERE ${table === "chat_runs" ? "id" : "run_id"} = ANY($1::uuid[]) AND ${where}`,
+      [runIds],
+    )).rows[0]!.count;
+  const delegated = "action_id IN (SELECT id FROM chat_run_actions WHERE tool = 'delegate_research')";
+  return {
+    chatRuns: await count("chat_runs"),
+    chatRunCommands: await count("chat_run_commands"),
+    chatRunEvents: await count("chat_run_events"),
+    chatRunActions: await count("chat_run_actions"),
+    chatRunAttempts: await count("chat_run_attempts"),
+    chatRunSources: await count("chat_run_sources"),
+    chatRunFiles: await count("chat_run_files"),
+    chatBrowserCopies: await count("chat_browser_copies"),
+    // A research delegation, its stage attempts and the pages its researchers read.
+    researchDelegations: await count("chat_run_actions", "tool = 'delegate_research'"),
+    researchAttempts: await count("chat_run_attempts", delegated),
+    researchSources: await count("chat_run_sources", delegated),
+  };
+}
+
 describe.skipIf(!connectionString)("database integration", () => {
+  it("archives only the owner's job data, scrubs operational fields and detaches only their VM on deletion", async () => {
+    const db = pool.current!;
+    async function seed(userId: string) {
+      const { id: threadId } = await createChatThreadForUser({ userId });
+      const id = crypto.randomUUID();
+      const script = crypto.randomUUID();
+      const job = crypto.randomUUID();
+      const vm = "sl-c-" + crypto.randomUUID();
+      const data = Buffer.from("print(" + JSON.stringify(userId) + ")");
+      await db.query(
+        "INSERT INTO chat_runs(id,thread_id,turn_id,input_json,input_digest,budget_minutes,status,started_at,deadline_at) VALUES($1,$2,gen_random_uuid(),$3,$4,30,'working',now(),now()+interval '30 min')",
+        [id, threadId, { text: "Test saved code", compute: true }, "d".repeat(64)],
+      );
+      await db.query(
+        `INSERT INTO chat_run_files(id,run_id,file_id,revision,filename,media_type,file_data,text_content)
+           VALUES($1,$2,gen_random_uuid(),1,'check.py','text/x-python',$3,$4)`,
+        [script, id, data, data.toString()],
+      );
+      await db.query(
+        `INSERT INTO chat_run_actions(run_id,id,goal_version,batch,ordinal,call_id,tool,input_json,digest,effect,state,receipt_json)
+           VALUES($1,$2,1,1,0,'private-call','run_tests',$3,'digest','draft','succeeded',$4)`,
+        [
+          id,
+          job,
+          { key: "do-not-export" },
+          {
+            kind: "compute-v1",
+            status: "passed",
+            summary: "Verified the result",
+            script: { id: script, secret: "do-not-export" },
+            inputs: [],
+            checks: [{ stdout: userId }],
+            exitCode: 0,
+            stdout: userId,
+            stderr: "",
+            unrelated: "do-not-export",
+          },
+        ],
+      );
+      await db.query("INSERT INTO chat_sandbox_cleanup(name,run_id) VALUES($1,$2)", [vm, id]);
+      const bucket = "sandbox:" + admissionLimits(userId).principal;
+      await db.query(
+        "INSERT INTO chat_request_budgets(bucket,window_start,requests) VALUES($1,now(),1)",
+        [bucket],
+      );
+      return { userId, id, script, threadId, job, vm, data, bucket };
+    }
+    const a = await seed("job-owner-a"),
+      b = await seed("job-owner-b");
+    const data = await getAccountExportForUser(a.userId);
+    expect(data.chatRunJobs).toMatchObject([
+      { runId: a.id, id: a.job, exitCode: 0, stdout: a.userId, checks: 1, scriptVersion: a.script },
+    ]);
+    const archive = await unzip(
+      createAccountExport({ userId: a.userId, data, exportedAt: new Date() }),
+    );
+    const jsonText = archive.get("signloop-export/chats.json")!.toString();
+    expect(jsonText).toContain(a.job);
+    for (const privateValue of [b.job, b.id, b.userId, a.vm, b.vm, "do-not-export", "private-call"])
+      expect(jsonText).not.toContain(privateValue);
+    expect(
+      archive.get("signloop-export/files/chats/" + a.threadId + "/tasks/" + a.id + "/check.py"),
+    ).toEqual(a.data);
+    await deleteAccountForUser(a.userId);
+    expect(
+      (await db.query("SELECT id FROM chat_run_actions WHERE id=ANY($1::uuid[])", [[a.job, b.job]]))
+        .rows,
+    ).toEqual([{ id: b.job }]);
+    expect(
+      (
+        await db.query("SELECT bucket FROM chat_request_budgets WHERE bucket=ANY($1::text[])", [
+          [a.bucket, b.bucket],
+        ])
+      ).rows,
+    ).toEqual([{ bucket: b.bucket }]);
+    expect(
+      (
+        await db.query(
+          "SELECT run_id,due_at<=clock_timestamp() AS due FROM chat_sandbox_cleanup WHERE name=$1",
+          [a.vm],
+        )
+      ).rows,
+    ).toEqual([{ run_id: null, due: true }]);
+    expect(
+      (await db.query("SELECT run_id FROM chat_sandbox_cleanup WHERE name=$1", [b.vm])).rows,
+    ).toEqual([{ run_id: b.id }]);
+    expect((await getAccountExportForUser(b.userId)).chatRunJobs).toMatchObject([{ id: b.job }]);
+    await deleteChatThreadForUser(b);
+    await db.query("DELETE FROM chat_sandbox_cleanup WHERE name=ANY($1::text[])", [[a.vm, b.vm]]);
+    await db.query("DELETE FROM chat_request_budgets WHERE bucket=$1", [b.bucket]);
+  });
+
+  it("exports private document versions for one owner and queues only that owner's objects on deletion", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "signloop-objects-"));
+    vi.stubEnv("LOCAL_STORAGE_PATH", root);
+    vi.stubEnv("BLOB_READ_WRITE_TOKEN", "");
+    vi.stubEnv("BLOB_STORE_ID", "");
+    vi.stubEnv("BLOB_ACCESS", "private");
+    vi.stubEnv("CHAT_TASK_FILES", "1");
+    vi.stubEnv("CHAT_TASK_WORKERS", "1");
+    vi.stubEnv("CHAT_TASK_OWNER_IDS", "object-owner-a,object-owner-b");
+    const db = pool.current!;
+    async function store(userId: string) {
+      const { id: threadId } = await createChatThreadForUser({ userId });
+      const text = ("Private document " + userId + "\n").repeat(4700);
+      const data = Buffer.from(text);
+      const id = crypto.randomUUID();
+      const file = { id, name: "notes.md", mediaType: "text/markdown", size: data.length, text };
+      await saveChatFileForUser({ userId, threadId, data, file });
+      const row = (await db.query("SELECT storage_key FROM chat_file_objects WHERE thread_id=$1 AND version_id=$2", [threadId,id])).rows[0]!;
+      return { id, threadId, userId, data, key: row.storage_key as string };
+    }
+    try {
+      const a = await store("object-owner-a"), b = await store("object-owner-b");
+      expect(await getChatFileForUser(b.userId,a.threadId,a.id)).toBeNull();
+      expect(await getChatFileForUser(a.userId,b.threadId,a.id)).toBeNull();
+      expect((await db.query("SELECT file_data FROM chat_files WHERE id=$1", [a.id])).rows[0].file_data).toBeNull();
+      const data = await getAccountExportForUser(a.userId);
+      expect(data.chatFiles).toMatchObject([{
+        id: a.id, fileId: a.id, revision: 1, sizeBytes: a.data.length,
+        digest: createHash("sha256").update(a.data).digest("hex"),
+      }]);
+      const entries = await unzip(createAccountExport({ userId: a.userId, data, exportedAt: new Date() }));
+      expect(entries.get("signloop-export/files/chats/" + a.threadId + "/notes.md")).toEqual(a.data);
+      expect(entries.get("signloop-export/chats.json")!.toString()).not.toContain(a.key);
+      expect(JSON.stringify(data)).not.toContain(b.id);
+      await deleteAccountForUser(a.userId);
+      expect(await getChatFileForUser(a.userId,a.threadId,a.id)).toBeNull();
+      expect((await getChatFileForUser(b.userId,b.threadId,b.id))?.data).toEqual(b.data);
+      expect((await db.query("SELECT version_id FROM chat_file_objects WHERE version_id=ANY($1::uuid[])", [[a.id,b.id]])).rows).toEqual([{version_id:b.id}]);
+      expect((await db.query("SELECT storage_key FROM storage_deletions WHERE storage_key=ANY($1::text[])", [[a.key,b.key]])).rows).toEqual([{storage_key:a.key}]);
+      await deleteChatThreadForUser(b);
+      expect((await db.query("SELECT id FROM storage_deletions WHERE storage_key=$1", [b.key])).rowCount).toBe(1);
+      // Keep unrelated cleanup tests isolated from these two file paths.
+      await db.query("DELETE FROM storage_deletions WHERE storage_key=ANY($1::text[])", [[a.key,b.key]]);
+    } finally {
+      vi.unstubAllEnvs();
+      await fs.rm(root, { recursive:true, force:true });
+    }
+  });
+
   it("persists visual inputs privately, restores them for follow-ups, and deletes their bytes with the chat", async () => {
     const thread = await createChatThreadForUser({ userId: "file-owner" });
     const image = { ...chatImage, id: crypto.randomUUID() };
@@ -4998,8 +5507,11 @@ describe.skipIf(!connectionString)("database integration", () => {
         [thread.id, Buffer.from("png")],
       );
       await upsertUserSettings({ userId, personality: "bare-llm" });
+      await seedCalendar(userId, crypto.randomUUID());
       expect(await claimGenerationOperation(userId, "contract", contracts[0]!.id, 60)).toBeTypeOf("function");
       expect(await claimGenerationOperation(userId, "chat", thread.id, 60)).toBeTypeOf("function");
+      // Acceptance holds this lease. A later short turn cannot start alongside a live task.
+      const runs = await seedChatRuns(thread.id, crypto.randomUUID());
       await pool.current!.query(
         "INSERT INTO chat_admissions(token, principal, expires_at) VALUES ($1, $2, now() + interval '1 minute')",
         [crypto.randomUUID(), principal],
@@ -5009,7 +5521,7 @@ describe.skipIf(!connectionString)("database integration", () => {
         [principal],
       );
       return {
-        userId, principal, projectIds: [project.id], threadIds: [thread.id],
+        userId, principal, projectIds: [project.id], threadIds: [thread.id], runs,
         contractIds: contracts.map((item) => item.id), storageKeys: [contextKey, ...fileKeys, legacyKey],
       };
     }
@@ -5035,7 +5547,10 @@ describe.skipIf(!connectionString)("database integration", () => {
       messages: await count("chat_messages", "thread_id = ANY($1::uuid[])", [account.threadIds]),
       attachments: await count("chat_attachments", "thread_id = ANY($1::uuid[])", [account.threadIds]),
       chatFiles: await count("chat_files", "thread_id = ANY($1::uuid[])", [account.threadIds]),
+      ...(await chatRunRows(account.runs.runIds)),
       settings: await count("user_settings", "user_id = $1", [account.userId]),
+      calendarConnections: await count("calendar_connections", "user_id = $1", [account.userId]),
+      calendarConsents: await count("calendar_oauth_states", "user_id = $1", [account.userId]),
       leases: await count("generation_operations", "entity_key LIKE '%:' || $1 || ':%'", [account.userId]),
       admissions: await count("chat_admissions", "principal = $1", [account.principal]),
       budgets: await count("chat_request_budgets", "bucket = $1", [account.principal]),
@@ -5054,11 +5569,57 @@ describe.skipIf(!connectionString)("database integration", () => {
     expect(Object.values(keptBefore).every((rows) => rows > 0)).toBe(true);
     expect(await queued(deleted)).toEqual([]);
 
-    // Data first: the login mapping stays until WorkOS has deleted the user.
-    await deleteAccountForUser(deleted.userId, { keepLogin: true });
+    // Deleting one chat takes its tasks and every task ledger with it, and only its owner can.
+    const doomedThread = await createChatThreadForUser({ userId: deleted.userId });
+    const doomedRuns = await seedChatRuns(doomedThread.id, crypto.randomUUID());
+    expect(Object.values(await chatRunRows(doomedRuns.runIds)).every((rows) => rows > 0)).toBe(true);
+    expect(await deleteChatThreadForUser({ userId: kept.userId, threadId: doomedThread.id })).toBe(false);
+    expect(Object.values(await chatRunRows(doomedRuns.runIds)).every((rows) => rows > 0)).toBe(true);
+    expect(await deleteChatThreadForUser({ userId: deleted.userId, threadId: doomedThread.id })).toBe(true);
+    expect(Object.values(await chatRunRows(doomedRuns.runIds)).every((rows) => rows === 0)).toBe(true);
+    expect(await count("chat_files", "id = $1", [doomedRuns.versionIds[1]])).toBe(0);
+    const deletedBefore = await rowsOf(deleted);
+    expect(Object.values(deletedBefore).every((rows) => rows > 0)).toBe(true);
+
+    // Data first: the login mapping stays until WorkOS has deleted the user. A worker still
+    // writing the active task when the deletion starts is waited for, and its writes are swept.
+    const worker = await pool.current!.connect();
+    try {
+      await worker.query("BEGIN");
+      await worker.query(
+        "UPDATE chat_runs SET last_message = 'Late progress', event_seq = event_seq + 1 WHERE id = $1 AND lease_generation = 1",
+        [deleted.runs.activeRunId],
+      );
+      await worker.query(
+        "INSERT INTO chat_run_events(run_id, seq, state_version, status, message) VALUES ($1, 2, 1, 'working', 'Late progress')",
+        [deleted.runs.activeRunId],
+      );
+      const deletion = deleteAccountForUser(deleted.userId, { keepLogin: true });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await worker.query("COMMIT");
+      await deletion;
+    } finally {
+      worker.release();
+    }
     const { identities, users, ...data } = await rowsOf(deleted);
     expect({ identities, users }).toEqual({ identities: 1, users: 1 });
     expect(Object.values(data).every((rows) => rows === 0)).toBe(true);
+
+    // A worker that outlived the deletion matches no task and cannot write one back.
+    expect((await pool.current!.query(
+      "UPDATE chat_runs SET status = 'verifying' WHERE id = $1 AND lease_generation = 1",
+      [deleted.runs.activeRunId],
+    )).rowCount).toBe(0);
+    // 23503: the foreign key, not another constraint, refuses them.
+    await expect(pool.current!.query(
+      "INSERT INTO chat_run_events(run_id, seq, state_version, status, message) VALUES ($1, 3, 1, 'working', 'Too late')",
+      [deleted.runs.activeRunId],
+    )).rejects.toMatchObject({ code: "23503" });
+    await expect(pool.current!.query(
+      `INSERT INTO chat_runs(thread_id, turn_id, input_json, input_digest, budget_minutes, status)
+       VALUES ($1, gen_random_uuid(), '{}', $2, 30, 'queued')`,
+      [deleted.threadIds[0], "f".repeat(64)],
+    )).rejects.toMatchObject({ code: "23503" });
 
     // A write already under way when the final deletion starts is waited for and swept.
     const late = await pool.current!.connect();
@@ -5092,6 +5653,7 @@ describe.skipIf(!connectionString)("database integration", () => {
        WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE' AND c.data_type IN ('text', 'character varying')`,
     );
     expect(columns.length).toBeGreaterThan(10);
+    expect(columns.some((col) => col.table_name === "chat_browser_copies")).toBe(true);
     for (const { table_name, column_name } of columns) {
       expect(await count(`"${table_name}"`, `"${column_name}" = $1`, [deleted.userId]), `${table_name}.${column_name}`).toBe(0);
     }
@@ -5161,7 +5723,7 @@ describe.skipIf(!connectionString)("database integration", () => {
       const unnoted = await createContractForUser({ userId, title: "Unnoted" });
       const thread = await createChatThreadForUser({ userId, title: "Questions" });
       const webSources = [{ number: 1, title: "Source", url: "https://source.test" }];
-      await appendChatMessagesToThread({ userId, threadId: thread.id, messages: [
+      const turn = await appendChatMessagesToThread({ userId, threadId: thread.id, messages: [
         { role: "user", content: "Draw it" },
         {
           role: "assistant",
@@ -5175,13 +5737,15 @@ describe.skipIf(!connectionString)("database integration", () => {
       const chatBytes = Buffer.from(`Notes ${tag}`);
       const chatFile = { id: crypto.randomUUID(), name: "notes.txt", mediaType: "text/plain", size: chatBytes.length, text: "Notes" };
       await saveChatFileForUser({ userId, threadId: thread.id, file: chatFile, data: chatBytes });
+      const runs = await seedChatRuns(thread.id, tag, { user: turn[0]!.id, assistant: turn[1]!.id });
       await upsertUserSettings({ userId, personality: "bare-llm" });
+      const calendar = await seedCalendar(userId, tag);
       expect(await claimGenerationOperation(userId, "contract", contract.id, 60)).toBeTypeOf("function");
       await pool.current!.query(
         "INSERT INTO chat_admissions(token, principal, expires_at) VALUES ($1, $2, now() + interval '1 minute')",
         [crypto.randomUUID(), principal],
       );
-      return { userId, principal, tag, project, contextDocument, contextBytes, contract, unnoted, notes, uploads, thread, chatFile, chatBytes, webSources };
+      return { userId, principal, tag, project, contextDocument, contextBytes, contract, unnoted, notes, uploads, thread, chatFile, chatBytes, webSources, turn, runs, calendar };
     }
 
     try {
@@ -5217,18 +5781,159 @@ describe.skipIf(!connectionString)("database integration", () => {
       expect(data.chatMessages.map((row) => row.role)).toEqual(["user", "assistant"]);
       expect(data.chatMessages[1]!.webSources).toEqual(owner.webSources);
       expect(data.chatMessages[1]).not.toHaveProperty("agentMessages");
-      expect(data.chatFiles.map((row) => [row.id, row.sizeBytes])).toEqual([[owner.chatFile.id, owner.chatBytes.length]]);
+      // The published draft version is also the chat's download.
+      expect(data.chatFiles.map((row) => [row.id, row.sizeBytes])).toEqual([
+        [owner.chatFile.id, owner.chatBytes.length],
+        [owner.runs.versionIds[1], owner.runs.drafts[1]!.length],
+      ]);
       expect(data.chatImages).toHaveLength(1);
       expect(data.settings).toMatchObject({ personality: "bare-llm", primaryModel: null });
+      // The connected account and its permission only: no connection id, scope, tokens or consent.
+      expect(data.calendarConnection).toEqual({ email: owner.calendar.email, canSend: true, connectedAt: expect.any(Date) });
+
+      // Tasks: the request, goal, owner instructions, progress, decided changes, captured sources
+      // and every draft version, in task order.
+      // Its check history, blockers and optional ideas export by name only (WP2).
+      const { requestFile, requirements, checks, assumptions, checkHistory } = owner.runs;
+      expect(data.chatRuns).toEqual([
+        {
+          id: owner.runs.completedRunId, threadId: owner.thread.id, status: "completed",
+          statusMessage: `Verified ${owner.tag}`, budgetMinutes: 30, goalVersion: 2,
+          requestText: `Compare ${owner.tag}`,
+          requestFiles: [{ id: requestFile.id, name: requestFile.name, mediaType: requestFile.mediaType, size: requestFile.size }],
+          requirements, checks, assumptions, ...checkHistory,
+          userMessageId: owner.turn[0]!.id, assistantMessageId: owner.turn[1]!.id,
+          createdAt: expect.any(Date), startedAt: expect.any(Date), deadlineAt: expect.any(Date), completedAt: expect.any(Date),
+        },
+        {
+          id: owner.runs.activeRunId, threadId: owner.thread.id, status: "working",
+          statusMessage: `Working ${owner.tag}`, budgetMinutes: 60, goalVersion: 1,
+          requestText: `Follow up ${owner.tag}`, requestFiles: [], requirements: [], checks: [],
+          records: [], invalidations: [], blockers: [], assumptions: [], improvements: [],
+          userMessageId: null, assistantMessageId: null,
+          createdAt: expect.any(Date), startedAt: expect.any(Date), deadlineAt: expect.any(Date), completedAt: null,
+        },
+      ]);
+      expect(data.chatRunInstructions.map((row) => [row.runId, row.kind, row.text])).toEqual([
+        [owner.runs.completedRunId, "steer", `Amend ${owner.tag}`],
+        [owner.runs.completedRunId, "approval", null],
+      ]);
+      expect(data.chatRunProgress.map((row) => [row.runId, row.status, row.message])).toEqual([
+        [owner.runs.completedRunId, "working", `Reading ${owner.tag}`],
+        [owner.runs.completedRunId, "completed", `Verified ${owner.tag}`],
+        [owner.runs.activeRunId, "working", `Working ${owner.tag}`],
+      ]);
+      expect(data.chatRunActions.map((row) => [row.id, row.tool, row.effect, row.state, row.receiptSummary])).toEqual([
+        [owner.runs.localActionId, "save_notes", "local", "succeeded", `Saved note ${owner.tag}`],
+        [owner.runs.deniedActionId, "send_email", "external", "denied", null],
+      ]);
+      expect(data.chatRunActions[0]).toMatchObject({
+        proposal:{kind:"contract",contractTitle:"Agreement "+owner.tag,operationId:owner.runs.localActionId,
+          input:{acceptanceReasons:"Reviewed "+owner.tag}}, approved:true, decidedAt:expect.any(Date),
+      });
+      expect(data.chatRunActions[1]).toMatchObject({proposal:null,approved:null,decidedAt:null});
+      // A browser capture adds what the page showed and its screenshot's size and digest, never the bytes.
+      // A browser session capture also exports its session id, observed address and steps.
+      const { capture, captureId, sessionActionId, sessionCapture, sessionCaptureId } = owner.runs;
+      const screenshotDigest = createHash("sha256").update(capture.screenshot).digest("hex");
+      const sessionScreenshotDigest = createHash("sha256").update(sessionCapture.screenshot).digest("hex");
+      expect(data.chatRunSources).toEqual([
+        {
+          runId: owner.runs.completedRunId, id: owner.runs.sourceId, url: `https://vendor.test/${owner.tag}`,
+          title: `Pricing ${owner.tag}`, httpStatus: 200, passage: owner.runs.passage,
+          digest: createHash("sha256").update(owner.runs.passage).digest("hex"), capturedAt: expect.any(Date),
+        },
+        {
+          runId: owner.runs.completedRunId, id: captureId, url: `https://vendor.test/${owner.tag}/annual`,
+          title: `Annual pricing ${owner.tag}`, httpStatus: 200, passage: capture.passage,
+          digest: createHash("sha256").update(capture.passage).digest("hex"), capturedAt: expect.any(Date),
+          browserState: capture.browserState,
+          screenshot: { sizeBytes: capture.screenshot.length, digest: screenshotDigest },
+        },
+        // A page a researcher read is a source like any other; the delegation itself is a read.
+        {
+          runId: owner.runs.completedRunId, id: owner.runs.research.sourceId,
+          url: `https://research.test/${owner.tag}/pricing`, title: `Research pricing ${owner.tag}`, httpStatus: 200,
+          passage: owner.runs.research.passage,
+          digest: createHash("sha256").update(owner.runs.research.passage).digest("hex"), capturedAt: expect.any(Date),
+        },
+        {
+          runId: owner.runs.completedRunId, id: sessionCaptureId, url: sessionCapture.url,
+          title: sessionCapture.title, httpStatus: 200, passage: sessionCapture.passage,
+          digest: createHash("sha256").update(sessionCapture.passage).digest("hex"), capturedAt: expect.any(Date),
+          browserState: sessionCapture.browserState,
+          screenshot: { sizeBytes: sessionCapture.screenshot.length, digest: sessionScreenshotDigest },
+          browserSession: sessionActionId,
+          browserLocation: sessionCapture.browserLocation,
+          browserSteps: sessionCapture.browserSteps,
+        },
+      ]);
+      // Screenshot bytes are read only through the owner's task, and only for a browser capture.
+      const shot = await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, captureId);
+      expect(shot).toEqual({ data: capture.screenshot, digest: screenshotDigest });
+      expect(isVerifiedChatRunScreenshot(shot!.data, shot!.digest)).toBe(true);
+      const sessionShot = await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, sessionCaptureId);
+      expect(sessionShot).toEqual({ data: sessionCapture.screenshot, digest: sessionScreenshotDigest });
+      expect(isVerifiedChatRunScreenshot(sessionShot!.data, sessionShot!.digest)).toBe(true);
+      expect(await getChatRunScreenshotForUser(other.userId, owner.runs.completedRunId, sessionCaptureId)).toBeNull();
+      expect(await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, captureId, owner.thread.id))
+        .toEqual(shot);
+      expect(await getChatRunScreenshotForUser(other.userId, owner.runs.completedRunId, captureId)).toBeNull();
+      expect(await getChatRunScreenshotForUser(other.userId, other.runs.completedRunId, captureId)).toBeNull();
+      expect(await getChatRunScreenshotForUser(owner.userId, owner.runs.activeRunId, captureId)).toBeNull();
+      expect(await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, owner.runs.sourceId)).toBeNull();
+      expect(await getChatRunScreenshotForUser(owner.userId, owner.runs.completedRunId, captureId, other.thread.id))
+        .toBeNull();
+      expect(await getChatRunScreenshotForUser(owner.userId, other.runs.completedRunId, other.runs.captureId)).toBeNull();
+      expect((await getChatRunScreenshotForUser(other.userId, other.runs.completedRunId, other.runs.captureId))?.data)
+        .toEqual(other.runs.capture.screenshot);
+      expect(data.chatRunFiles.map((row) => [row.id, row.fileId, row.revision, row.filename, row.sizeBytes, row.digest, row.published])).toEqual(
+        owner.runs.drafts.map((bytes, index) => [
+          owner.runs.versionIds[index], owner.runs.fileId, index + 1, "draft.txt", bytes.length,
+          createHash("sha256").update(bytes).digest("hex"), index === 1,
+        ]),
+      );
+      // Draft bytes are read only through the owner's chat and task.
+      const [versionId] = owner.runs.versionIds;
+      expect(await getChatRunFileForUser(owner.userId, owner.thread.id, owner.runs.completedRunId, versionId!)).toEqual(owner.runs.drafts[0]);
+      expect(await getChatRunFileForUser(other.userId, owner.thread.id, owner.runs.completedRunId, versionId!)).toBeNull();
+      expect(await getChatRunFileForUser(owner.userId, owner.thread.id, owner.runs.activeRunId, versionId!)).toBeNull();
+      expect(await getChatRunFileForUser(owner.userId, other.thread.id, owner.runs.completedRunId, versionId!)).toBeNull();
 
       const exportedText = JSON.stringify(data);
-      for (const id of [other.userId, other.tag, other.project.id, other.contract.id, other.unnoted.id, other.thread.id, other.chatFile.id]) {
+      for (const id of [
+        other.userId, other.tag, other.project.id, other.contract.id, other.unnoted.id, other.thread.id, other.chatFile.id,
+        ...other.runs.runIds, ...other.runs.versionIds, other.runs.sourceId, other.runs.captureId,
+        other.runs.sessionActionId, other.runs.sessionCaptureId,
+        other.runs.research.sourceId,
+        createHash("sha256").update(other.runs.capture.screenshot).digest("hex"),
+        createHash("sha256").update(other.runs.sessionCapture.screenshot).digest("hex"),
+        owner.runs.frozenMarker, other.runs.frozenMarker,
+        other.calendar.email, other.calendar.connectionId, owner.calendar.connectionId,
+        // A delegation and its researchers' IDs stay private to the task.
+        owner.runs.research.delegationId, ...owner.runs.research.childIds,
+      ]) {
         expect(exportedText).not.toContain(id);
       }
+      expect(exportedText).not.toContain(capture.screenshot.toString("base64"));
+      expect(exportedText).not.toContain(capture.screenshot.toString("hex"));
+      expect(exportedText).not.toContain(sessionCapture.screenshot.toString("base64"));
+      expect(exportedText).not.toContain(sessionCapture.screenshot.toString("hex"));
       // Leases, admissions and the login mapping are never read.
       expect(exportedText).not.toContain(owner.principal);
       expect(exportedText).not.toContain(owner.userId);
       expect(exportedText).not.toContain("private replay");
+      // Nor are a task's private checkpoint, candidates, signatures, tokens, tool inputs and results,
+      // attempts, usage, internal commands or dispatch and lease state.
+      expect(exportedText).not.toContain("-secret-");
+      const { rows: [operational] } = await pool.current!.query<{ values: string[] }>(
+        `SELECT array_agg(v) AS values FROM chat_runs r,
+           LATERAL unnest(ARRAY[r.turn_id::text, r.dispatch_key::text, r.slot_token::text, r.input_digest]) AS v
+         WHERE r.id = ANY($1::uuid[]) AND v IS NOT NULL`,
+        [owner.runs.runIds],
+      );
+      expect(operational!.values.length).toBeGreaterThanOrEqual(7);
+      for (const value of operational!.values) expect(exportedText).not.toContain(value);
 
       // The archive built from it holds every original file byte-for-byte, and no storage keys.
       const entries = await unzip(createAccountExport({ userId: owner.userId, data, exportedAt: new Date() }));
@@ -5254,6 +5959,9 @@ describe.skipIf(!connectionString)("database integration", () => {
       expect(chatsJson.map((row) => [row.id, row.plan?.items])).toEqual([
         [owner.thread.id, [{ text: `Plan ${owner.tag}`, status: "in_progress" }]],
       ]);
+      expect(json(entries, `${root}/calendar.json`)).toEqual({
+        email: owner.calendar.email, canSend: true, connectedAt: expect.any(String),
+      });
       expect(contractsJson[0]!.files.map((file) => file.path)).toEqual([
         `files/contracts/${owner.contract.id}/lease.txt`,
         `files/contracts/${owner.contract.id}/lease (2).txt`,
@@ -5263,18 +5971,103 @@ describe.skipIf(!connectionString)("database integration", () => {
       expect(entries.get(`${root}/files/projects/${owner.project.id}/_brief.txt`)).toEqual(owner.contextBytes);
       expect(entries.get(`${root}/files/chats/${owner.thread.id}/notes.txt`)).toEqual(owner.chatBytes);
       expect(entries.get(`${root}/files/chats/${owner.thread.id}/${data.chatImages[0]!.id}.png`)).toEqual(png);
+      const tasksJson = (chatsJson[0] as unknown as {
+        tasks: Array<{
+          id: string;
+          request: { text: string | null; files: unknown[] };
+          instructions: unknown[];
+          progress: unknown[];
+          actions: unknown[];
+          sources: Array<{
+            id: string;
+            passage: string;
+            browserState?: string;
+            screenshot?: { path: string; sizeBytes: number; digest: string };
+            browserSession?: string;
+            browserLocation?: string;
+            browserSteps?: Array<{ label: string; url?: string }>;
+          }>;
+          files: Array<{ id: string; path: string; published: boolean }>;
+        }>;
+      }).tasks;
+      expect(tasksJson.map((task) => [task.id, task.request.text, task.instructions.length, task.progress.length, task.actions.length])).toEqual([
+        [owner.runs.completedRunId, `Compare ${owner.tag}`, 2, 2, 2],
+        [owner.runs.activeRunId, `Follow up ${owner.tag}`, 0, 1, 0],
+      ]);
+      expect(tasksJson[0]).toMatchObject(owner.runs.checkHistory);
+      expect(tasksJson[1]).toMatchObject({ records: [], invalidations: [], blockers: [], improvements: [] });
+      const taskFolder = `files/chats/${owner.thread.id}/tasks/${owner.runs.completedRunId}`;
+      expect(tasksJson[0]!.sources).toEqual([
+        expect.objectContaining({ id: owner.runs.sourceId }),
+        expect.objectContaining({
+          id: captureId,
+          browserState: capture.browserState,
+          screenshot: {
+            path: `${taskFolder}/screenshots/${captureId}.png`,
+            sizeBytes: capture.screenshot.length,
+            digest: screenshotDigest,
+          },
+        }),
+        expect.objectContaining({ id: owner.runs.research.sourceId }),
+        expect.objectContaining({
+          id: sessionCaptureId,
+          browserState: sessionCapture.browserState,
+          browserSession: sessionActionId,
+          browserLocation: sessionCapture.browserLocation,
+          browserSteps: sessionCapture.browserSteps,
+          screenshot: {
+            path: `${taskFolder}/screenshots/${sessionCaptureId}.png`,
+            sizeBytes: sessionCapture.screenshot.length,
+            digest: sessionScreenshotDigest,
+          },
+        }),
+      ]);
+      expect(tasksJson[0]!.sources.map((source) => [source.id, source.passage])).toEqual([
+        [owner.runs.sourceId, owner.runs.passage],
+        [captureId, capture.passage],
+        [owner.runs.research.sourceId, owner.runs.research.passage],
+        [sessionCaptureId, sessionCapture.passage],
+      ]);
+      for (const passageOnly of [tasksJson[0]!.sources[0], tasksJson[0]!.sources[2]]) {
+        expect(passageOnly).not.toHaveProperty("browserState");
+        expect(passageOnly).not.toHaveProperty("screenshot");
+        expect(passageOnly).not.toHaveProperty("browserSession");
+        expect(passageOnly).not.toHaveProperty("browserLocation");
+        expect(passageOnly).not.toHaveProperty("browserSteps");
+      }
+      for (const key of ["browserSession", "browserLocation", "browserSteps"]) {
+        expect(tasksJson[0]!.sources[1]).not.toHaveProperty(key);
+      }
+      expect(entries.get(`${root}/${taskFolder}/screenshots/${captureId}.png`)).toEqual(capture.screenshot);
+      expect(entries.get(`${root}/${taskFolder}/screenshots/${sessionCaptureId}.png`)).toEqual(sessionCapture.screenshot);
+      expect(entries.get(`${root}/files/chats/${other.thread.id}/tasks/${other.runs.completedRunId}/screenshots/${other.runs.captureId}.png`))
+        .toBeUndefined();
+      expect(entries.get(`${root}/files/chats/${other.thread.id}/tasks/${other.runs.completedRunId}/screenshots/${other.runs.sessionCaptureId}.png`))
+        .toBeUndefined();
+      expect(tasksJson[0]!.files.map((file) => [file.id, file.path, file.published])).toEqual([
+        [owner.runs.versionIds[0], `${taskFolder}/draft.txt`, false],
+        [owner.runs.versionIds[1], `${taskFolder}/draft (2).txt`, true],
+      ]);
+      expect(entries.get(`${root}/${taskFolder}/draft.txt`)).toEqual(owner.runs.drafts[0]);
+      expect(entries.get(`${root}/${taskFolder}/draft (2).txt`)).toEqual(owner.runs.drafts[1]);
+      expect(entries.get(`${root}/files/chats/${owner.thread.id}/draft.txt`)).toEqual(owner.runs.drafts[1]);
       const archiveText = [...entries.values()].map((entry) => entry.toString("latin1")).join("\n");
       expect(archiveText).not.toContain("export-file-");
       expect(archiveText).not.toContain("export-context-");
       expect(archiveText).not.toContain(other.userId);
       expect(archiveText).not.toContain(other.tag);
+      expect(archiveText).not.toContain("-secret-");
+      expect(archiveText).not.toContain(owner.runs.frozenMarker);
+      expect(archiveText).not.toContain(other.runs.frozenMarker);
       expect(entries.get(`${root}/README.txt`)!.toString()).not.toContain("could not be found");
 
       // An account with nothing in it exports empty collections.
       const empty = await getAccountExportForUser(await resolveWorkOSUserId({ id: `user_${crypto.randomUUID()}` }));
       expect(empty).toEqual({
         contracts: [], contractFiles: [], contractNotes: [], clarifyDecisions: [], analyses: [], projects: [], contextDocuments: [],
-        chatThreads: [], chatMessages: [], chatFiles: [], chatImages: [], settings: null,
+        chatThreads: [], chatMessages: [], chatFiles: [], chatImages: [],
+        chatRuns: [], chatRunInstructions: [], chatRunProgress: [], chatRunActions: [], chatRunJobs: [], chatRunSources: [], chatRunFiles: [],
+        settings: null,
       });
     } finally {
       vi.unstubAllEnvs();

@@ -1,0 +1,51 @@
+{
+  "note": "Prices for cost per verified task (WP6 §6.1). Every rate marked provisional was written from list prices known on 2026-12-16 without a live check; the trial operator verifies each against its source and updates the date before `report`. The deployment's primary model (Preview's PRIMARY_LLM_MODEL, recorded in plan.json as primaryModel) must be added under models with its API list price, labelled as the API list equivalent of the subscription path; until it is, `report` records cost as refused rather than counting the model as free.",
+  "models": {
+    "openrouter-free": {
+      "input": { "usd": 0, "per": 1000000, "source": "https://openrouter.ai/models?max_price=0", "date": "2026-12-16", "label": "free tier: $0" },
+      "output": { "usd": 0, "per": 1000000, "source": "https://openrouter.ai/models?max_price=0", "date": "2026-12-16", "label": "free tier: $0" }
+    }
+  },
+  "jinaTokens": {
+    "usd": 0.05,
+    "per": 1000000,
+    "source": "https://jina.ai/reader/",
+    "date": "2026-12-16",
+    "label": "provisional: verify before the report"
+  },
+  "firecrawlCredits": {
+    "usd": 16,
+    "per": 3000,
+    "source": "https://www.firecrawl.dev/pricing",
+    "date": "2026-12-16",
+    "label": "provisional: Hobby plan price per credit; verify before the report"
+  },
+  "sandboxSeconds": {
+    "usd": 0.128,
+    "per": 3600,
+    "source": "https://vercel.com/docs/vercel-sandbox/pricing",
+    "date": "2026-12-16",
+    "label": "provisional: Active CPU per vCPU-hour, Pro list rate (reference); verify before the report"
+  },
+  "workflowEvents": {
+    "usd": 0.02,
+    "per": 1000,
+    "source": "https://vercel.com/docs/workflow/pricing",
+    "date": "2026-12-16",
+    "label": "provisional: WP6 §6.1's rate; verify before the report"
+  },
+  "functionCpuHours": {
+    "usd": 0.128,
+    "per": 1,
+    "source": "https://vercel.com/docs/functions/usage-and-pricing",
+    "date": "2026-12-16",
+    "label": "provisional: Pro list rate (reference); verify before the report"
+  },
+  "functionGbHours": {
+    "usd": 0.0106,
+    "per": 1,
+    "source": "https://vercel.com/docs/functions/usage-and-pricing",
+    "date": "2026-12-16",
+    "label": "provisional: Pro list rate (reference); verify before the report"
+  }
+}

@@ -1,0 +1,557 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "name": "a clean preflight passes",
+      "gate": "preflight",
+      "patch": {},
+      "expect": null
+    },
+    {
+      "name": "env: production-style variables are refused",
+      "gate": "preflight",
+      "patch": {
+        "startup": {
+          "env": {
+            "POSTGRES_URL": "postgresql://x",
+            "WORKOS_API_KEY": "sk_x"
+          }
+        }
+      },
+      "expect": "Refusing: production-style variables are set (POSTGRES_URL, WORKOS_API_KEY). Run with bun --no-env-file."
+    },
+    {
+      "name": "env: a production-style variable from the shell (no env file declares it) is refused",
+      "gate": "preflight",
+      "patch": {
+        "startup": {
+          "env": {
+            "OPENROUTER_API_KEY": "sk-or-x"
+          }
+        }
+      },
+      "expect": "Refusing: production-style variables are set (OPENROUTER_API_KEY). Run with bun --no-env-file."
+    },
+    {
+      "name": "env: a name an env file declares is refused (an env file was loaded)",
+      "gate": "preflight",
+      "patch": {
+        "startup": {
+          "env": {
+            "CHAT_TASK_STARTS": "1"
+          }
+        }
+      },
+      "expect": "Refusing: production-style variables are set (CHAT_TASK_STARTS). Run with bun --no-env-file."
+    },
+    {
+      "name": "startup: a process without --no-env-file is refused",
+      "gate": "preflight",
+      "patch": {
+        "startup": {
+          "execArgv": []
+        }
+      },
+      "expect": "Refusing: start the driver as bun --no-env-file run trial:hosted from apps/web, so no env file is loaded."
+    },
+    {
+      "name": "startup: a process not started by the trial:hosted script is refused",
+      "gate": "preflight",
+      "patch": {
+        "startup": {
+          "lifecycle": "test"
+        }
+      },
+      "expect": "Refusing: start the driver as bun --no-env-file run trial:hosted from apps/web, so no env file is loaded."
+    },
+    {
+      "name": "startup: the outer bun run without --no-env-file is refused (Linux /proc)",
+      "gate": "preflight",
+      "patch": {
+        "startup": {
+          "launcher": [
+            "bun",
+            "run",
+            "trial:hosted",
+            "preflight"
+          ]
+        }
+      },
+      "expect": "Refusing: start the driver as bun --no-env-file run trial:hosted from apps/web, so no env file is loaded."
+    },
+    {
+      "name": "startup: an unreadable parent leaves the other start-up checks",
+      "gate": "preflight",
+      "patch": {
+        "startup": {
+          "launcher": null
+        }
+      },
+      "expect": null
+    },
+    {
+      "name": "state directory readable by others",
+      "gate": "preflight",
+      "patch": {
+        "stateDir": {
+          "mode": 16877
+        }
+      },
+      "expect": "Refusing: the state directory must be outside the repository and private to you."
+    },
+    {
+      "name": "state directory inside the repository",
+      "gate": "preflight",
+      "patch": {
+        "stateDir": {
+          "path": "/home/trial/src/SignLoop/tmp/trial-state"
+        }
+      },
+      "expect": "Refusing: the state directory must be outside the repository and private to you."
+    },
+    {
+      "name": "consent expired",
+      "gate": "preflight",
+      "patch": {
+        "consent": {
+          "expiresAt": "2026-12-19T00:00:00Z"
+        }
+      },
+      "expect": "Refusing: consent.json does not list H0 or has expired."
+    },
+    {
+      "name": "consent does not list H0",
+      "gate": "preflight",
+      "patch": {
+        "consent": {
+          "scenarios": [
+            "H1",
+            "H2"
+          ]
+        }
+      },
+      "expect": "Refusing: consent.json does not list H0 or has expired."
+    },
+    {
+      "name": "uncommitted changes",
+      "gate": "preflight",
+      "patch": {
+        "git": {
+          "porcelain": " M apps/web/lib/chat-runs/worker.ts\n"
+        }
+      },
+      "expect": "Refusing: the working tree has uncommitted changes. Trials deploy committed code only."
+    },
+    {
+      "name": "a tracked env file",
+      "gate": "preflight",
+      "patch": {
+        "git": {
+          "files": [
+            "apps/web/.env.local.example",
+            "apps/web/.env.local"
+          ]
+        }
+      },
+      "expect": "Refusing: apps/web/.env.local is tracked by git. Only *.example env files may be."
+    },
+    {
+      "name": "the branch moved since plan.json",
+      "gate": "preflight",
+      "patch": {
+        "git": {
+          "branchHead": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d"
+        }
+      },
+      "expect": "Refusing: the branch head 9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d is not the planned trial commit 5f2c9e0d4b7a1c3e8f6a2b9d0c4e7f1a3b5d8c2e."
+    },
+    {
+      "name": "a deployment at another commit",
+      "gate": "preflight",
+      "patch": {
+        "deployments": [
+          {
+            "profile": "s",
+            "sha": "5f2c9e0d4b7a1c3e8f6a2b9d0c4e7f1a3b5d8c2e",
+            "facts": {
+              "id": "dpl_TrialS1",
+              "project": "signloop",
+              "target": "preview",
+              "ref": "feat/persistent-agent",
+              "sha": "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d",
+              "readyState": "READY"
+            }
+          }
+        ]
+      },
+      "expect": "Refusing: deployment dpl_TrialS1 is not a preview of feat/persistent-agent at 5f2c9e0d4b7a1c3e8f6a2b9d0c4e7f1a3b5d8c2e."
+    },
+    {
+      "name": "a production deployment",
+      "gate": "preflight",
+      "patch": {
+        "deployments": [
+          {
+            "profile": "s",
+            "sha": "5f2c9e0d4b7a1c3e8f6a2b9d0c4e7f1a3b5d8c2e",
+            "facts": {
+              "id": "dpl_Prod",
+              "project": "signloop",
+              "target": "production",
+              "ref": "feat/persistent-agent",
+              "sha": "5f2c9e0d4b7a1c3e8f6a2b9d0c4e7f1a3b5d8c2e",
+              "readyState": "READY"
+            }
+          }
+        ]
+      },
+      "expect": "Refusing: deployment dpl_Prod is not a preview of feat/persistent-agent at 5f2c9e0d4b7a1c3e8f6a2b9d0c4e7f1a3b5d8c2e."
+    },
+    {
+      "name": "a deployment in an error state",
+      "gate": "preflight",
+      "patch": {
+        "deployments": [
+          {
+            "profile": "s",
+            "sha": "5f2c9e0d4b7a1c3e8f6a2b9d0c4e7f1a3b5d8c2e",
+            "facts": {
+              "id": "dpl_TrialS1",
+              "project": "signloop",
+              "target": "preview",
+              "ref": "feat/persistent-agent",
+              "sha": "5f2c9e0d4b7a1c3e8f6a2b9d0c4e7f1a3b5d8c2e",
+              "readyState": "ERROR"
+            }
+          }
+        ]
+      },
+      "expect": "Refusing: deployment dpl_TrialS1 is not a preview of feat/persistent-agent at 5f2c9e0d4b7a1c3e8f6a2b9d0c4e7f1a3b5d8c2e."
+    },
+    {
+      "name": "the branch database is production's (pooled and direct hosts compare equal)",
+      "gate": "preflight",
+      "patch": {
+        "database": {
+          "branchUrl": "postgresql://trial:fixture@ep-production-222222-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require"
+        }
+      },
+      "expect": "Refusing: the branch database host matches production's."
+    },
+    {
+      "name": "the branch database is not migrated to the trial commit",
+      "gate": "preflight",
+      "patch": {
+        "database": {
+          "latestMigration": "036_calendar_invitation.sql"
+        }
+      },
+      "expect": "Refusing: the branch database's newest migration is 036_calendar_invitation.sql, not 043_browser_sessions.sql."
+    },
+    {
+      "name": "other owners' active runs in the branch copy",
+      "gate": "preflight",
+      "patch": {
+        "database": {
+          "foreignActiveRuns": 2
+        }
+      },
+      "expect": "Refusing: 2 active runs of other owners exist in the branch database. No sweep was sent."
+    },
+    {
+      "name": "a trial owner without an application user",
+      "gate": "preflight",
+      "patch": {
+        "database": {
+          "ownerMappings": {
+            "D": 0
+          }
+        }
+      },
+      "expect": "Refusing: trial owner D does not map to exactly one application user."
+    },
+    {
+      "name": "a Blob path outside the trial prefix",
+      "gate": "preflight",
+      "patch": {
+        "blob": {
+          "probe": "uploads/0f8e1c2a-0000-4000-8000-000000000000"
+        }
+      },
+      "expect": "Refusing: uploads/0f8e1c2a-0000-4000-8000-000000000000 is outside the trial prefix."
+    },
+    {
+      "name": "a Blob path that climbs out of the prefix",
+      "gate": "preflight",
+      "patch": {
+        "blob": {
+          "probe": "trial-0123abcd/../uploads/x"
+        }
+      },
+      "expect": "Refusing: trial-0123abcd/../uploads/x is outside the trial prefix."
+    },
+    {
+      "name": "the trial prefix already holds objects",
+      "gate": "preflight",
+      "patch": {
+        "blob": {
+          "objects": 3
+        }
+      },
+      "expect": "Refusing: the trial prefix trial-0123abcd/ already holds objects."
+    },
+    {
+      "name": "a team allowance below twice the block's estimate",
+      "gate": "preflight",
+      "patch": {
+        "allowance": {
+          "teamUsed": {
+            "functionInvocations": 999995
+          }
+        }
+      },
+      "expect": "Refusing: functionInvocations (team allowance) leaves less than twice this block's estimate."
+    },
+    {
+      "name": "a trial cap below twice the block's estimate",
+      "gate": "preflight",
+      "patch": {
+        "allowance": {
+          "trialUsed": {
+            "primaryCalls": 1499
+          }
+        }
+      },
+      "expect": "Refusing: primaryCalls leaves less than twice this block's estimate."
+    },
+    {
+      "name": "the preview database's Workflow units are used up (X13, start reserve kept)",
+      "gate": "preflight",
+      "patch": {
+        "allowance": {
+          "workflowUnitsUsedToday": 1990
+        }
+      },
+      "expect": "Refusing: workflowUnits leaves less than twice this block's estimate."
+    },
+    {
+      "name": "the block would still run at 04:17 UTC with no pull request",
+      "gate": "preflight",
+      "patch": {
+        "now": "2026-12-20T03:50:00Z"
+      },
+      "expect": "Refusing: this block would still run at 04:17 UTC and no pull request is open for the branch."
+    },
+    {
+      "name": "an open draft pull request keeps the previews across 04:17 UTC",
+      "gate": "preflight",
+      "patch": {
+        "now": "2026-12-20T03:50:00Z",
+        "allowance": {
+          "prOpen": true
+        }
+      },
+      "expect": null
+    },
+    {
+      "name": "an enrolled owner without task access",
+      "gate": "preflight",
+      "patch": {
+        "access": {
+          "E": null
+        }
+      },
+      "expect": "Refusing: owner E has no task access on this deployment."
+    },
+    {
+      "name": "new task starts closed on the deployment",
+      "gate": "preflight",
+      "patch": {
+        "access": {
+          "A": {
+            "automatic": false,
+            "paused": "closed"
+          }
+        }
+      },
+      "expect": "Refusing: owner A cannot start tasks on this deployment: starts are closed."
+    },
+    {
+      "name": "the negative control has task access",
+      "gate": "preflight",
+      "patch": {
+        "access": {
+          "C": {
+            "automatic": false
+          }
+        }
+      },
+      "expect": "Refusing: owner C has task access on this deployment and must not."
+    },
+    {
+      "name": "the in-deployment upload did not parse",
+      "gate": "preflight",
+      "patch": {
+        "upload": {
+          "status": 401,
+          "body": {
+            "error": "Unauthorized"
+          }
+        }
+      },
+      "expect": "Refusing: the 2 KB upload as owner A did not parse on this deployment."
+    },
+    {
+      "name": "the upload answered 200 without a file in the body",
+      "gate": "preflight",
+      "patch": {
+        "upload": {
+          "body": {
+            "file": null
+          }
+        }
+      },
+      "expect": "Refusing: the 2 KB upload as owner A did not parse on this deployment."
+    },
+    {
+      "name": "Preview registers Langfuse tracing",
+      "gate": "preflight",
+      "patch": {
+        "previewEnvNames": [
+          "LANGFUSE_PUBLIC_KEY",
+          "PRIMARY_LLM_MODEL"
+        ]
+      },
+      "expect": "Refusing: Preview has LANGFUSE_* variables, so previews would register tracing."
+    },
+    {
+      "name": "three primary usage-limit failures in a row pause the trial",
+      "gate": "primary",
+      "failures": [
+        {
+          "status": 429
+        },
+        {
+          "status": null,
+          "usageLimit": true
+        },
+        {
+          "status": 429
+        }
+      ],
+      "expect": "Paused: the primary model failed three times in a row with a usage limit."
+    },
+    {
+      "name": "a success between failures does not pause",
+      "gate": "primary",
+      "failures": [
+        {
+          "status": 429
+        },
+        null,
+        {
+          "status": 429
+        },
+        {
+          "status": 429
+        }
+      ],
+      "expect": null
+    },
+    {
+      "name": "an active run is inspected before its payloads are deleted",
+      "gate": "activeRun",
+      "runId": "1b4e28ba-2fa1-41d2-883f-0016d3cca427",
+      "active": true,
+      "expect": "Warning: run 1b4e28ba-2fa1-41d2-883f-0016d3cca427 is still active. Its Workflow payloads are deleted when it ends; inspect it now."
+    },
+    {
+      "name": "an ended run needs no warning",
+      "gate": "activeRun",
+      "runId": "1b4e28ba-2fa1-41d2-883f-0016d3cca427",
+      "active": false,
+      "expect": null
+    },
+    {
+      "name": "reader conformance: a Jina read missing a frozen fact stops the trial",
+      "gate": "reader",
+      "pages": [
+        {
+          "url": "https://toml.io/en/v1.0.0",
+          "title": "TOML: Tom's Obvious Minimal Language",
+          "titleAliases": [
+            "TOML"
+          ],
+          "version": "1.0.0",
+          "person": "Tom Preston-Werner"
+        },
+        {
+          "url": "https://semver.org/",
+          "title": "Semantic Versioning 2.0.0",
+          "titleAliases": [],
+          "version": "2.0.0",
+          "person": "Tom Preston-Werner"
+        }
+      ],
+      "reads": [
+        {
+          "reader": "jina",
+          "url": "https://semver.org/",
+          "ok": true,
+          "content": "# Semantic Versioning 2.0.0\n\nCreated by Tom Preston-Werner."
+        },
+        {
+          "reader": "jina",
+          "url": "https://toml.io/en/v1.0.0",
+          "ok": true,
+          "content": "# TOML\n\nTom's Obvious Minimal Language, by Tom Preston-Werner."
+        }
+      ],
+      "expect": "Stopped: reader conformance failed for https://toml.io/en/v1.0.0 through jina. See rc.json."
+    },
+    {
+      "name": "reader conformance: a failed Firecrawl read stops the trial",
+      "gate": "reader",
+      "pages": [
+        {
+          "url": "https://semver.org/",
+          "title": "Semantic Versioning 2.0.0",
+          "titleAliases": [],
+          "version": "2.0.0",
+          "person": "Tom Preston-Werner"
+        }
+      ],
+      "reads": [
+        {
+          "reader": "firecrawl",
+          "url": "https://semver.org/",
+          "ok": false,
+          "content": ""
+        }
+      ],
+      "expect": "Stopped: reader conformance failed for https://semver.org/ through firecrawl. See rc.json."
+    },
+    {
+      "name": "reader conformance: every fact present passes",
+      "gate": "reader",
+      "pages": [
+        {
+          "url": "https://semver.org/",
+          "title": "Semantic Versioning 2.0.0",
+          "titleAliases": [],
+          "version": "2.0.0",
+          "person": "Tom Preston-Werner"
+        }
+      ],
+      "reads": [
+        {
+          "reader": "jina",
+          "url": "https://semver.org/",
+          "ok": true,
+          "content": "Semantic Versioning 2.0.0 by Tom Preston-Werner"
+        }
+      ],
+      "expect": null
+    }
+  ]
+}

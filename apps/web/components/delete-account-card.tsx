@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { ACCOUNT_DELETION_CONFIRMATION } from "@/lib/account-deletion";
 import { apiClient, getApiErrorMessage } from "@/lib/api-client";
+import { GOOGLE_CONNECTIONS_URL } from "@/components/calendar-connection";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -27,12 +28,30 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
-const REMOVED_DATA = [
-  "contracts, their uploaded files, and analyses",
-  "projects and their reference documents",
-  "saved chats, with their images and files",
-  "your settings",
-  "your SignLoop sign-in",
+const REMOVED_DATA: ReadonlyArray<[key: string, item: ReactNode]> = [
+  ["contracts", "contracts, their uploaded files, and analyses"],
+  ["projects", "projects and their reference documents"],
+  ["chats", "saved chats, with their images and files"],
+  [
+    "calendar",
+    // Deletion signs the owner out and never reports Google's answer, so the
+    // instruction rests on what the owner can check on Google's page.
+    <>
+      your Google Calendar connection, if you have one. SignLoop asks Google to
+      revoke its access. If SignLoop is still listed in your{" "}
+      <a
+        href={GOOGLE_CONNECTIONS_URL}
+        target="_blank"
+        rel="noreferrer noopener"
+        className="text-primary-text underline underline-offset-2"
+      >
+        Google Account&apos;s third-party connections
+      </a>{" "}
+      afterwards, remove it there.
+    </>,
+  ],
+  ["settings", "your settings"],
+  ["sign-in", "your SignLoop sign-in"],
 ];
 
 /** Settings' danger section: deletes the account behind a typed confirmation. */
@@ -86,8 +105,8 @@ export function DeleteAccountCard() {
                   <div className="space-y-2">
                     <p>This immediately and permanently deletes:</p>
                     <ul className="list-disc space-y-1 pl-5">
-                      {REMOVED_DATA.map((item) => (
-                        <li key={item}>{item}</li>
+                      {REMOVED_DATA.map(([key, item]) => (
+                        <li key={key}>{item}</li>
                       ))}
                     </ul>
                     <p>

@@ -6,7 +6,7 @@ import type {
   ServiceStatus,
   UsageResponse,
 } from "@/lib/inference-policy";
-import { formatDate, isRecord } from "@/lib/utils";
+import { formatDate, isRecord, isUuid } from "@/lib/utils";
 
 // Client side of GET /api/usage and the quota that chat and analysis responses carry.
 
@@ -24,6 +24,10 @@ const ADMISSION_REASONS: readonly AdmissionReason[] = [
 
 function isCount(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+function isPausedReason(value: unknown): value is "closed" | "allowance" {
+  return value === "closed" || value === "allowance";
 }
 
 function isInstant(value: unknown): value is string {
@@ -60,7 +64,32 @@ export function parseUsageResponse(value: unknown): UsageResponse | null {
           item === "chat" || item === "analysis",
       )
     : [];
-  return account && service ? { account, shared, service } : null;
+  const tasks =
+    isRecord(value.tasks) && typeof value.tasks.automatic === "boolean"
+      ? {
+          automatic: value.tasks.automatic,
+          ...(isRecord(value.tasks.calendar) &&
+            typeof value.tasks.calendar.id === "string" &&
+            isUuid(value.tasks.calendar.id) &&
+            typeof value.tasks.calendar.email === "string" &&
+            value.tasks.calendar.email.length <= 254 &&
+            typeof value.tasks.calendar.send === "boolean"
+              ? { calendar: { id:value.tasks.calendar.id,email:value.tasks.calendar.email,send:value.tasks.calendar.send } }
+              : {}),
+          ...(value.tasks.contracts === true ? { contracts: true } : {}),
+          ...(value.tasks.files === true ? { files: true } : {}),
+          ...(value.tasks.files === true && value.tasks.compute === true
+            ? { compute: true }
+            : {}),
+          ...(value.tasks.escalation === true ? { escalation: true } : {}),
+          ...(isPausedReason(value.tasks.paused)
+            ? { paused: value.tasks.paused }
+            : {}),
+        }
+      : undefined;
+  return account && service
+    ? { account, shared, service, ...(tasks ? { tasks } : {}) }
+    : null;
 }
 
 export type AdmissionRejectionDetails = {

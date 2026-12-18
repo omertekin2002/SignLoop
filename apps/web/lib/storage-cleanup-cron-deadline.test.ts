@@ -5,11 +5,13 @@ const {
   claimStorageDeletions,
   completeStorageDeletion,
   deferStorageDeletion,
+  recoverTasks,
 } = vi.hoisted(() => ({
   del: vi.fn(),
   claimStorageDeletions: vi.fn(),
   completeStorageDeletion: vi.fn(),
   deferStorageDeletion: vi.fn(),
+  recoverTasks: vi.fn(),
 }));
 
 vi.mock("@vercel/blob", () => ({ del, put: vi.fn() }));
@@ -18,6 +20,8 @@ vi.mock("@/lib/server-db", () => ({
   completeStorageDeletion,
   deferStorageDeletion,
 }));
+// The daily chat task sweep runs beside cleanup; it must not change cleanup's bounds.
+vi.mock("@/lib/chat-runs/dispatch", () => ({ recoverTasks }));
 
 import { GET } from "@/app/api/cron/storage-cleanup/route";
 
@@ -60,6 +64,7 @@ it("bounds real cron batches, aborts slow Blob requests, and settles every claim
     new Promise<void>((resolve) => setTimeout(resolve, 100));
   completeStorageDeletion.mockImplementation(acknowledge);
   deferStorageDeletion.mockImplementation(acknowledge);
+  recoverTasks.mockResolvedValue({ claimed: 2, started: 1, failed: true });
 
   const result = GET(
     new Request("http://localhost/api/cron/storage-cleanup", {
@@ -74,7 +79,9 @@ it("bounds real cron batches, aborts slow Blob requests, and settles every claim
     completed: 28,
     batches: 2,
     moreMayRemain: true,
+    recovery: { claimed: 2, started: 1 },
   });
+  expect(recoverTasks).toHaveBeenCalledTimes(1);
   expect(claimStorageDeletions).toHaveBeenCalledTimes(2);
   expect(del).toHaveBeenCalledTimes(32);
   expect(completeStorageDeletion).toHaveBeenCalledTimes(28);

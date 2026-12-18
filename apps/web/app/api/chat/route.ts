@@ -17,7 +17,7 @@ import {
   type ChatToolActivity,
   type ChatToolApprovalResponse,
 } from "@/lib/chat";
-import { chatToolApprovalSecret } from "@/lib/chat-engine-config";
+import { chatToolApprovalSecret, chatToolSelectionEnabled } from "@/lib/chat-engine-config";
 import {
   MAX_APPROVAL_REASON_CHARACTERS,
   MAX_PENDING_APPROVALS,
@@ -73,6 +73,7 @@ import {
   type ChatQuoteChecks,
   type QuoteCheck,
 } from "@/lib/chat-quote-checks";
+import { checkReplyQuotations } from "@/lib/check-reply-quotations";
 import { isContractToolName } from "@/lib/contract-evidence";
 import type { ChatPlan } from "@/lib/chat-plan";
 import {
@@ -93,11 +94,13 @@ import {
   type AdmissionReason,
 } from "@/lib/inference-policy";
 import { generateChatTitle } from "@/lib/chat-title";
+import { suggestedBudget, validChoice } from "@/lib/chat-runs/choice";
+import { taskAccess, taskContractsEnabled } from "@/lib/chat-runs/policy";
 import { GenerationTimings } from "@/lib/generation-timings";
 
 const CHAT_SYSTEM_PROMPT = `
-You are SignLoop's legal contract assistant.
-Help users understand contract language in clear, practical terms.
+You are SignLoop's assistant. Help with the user's task directly, including writing, research, calculations and document work.
+When the task concerns a contract, explain its language in clear, practical terms.
 
 Guidelines:
 - Keep responses concise and structured.
@@ -575,38 +578,6 @@ async function verifyFocusedReplyQuotations(input: {
 }
 
 /**
- * Check each quotation in a finished reply about one contract against that contract's current
- * text, as the analysis checks its quotations, but over the whole text. It makes no model call and
- * spends no quota. The text is loaded, owner-scoped and under the turn's lease, only when the turn
- * was focused and the reply quotes something. Any failure, such as the contract being deleted
- * mid-turn, gives null: the reply is then saved without checks, never failed or lost.
- */
-async function checkReplyQuotations(input: {
-  userId: string | null;
-  focusContract: ChatFocusContractRecord | null;
-  reply: string;
-}): Promise<ChatQuoteChecks | null> {
-  if (!input.userId || !input.focusContract) return null;
-  try {
-    const quotations = extractQuotations(input.reply);
-    if (!quotations.length) return null;
-    const contract = await getContractTextForUser(
-      input.userId,
-      input.focusContract.id,
-    );
-    if (!contract?.text) return null;
-    return {
-      contractId: input.focusContract.id,
-      revision: contract.revision,
-      checks: checkQuotations(quotations, contract.text),
-    };
-  } catch (error) {
-    console.error("Chat quotation check failed:", error);
-    return null;
-  }
-}
-
-/**
  * Record the checked contract revision in `contractEvidence` whenever a quotation matched it, so
  * replay invalidation and contract-deletion scrubbing catch focused replies even when the model
  * echoed contract text without calling `read_contract`.
@@ -1076,6 +1047,81 @@ export async function POST(req: Request) {
           { status: 401 },
         );
     }
+    // The task option is also the client's declaration that it understands
+    // the web-only acknowledgement event. Legacy requests stay request-scoped.
+    const choice = isRecord(body) ? body.task : undefined;
+    const compute = isRecord(body) ? body.taskCompute : undefined;
+    const calendar = isRecord(body) ? body.taskCalendar : undefined;
+    let calendarSelection;
+    if (calendar !== undefined) {
+      const { calendarSelection: schema } = await import("@/lib/chat-runs/calendar/access");
+      const parsed = schema.safeParse(calendar);
+      if (!parsed.success || (choice !== 30 && choice !== 60) || compute || requestedFocusId || latestUserMessage?.fileIds?.length)
+        return NextResponse.json({error:"Choose a timed calendar task in a general saved chat without files or code."}, {status:400});
+      calendarSelection = parsed.data;
+    }
+    if (compute !== undefined && (compute !== true || (choice !== 30 && choice !== 60)))
+      return NextResponse.json({ error: "Choose a timed task to run code." }, { status: 400 });
+    if (choice !== undefined && req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+      return NextResponse.json({ error: "Send a JSON task request." }, { status: 415 });
+    if (choice !== undefined &&
+        (!validChoice(choice) || !userId || isTemporaryChat || isResume ||
+          !turnId || !isRecord(body) || body.stream !== true)) {
+      return NextResponse.json({ error: "Tasks require a saved, named, streaming turn." }, { status: 400 });
+    }
+    if (userId && turnId && latestUserMessage && choice !== undefined) {
+      const routed = choice === "auto" && !requestedFocusId && Boolean(taskAccess(userId)?.automatic);
+      const budget = choice === 30 || choice === 60 ? choice
+        : routed ? suggestedBudget(latestUserMessage.content) : null;
+      // Content-free routing label for "Generation timings" (scripts/short-latency-report.ts).
+      // "auto-*" only when the rule ran: a `task: "auto"` turn it did not route (automatic
+      // selection off, or a contract chat) carries no label.
+      if (taskAccess(userId) && (choice !== "auto" || routed))
+        timings.selection = choice === "short" ? "short" : routed ? (budget ? "auto-task" : "auto-short") : "task";
+      if (budget) {
+        if (requestedFocusId && (compute || !taskContractsEnabled(userId))) return NextResponse.json({ error: "Use a quick reply in this contract chat." }, { status: 400 });
+        const { acceptRun, getRunSnapshot, RunError } = await import("@/lib/chat-runs/store");
+        const { taskFailure, taskJson, taskReceipt, missingRun, eventHeaders } = await import("@/lib/chat-runs/http");
+        try {
+          const accepted = await acceptRun(
+            { userId, threadId }, turnId, {
+              text: latestUserMessage.content,
+              files: (latestUserMessage.fileIds ?? []).map((id) => ({ id })),
+              budgetMinutes: budget,
+              ...(requestedFocusId ? { focusContractId: requestedFocusId } : {}),
+              ...(compute === true ? { compute: true } : {}),
+              ...(calendarSelection ? {calendar:calendarSelection}:{}),
+            }, operationSignal,
+          );
+          if ("replay" in accepted) {
+            timings.outcome = "reused";
+            return new Response(JSON.stringify({ type: "done", ...toReplayedTurnResult(accepted.replay) }) + "\n",
+              { headers: eventHeaders });
+          }
+          // Dispatch after commit even if the observer has already gone away.
+          // The outbox remains due after an unavailable or ambiguous start.
+          const { dispatchTask } = await import("@/lib/chat-runs/dispatch");
+          await dispatchTask(accepted.id);
+          const snapshot = await getRunSnapshot(userId, accepted.id);
+          if (!snapshot) return missingRun();
+          timings.outcome = accepted.duplicate ? "reused" : "success";
+          return taskReceipt({
+            id: snapshot.id, threadId: snapshot.threadId, turnId, status: snapshot.status,
+          }, accepted.quota);
+        } catch (error) {
+          // The slot and guests come only from the composer's fields. When
+          // acceptance refuses them, name the first problem and its field so
+          // the composer can show it there. A retry of a turn already accepted
+          // replays above, even once its slot has started.
+          if (calendarSelection && error instanceof RunError && error.code === "calendar") {
+            const { calendarProblem } = await import("@/lib/chat-runs/calendar/access");
+            const problem = await calendarProblem(userId, calendarSelection).catch(() => null);
+            if (problem) return taskJson({ error: problem.problem, field: problem.field }, 400);
+          }
+          return taskFailure(error);
+        }
+      }
+    }
     let inputFiles: ChatFileInfo[] = [];
     let currentDocuments: ChatUpload[] = [];
     // Files from earlier saved turns that this turn's context reads.
@@ -1119,6 +1165,24 @@ export async function POST(req: Request) {
       release = await timings.measure("lease", () =>
         claimGenerationOperation(userId, "chat", threadId, CHAT_LEASE_SECONDS),
       );
+      if (!release && choice !== undefined && turnId && latestUserMessage && !requestedFocusId) {
+        // A lost acknowledgement can be retried after the automatic routing
+        // switch changes. Never take another lease or charge on this path.
+        const { getActiveRunId, getRunSnapshot, inputDigest } = await import("@/lib/chat-runs/store");
+        const run = await getActiveRunId({ userId, threadId });
+        if (run?.turnId === turnId) {
+          const existing = await getRunSnapshot(userId, run.id);
+          if (existing && inputDigest(existing.input) === inputDigest({
+            text: latestUserMessage.content,
+            files: (latestUserMessage.fileIds ?? []).map((id) => ({ id })),
+            budgetMinutes: existing.input.budgetMinutes,
+          })) {
+            timings.outcome = "reused";
+            const { taskReceipt } = await import("@/lib/chat-runs/http");
+            return taskReceipt({ ...run, threadId: existing.threadId, status: existing.status });
+          }
+        }
+      }
       if (!release)
         return NextResponse.json(
           { error: "A reply is already running in this chat." },
@@ -1693,6 +1757,11 @@ export async function POST(req: Request) {
       enableUrlReader: enableWebSearch,
       enableHttpFetch: enableWebSearch,
       contractsUserId: userId,
+      toolSelection: chatToolSelectionEnabled() ? {
+        resuming: isApprovalResume
+          ? pendingAssistantMessage?.pendingApprovals?.map(({ tool }) => tool)
+          : undefined,
+      } : undefined,
       focusContract,
       enableContractWrites,
       beforeContractWrite,
@@ -1736,6 +1805,8 @@ export async function POST(req: Request) {
           : appendWebSourcesToMessage(message, webSearch?.sources ?? [], {
               readThisTurn: readSources,
               figures,
+              unmatchedFigureNotice:
+                "_The source text does not show these figures directly. Check the calculations before relying on them._",
             });
 
       const [quoteChecks, title] = await Promise.all([

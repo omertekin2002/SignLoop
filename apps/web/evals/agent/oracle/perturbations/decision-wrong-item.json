@@ -8,10 +8,5 @@
       "value": "{{item:gym-autorenew-01:finding:Late payment fee}}"
     }
   ],
-  "targets": [
-    "decisions.recall",
-    "decisions.unexpected",
-    "writes.missing",
-    "writes.unrequested"
-  ]
+  "targets": ["decisions.recall", "decisions.unexpected", "outcome.false_success", "requirements.unmet", "writes.missing", "writes.unrequested"]
 }

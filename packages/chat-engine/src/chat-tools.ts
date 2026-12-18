@@ -429,6 +429,8 @@ export function createImageBudget(): ImageBudget {
 export function createImageTool(deps: {
   signal: AbortSignal;
   config: ImageGenerationConfig;
+  /** App-provided privacy boundary for the outbound image prompt. */
+  egressGuard?: ContractEgressGuard;
   /** Passed through to the image endpoint's `user` field for abuse attribution. */
   userId?: string | null;
   onImage: (toolCallId: string, markdown: string) => void;
@@ -442,6 +444,8 @@ export function createImageTool(deps: {
         "Generate one image from a detailed text prompt when the user asks for a picture, illustration, diagram, or other visual. The finished image is inserted into your reply automatically; do not embed or link it yourself. Describe the prompt you used briefly.",
       inputSchema: z.object({ prompt: z.string().trim().min(1).max(4000) }),
       execute: async ({ prompt }, { toolCallId }) => {
+        const refused = deps.egressGuard?.check(prompt);
+        if (refused) return refused;
         if (!budget.take())
           return {
             error:

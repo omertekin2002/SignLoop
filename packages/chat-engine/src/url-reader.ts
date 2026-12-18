@@ -21,9 +21,45 @@ export type UrlReaderConfig = {
   /** Preferred hosted reader; Jina Reader is the fallback and also works without a key. */
   firecrawlApiKey?: string | null;
   jinaApiKey?: string | null;
+  /** Keep a fallback's upstream error text out of a durable worker's logs. */
+  quietFallback?: boolean;
+  /** Send Jina Reader `DNT: 1`, which asks it not to cache the request's result. Off by default. */
+  jinaDoNotTrack?: boolean;
+  /** Treat a Firecrawl scrape whose origin returned HTTP 4xx/5xx as unavailable without falling back to Jina. Off by default. */
+  failOnOriginError?: boolean;
 };
 
+/** The provider status is distinct from the origin site's response. */
+class ReaderResponseError extends Error {
+  readonly status: number;
+  readonly retryAfter: string | null;
+  constructor(provider: string, response: Response) {
+    super(`${provider} responded with ${response.status}`);
+    this.status = response.status;
+    this.retryAfter = response.headers.get("retry-after");
+    void response.body?.cancel().catch(() => {});
+  }
+}
+
+/** The origin site returned an HTTP error, reported in metadata by a reader that answered 200. */
+class OriginStatusError extends Error {
+  readonly status: number;
+  constructor(provider: string, status: number) {
+    super(`${provider} reported origin HTTP ${status}`);
+    this.status = status;
+  }
+}
+
 export class UrlReadError extends Error {
+  get status() {
+    return this.cause instanceof ReaderResponseError ||
+      this.cause instanceof OriginStatusError
+      ? this.cause.status
+      : undefined;
+  }
+  get retryAfter() {
+    return this.cause instanceof ReaderResponseError ? this.cause.retryAfter : undefined;
+  }
   constructor(
     message: string,
     readonly publicMessage: string,
@@ -77,6 +113,7 @@ function sanitizeTitle(value: unknown, fallback: string): string {
 async function readWithFirecrawl(
   url: URL,
   apiKey: string,
+  failOnOriginError: boolean,
   signal: AbortSignal,
 ): Promise<Omit<ReadUrlResult, "truncated">> {
   const response = await fetch(FIRECRAWL_SCRAPE_URL, {
@@ -95,14 +132,24 @@ async function readWithFirecrawl(
     signal,
   });
   if (!response.ok)
-    throw new Error(`Firecrawl responded with ${response.status}`);
+    throw new ReaderResponseError("Firecrawl", response);
   const payload = (await readBoundedJson(response, signal)) as {
     success?: boolean;
     data?: {
       markdown?: string;
-      metadata?: { title?: string };
+      metadata?: { title?: string; statusCode?: number };
     };
   };
+  const originStatus = payload.data?.metadata?.statusCode;
+  if (
+    failOnOriginError &&
+    payload.success &&
+    typeof originStatus === "number" &&
+    Number.isInteger(originStatus) &&
+    originStatus >= 400
+  ) {
+    throw new OriginStatusError("Firecrawl", originStatus);
+  }
   const content = payload.data?.markdown?.trim();
   if (!payload.success || !content)
     throw new Error("Firecrawl returned no markdown");
@@ -118,6 +165,7 @@ async function readWithFirecrawl(
 async function readWithJina(
   url: URL,
   apiKey: string | null,
+  doNotTrack: boolean,
   signal: AbortSignal,
 ): Promise<Omit<ReadUrlResult, "truncated">> {
   const response = await fetch(`${JINA_READER_URL}${url.href}`, {
@@ -125,11 +173,12 @@ async function readWithJina(
       Accept: "application/json",
       "X-Return-Format": "markdown",
       ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...(doNotTrack ? { DNT: "1" } : {}),
     },
     signal,
   });
   if (!response.ok)
-    throw new Error(`Jina Reader responded with ${response.status}`);
+    throw new ReaderResponseError("Jina Reader", response);
   const payload = (await readBoundedJson(response, signal)) as {
     data?: { title?: string; content?: string };
   };
@@ -160,16 +209,26 @@ export async function readUrl(
     let result: Omit<ReadUrlResult, "truncated"> | null = null;
     if (firecrawlKey) {
       try {
-        result = await readWithFirecrawl(url, firecrawlKey, signal);
+        result = await readWithFirecrawl(
+          url,
+          firecrawlKey,
+          options?.config?.failOnOriginError === true,
+          signal,
+        );
       } catch (error) {
-        if (signal.aborted) throw error;
-        console.warn(
+        if (signal.aborted || error instanceof OriginStatusError) throw error;
+        if (!options?.config?.quietFallback) console.warn(
           "Firecrawl read failed, falling back to Jina:",
           getErrorMessage(error),
         );
       }
     }
-    result ??= await readWithJina(url, jinaKey, signal);
+    result ??= await readWithJina(
+      url,
+      jinaKey,
+      options?.config?.jinaDoNotTrack === true,
+      signal,
+    );
     const truncated = result.content.length > MAX_PAGE_CHARACTERS;
     return {
       ...result,

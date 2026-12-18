@@ -20,10 +20,12 @@ const IMAGE_CONTENT_TYPES: Record<string, string> = {
 };
 
 /** Stage up to four supported files in the composer; uploading waits for message submission. */
-export function chatAttachmentAdapter(): AttachmentAdapter {
+export function chatAttachmentAdapter(compute = false): AttachmentAdapter {
   const pending = new Set<string>();
   return {
-    accept: CHAT_FILE_ACCEPT,
+    accept: compute
+      ? CHAT_FILE_ACCEPT + ",.csv,.xlsx,.py,.js"
+      : CHAT_FILE_ACCEPT,
     /** Validate a selected file and reserve one composer attachment slot. */
     async add({ file }) {
       if (pending.size >= 4) {
@@ -31,12 +33,19 @@ export function chatAttachmentAdapter(): AttachmentAdapter {
         throw new Error("Attach at most four files per message.");
       }
       if (
-        !/\.(pdf|txt|md|markdown|docx|png|jpe?g|webp)$/i.test(file.name) ||
+        (!/\.(pdf|txt|md|markdown|docx|png|jpe?g|webp)$/i.test(file.name) &&
+          !(
+            compute &&
+            /\.(csv|xlsx|py|js)$/i.test(file.name) &&
+            file.size <= 1024 * 1024
+          )) ||
         !file.size ||
         file.size > MAX_MULTIPART_UPLOAD_FILE_SIZE
       ) {
         const message =
-          "Attach a non-empty PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP up to 4 MB.";
+          compute && /\.(csv|xlsx|py|js)$/i.test(file.name)
+            ? "Attach a non-empty CSV, XLSX, Python or JavaScript file up to 1 MB."
+            : "Attach a non-empty PDF, TXT, Markdown, DOCX, PNG, JPEG, or WebP up to 4 MB.";
         toast.error(message);
         throw new Error(message);
       }

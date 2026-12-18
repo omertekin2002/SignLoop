@@ -1,3 +1,5 @@
+import { CITATION_MARKER } from "./chat-runs/replay-policy";
+import { MAX_SCREENSHOT, validScreenshot } from "./chat-runs/browser/png";
 import {
   analysisCoverageOf,
   CONTRACT_ANALYSIS_LIMIT,
@@ -37,8 +39,10 @@ import { parseChatQuoteChecks, type ChatQuoteChecks } from "@/lib/chat-quote-che
 import {
   parsePendingToolApprovals,
   type PendingToolApproval,
+  type TaskApproval,
   type ToolApprovalDecision,
 } from "@/lib/chat-approval";
+import { bindChatObject, loadChatBytes, stageChatObject, type FileBytes } from "@/lib/chat-file-storage";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
 import {
   parseChatPlan,
@@ -92,24 +96,54 @@ export async function claimGenerationOperation(
   kind: "contract" | "chat",
   id: string,
   seconds: number,
+  allowTaskReplay = false,
 ): Promise<(() => Promise<void>) | null> {
   await ensureSchema();
   const entityKey = `${kind}:${userId}:${canonicalUuid(id)}`;
   const token = randomUUID();
   const { rowCount } = await sql.query(
     `INSERT INTO generation_operations(entity_key, token, expires_at)
-     VALUES ($1, $2, clock_timestamp() + $3 * interval '1 second')
+     SELECT $1, $2, clock_timestamp() + $3 * interval '1 second'
+     WHERE $4 OR NOT EXISTS (
+       SELECT 1 FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
+       WHERE t.id=$5 AND t.user_id=$6 AND r.completed_at IS NULL
+     )
      ON CONFLICT (entity_key) DO UPDATE SET token = excluded.token, expires_at = excluded.expires_at
      WHERE generation_operations.expires_at < clock_timestamp() RETURNING token`,
-    [entityKey, token, seconds],
+    [entityKey, token, seconds, kind !== "chat" || allowTaskReplay, isUuid(id) ? id : null, userId],
   );
   if (!rowCount) return null;
-  return async () => {
+  const release = async () => {
     await sql.query(
       "DELETE FROM generation_operations WHERE entity_key = $1 AND token = $2",
       [entityKey, token],
     );
   };
+  if (kind !== "chat" || allowTaskReplay || !isUuid(id)) return release;
+  // A chat lease and a saved task exclude each other. The insert above cannot see a task whose
+  // acceptance has not committed yet. acceptRun (lib/chat-runs/store.ts) holds the thread row
+  // FOR UPDATE while it looks for a live lease and records its run, so wait for any such holder
+  // to finish, then look for the run again in a fresh statement. Either that acceptance read this
+  // lease, committed before the wait, and refused, or its run is visible now and the lease gives
+  // way. The lease commits before the wait (empty-thread cleanup relies on it), and the lock is
+  // held only for that one statement, so nothing waits while holding it.
+  try {
+    await sql.query(
+      "SELECT 1 FROM chat_threads WHERE id = $1 AND user_id = $2 FOR KEY SHARE",
+      [id, userId],
+    );
+    const task = await sql.query(
+      `SELECT 1 FROM chat_runs r JOIN chat_threads t ON t.id = r.thread_id
+       WHERE t.id = $1 AND t.user_id = $2 AND r.completed_at IS NULL LIMIT 1`,
+      [id, userId],
+    );
+    if (!task.rowCount) return release;
+  } catch (error) {
+    await release().catch(() => {});
+    throw error;
+  }
+  await release();
+  return null;
 }
 
 // Admission windows: a clock hour per principal and a UTC day service-wide. Quota reports read the
@@ -596,6 +630,11 @@ export type ChatMessageRole = "system" | "user" | "assistant";
 export type ChatTurnInterruption = "stopped" | "error";
 
 export type ChatMessageRecord = {
+  /** Unverified excerpts for task context only. Never part of an SDK exchange or source catalog. */
+  temporaryReads?: string;
+  /** Fetch job evidence on demand from a saved assistant reply. */
+  computation?: { id: string; threadId: string };
+  taskDetails?: { id: string; threadId: string; kind: "browser" };
   files?: ChatFileInfo[];
   agentMessages?: import("ai").ModelMessage[];
   contractEvidence?: ContractEvidence[];
@@ -624,6 +663,14 @@ export type ChatMessageRecord = {
   pendingApprovals?: PendingToolApproval[];
   /** Set on an assistant reply that ran out of time partway; Continue resumes it in place. */
   paused?: "out_of_time";
+  /**
+   * Set on a paused reply that was continued as a background task: without a status while the
+   * task runs, with one once it ended (the reply then holds the task's answer, or is paused again).
+   */
+  escalated?: {
+    runId: string;
+    status?: "completed" | "partial" | "blocked" | "cancelled" | "failed";
+  };
 };
 
 export type ChatThreadSummaryRecord = {
@@ -636,6 +683,7 @@ export type ChatThreadSummaryRecord = {
 };
 
 export type ChatThreadDetailRecord = {
+  activeRun?: { id: string; turnId: string };
   id: string;
   userId: string;
   title: string;
@@ -1673,7 +1721,7 @@ export async function getContractMetaForUser(
 const CONTRACT_CONTENT_REVISION = `'sha256:' || encode(digest(convert_to(coalesce(text_content, ''), 'UTF8'), 'sha256'), 'hex')`;
 // The same identity as stored with the text (migration 028's trigger keeps text_revision equal to
 // the expression above whenever the text is written); the expression covers a row without one.
-const CONTRACT_TEXT_REVISION = `coalesce(text_revision, ${CONTRACT_CONTENT_REVISION})`;
+export const CONTRACT_TEXT_REVISION = `coalesce(text_revision, ${CONTRACT_CONTENT_REVISION})`;
 const CONTRACT_UPDATED_REVISION = `to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
 
 export type ChatContractSummaryRecord = {
@@ -1718,7 +1766,8 @@ export async function getChatFocusContractForUser(
 /*
  * The contract a saved thread is about is the `focusContractId` on its earliest user message that
  * carries one, so a later turn naming another id never moves it. chat_threads.focus_contract_id
- * stores exactly that text: migration 028's triggers on chat_messages recompute it by that rule
+ * stores exactly that text. While a first focused task is in progress, the pending user message
+ * supplies its focus. Migration 028's triggers on chat_messages recompute it by the same rule
  * whenever a message that could decide it is written or removed. Both a thread's restored focus
  * and a contract's chat list read the column, so the two cannot disagree.
  */
@@ -2181,6 +2230,65 @@ export async function getContractWithLatestAnalysisResultForUser(
   };
 }
 
+/** The owner's contract as an approved change finds it, read under the contract's row lock. */
+export type ContractMutationLock = {
+  title: string;
+  /** The text revision, as getContractRevisionForUser reports it. */
+  revision: string;
+  /** The latest analysis and the text revision it names (null when it names none). */
+  latestAnalysis: { id: string; sourceRevision: string | null } | null;
+};
+
+/**
+ * Lock the owner's contract inside the caller's open transaction on `client` before an approved
+ * change. It share-locks the owner's application_users row first (fencing deleteAccountForUser, in
+ * its lock order), then locks the contract row FOR UPDATE, which holds off uploads, analysis
+ * creation and deletion, and contract deletion until that transaction ends. The latest analysis is
+ * read in a separate statement, so READ COMMITTED takes a fresh snapshot once the lock is granted.
+ * Null when the owner or the contract is gone or not theirs. It never begins, commits or rolls back.
+ */
+export async function lockContractMutationTarget(
+  client: VercelPoolClient,
+  userId: string,
+  contractId: string,
+): Promise<ContractMutationLock | null> {
+  // A malformed id would fail the uuid comparison and abort the caller's transaction.
+  if (!isUuid(contractId)) return null;
+  const { rowCount: ownerExists } = await client.query(
+    "SELECT id FROM application_users WHERE id = $1 FOR SHARE",
+    [userId],
+  );
+  if (!ownerExists) return null;
+  const { rows: contracts } = await client.query<{ title: string; revision: string }>(
+    `SELECT title, ${CONTRACT_TEXT_REVISION} AS revision
+     FROM contracts
+     WHERE id = $1 AND user_id = $2
+     FOR UPDATE`,
+    [contractId, userId],
+  );
+  const contract = contracts[0];
+  if (!contract) return null;
+  const { rows: analyses } = await client.query<{ id: string; source: unknown }>(
+    `SELECT id, result_json->'source' AS source
+     FROM analyses
+     WHERE contract_id = $1
+     ORDER BY created_at DESC, id DESC
+     LIMIT 1`,
+    [contractId],
+  );
+  const latest = analyses[0];
+  return {
+    title: contract.title,
+    revision: contract.revision,
+    latestAnalysis: latest
+      ? {
+          id: latest.id,
+          sourceRevision: analysisSourceRevision(contractId, { source: latest.source }),
+        }
+      : null,
+  };
+}
+
 export type SetContractJurisdictionResult =
   | ({ status: "saved" } & ContractJurisdictionRecord)
   /** Another save changed the confirmed jurisdiction after expectedUpdatedAt. */
@@ -2235,42 +2343,64 @@ export async function setContractJurisdictionForUser(input: {
     return rows[0] ?? null;
   }
 
-  const expected = input.expectedUpdatedAt;
-  const { rows } = await sql<ContractJurisdictionRecord>`
-    update contracts
-    set confirmed_jurisdiction = ${input.jurisdiction}::text,
+  return setContractJurisdictionWithClient(sql, {
+    userId: input.userId,
+    contractId: input.contractId,
+    jurisdiction: input.jurisdiction,
+    expectedUpdatedAt: input.expectedUpdatedAt,
+  });
+}
+
+/**
+ * setContractJurisdictionForUser's guarded save (with `expectedUpdatedAt`) on `client`, which may
+ * be a connection inside the caller's transaction: it never begins, commits or rolls back.
+ */
+export async function setContractJurisdictionWithClient(
+  client: Pick<VercelPoolClient, "query">,
+  input: {
+    userId: string;
+    contractId: string;
+    jurisdiction: string | null;
+    expectedUpdatedAt: string | null;
+  },
+): Promise<SetContractJurisdictionResult> {
+  const { rows } = await client.query<ContractJurisdictionRecord>(
+    `update contracts
+    set confirmed_jurisdiction = $1::text,
       jurisdiction_confirmed_at = case
-        when ${input.jurisdiction}::text is null then null
+        when $1::text is null then null
         else greatest(
           date_trunc('milliseconds', now()),
           coalesce(jurisdiction_confirmed_at, '-infinity'::timestamptz) + interval '1 millisecond'
         )
       end
-    where id = ${input.contractId}
-      and user_id = ${input.userId}
+    where id = $2
+      and user_id = $3
       and (
-        (${expected}::timestamptz is null and jurisdiction_confirmed_at is null)
+        ($4::timestamptz is null and jurisdiction_confirmed_at is null)
         or (
-          ${expected}::timestamptz is not null
+          $4::timestamptz is not null
           and date_trunc('milliseconds', jurisdiction_confirmed_at) =
-            date_trunc('milliseconds', ${expected}::timestamptz)
+            date_trunc('milliseconds', $4::timestamptz)
         )
       )
     returning
       confirmed_jurisdiction as "confirmedJurisdiction",
-      jurisdiction_confirmed_at as "jurisdictionConfirmedAt"
-  `;
+      jurisdiction_confirmed_at as "jurisdictionConfirmedAt"`,
+    [input.jurisdiction, input.contractId, input.userId, input.expectedUpdatedAt],
+  );
   const saved = rows[0];
   if (saved) return { status: "saved", ...saved };
-  const { rows: current } = await sql<ContractJurisdictionRecord>`
-    select
+  const { rows: current } = await client.query<ContractJurisdictionRecord>(
+    `select
       confirmed_jurisdiction as "confirmedJurisdiction",
       jurisdiction_confirmed_at as "jurisdictionConfirmedAt"
     from contracts
-    where id = ${input.contractId}
-      and user_id = ${input.userId}
-    limit 1
-  `;
+    where id = $1
+      and user_id = $2
+    limit 1`,
+    [input.contractId, input.userId],
+  );
   const row = current[0];
   return row ? { status: "conflict", ...row } : { status: "not_found" };
 }
@@ -2300,11 +2430,26 @@ export async function setContractPartyForUser(input: {
   expectedUpdatedAt?: string | null;
 }): Promise<SetContractPartyResult> {
   await ensureSchema();
+  return setContractPartyWithClient(sql, input);
+}
 
+/**
+ * setContractPartyForUser's checks and save on `client`, which may be a connection inside the
+ * caller's transaction: it never begins, commits or rolls back.
+ */
+export async function setContractPartyWithClient(
+  client: Pick<VercelPoolClient, "query">,
+  input: {
+    userId: string;
+    contractId: string;
+    party: string | null;
+    expectedUpdatedAt?: string | null;
+  },
+): Promise<SetContractPartyResult> {
   let latestAnalysisId: string | null = null;
   if (input.party !== null) {
-    const { rows } = await sql<{ analysisId: string | null; parties: unknown }>`
-      select latest.id as "analysisId", latest.parties
+    const { rows } = await client.query<{ analysisId: string | null; parties: unknown }>(
+      `select latest.id as "analysisId", latest.parties
       from contracts c
       left join lateral (
         select a.id, a.result_json->'parties' as parties
@@ -2313,10 +2458,11 @@ export async function setContractPartyForUser(input: {
         order by a.created_at desc, a.id desc
         limit 1
       ) latest on true
-      where c.id = ${input.contractId}
-        and c.user_id = ${input.userId}
-      limit 1
-    `;
+      where c.id = $1
+        and c.user_id = $2
+      limit 1`,
+      [input.contractId, input.userId],
+    );
     const row = rows[0];
     if (!row) return { status: "not_found" };
     if (!row.analysisId || !partyChoices(row.parties).includes(input.party)) {
@@ -2327,48 +2473,56 @@ export async function setContractPartyForUser(input: {
 
   const checkExpected = input.expectedUpdatedAt !== undefined;
   const expected = input.expectedUpdatedAt ?? null;
-  const { rows } = await sql<ContractPartyRecord>`
-    update contracts c
-    set confirmed_party = ${input.party}::text,
+  const { rows } = await client.query<ContractPartyRecord>(
+    `update contracts c
+    set confirmed_party = $1::text,
       party_confirmed_at = case
-        when ${input.party}::text is null then null
+        when $1::text is null then null
         else greatest(
           date_trunc('milliseconds', now()),
           coalesce(c.party_confirmed_at, '-infinity'::timestamptz) + interval '1 millisecond'
         )
       end
-    where c.id = ${input.contractId}
-      and c.user_id = ${input.userId}
+    where c.id = $2
+      and c.user_id = $3
       and (
-        ${latestAnalysisId}::uuid is null
+        $4::uuid is null
         or (
           select a.id
           from analyses a
           where a.contract_id = c.id
           order by a.created_at desc, a.id desc
           limit 1
-        ) = ${latestAnalysisId}::uuid
+        ) = $4::uuid
       )
       and (
-        not ${checkExpected}::boolean
-        or (${expected}::timestamptz is null and c.party_confirmed_at is null)
+        not $5::boolean
+        or ($6::timestamptz is null and c.party_confirmed_at is null)
         or (
-          ${expected}::timestamptz is not null
+          $6::timestamptz is not null
           and date_trunc('milliseconds', c.party_confirmed_at) =
-            date_trunc('milliseconds', ${expected}::timestamptz)
+            date_trunc('milliseconds', $6::timestamptz)
         )
       )
     returning
       c.confirmed_party as "confirmedParty",
-      c.party_confirmed_at as "partyConfirmedAt"
-  `;
+      c.party_confirmed_at as "partyConfirmedAt"`,
+    [
+      input.party,
+      input.contractId,
+      input.userId,
+      latestAnalysisId,
+      checkExpected,
+      expected,
+    ],
+  );
   const saved = rows[0];
   if (saved) return { status: "saved", ...saved };
   // Nothing updated: distinguish missing contract, concurrency conflict, and replaced analysis.
-  const { rows: still } = await sql<
+  const { rows: still } = await client.query<
     ContractPartyRecord & { latestAnalysisId: string | null }
-  >`
-    select
+  >(
+    `select
       c.confirmed_party as "confirmedParty",
       c.party_confirmed_at as "partyConfirmedAt",
       (
@@ -2379,10 +2533,11 @@ export async function setContractPartyForUser(input: {
         limit 1
       ) as "latestAnalysisId"
     from contracts c
-    where c.id = ${input.contractId}
-      and c.user_id = ${input.userId}
-    limit 1
-  `;
+    where c.id = $1
+      and c.user_id = $2
+    limit 1`,
+    [input.contractId, input.userId],
+  );
   const existing = still[0];
   if (!existing) return { status: "not_found" };
   if (
@@ -2457,33 +2612,15 @@ export async function saveContractNotesForUser(
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
-    // The first save is an owner-rooted insert: it share-locks the owner's application_users row
-    // (see deleteAccountForUser) and takes its owner from the contract itself.
-    const { rows } =
-      expectedUpdatedAt === null
-        ? await client.query<ContractNotesRecord>(
-            `INSERT INTO contract_notes(contract_id, user_id, acceptance_reasons, open_questions)
-             SELECT c.id, c.user_id, $3, $4
-             FROM contracts c JOIN application_users u ON u.id = c.user_id
-             WHERE c.id = $1 AND c.user_id = $2
-             FOR SHARE OF u
-             ON CONFLICT (contract_id) DO NOTHING
-             RETURNING ${CONTRACT_NOTES_COLUMNS}`,
-            [contractId, userId, notes.acceptanceReasons, notes.openQuestions],
-          )
-        : await client.query<ContractNotesRecord>(
-            `UPDATE contract_notes
-             SET acceptance_reasons = $3, open_questions = $4,
-               updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
-             WHERE contract_id = $1 AND user_id = $2 AND updated_at = $5::timestamptz
-             RETURNING ${CONTRACT_NOTES_COLUMNS}`,
-            [contractId, userId, notes.acceptanceReasons, notes.openQuestions, expectedUpdatedAt],
-          );
-    const saved = rows[0];
-    const current = saved ? null : await readContractNotes(client, userId, contractId);
+    const result = await saveContractNotesInTransaction(
+      client,
+      userId,
+      contractId,
+      notes,
+      expectedUpdatedAt,
+    );
     await client.query("COMMIT");
-    if (saved) return { status: "saved", notes: saved };
-    return current ? { status: "conflict", notes: current } : { status: "not_found" };
+    return result;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     // The contract was deleted between the ownership check and the insert's foreign-key check.
@@ -2492,6 +2629,47 @@ export async function saveContractNotesForUser(
   } finally {
     client.release();
   }
+}
+
+/**
+ * saveContractNotesForUser's save inside the caller's open transaction on `client`; it never
+ * begins, commits or rolls back. A contract deleted concurrently fails the first save's
+ * foreign-key check (23503) and aborts that transaction, so a caller that must keep it usable
+ * locks the contract row first.
+ */
+export async function saveContractNotesInTransaction(
+  client: VercelPoolClient,
+  userId: string,
+  contractId: string,
+  notes: ContractNotes,
+  expectedUpdatedAt: string | null,
+): Promise<SaveContractNotesResult> {
+  // The first save is an owner-rooted insert: it share-locks the owner's application_users row
+  // (see deleteAccountForUser) and takes its owner from the contract itself.
+  const { rows } =
+    expectedUpdatedAt === null
+      ? await client.query<ContractNotesRecord>(
+          `INSERT INTO contract_notes(contract_id, user_id, acceptance_reasons, open_questions)
+           SELECT c.id, c.user_id, $3, $4
+           FROM contracts c JOIN application_users u ON u.id = c.user_id
+           WHERE c.id = $1 AND c.user_id = $2
+           FOR SHARE OF u
+           ON CONFLICT (contract_id) DO NOTHING
+           RETURNING ${CONTRACT_NOTES_COLUMNS}`,
+          [contractId, userId, notes.acceptanceReasons, notes.openQuestions],
+        )
+      : await client.query<ContractNotesRecord>(
+          `UPDATE contract_notes
+           SET acceptance_reasons = $3, open_questions = $4,
+             updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
+           WHERE contract_id = $1 AND user_id = $2 AND updated_at = $5::timestamptz
+           RETURNING ${CONTRACT_NOTES_COLUMNS}`,
+          [contractId, userId, notes.acceptanceReasons, notes.openQuestions, expectedUpdatedAt],
+        );
+  const saved = rows[0];
+  if (saved) return { status: "saved", notes: saved };
+  const current = await readContractNotes(client, userId, contractId);
+  return current ? { status: "conflict", notes: current } : { status: "not_found" };
 }
 
 /** The owner's decision on one "Before you sign" item (migration 025). */
@@ -2584,114 +2762,19 @@ export async function saveClarifyDecisionForUser(
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
-    // The insert below is owner-rooted, so this read share-locks the owner's application_users row
-    // (see deleteAccountForUser) before anything is written.
-    const { rows: analyses } = await client.query<{ resultJson: unknown }>(
-      `SELECT a.result_json AS "resultJson"
-       FROM analyses a
-       JOIN contracts c ON c.id = a.contract_id
-       JOIN application_users u ON u.id = c.user_id
-       WHERE a.id = $1 AND c.id = $2 AND c.user_id = $3
-       FOR SHARE OF u`,
-      [input.analysisId, contractId, userId],
+    const result = await saveClarifyDecisionInTransaction(
+      client,
+      userId,
+      contractId,
+      input,
+      expectedUpdatedAt,
+      options,
     );
-    const analysis = analyses[0];
-    if (!analysis) {
-      await client.query("ROLLBACK");
-      return { status: "not_found" };
-    }
-    if (options.requireLatestAnalysis) {
-      // Share-lock the contract after the owner (matching deleteAccountForUser's order), then read
-      // the latest analysis in a separate statement so PostgreSQL takes a fresh READ COMMITTED
-      // snapshot after any concurrent createAnalysisForContract commits.
-      const { rowCount: contractExists } = await client.query(
-        `SELECT id FROM contracts WHERE id = $1 AND user_id = $2 FOR SHARE`,
-        [contractId, userId],
-      );
-      if (!contractExists) {
-        await client.query("ROLLBACK");
-        return { status: "not_found" };
-      }
-      const { rows: latestRows } = await client.query<{ latestId: string }>(
-        `SELECT id AS "latestId"
-         FROM analyses
-         WHERE contract_id = $1
-         ORDER BY created_at DESC, id DESC
-         LIMIT 1`,
-        [contractId],
-      );
-      const latestId = latestRows[0]?.latestId;
-      if (!latestId) {
-        await client.query("ROLLBACK");
-        return { status: "not_found" };
-      }
-      if (latestId.toLowerCase() !== input.analysisId.toLowerCase()) {
-        await client.query("ROLLBACK");
-        return { status: "stale_analysis" };
-      }
-    }
-    const resultJson = parseJsonObject(analysis.resultJson);
-    const sourceRevision = analysisSourceRevision(contractId, resultJson);
-    if (!sourceRevision) {
-      await client.query("ROLLBACK");
-      return { status: "no_revision" };
-    }
-    const item = clarifyItemKeyStatus(contractId, resultJson, input.itemKey);
-    if (item !== "ok") {
-      await client.query("ROLLBACK");
-      return { status: item === "unknown" ? "unknown_item" : "ambiguous_item" };
-    }
-
-    const { rows } =
-      expectedUpdatedAt === null
-        ? await client.query<ClarifyDecisionRecord>(
-            `INSERT INTO clarify_decisions(contract_id, user_id, item_key, source_revision,
-               analysis_id, state, reason, item_label)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-             ON CONFLICT (contract_id, item_key, source_revision) DO NOTHING
-             RETURNING ${CLARIFY_DECISION_COLUMNS}`,
-            [
-              contractId,
-              userId,
-              input.itemKey,
-              sourceRevision,
-              input.analysisId,
-              input.state,
-              input.reason,
-              input.itemLabel,
-            ],
-          )
-        : await client.query<ClarifyDecisionRecord>(
-            `UPDATE clarify_decisions
-             SET analysis_id = $5, state = $6, reason = $7, item_label = $8,
-               updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
-             WHERE contract_id = $1 AND user_id = $2 AND item_key = $3 AND source_revision = $4
-               AND updated_at = $9::timestamptz
-             RETURNING ${CLARIFY_DECISION_COLUMNS}`,
-            [
-              contractId,
-              userId,
-              input.itemKey,
-              sourceRevision,
-              input.analysisId,
-              input.state,
-              input.reason,
-              input.itemLabel,
-              expectedUpdatedAt,
-            ],
-          );
-    const saved = rows[0];
-    const current = saved
-      ? null
-      : (
-          await client.query<ClarifyDecisionRecord>(
-            `SELECT ${CLARIFY_DECISION_COLUMNS} FROM clarify_decisions
-             WHERE contract_id = $1 AND user_id = $2 AND item_key = $3 AND source_revision = $4`,
-            [contractId, userId, input.itemKey, sourceRevision],
-          )
-        ).rows[0] ?? null;
-    await client.query("COMMIT");
-    return saved ? { status: "saved", decision: saved } : { status: "conflict", decision: current };
+    // Only a save or a conflict read anything worth keeping; every other outcome wrote nothing.
+    await client.query(
+      result.status === "saved" || result.status === "conflict" ? "COMMIT" : "ROLLBACK",
+    );
+    return result;
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     // The contract or analysis was deleted between the ownership check and the foreign-key check.
@@ -2700,6 +2783,116 @@ export async function saveClarifyDecisionForUser(
   } finally {
     client.release();
   }
+}
+
+/**
+ * saveClarifyDecisionForUser's checks and save inside the caller's open transaction on `client`;
+ * it never begins, commits or rolls back, and writes nothing unless it returns `saved`. A contract
+ * or analysis deleted concurrently fails the insert's foreign-key check (23503) and aborts that
+ * transaction, so a caller that must keep it usable locks the contract row first (analyses are
+ * only created and deleted under that lock).
+ */
+export async function saveClarifyDecisionInTransaction(
+  client: VercelPoolClient,
+  userId: string,
+  contractId: string,
+  input: ClarifyDecisionInput,
+  expectedUpdatedAt: string | null,
+  options: { requireLatestAnalysis?: boolean } = {},
+): Promise<SaveClarifyDecisionResult> {
+  // The insert below is owner-rooted, so this read share-locks the owner's application_users row
+  // (see deleteAccountForUser) before anything is written.
+  const { rows: analyses } = await client.query<{ resultJson: unknown }>(
+    `SELECT a.result_json AS "resultJson"
+     FROM analyses a
+     JOIN contracts c ON c.id = a.contract_id
+     JOIN application_users u ON u.id = c.user_id
+     WHERE a.id = $1 AND c.id = $2 AND c.user_id = $3
+     FOR SHARE OF u`,
+    [input.analysisId, contractId, userId],
+  );
+  const analysis = analyses[0];
+  if (!analysis) return { status: "not_found" };
+  if (options.requireLatestAnalysis) {
+    // Share-lock the contract after the owner (matching deleteAccountForUser's order), then read
+    // the latest analysis in a separate statement so PostgreSQL takes a fresh READ COMMITTED
+    // snapshot after any concurrent createAnalysisForContract commits.
+    const { rowCount: contractExists } = await client.query(
+      `SELECT id FROM contracts WHERE id = $1 AND user_id = $2 FOR SHARE`,
+      [contractId, userId],
+    );
+    if (!contractExists) return { status: "not_found" };
+    const { rows: latestRows } = await client.query<{ latestId: string }>(
+      `SELECT id AS "latestId"
+       FROM analyses
+       WHERE contract_id = $1
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1`,
+      [contractId],
+    );
+    const latestId = latestRows[0]?.latestId;
+    if (!latestId) return { status: "not_found" };
+    if (latestId.toLowerCase() !== input.analysisId.toLowerCase()) {
+      return { status: "stale_analysis" };
+    }
+  }
+  const resultJson = parseJsonObject(analysis.resultJson);
+  const sourceRevision = analysisSourceRevision(contractId, resultJson);
+  if (!sourceRevision) return { status: "no_revision" };
+  const item = clarifyItemKeyStatus(contractId, resultJson, input.itemKey);
+  if (item !== "ok") {
+    return { status: item === "unknown" ? "unknown_item" : "ambiguous_item" };
+  }
+
+  const { rows } =
+    expectedUpdatedAt === null
+      ? await client.query<ClarifyDecisionRecord>(
+          `INSERT INTO clarify_decisions(contract_id, user_id, item_key, source_revision,
+             analysis_id, state, reason, item_label)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (contract_id, item_key, source_revision) DO NOTHING
+           RETURNING ${CLARIFY_DECISION_COLUMNS}`,
+          [
+            contractId,
+            userId,
+            input.itemKey,
+            sourceRevision,
+            input.analysisId,
+            input.state,
+            input.reason,
+            input.itemLabel,
+          ],
+        )
+      : await client.query<ClarifyDecisionRecord>(
+          `UPDATE clarify_decisions
+           SET analysis_id = $5, state = $6, reason = $7, item_label = $8,
+             updated_at = greatest(date_trunc('milliseconds', now()), updated_at + interval '1 millisecond')
+           WHERE contract_id = $1 AND user_id = $2 AND item_key = $3 AND source_revision = $4
+             AND updated_at = $9::timestamptz
+           RETURNING ${CLARIFY_DECISION_COLUMNS}`,
+          [
+            contractId,
+            userId,
+            input.itemKey,
+            sourceRevision,
+            input.analysisId,
+            input.state,
+            input.reason,
+            input.itemLabel,
+            expectedUpdatedAt,
+          ],
+        );
+  const saved = rows[0];
+  if (saved) return { status: "saved", decision: saved };
+  const current =
+    (
+      await client.query<ClarifyDecisionRecord>(
+        `SELECT ${CLARIFY_DECISION_COLUMNS} FROM clarify_decisions
+         WHERE contract_id = $1 AND user_id = $2 AND item_key = $3 AND source_revision = $4`,
+        [contractId, userId, input.itemKey, sourceRevision],
+      )
+    ).rows[0] ?? null;
+  return { status: "conflict", decision: current };
 }
 
 /**
@@ -3008,6 +3201,9 @@ async function deleteOwnedAndScrubChatReplay(
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
+    // Match task writers' owner -> thread -> run -> contract order. Once this
+    // exclusive lock is held no worker can begin or commit another mutation.
+    await client.query("SELECT id FROM application_users WHERE id=$1 FOR UPDATE",[userId]);
     // null: nothing of the owner's was found. Otherwise, the contract ids that went with it.
     const contractIds = await deleteOwned(client);
     if (!contractIds) {
@@ -3015,6 +3211,28 @@ async function deleteOwnedAndScrubChatReplay(
       return { deleted: false };
     }
     if (contractIds.length) {
+      // Drop private reads, approvals and unfinished drafts, including queued
+      // work. Existing visible replies and their downloads follow the saved
+      // chat policy. The file triggers reclaim unreferenced objects.
+      const affected = await client.query<{id:string}>(
+        `SELECT t.id FROM chat_threads t WHERE t.user_id=$1 AND EXISTS (
+          SELECT 1 FROM chat_runs r WHERE r.thread_id=t.id
+            AND r.focus_json->>'contractId'=ANY($2::text[])
+        ) ORDER BY t.id FOR UPDATE`,[userId,contractIds]);
+      if (affected.rowCount) {
+        const threads=affected.rows.map(t=>t.id);
+        await client.query(
+          `DELETE FROM chat_admissions WHERE slot_kind='task' AND token IN (
+             SELECT slot_token FROM chat_runs WHERE thread_id=ANY($1::uuid[])
+               AND focus_json->>'contractId'=ANY($2::text[]) AND slot_token IS NOT NULL)`,[threads,contractIds]);
+        await client.query(
+          `DELETE FROM chat_runs WHERE thread_id=ANY($1::uuid[]) AND focus_json->>'contractId'=ANY($2::text[])`,[threads,contractIds]);
+        await client.query(
+          `UPDATE chat_threads t SET plan_json=NULL,plan_updated_at=NULL,
+            focus_contract_id=CASE WHEN EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id=t.id)
+              THEN t.focus_contract_id ELSE NULL END
+           WHERE t.id=ANY($1::uuid[]) AND t.user_id=$2`,[threads,userId]);
+      }
       await client.query(SCRUB_DELETED_CONTRACT_REPLAY, [userId, contractIds]);
     }
     await client.query("COMMIT");
@@ -3385,7 +3603,7 @@ export async function addContextDocumentToProject(
   }
 }
 
-async function consumeUploadIntent(client: VercelPoolClient, id?: string) {
+export async function consumeUploadIntent(client: VercelPoolClient, id?: string) {
   if (!id) return;
   const result = await client.query(
     "DELETE FROM storage_deletions WHERE id = $1 AND lease_token IS NULL AND attempts = 0 RETURNING id",
@@ -3448,7 +3666,11 @@ export async function deleteProjectForUser(input: {
 // context documents queues their stored objects in the storage_deletions outbox (012's triggers).
 const DELETE_ACCOUNT_STATEMENTS = [
   "DELETE FROM chat_messages m USING chat_threads t WHERE t.id = m.thread_id AND t.user_id = $1",
-  // Cascades to chat_attachments and chat_files.
+  // Cascades to chat_attachments, chat_files, chat_file_objects (private cleanup outbox) and tasks (chat_runs), whose commands,
+  // events, actions, attempts, source captures, draft files and frozen browser page cache
+  // (chat_browser_copies, an operational cache never exported) cascade from the run in turn. The
+  // thread row locks before its runs, and a worker still writing a run is waited for and swept.
+  // Its delayed writes then fail their foreign keys or match no row, so nothing is recreated.
   "DELETE FROM chat_threads WHERE user_id = $1",
   "DELETE FROM analyses a USING contracts c WHERE c.id = a.contract_id AND c.user_id = $1",
   "DELETE FROM contract_files WHERE user_id = $1 OR contract_id IN (SELECT id FROM contracts WHERE user_id = $1)",
@@ -3484,16 +3706,19 @@ export async function deleteAccountForUser(
 ): Promise<void> {
   await ensureSchema();
   const { principal } = admissionLimits(userId);
+  const { removeCalendarConnection } = await import("./chat-runs/calendar/connection");
+  let revoke: (() => Promise<boolean>) | undefined;
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
     await client.query("SELECT id FROM application_users WHERE id = $1 FOR UPDATE", [userId]);
+    revoke = await removeCalendarConnection(client, userId);
     for (const statement of DELETE_ACCOUNT_STATEMENTS) {
       await client.query(statement, [userId]);
     }
     // Admission rows are keyed by the one-way hash of the owner ID.
     await client.query("DELETE FROM chat_admissions WHERE principal = $1", [principal]);
-    await client.query("DELETE FROM chat_request_budgets WHERE bucket = $1", [principal]);
+    await client.query("DELETE FROM chat_request_budgets WHERE bucket IN ($1, 'tasks:' || $1, 'sandbox:' || $1)", [principal]);
     if (!options.keepLogin) {
       await client.query(
         `INSERT INTO revoked_auth_identities(provider, subject_hash)
@@ -3512,6 +3737,9 @@ export async function deleteAccountForUser(
   } finally {
     client.release();
   }
+  // The local grant and in-flight consent are already gone. Never keep a
+  // credential or an owner lock while retrying a remote revocation.
+  await revoke?.().catch(() => false);
 }
 
 export type AccountExportContractFile = {
@@ -3545,6 +3773,8 @@ export type AccountExportContextDocument = {
 };
 
 export type AccountExportData = {
+  calendarConnection?: { email: string; canSend: boolean; connectedAt: string };
+  calendarDrafts?: Array<{ runId: string; id: string; invitation: import("./chat-runs/calendar/types").CalendarInvitation; createdAt:string }>;
   contracts: Array<{
     id: string;
     projectId: string | null;
@@ -3582,9 +3812,12 @@ export type AccountExportData = {
     /** The chat's working checklist (update_plan), or null. */
     plan: ChatPlan | null;
   }>;
-  chatMessages: Array<Omit<ChatMessageRecord, "agentMessages" | "contractEvidence">>;
+  chatMessages: Array<Omit<ChatMessageRecord, "agentMessages" | "contractEvidence" | "temporaryReads">>;
   chatFiles: Array<{
     id: string;
+    fileId: string;
+    revision: number;
+    digest: string;
     threadId: string;
     filename: string;
     mediaType: string;
@@ -3593,13 +3826,270 @@ export type AccountExportData = {
     createdAt: string;
   }>;
   chatImages: Array<{ id: string; threadId: string; sizeBytes: number; createdAt: string }>;
+  chatRuns: AccountExportChatRun[];
+  /** The owner's commands to a task, with only their kind and any text they typed. */
+  chatRunInstructions: Array<{
+    runId: string;
+    kind: ChatRunInstructionKind;
+    text: string | null;
+    createdAt: string;
+  }>;
+  /** The task's progress updates, as the chat showed them. */
+  chatRunProgress: Array<{ runId: string; status: string; message: string; createdAt: string }>;
+  /** What the owner was shown and decided, without signatures, raw tool results or authorization material. */
+  chatRunActions: Array<{
+    runId: string;
+    id: string;
+    tool: string;
+    effect: string;
+    state: string;
+    receiptSummary: string | null;
+    proposal: TaskApproval | null;
+    approved: boolean | null;
+    decidedAt: string | null;
+    createdAt: string;
+    updatedAt: string;
+  }>;
+  chatRunJobs: Array<{
+    runId: string;
+    id: string;
+    tool: string;
+    goalVersion: number;
+    status: string;
+    summary: string;
+    scriptVersion: string;
+    inputVersions: string[];
+    outputVersion: string | null;
+    exitCode: number | null;
+    stdout: string;
+    stderr: string;
+    checks: number;
+    createdAt: string;
+  }>;
+  chatRunSources: Array<{
+    runId: string;
+    id: string;
+    url: string;
+    title: string;
+    /** The HTTP status the page answered with. */
+    httpStatus: number;
+    passage: string;
+    /** SHA-256 of the passage, in hex. */
+    digest: string;
+    capturedAt: string;
+    /** What the browser showed when it captured the page. Only browser captures have it. */
+    browserState?: string;
+    /** The capture's PNG, whose bytes are read with getChatRunScreenshotForUser. */
+    screenshot?: { sizeBytes: number; digest: string };
+    /** The browser session (browser_open action id) this capture belongs to. */
+    browserSession?: string;
+    /** The address the page showed when the browser captured it. */
+    browserLocation?: string;
+    /** The confirmed steps that led to this capture. */
+    browserSteps?: Array<{ label: string; url?: string }>;
+  }>;
+  /** Every draft file version; bytes are read one at a time with getChatRunFileForUser. */
+  chatRunFiles: Array<{
+    runId: string;
+    id: string;
+    fileId: string;
+    revision: number;
+    filename: string;
+    mediaType: string;
+    sizeBytes: number;
+    /** SHA-256 of the bytes, in hex. */
+    digest: string;
+    /** True once the version was delivered as the chat download with the same id. */
+    published: boolean;
+    createdAt: string;
+  }>;
   settings: Omit<UserSettingsRecord, "userId"> | null;
+};
+
+export type AccountExportRunRequirement = {
+  id: string;
+  /** Which of the owner's instructions it came from: 0 is the request, then each change. */
+  instruction: number | null;
+  criterion: string;
+  evidence: string | null;
+  dependsOn: string[];
+  exception: string | null;
+};
+
+export type AccountExportRunCheck = {
+  requirementId: string;
+  goalVersion: number | null;
+  status: string;
+  feedback: string | null;
+  sourceIds: string[];
+};
+
+/** The latest result of one check, without the digests of what it read and judged. */
+export type AccountExportRunRecord = {
+  /** null for a check of the whole reply, such as its citations. */
+  requirementId: string | null;
+  /** What was checked, such as "row:<product>" or "file:<name>". */
+  subject: string;
+  goalVersion: number | null;
+  /** The family of checks it belongs to, such as "comparison" or "files". */
+  check: string;
+  result: string;
+  feedback: string | null;
+  note: string | null;
+  /** The ids of the captured sources that support the result. */
+  evidence: string[];
+};
+
+/** An earlier check result that stopped counting, and why. */
+export type AccountExportRunInvalidation = {
+  requirementId: string | null;
+  subject: string;
+  goalVersion: number | null;
+  reason: string;
+  detail: string | null;
+};
+
+/** What kept a requirement from being met, and how to unblock it. */
+export type AccountExportRunBlocker = {
+  requirementId: string;
+  subject: string;
+  goalVersion: number | null;
+  reason: string;
+  unblock: string | null;
+};
+
+const optionalString = (value: unknown) => (typeof value === "string" ? value : null);
+const stringList = (value: unknown) =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+const optionalVersion = (value: unknown) => (Number.isSafeInteger(value) ? (value as number) : null);
+
+// Named fields only. Anything else a checkpoint keeps beside them stays private.
+function exportRunRequirements(value: unknown): AccountExportRunRequirement[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) =>
+    isRecord(item) && typeof item.id === "string" && typeof item.criterion === "string"
+      ? [{
+          id: item.id,
+          instruction: Number.isSafeInteger(item.instruction) ? (item.instruction as number) : null,
+          criterion: item.criterion,
+          evidence: optionalString(item.evidence),
+          dependsOn: stringList(item.dependsOn),
+          exception: optionalString(item.exception),
+        }]
+      : [],
+  );
+}
+
+function exportRunChecks(value: unknown): AccountExportRunCheck[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) =>
+    isRecord(item) && typeof item.requirementId === "string" && typeof item.status === "string"
+      ? [{
+          requirementId: item.requirementId,
+          goalVersion: Number.isSafeInteger(item.goalVersion) ? (item.goalVersion as number) : null,
+          status: item.status,
+          feedback: optionalString(item.feedback),
+          sourceIds: stringList(item.sourceIds),
+        }]
+      : [],
+  );
+}
+
+// Check records keep their input sets, output digests, verifier, failure kind, verified row and
+// sequence private, as the checkpoint keeps its coverage, review points, strikes and summary.
+function exportRunRecords(value: unknown): AccountExportRunRecord[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) =>
+    isRecord(item) && typeof item.subject === "string" && typeof item.family === "string"
+      && typeof item.result === "string"
+      ? [{
+          requirementId: optionalString(item.requirementId),
+          subject: item.subject,
+          goalVersion: optionalVersion(item.goalVersion),
+          check: item.family,
+          result: item.result,
+          feedback: optionalString(item.feedback),
+          note: optionalString(item.note),
+          evidence: stringList(item.evidence),
+        }]
+      : [],
+  );
+}
+
+function exportRunInvalidations(value: unknown): AccountExportRunInvalidation[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) =>
+    isRecord(item) && typeof item.subject === "string" && typeof item.reason === "string"
+      ? [{
+          requirementId: optionalString(item.requirementId),
+          subject: item.subject,
+          goalVersion: optionalVersion(item.goalVersion),
+          reason: item.reason,
+          detail: optionalString(item.detail),
+        }]
+      : [],
+  );
+}
+
+function exportRunBlockers(value: unknown): AccountExportRunBlocker[] {
+  return (Array.isArray(value) ? value : []).flatMap((item) =>
+    isRecord(item) && typeof item.requirementId === "string" && typeof item.subject === "string"
+      && typeof item.reason === "string"
+      ? [{
+          requirementId: item.requirementId,
+          subject: item.subject,
+          goalVersion: optionalVersion(item.goalVersion),
+          reason: item.reason,
+          unblock: optionalString(item.unblock),
+        }]
+      : [],
+  );
+}
+
+// Owner command kinds. Any other command body is internal and stays out of the export.
+const CHAT_RUN_INSTRUCTION_KINDS = ["cancel_job", "pause", "resume", "stop", "steer", "queue_next", "approval", "reconcile"] as const;
+export type ChatRunInstructionKind = (typeof CHAT_RUN_INSTRUCTION_KINDS)[number];
+
+/**
+ * A background task from a saved chat: what the owner asked for, the goal's requirements and
+ * checks, its check history, blockers, assumptions and optional ideas, and where it got to.
+ * Leases, dispatch and workflow state, digests, usage, the private checkpoint and its candidate
+ * answers are never read.
+ */
+export type AccountExportChatRun = {
+  id: string;
+  threadId: string;
+  status: string;
+  /** The latest progress line the chat showed. */
+  statusMessage: string;
+  budgetMinutes: number;
+  goalVersion: number;
+  requestText: string | null;
+  /** Descriptors of the files attached to the request, whose bytes export with the chat's files. */
+  requestFiles: ChatFileInfo[];
+  requirements: AccountExportRunRequirement[];
+  /** Each requirement's checks, without the verifier or the digest of the answer it checked. */
+  checks: AccountExportRunCheck[];
+  /** The latest result of each check SignLoop ran on the task's work. */
+  records: AccountExportRunRecord[];
+  /** Earlier check results that stopped counting, and why. */
+  invalidations: AccountExportRunInvalidation[];
+  blockers: AccountExportRunBlocker[];
+  assumptions: string[];
+  /** Optional ideas the task suggested and did not do. */
+  improvements: string[];
+  userMessageId: string | null;
+  assistantMessageId: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  deadlineAt: string | null;
+  completedAt: string | null;
 };
 
 // Every query is scoped to the owner, directly or through an owned parent, with the same reach as
 // DELETE_ACCOUNT_STATEMENTS. Operational rows (leases, admissions, budgets, the storage outbox and
-// the login mapping) are never read. Chat file and image bytes stay in the database; the archive
-// loads them one at a time with getChatFileForUser and getChatImageForUser.
+// the login mapping) are never read, nor are a task's leases, dispatch state, attempts, usage,
+// private checkpoint, tool inputs and results, or its frozen browser page cache
+// (chat_browser_copies, a cascaded operational cache dropped when a run ends and never exported).
+// Chat file, image, task draft and screenshot bytes stay in the database; the archive loads them
+// one at a time with getChatFileForUser, getChatImageForUser, getChatRunFileForUser and
+// getChatRunScreenshotForUser.
 const ACCOUNT_EXPORT_QUERIES = {
   contracts: `SELECT id, project_id AS "projectId", title, status, text_content AS "textContent",
       extraction_warning AS "extractionWarning", confirmed_jurisdiction AS "confirmedJurisdiction",
@@ -3641,14 +4131,75 @@ const ACCOUNT_EXPORT_QUERIES = {
       m.created_at AS "createdAt", m.metadata_json - 'agentMessages' AS metadata
     FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
     WHERE t.user_id = $1 ORDER BY m.thread_id, m.position, m.created_at`,
-  chatFiles: `SELECT f.id, f.thread_id AS "threadId", f.filename, f.media_type AS "mediaType",
-      octet_length(f.file_data) AS "sizeBytes", f.warning, f.created_at AS "createdAt"
+  chatFiles: `SELECT f.id, f.file_id AS "fileId", f.revision, f.digest, f.thread_id AS "threadId", f.filename, f.media_type AS "mediaType",
+      f.size_bytes AS "sizeBytes", f.warning, f.created_at AS "createdAt"
     FROM chat_files f JOIN chat_threads t ON t.id = f.thread_id
     WHERE t.user_id = $1 ORDER BY f.created_at, f.id`,
   chatImages: `SELECT a.id, a.thread_id AS "threadId", octet_length(a.image_data) AS "sizeBytes",
       a.created_at AS "createdAt"
     FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id
     WHERE t.user_id = $1 ORDER BY a.created_at, a.id`,
+  // Only named JSON fields are read from a task's input and checkpoint. Its ledgers below follow
+  // the task's order, so each groups under its task in one pass.
+  chatRuns: `SELECT r.id, r.thread_id AS "threadId", r.status, r.last_message AS "statusMessage",
+      r.budget_minutes AS "budgetMinutes", r.goal_version AS "goalVersion",
+      CASE WHEN jsonb_typeof(r.input_json->'text') = 'string' THEN r.input_json->>'text' END AS "requestText",
+      r.input_json->'files' AS "requestFiles", r.work_json->'requirements' AS requirements,
+      r.work_json->'checks' AS checks, r.work_json->'records' AS records,
+      r.work_json->'invalidations' AS invalidations, r.work_json->'blockers' AS blockers,
+      r.work_json->'assumptions' AS assumptions, r.work_json->'improvements' AS improvements,
+      r.user_message_id AS "userMessageId",
+      r.assistant_message_id AS "assistantMessageId", r.created_at AS "createdAt",
+      r.started_at AS "startedAt", r.deadline_at AS "deadlineAt", r.completed_at AS "completedAt"
+    FROM chat_runs r JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 ORDER BY r.created_at, r.id`,
+  chatRunInstructions: `SELECT c.run_id AS "runId", c.body->>'type' AS kind,
+      CASE WHEN jsonb_typeof(c.body->'text') = 'string' THEN c.body->>'text' END AS text,
+      c.created_at AS "createdAt"
+    FROM chat_run_commands c JOIN chat_runs r ON r.id = c.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1
+      AND c.body->>'type' IN (${CHAT_RUN_INSTRUCTION_KINDS.map((kind) => `'${kind}'`).join(", ")})
+    ORDER BY r.created_at, r.id, c.seq`,
+  chatRunProgress: `SELECT e.run_id AS "runId", e.status, e.message, e.created_at AS "createdAt"
+    FROM chat_run_events e JOIN chat_runs r ON r.id = e.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 ORDER BY r.created_at, r.id, e.seq`,
+  // Reads and private drafts need no decision. A receipt contributes only its public summary.
+  chatRunActions: `SELECT a.run_id AS "runId", a.id, a.tool, a.effect, a.state,
+      a.approval_json->'preview' AS proposal, a.approved, a.decided_at AS "decidedAt",
+      CASE WHEN jsonb_typeof(a.receipt_json->'summary') = 'string'
+        THEN left(a.receipt_json->>'summary', 2000) END AS "receiptSummary",
+      a.created_at AS "createdAt", a.updated_at AS "updatedAt"
+    FROM chat_run_actions a JOIN chat_runs r ON r.id = a.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 AND a.effect IN ('local', 'external')
+      AND (a.approval_json IS NOT NULL OR a.state IN ('succeeded', 'failed', 'unknown', 'denied'))
+    ORDER BY r.created_at, r.id, a.batch, a.ordinal`,
+  // Only public result fields and references to the owner's archived file versions.
+  chatRunJobs: `SELECT a.run_id AS "runId", a.id, a.tool, a.goal_version AS "goalVersion",
+      a.receipt_json->>'status' AS status, left(a.receipt_json->>'summary',500) AS summary,
+      a.receipt_json#>>'{script,id}' AS "scriptVersion",
+      ARRAY(SELECT v->>'id' FROM jsonb_array_elements(a.receipt_json->'inputs') AS v) AS "inputVersions",
+      a.receipt_json#>>'{output,id}' AS "outputVersion", a.receipt_json->'exitCode' AS "exitCode",
+      left(a.receipt_json->>'stdout',8192) AS stdout, left(a.receipt_json->>'stderr',8192) AS stderr,
+      jsonb_array_length(a.receipt_json->'checks') AS checks, a.created_at AS "createdAt"
+    FROM chat_run_actions a JOIN chat_runs r ON r.id = a.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 AND a.tool IN ('run_code','run_tests') AND a.receipt_json->>'kind'='compute-v1'
+    ORDER BY r.created_at, r.id, a.batch, a.ordinal`,
+  // A screenshot contributes its size and digest. octet_length reads the stored size, not the bytes.
+  chatRunSources: `SELECT s.run_id AS "runId", s.id, s.source_url AS url, s.title, s.status AS "httpStatus",
+      s.passage, s.digest, s.captured_at AS "capturedAt", s.browser_state AS "browserState",
+      CASE WHEN s.screenshot IS NOT NULL THEN jsonb_build_object(
+        'sizeBytes', octet_length(s.screenshot), 'digest', s.screenshot_digest) END AS screenshot,
+      s.browser_session AS "browserSession", s.browser_location AS "browserLocation",
+      s.browser_steps AS "browserSteps"
+    FROM chat_run_sources s JOIN chat_runs r ON r.id = s.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 ORDER BY r.created_at, r.id, s.captured_at, s.id`,
+  // Publishing keeps a version's id as its chat download's id (migration 030).
+  chatRunFiles: `SELECT f.run_id AS "runId", f.id, f.file_id AS "fileId", f.revision, f.filename,
+      f.media_type AS "mediaType", f.size_bytes AS "sizeBytes", f.digest,
+      EXISTS (SELECT 1 FROM chat_files cf WHERE cf.id = f.id AND cf.thread_id = r.thread_id) AS published,
+      f.created_at AS "createdAt"
+    FROM chat_run_files f JOIN chat_runs r ON r.id = f.run_id JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 ORDER BY r.created_at, r.id, f.created_at, f.revision, f.id`,
   settings: `SELECT primary_model AS "primaryModel", personality, updated_at AS "updatedAt"
     FROM user_settings WHERE user_id = $1`,
 } as const;
@@ -3665,7 +4216,21 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const read = async <T extends Record<string, unknown>>(query: string) =>
       (await client.query<T>(query, [userId])).rows;
+    const calendar = (await read<NonNullable<AccountExportData["calendarConnection"]>>(
+      'SELECT email, can_send AS "canSend", created_at AS "connectedAt" FROM calendar_connections WHERE user_id=$1',
+    ))[0];
+    const drafts = await read<NonNullable<AccountExportData["calendarDrafts"]>[number]>(
+      // The saved invitation is the one SignLoop composed: the task's slot and
+      // guests with the draft's title and description.
+      `SELECT r.id AS "runId", a.id, a.result_json->'invitation' AS invitation, a.created_at AS "createdAt"
+       FROM chat_run_actions a JOIN chat_runs r ON r.id=a.run_id JOIN chat_threads t ON t.id=r.thread_id
+       WHERE t.user_id=$1 AND r.runtime_version=3 AND a.tool='draft_invitation' AND a.effect='draft' AND a.state='succeeded'
+         AND jsonb_typeof(a.result_json->'invitation')='object'
+       ORDER BY r.created_at, r.id, a.batch, a.ordinal`,
+    );
     const data: AccountExportData = {
+      ...(calendar ? {calendarConnection:calendar} : {}),
+      ...(drafts.length ? {calendarDrafts:drafts} : {}),
       contracts: await read(ACCOUNT_EXPORT_QUERIES.contracts),
       contractFiles: await read(ACCOUNT_EXPORT_QUERIES.contractFiles),
       contractNotes: await read(ACCOUNT_EXPORT_QUERIES.contractNotes),
@@ -3706,6 +4271,61 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
       }),
       chatFiles: await read(ACCOUNT_EXPORT_QUERIES.chatFiles),
       chatImages: await read(ACCOUNT_EXPORT_QUERIES.chatImages),
+      chatRuns: (
+        await read<
+          Omit<
+            AccountExportChatRun,
+            "requestFiles" | "requirements" | "checks" | "records" | "invalidations" | "blockers" | "assumptions"
+              | "improvements"
+          > & {
+            requestFiles: unknown;
+            requirements: unknown;
+            checks: unknown;
+            records: unknown;
+            invalidations: unknown;
+            blockers: unknown;
+            assumptions: unknown;
+            improvements: unknown;
+          }
+        >(ACCOUNT_EXPORT_QUERIES.chatRuns)
+      ).map((run) => ({
+        ...run,
+        // Descriptor fields only: the parser drops anything else the input kept.
+        requestFiles: parseChatFileInfos(run.requestFiles),
+        requirements: exportRunRequirements(run.requirements),
+        checks: exportRunChecks(run.checks),
+        records: exportRunRecords(run.records),
+        invalidations: exportRunInvalidations(run.invalidations),
+        blockers: exportRunBlockers(run.blockers),
+        assumptions: stringList(run.assumptions),
+        improvements: stringList(run.improvements),
+      })),
+      chatRunInstructions: await read(ACCOUNT_EXPORT_QUERIES.chatRunInstructions),
+      chatRunProgress: await read(ACCOUNT_EXPORT_QUERIES.chatRunProgress),
+      chatRunActions: await read(ACCOUNT_EXPORT_QUERIES.chatRunActions),
+      chatRunJobs: await read(ACCOUNT_EXPORT_QUERIES.chatRunJobs),
+      chatRunSources: (
+        await read<
+          Omit<
+            AccountExportData["chatRunSources"][number],
+            "browserState" | "screenshot" | "browserSession" | "browserLocation" | "browserSteps"
+          > & {
+            browserState: string | null;
+            screenshot: { sizeBytes: number; digest: string } | null;
+            browserSession: string | null;
+            browserLocation: string | null;
+            browserSteps: Array<{ label: string; url?: string }> | null;
+          }
+        >(ACCOUNT_EXPORT_QUERIES.chatRunSources)
+      ).map(({ browserState, screenshot, browserSession, browserLocation, browserSteps, ...source }) => ({
+        ...source,
+        ...(browserState === null ? {} : { browserState }),
+        ...(screenshot ? { screenshot } : {}),
+        ...(browserSession === null ? {} : { browserSession }),
+        ...(browserLocation === null ? {} : { browserLocation }),
+        ...(browserSteps === null ? {} : { browserSteps }),
+      })),
+      chatRunFiles: await read(ACCOUNT_EXPORT_QUERIES.chatRunFiles),
       settings: (await read<Omit<UserSettingsRecord, "userId">>(ACCOUNT_EXPORT_QUERIES.settings))[0] ?? null,
     };
     await client.query("COMMIT");
@@ -3716,6 +4336,57 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
   } finally {
     client.release();
   }
+}
+
+/** One draft file version's bytes, only through the owner's chat and its task. */
+export async function getChatRunFileForUser(
+  userId: string,
+  threadId: string,
+  runId: string,
+  versionId: string,
+): Promise<Buffer | null> {
+  await ensureSchema();
+  const { rows } = await sql.query<FileBytes>(
+    `SELECT f.file_data AS data, f.digest, f.size_bytes AS size, o.storage_key AS "storageKey"
+     FROM chat_run_files f
+     JOIN chat_runs r ON r.id = f.run_id
+     JOIN chat_threads t ON t.id = r.thread_id
+     LEFT JOIN chat_file_objects o ON o.version_id=f.id AND o.thread_id=t.id
+     WHERE t.user_id = $1 AND t.id = $2 AND r.id = $3 AND f.id = $4`,
+    [userId, threadId, runId, versionId],
+  );
+  return rows[0] ? loadChatBytes(rows[0]) : null;
+}
+
+/** Recheck the actual bytes before serving or archiving a stored capture. */
+export function isVerifiedChatRunScreenshot(data: Uint8Array, digest: string): boolean {
+  const bytes = Buffer.from(data.buffer, data.byteOffset, data.length);
+  return validScreenshot(bytes) && createHash("sha256").update(bytes).digest("hex") === digest;
+}
+
+/**
+ * One browser capture's screenshot and its stored digest, only through the owner's task (and the
+ * owner's chat, when given). Passage-only sources have none. The caller verifies the bytes with
+ * isVerifiedChatRunScreenshot.
+ */
+export async function getChatRunScreenshotForUser(
+  userId: string,
+  runId: string,
+  sourceId: string,
+  threadId?: string,
+): Promise<{ data: Buffer; digest: string } | null> {
+  await ensureSchema();
+  const { rows } = await sql.query<{ data: Buffer; digest: string }>(
+    `SELECT s.screenshot AS data, s.screenshot_digest AS digest
+     FROM chat_run_sources s
+     JOIN chat_runs r ON r.id = s.run_id
+     JOIN chat_threads t ON t.id = r.thread_id
+     WHERE t.user_id = $1 AND r.id = $2 AND s.id = $3 AND ($4::uuid IS NULL OR t.id = $4)
+       AND s.browser_state IS NOT NULL AND s.screenshot IS NOT NULL
+       AND octet_length(s.screenshot) <= ${MAX_SCREENSHOT}`,
+    [userId, runId, sourceId, threadId ?? null],
+  );
+  return rows[0] ?? null;
 }
 
 export async function getUserSettingsByUserId(
@@ -3757,6 +4428,8 @@ export async function upsertUserSettings(input: {
   return rows[0];
 }
 
+const ESCALATION_STATUSES = ["completed", "partial", "blocked", "cancelled", "failed"] as const;
+
 /** Normalize stored metadata, omitting private replay and stale evidence when requested. */
 function mapChatMessageRow(
   row: {
@@ -3794,6 +4467,9 @@ function mapChatMessageRow(
       : undefined;
   const paused =
     role === "assistant" && !expired && !pendingApprovals && metadata.paused === "out_of_time";
+  const escalation = role === "assistant" && isRecord(metadata.escalated) ? metadata.escalated : null;
+  const promoted = replayState === "include" && role === "assistant" && metadata.promotedFromTemporary === true;
+  const escalatedStatus = ESCALATION_STATUSES.find((status) => status === escalation?.status);
 
   return {
     id: row.id,
@@ -3803,7 +4479,9 @@ function mapChatMessageRow(
       ? STALE_CONTRACT_REPLY
       : expired
         ? [row.content, "This step expired because a contract changed or became unavailable. Ask again to use the current contract."].filter(Boolean).join("\n\n")
-        : row.content,
+        : promoted ? row.content.replace(CITATION_MARKER, "") : row.content,
+    ...(promoted && typeof metadata.temporaryReads === "string"
+      ? { temporaryReads: metadata.temporaryReads } : {}),
     position: row.position,
     createdAt: row.createdAt,
     ...(replayState === "include"
@@ -3818,9 +4496,16 @@ function mapChatMessageRow(
     provider,
     ...(typeof metadata.turnId === "string" ? { turnId: metadata.turnId } : {}),
     ...(interrupted ? { interrupted } : {}),
+    ...(role === "assistant" && metadata.taskDetails === "browser" && isUuid(metadata.runId)
+      ? { taskDetails: { id: metadata.runId, threadId: row.threadId, kind: "browser" as const } } : {}),
+    ...(role === "assistant" && metadata.computation === true && isUuid(metadata.runId)
+      ? { computation: { id: metadata.runId, threadId: row.threadId } } : {}),
     ...(role === "assistant" && quoteChecks ? { quoteChecks } : {}),
     ...(pendingApprovals ? { pendingApprovals } : {}),
     ...(paused ? { paused: "out_of_time" as const } : {}),
+    ...(escalation && isUuid(escalation.runId)
+      ? { escalated: { runId: escalation.runId, ...(escalatedStatus ? { status: escalatedStatus } : {}) } }
+      : {}),
     ...(Array.isArray(metadata.files) && !(replayState === "include" && metadata.contractEvidenceInvalid === true)
       ? { files: parseChatFileInfos(metadata.files) } : {}),
   };
@@ -3896,6 +4581,7 @@ export async function updateChatThreadTitleForUser(
 
 /** A saved-chat list row; `match` says where a searched chat matched, and is absent otherwise. */
 export type ChatThreadListItemRecord = ChatThreadSummaryRecord & {
+  taskActive?: true;
   match?: ChatSearchMatch;
 };
 
@@ -3938,6 +4624,7 @@ function searchExcerptSql(source: string, searchParam: string): string {
 }
 
 type ChatThreadListRow = ChatThreadSummaryRecord & {
+  taskActive: boolean;
   matchIn: ChatSearchMatch["in"] | null;
   matchRole: ChatSearchMessageRole | null;
   snippet: string | null;
@@ -4003,6 +4690,8 @@ export async function listChatThreadsByUserId(
         from chat_messages m
         where m.thread_id = page.id
       ) as "messageCount",
+      exists (select 1 from chat_runs r where r.thread_id=page.id
+              and r.completed_at is null and r.status<>'queued') as "taskActive",
       page."matchIn",
       page."totalCount",
       hit.role as "matchRole",
@@ -4054,7 +4743,8 @@ export async function listChatThreadsByUserId(
       : 0;
 
   const data = rows.map(
-    ({ matchIn, matchRole, snippet, totalCount: _totalCount, ...thread }): ChatThreadListItemRecord => {
+    ({ matchIn, matchRole, snippet, totalCount: _totalCount, taskActive, ...fields }): ChatThreadListItemRecord => {
+      const thread: ChatThreadListItemRecord = taskActive ? { ...fields, taskActive } : fields;
       if (matchIn === "title") return { ...thread, match: { in: "title" } };
       if (matchIn === "message") {
         return {
@@ -4132,6 +4822,8 @@ export async function getRecentChatMessagesForThreadForUser(
         m.position,
         m.created_at as "createdAt",
         jsonb_build_object(
+          'promotedFromTemporary', m.metadata_json->'promotedFromTemporary',
+          'temporaryReads', left(m.metadata_json->>'temporaryReads', 4000),
           'contractEvidence', m.metadata_json->'contractEvidence',
           'contractEvidenceInvalid', m.metadata_json->'contractEvidenceInvalid',
           'toolActivity', m.metadata_json->'toolActivity',
@@ -4161,7 +4853,13 @@ export async function getRecentChatMessagesForThreadForUser(
   }
 
   const metadata = rows.map((row) => parseJsonObject(row.metadata));
-  for (const item of metadata) if (item.contractEvidence === null) delete item.contractEvidence;
+  // The excerpts can seed the first follow-up only. As soon as a new turn
+  // exists, keep just the moved conversation's visible text in model history.
+  const firstFollowUp = metadata.at(-1)?.promotedFromTemporary === true;
+  for (const item of metadata) {
+    if (item.contractEvidence === null) delete item.contractEvidence;
+    if (!firstFollowUp) delete item.temporaryReads;
+  }
   const revisions = await currentContractRevisions(userId, metadata);
   const checkedRows = rows.map((row, index) => ({
     ...row, metadata: validateContractReplay(metadata[index]!, revisions),
@@ -4212,6 +4910,7 @@ export async function getChatThreadByIdForUser(
     updatedAt: string;
     plan: unknown;
     planUpdatedAt: unknown;
+    activeRun: ChatThreadDetailRecord["activeRun"] | null;
     messageId: string | null;
     role: string | null;
     content: string | null;
@@ -4227,6 +4926,9 @@ export async function getChatThreadByIdForUser(
       t.updated_at as "updatedAt",
       t.plan_json as plan,
       t.plan_updated_at as "planUpdatedAt",
+      (select jsonb_build_object('id', r.id, 'turnId', r.turn_id)
+       from chat_runs r where r.thread_id=t.id and r.completed_at is null
+       and r.status<>'queued') as "activeRun",
       m.id as "messageId",
       m.role,
       m.content,
@@ -4288,6 +4990,7 @@ export async function getChatThreadByIdForUser(
       .map((row) => mapChatMessageRow(row, "omit")),
     hasMore: messageRows.length > 50,
     plan: toChatPlan(first),
+    ...(first.activeRun ? { activeRun: first.activeRun } : {}),
   };
 }
 
@@ -4348,8 +5051,7 @@ export async function getChatTurnByTurnId(
     : null;
 }
 
-/** Atomically append a turn and generated files under the owning thread's row lock. */
-export async function appendChatMessagesToThread(input: {
+export type SavedChatTurn = {
   userId: string;
   threadId: string;
   /**
@@ -4371,9 +5073,57 @@ export async function appendChatMessagesToThread(input: {
     content: string;
     metadata?: JsonObject | null;
   }>;
-}): Promise<ChatMessageRecord[]> {
-  await ensureSchema();
+};
 
+/** Called under the owner's chat_threads row lock. Interrupted turns leave room for a retry. */
+export async function prepareChatTurnInTransaction(
+  client: VercelPoolClient, userId: string, threadId: string, turnId: string | null,
+): Promise<ChatMessageRecord[] | null> {
+  // A retry can race past the route's replay check. Under the thread lock, a turn id that is
+  // already saved means this turn was stored once: return it rather than store it twice. An
+  // interrupted turn holds no finished answer, so its rows give way to this attempt, which keeps
+  // one copy of the question and leaves no partial reply behind.
+  if (turnId) {
+    const existing = await findChatTurn(userId, threadId, turnId, client);
+    if (existing.length && !isInterruptedChatTurn(existing)) {
+      return existing;
+    }
+    if (existing.length) {
+      await client.query(
+        "DELETE FROM chat_messages WHERE thread_id = $1 AND id = ANY($2::uuid[])",
+        [threadId, existing.map((message) => message.id)],
+      );
+      // A partial reply's generated images were moved into chat_attachments when it was saved.
+      // Its text can also repeat an earlier answer's image link, so delete only images that no
+      // remaining message in the thread still shows.
+      const imageIds = existing.flatMap((message) =>
+        message.role === "assistant"
+          ? [...message.content.matchAll(
+              /\/api\/chat\/threads\/[0-9a-f-]{36}\/images\/([0-9a-f-]{36})\)/gi,
+            )].map((match) => match[1]!)
+          : [],
+      );
+      if (imageIds.length) {
+        await client.query(
+          `DELETE FROM chat_attachments a
+           WHERE a.thread_id = $1 AND a.id = ANY($2::uuid[])
+             AND NOT EXISTS (
+               SELECT 1 FROM chat_messages m
+               WHERE m.thread_id = $1 AND m.role = 'assistant'
+                 AND strpos(m.content, '/images/' || a.id::text || ')') > 0
+             )`,
+          [threadId, imageIds],
+        );
+      }
+    }
+  }
+  return null;
+}
+
+/** Caller holds the owner's chat_threads lock and commits the messages with any associated run. */
+export async function appendChatTurnInTransaction(
+  client: VercelPoolClient, input: SavedChatTurn,
+): Promise<ChatMessageRecord[]> {
   const turnId = input.turnId || null;
   const cleanedMessages = input.messages
     .map((message) => {
@@ -4402,6 +5152,195 @@ export async function appendChatMessagesToThread(input: {
     return [];
   }
 
+  const existing = await prepareChatTurnInTransaction(client, input.userId, input.threadId, turnId);
+  if (existing) return existing;
+
+  // Original uploads are staged under this thread; generated downloads commit with the turn.
+  for (const file of input.generatedFiles ?? []) {
+    await client.query(
+      "INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content) VALUES ($1, $2, $3, $4, decode($5, 'base64'), $6)",
+      [file.id, input.threadId, file.name, file.mediaType, file.data, file.text],
+    );
+  }
+
+  // Contract row locks serialize receipt validation with uploads/deletions. If a deletion
+  // already committed, the missing row invalidates the transcript before it can be inserted.
+  const revisions = await currentContractRevisions(
+    input.userId, cleanedMessages.map((message) => message.metadata ?? {}), client,
+  );
+  for (const message of cleanedMessages) {
+    if (message.metadata) {
+      message.metadata = validateContractReplay(message.metadata, revisions) as typeof message.metadata;
+    }
+  }
+
+  // Move every inline generated image out of the transcript text into chat_attachments, so a
+  // reply that mixes prose and images stays small and each image is served by its own route.
+  const inlineImage =
+    /!\[Generated image\]\(data:image\/png;base64,([A-Za-z0-9+/=]+)\)/g;
+  for (const message of cleanedMessages) {
+    if (message.role !== "assistant") continue;
+    const images = [...message.content.matchAll(inlineImage)];
+    if (!images.length) continue;
+    const replacements = new Map<string, string>();
+    for (const image of images) {
+      if (replacements.has(image[0])) continue;
+      const imageId = randomUUID();
+      await client.query(
+        "INSERT INTO chat_attachments(id, thread_id, image_data) VALUES ($1, $2, decode($3, 'base64'))",
+        [imageId, input.threadId, image[1]!],
+      );
+      replacements.set(
+        image[0],
+        `![Generated image](/api/chat/threads/${input.threadId}/images/${imageId})`,
+      );
+    }
+    message.content = message.content.replace(
+      inlineImage,
+      (match) => replacements.get(match) ?? match,
+    );
+  }
+
+  const posResult = await client.query(
+    `SELECT coalesce(max(position), 0)::integer AS "basePosition"
+     FROM chat_messages WHERE thread_id = $1`,
+    [input.threadId],
+  );
+  const basePosition: number = posResult.rows[0]?.basePosition ?? 0;
+
+  // Insert all messages in one round-trip. WITH ORDINALITY yields a 1-based `ord`, so
+  // `basePosition + ord` reproduces the previous `basePosition + idx + 1` sequencing and order.
+  // metadata is passed as a text[] of JSON (or null) and cast to jsonb per row.
+  const inserted = await client.query(
+    `INSERT INTO chat_messages (thread_id, role, content, position, metadata_json)
+     SELECT $1, role, content, $2 + ord, metadata::jsonb
+     FROM unnest($3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS t(role, content, metadata, ord)
+     RETURNING id, thread_id AS "threadId", role, content, position, created_at AS "createdAt", metadata_json AS metadata`,
+    [
+      input.threadId,
+      basePosition,
+      cleanedMessages.map((message) => message.role),
+      cleanedMessages.map((message) => message.content),
+      cleanedMessages.map((message) =>
+        message.metadata ? JSON.stringify(message.metadata) : null,
+      ),
+    ],
+  );
+
+  await client.query(
+    `UPDATE chat_threads SET updated_at = now(),
+       title = CASE WHEN $3::integer = 0 AND title = 'New chat' AND $4::text IS NOT NULL
+         THEN $4 ELSE title END
+     WHERE id = $1 AND user_id = $2`,
+    [
+      input.threadId,
+      input.userId,
+      basePosition,
+      input.generatedTitle?.trim() || null,
+    ],
+  );
+
+  return inserted.rows.map((row) => mapChatMessageRow(row, "omit"));
+}
+
+/**
+ * Settle a background task that continued a paused reply (lib/chat-runs/escalation.ts) into that
+ * reply's own turn, so the chat keeps one question and one answer. The caller holds the owner's
+ * chat_threads lock and commits with the run. The reply must still carry this run's marker and
+ * directly follow the question with this turn id; null otherwise, and nothing is written.
+ *
+ * `answer` replaces the question's text and the reply (content and metadata, cleaned as
+ * appendChatTurnInTransaction cleans them). `notice` keeps both as they were, adds the notice to
+ * the reply and makes it a paused reply again, so Continue works as before the task.
+ */
+export async function replaceEscalatedTurnInTransaction(
+  client: VercelPoolClient,
+  input: {
+    userId: string;
+    threadId: string;
+    turnId: string;
+    runId: string;
+    status: NonNullable<NonNullable<ChatMessageRecord["escalated"]>["status"]>;
+    outcome:
+      | { answer: { question: string; content: string; metadata: JsonObject } }
+      | { notice: string };
+  },
+): Promise<ChatMessageRecord[] | null> {
+  type Row = {
+    id: string;
+    threadId: string;
+    role: string;
+    content: string;
+    position: number;
+    createdAt: string;
+    metadata: unknown;
+  };
+  const columns = `id, thread_id AS "threadId", role, content, position, created_at AS "createdAt", metadata_json AS metadata`;
+  const { rows: users } = await client.query<Row>(
+    `SELECT ${columns} FROM chat_messages
+     WHERE thread_id = $1 AND role = 'user' AND metadata_json->>'turnId' = $2
+     ORDER BY position LIMIT 1 FOR UPDATE`,
+    [input.threadId, input.turnId],
+  );
+  const user = users[0];
+  if (!user) return null;
+  const { rows: replies } = await client.query<Row>(
+    `SELECT ${columns} FROM chat_messages
+     WHERE thread_id = $1 AND role = 'assistant' AND position = $2
+       AND metadata_json->'escalated'->>'runId' = $3
+       AND NOT metadata_json ? 'paused'
+     FOR UPDATE`,
+    [input.threadId, user.position + 1, input.runId],
+  );
+  const reply = replies[0];
+  if (replies.length !== 1 || !reply) return null;
+  const escalated = { runId: input.runId, status: input.status };
+  const update = (id: string, content: string, metadata: JsonObject) =>
+    client.query<Row>(
+      `UPDATE chat_messages SET content = $3, metadata_json = $4::jsonb
+       WHERE id = $1 AND thread_id = $2 RETURNING ${columns}`,
+      [id, input.threadId, content, JSON.stringify(metadata)],
+    );
+  let stored: Row[];
+  if ("answer" in input.outcome) {
+    const { answer } = input.outcome;
+    const question = answer.question.trim();
+    const content = answer.content.trim();
+    if (!question || !content) return null;
+    let metadata: JsonObject = {
+      ...answer.metadata,
+      agentMessages: compactAgentMessages(answer.metadata.agentMessages),
+      webSources: parseWebSources(answer.metadata.webSources),
+    };
+    const revisions = await currentContractRevisions(input.userId, [metadata], client);
+    metadata = { ...(validateContractReplay(metadata, revisions) as JsonObject), escalated };
+    stored = [
+      ...(await update(user.id, question, { ...parseJsonObject(user.metadata), runId: input.runId })).rows,
+      ...(await update(reply.id, content, metadata)).rows,
+    ];
+  } else {
+    const notice = input.outcome.notice.trim();
+    if (!notice) return null;
+    stored = [
+      user,
+      ...(await update(reply.id, [reply.content, notice].filter(Boolean).join("\n\n"), {
+        ...parseJsonObject(reply.metadata),
+        paused: "out_of_time",
+        escalated,
+      })).rows,
+    ];
+  }
+  if (stored.length !== 2) return null;
+  await client.query(
+    "UPDATE chat_threads SET updated_at = now() WHERE id = $1 AND user_id = $2",
+    [input.threadId, input.userId],
+  );
+  return stored.map((row) => mapChatMessageRow(row, "omit"));
+}
+
+/** Atomically append a short turn and generated files under the owning thread's row lock. */
+export async function appendChatMessagesToThread(input: SavedChatTurn): Promise<ChatMessageRecord[]> {
+  await ensureSchema();
   // Use a dedicated client with a transaction + row-level lock to prevent
   // concurrent inserts from producing duplicate position values.
   const client = await sql.connect();
@@ -4421,134 +5360,15 @@ export async function appendChatMessagesToThread(input: {
       throw new ChatThreadNotFoundError();
     }
 
-    // A retry can race past the route's replay check. Under the thread lock, a turn id that is
-    // already saved means this turn was stored once: return it rather than store it twice. An
-    // interrupted turn holds no finished answer, so its rows give way to this attempt, which keeps
-    // one copy of the question and leaves no partial reply behind.
-    if (turnId) {
-      const existing = await findChatTurn(input.userId, input.threadId, turnId, client);
-      if (existing.length && !isInterruptedChatTurn(existing)) {
-        await client.query("COMMIT");
-        return existing;
-      }
-      if (existing.length) {
-        await client.query(
-          "DELETE FROM chat_messages WHERE thread_id = $1 AND id = ANY($2::uuid[])",
-          [input.threadId, existing.map((message) => message.id)],
-        );
-        // A partial reply's generated images were moved into chat_attachments when it was saved.
-        // Its text can also repeat an earlier answer's image link, so delete only images that no
-        // remaining message in the thread still shows.
-        const imageIds = existing.flatMap((message) =>
-          message.role === "assistant"
-            ? [...message.content.matchAll(
-                /\/api\/chat\/threads\/[0-9a-f-]{36}\/images\/([0-9a-f-]{36})\)/gi,
-              )].map((match) => match[1]!)
-            : [],
-        );
-        if (imageIds.length) {
-          await client.query(
-            `DELETE FROM chat_attachments a
-             WHERE a.thread_id = $1 AND a.id = ANY($2::uuid[])
-               AND NOT EXISTS (
-                 SELECT 1 FROM chat_messages m
-                 WHERE m.thread_id = $1 AND m.role = 'assistant'
-                   AND strpos(m.content, '/images/' || a.id::text || ')') > 0
-               )`,
-            [input.threadId, imageIds],
-          );
-        }
-      }
-    }
-
-    // Original uploads are staged under this thread; generated downloads commit with the turn.
-    for (const file of input.generatedFiles ?? []) {
-      await client.query(
-        "INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content) VALUES ($1, $2, $3, $4, decode($5, 'base64'), $6)",
-        [file.id, input.threadId, file.name, file.mediaType, file.data, file.text],
-      );
-    }
-
-    // Contract row locks serialize receipt validation with uploads/deletions. If a deletion
-    // already committed, the missing row invalidates the transcript before it can be inserted.
-    const revisions = await currentContractRevisions(
-      input.userId, cleanedMessages.map((message) => message.metadata ?? {}), client,
-    );
-    for (const message of cleanedMessages) {
-      if (message.metadata) {
-        message.metadata = validateContractReplay(message.metadata, revisions) as typeof message.metadata;
-      }
-    }
-
-    // Move every inline generated image out of the transcript text into chat_attachments, so a
-    // reply that mixes prose and images stays small and each image is served by its own route.
-    const inlineImage =
-      /!\[Generated image\]\(data:image\/png;base64,([A-Za-z0-9+/=]+)\)/g;
-    for (const message of cleanedMessages) {
-      if (message.role !== "assistant") continue;
-      const images = [...message.content.matchAll(inlineImage)];
-      if (!images.length) continue;
-      const replacements = new Map<string, string>();
-      for (const image of images) {
-        if (replacements.has(image[0])) continue;
-        const imageId = randomUUID();
-        await client.query(
-          "INSERT INTO chat_attachments(id, thread_id, image_data) VALUES ($1, $2, decode($3, 'base64'))",
-          [imageId, input.threadId, image[1]!],
-        );
-        replacements.set(
-          image[0],
-          `![Generated image](/api/chat/threads/${input.threadId}/images/${imageId})`,
-        );
-      }
-      message.content = message.content.replace(
-        inlineImage,
-        (match) => replacements.get(match) ?? match,
-      );
-    }
-
-    const posResult = await client.query(
-      `SELECT coalesce(max(position), 0)::integer AS "basePosition"
-       FROM chat_messages WHERE thread_id = $1`,
+    const active = await client.query(
+      "SELECT id FROM chat_runs WHERE thread_id = $1 AND completed_at IS NULL",
       [input.threadId],
     );
-    const basePosition: number = posResult.rows[0]?.basePosition ?? 0;
-
-    // Insert all messages in one round-trip. WITH ORDINALITY yields a 1-based `ord`, so
-    // `basePosition + ord` reproduces the previous `basePosition + idx + 1` sequencing and order.
-    // metadata is passed as a text[] of JSON (or null) and cast to jsonb per row.
-    const inserted = await client.query(
-      `INSERT INTO chat_messages (thread_id, role, content, position, metadata_json)
-       SELECT $1, role, content, $2 + ord, metadata::jsonb
-       FROM unnest($3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS t(role, content, metadata, ord)
-       RETURNING id, thread_id AS "threadId", role, content, position, created_at AS "createdAt", metadata_json AS metadata`,
-      [
-        input.threadId,
-        basePosition,
-        cleanedMessages.map((message) => message.role),
-        cleanedMessages.map((message) => message.content),
-        cleanedMessages.map((message) =>
-          message.metadata ? JSON.stringify(message.metadata) : null,
-        ),
-      ],
-    );
-
-    await client.query(
-      `UPDATE chat_threads SET updated_at = now(),
-         title = CASE WHEN $3::integer = 0 AND title = 'New chat' AND $4::text IS NOT NULL
-           THEN $4 ELSE title END
-       WHERE id = $1 AND user_id = $2`,
-      [
-        input.threadId,
-        input.userId,
-        basePosition,
-        input.generatedTitle?.trim() || null,
-      ],
-    );
-
+    if (active.rowCount) throw new Error("A task is already running in this chat.");
+    const stored = await appendChatTurnInTransaction(client, input);
     input.signal?.throwIfAborted();
     await client.query("COMMIT");
-    return inserted.rows.map((row) => mapChatMessageRow(row, "omit"));
+    return stored;
   } catch (err) {
     // Swallow rollback failures: when the try failed because the connection died, ROLLBACK throws
     // too and would replace `err` with a generic connection error, hiding the real cause.
@@ -4862,19 +5682,28 @@ export async function isChatThreadOwnedByUser(userId: string, threadId: string):
 
 /** Store an upload under an owner-scoped lock, enforcing the thread's 100-file cap atomically. */
 export async function saveChatFileForUser(input: {
-  userId: string; threadId: string; file: ChatUpload; data: Buffer;
+  userId: string; threadId: string; file: ChatUpload; data: Buffer; signal?: AbortSignal;
 }): Promise<ChatFileInfo | null> {
   await ensureSchema();
+  if (input.data.length !== input.file.size) throw new Error("Incorrect file size");
+  const object = await stageChatObject(input.userId, input.file.mediaType, input.data, input.signal);
+  input.signal?.throwIfAborted();
   const client = await sql.connect();
   try {
     await client.query("BEGIN");
     const owned = await client.query("SELECT id FROM chat_threads WHERE id = $1 AND user_id = $2 FOR UPDATE", [input.threadId, input.userId]);
     if (!owned.rowCount) { await client.query("ROLLBACK"); return null; }
-    const count = await client.query<{ count: number }>("SELECT count(*)::integer AS count FROM chat_files WHERE thread_id = $1", [input.threadId]);
+    // Reserve the two possible downloads of each accepted task, including a queued follow-up.
+    const count = await client.query<{ count: number }>(
+      `SELECT (SELECT count(*) FROM chat_files WHERE thread_id=$1)::integer +
+        2 * (SELECT count(*) FROM chat_runs WHERE thread_id=$1 AND completed_at IS NULL)::integer AS count`,
+      [input.threadId],
+    );
     if (count.rows[0]!.count >= 100) throw new Error("This chat has reached its 100-file limit. Start a new chat.");
     const file = input.file;
-    await client.query("INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content, warning) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-      [file.id, input.threadId, file.name, file.mediaType, input.data, "text" in file ? file.text : "", file.warning ?? null]);
+    if (object) await bindChatObject(client, input.threadId, file.id, input.data, object);
+    await client.query("INSERT INTO chat_files(id, thread_id, filename, media_type, file_data, text_content, warning, object_size, object_digest) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+      [file.id, input.threadId, file.name, file.mediaType, object ? null : input.data, "text" in file ? file.text : "", file.warning ?? null, object?.size, object?.digest]);
     await client.query("COMMIT");
     return savedChatFile(file, input.threadId);
   } catch (error) {
@@ -4888,7 +5717,7 @@ export async function getChatDocumentsForUser(userId: string, threadId: string, 
   if (!ids.length) return [];
   await ensureSchema();
   const { rows } = await sql.query<ChatUpload & { text: string; data: string | null }>(
-    `SELECT f.id, f.filename AS name, f.media_type AS "mediaType", octet_length(f.file_data) AS size, f.text_content AS text, f.warning,
+    `SELECT f.id, f.filename AS name, f.media_type AS "mediaType", f.size_bytes AS size, f.text_content AS text, f.warning,
        CASE WHEN f.media_type LIKE 'image/%' THEN encode(f.file_data, 'base64') END AS data
      FROM chat_files f JOIN chat_threads t ON t.id = f.thread_id
      WHERE t.user_id = $1 AND t.id = $2 AND f.id = ANY($3::uuid[])`, [userId, threadId, [...new Set(ids)]]);
@@ -4900,11 +5729,16 @@ export async function getChatDocumentsForUser(userId: string, threadId: string, 
 /** Fetch original download bytes with ownership and thread membership checked in SQL. */
 export async function getChatFileForUser(userId: string, threadId: string, fileId: string): Promise<{ name: string; mediaType: string; data: Buffer } | null> {
   await ensureSchema();
-  const { rows } = await sql.query<{ name: string; mediaType: string; data: Buffer }>(
-    `SELECT f.filename AS name, f.media_type AS "mediaType", f.file_data AS data
+  const { rows } = await sql.query<FileBytes & { name: string; mediaType: string }>(
+    `SELECT f.filename AS name, f.media_type AS "mediaType", f.file_data AS data, f.size_bytes AS size,
+            f.digest, o.storage_key AS "storageKey"
      FROM chat_files f JOIN chat_threads t ON t.id = f.thread_id
+     LEFT JOIN chat_file_objects o ON o.version_id=f.id AND o.thread_id=t.id
      WHERE t.user_id = $1 AND t.id = $2 AND f.id = $3`, [userId, threadId, fileId]);
-  return rows[0] ?? null;
+  const file = rows[0];
+  if (!file) return null;
+  const data = await loadChatBytes(file);
+  return data ? { name: file.name, mediaType: file.mediaType, data } : null;
 }
 
 export async function getChatImageForUser(
@@ -4951,7 +5785,8 @@ export async function deleteChatThreadForUser(input: {
         // A fresh statement after the row lock sees messages committed by an earlier appender.
         const deleted = await client.query(
           `DELETE FROM chat_threads WHERE id = $1 AND user_id = $2
-           AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE thread_id = $1)`,
+           AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE thread_id = $1)
+           AND NOT EXISTS (SELECT 1 FROM chat_runs WHERE thread_id = $1)`,
           [input.threadId, input.userId],
         );
         await client.query("COMMIT");
@@ -4966,12 +5801,40 @@ export async function deleteChatThreadForUser(input: {
       await release();
     }
   }
-  return Boolean(
-    (
-      await sql.query(
-        "DELETE FROM chat_threads WHERE id = $1 AND user_id = $2",
-        [input.threadId, input.userId],
-      )
-    ).rowCount,
-  );
+  // The thread's runs cascade with it, but a task slot (chat_admissions) is keyed only by its token
+  // and would hold the owner's and the service's capacity until it expired. Free those slots in the
+  // same transaction, after the thread row lock: slot tokens change only under that lock (lockRun
+  // in lib/chat-runs/store.ts), so the fresh read after it sees every live attempt's token. Only
+  // the owner's task slots named by this thread's runs are freed, never an interactive slot. This
+  // takes no admission lock: an admission waiting on one of these rows waits for nothing else here.
+  const { principal } = admissionLimits(input.userId);
+  const client = await sql.connect();
+  try {
+    await client.query("BEGIN");
+    const locked = await client.query(
+      "SELECT id FROM chat_threads WHERE id = $1 AND user_id = $2 FOR UPDATE",
+      [input.threadId, input.userId],
+    );
+    if (!locked.rowCount) {
+      await client.query("ROLLBACK");
+      return false;
+    }
+    await client.query(
+      `DELETE FROM chat_admissions
+       WHERE slot_kind = 'task' AND principal = $2
+         AND token IN (SELECT slot_token FROM chat_runs WHERE thread_id = $1 AND slot_token IS NOT NULL)`,
+      [input.threadId, principal],
+    );
+    const deleted = await client.query(
+      "DELETE FROM chat_threads WHERE id = $1 AND user_id = $2",
+      [input.threadId, input.userId],
+    );
+    await client.query("COMMIT");
+    return Boolean(deleted.rowCount);
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
 }

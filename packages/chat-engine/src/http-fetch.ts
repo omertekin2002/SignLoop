@@ -100,12 +100,15 @@ function acquireDispatcher(signal?: AbortSignal): {
 export type HttpFetchConfig = {
   /** Identifies the application to the hosts it contacts. */
   userAgent?: string;
+  /** Opt-in rate limit metadata for a caller that schedules its own retries. */
+  includeRetryAfter?: boolean;
 };
 
 export type HttpGetResult = {
   /** Final address after redirects, so citations point at what actually answered. */
   url: string;
   status: number;
+  retryAfter?: string | null;
   contentType: string | null;
   body: string;
   truncated: boolean;
@@ -236,6 +239,7 @@ export async function httpGet(
       return {
         url: target.href,
         status: response.status,
+        ...(options?.config?.includeRetryAfter ? { retryAfter: response.headers.get("retry-after") } : {}),
         contentType: response.headers.get("content-type"),
         body: text,
         truncated,

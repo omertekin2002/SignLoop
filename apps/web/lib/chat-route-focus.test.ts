@@ -394,17 +394,11 @@ describe.each([false, true])("a saved chat about one contract (stream=%s)", (str
 
     expect(mocks.getChatFocusContractForUser).not.toHaveBeenCalled();
     expect(systemPrompt()).not.toContain("This conversation is about one of the user's contracts");
-    expect(offeredTools()).toEqual(
-      expect.arrayContaining([
-        "read_contract",
-        "list_contracts",
-        "get_analysis",
-        "list_decisions",
-        "get_notes",
-        "compare_drafts",
-      ]),
-    );
+    // An ambiguous question without a focused agreement needs clarification before
+    // consulting the private workspace.
+    expect(offeredTools()).not.toContain("read_contract");
     expect(offeredTools()).not.toContain("check_quotes");
+    expect(systemPrompt()).not.toContain("list_contracts");
     expect(savedUserMetadata()).toBeUndefined();
   });
 });

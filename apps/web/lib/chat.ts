@@ -6,6 +6,8 @@ import {
   type ChatToolActivity as EngineChatToolActivity,
   type CoreChatToolName,
 } from "@repo/chat-engine/chat";
+import { createChatToolSelection } from "@/lib/chat-tool-registry";
+import type { ContractWriteToolName } from "@/lib/chat-approval";
 import { resolvePrimaryModel } from "@/lib/llm-client";
 import { chatTelemetryOptions } from "@/lib/telemetry-policy";
 import type { GenerationMilestone } from "@/lib/generation-timings";
@@ -52,7 +54,7 @@ export type ChatMessage = Omit<EngineChatMessage, "images"> & {
   documents?: ChatDocument[];
 };
 export type ChatToolName =
-  CoreChatToolName | ContractToolName | DocumentToolName | PlanToolName;
+  CoreChatToolName | ContractToolName | DocumentToolName | PlanToolName | "find_tools";
 export type ChatToolActivity = EngineChatToolActivity<ChatToolName>;
 export type ChatReply = EngineChatReply<ChatToolName> & {
   files?: GeneratedChatFile[];
@@ -62,6 +64,8 @@ export type ChatReplyStreamChunk =
   | { type: "done"; reply: ChatReply };
 
 type ChatGenerationOptions = {
+  /** The route opts in. Server-owned pending approvals keep their original tools on resume. */
+  toolSelection?: { resuming?: readonly ContractWriteToolName[] };
   primaryImageInputSupported?: boolean;
   enableDocuments?: boolean;
   previousDownloadCount?: number;
@@ -121,6 +125,14 @@ export async function* generateChatReplyStream(
 ): AsyncGenerator<ChatReplyStreamChunk, void, void> {
   const files: GeneratedChatFile[] = [];
   const documents = options?.documents ?? [];
+  const selection = options?.toolSelection
+    ? createChatToolSelection({
+        messages,
+        focused: Boolean(options.focusContract),
+        hasPlan: Boolean(options.plan?.plan),
+        resuming: options.toolSelection.resuming,
+      })
+    : null;
   const withFileInventory = messages.map((message) => {
     const ids =
       message.fileIds ?? message.documents?.map((file) => file.id) ?? [];
@@ -149,6 +161,8 @@ export async function* generateChatReplyStream(
   for await (const chunk of generateEngineReplyStream<ChatToolName>(
     withFileInventory,
     {
+      ...(selection ? { selectTools: selection.selectTools } : {}),
+      ignoreContractSectionNumbers: true,
       providers: chatProviderCandidates(
         resolvePrimaryModel(options?.primaryModel),
         options?.primaryImageInputSupported,
@@ -183,6 +197,7 @@ export async function* generateChatReplyStream(
         ...(options?.enableUrlReader ? { urlReader: urlReaderConfig() } : {}),
         ...(options?.enableHttpFetch ? { httpFetch: httpFetchConfig() } : {}),
         extensions: [
+          ...(selection ? [selection.extension] : []),
           contractToolExtension(
             options?.contractsUserId,
             options?.focusContract,

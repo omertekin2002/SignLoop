@@ -1,0 +1,2319 @@
+{
+  "version": 2,
+  "frozenAt": "2026-12-18",
+  "rubric": "A chat assistant receives one user message and must decide, from that message alone, whether to run it as a background task (durable work that keeps running after the user closes the page, with a 30- or 60-minute budget) or to give an ordinary quick reply. \"task\" = the message asks for multiple outputs (for example several files, or the same content in several formats), or explicitly asks for background work (work in the background, keep working while I am away, finish after I close the tab), or asks for an operation that may outlive a single request (broad research across six or more sources, sites or products; a long-running piece of work). \"short\" = everything else, in particular: a request for one deliverable; a definition or explanation, even when it uses the words \"background\", \"task\" or \"PDF\"; a message that explicitly asks for a quick reply or says not to work in the background (the user's explicit choice wins even if the work would otherwise qualify); a question about the user's own contract or agreement; a request to generate or draw an image; a lookup of up to three sources; and near misses that mention files or documents without asking for files to be produced. Budget: for \"task\", 60 when the message explicitly asks for about an hour (60 minutes, one hour) of work, otherwise 30; for \"short\", null. Written from implementation plan line 88 (\"automatically select the durable path for requests with multiple outputs, explicit background work or operations that may outlive a request. Let the user override the choice.\") and the routing rule's doc comment only, never its expressions.",
+  "generator": "Grok 4.7, from the rubric alone",
+  "labelers": [
+    "Claude Sonnet 5.5, blind to the generator's labels and the other labeler",
+    "Gemini 4 Neon, blind to the generator's labels and the other labeler"
+  ],
+  "adjudication": "All three agreed on the label and budget for every prompt. Both labelers received only the shuffled ids and texts.",
+  "dropped": {
+    "invalid": 0,
+    "exactDuplicate": 0,
+    "nearDuplicateOfTuning": 0,
+    "nearDuplicateWithinSet": 0,
+    "labelDisagreement": 0,
+    "budgetDisagreement": 0,
+    "missingLabel": 0,
+    "nearDuplicateOfV1": 0
+  },
+  "prompts": [
+    {
+      "id": "h001",
+      "text": "Research eight city transit FAQs hosted on example.net and summarize accessibility notes.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h002",
+      "text": "Compare https://example.com/pro and https://example.net/pro on storage limits.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h003",
+      "text": "Quick reply: which of the two titles is clearer?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h004",
+      "text": "What does https://example.com/pricing say about the starter plan?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h005",
+      "text": "Write one announcement for the team channel.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h006",
+      "text": "Fast reply please: which vendor did we pick?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h007",
+      "text": "What does the changelog at https://example.com/changelog say about version 2.1?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h008",
+      "text": "Look at https://example.net/about and tell me where the fictional company is based.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h009",
+      "text": "I noticed a file called notes.txt. What is a text file?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h010",
+      "text": "Take about an hour in the background to organize these notes into a handbook.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h011",
+      "text": "Watch https://example.org/status through the maintenance window and summarize what changed.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h012",
+      "text": "Explain what people mean by kick off a background job.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h013",
+      "text": "I counted 6 pages in the PDF. How do page numbers usually work?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h014",
+      "text": "Can you point out the exclusivity language in my vendor contract?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h015",
+      "text": "My downloads folder is full of PDFs. How should I think about organizing them?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h016",
+      "text": "Turn these notes into a single briefing memo.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h017",
+      "text": "Please spend about an hour producing the Q3 recap as a Word file, a PDF, and a slide deck.",
+      "label": "task",
+      "budget": 60,
+      "category": "formats"
+    },
+    {
+      "id": "h018",
+      "text": "Generate the privacy notice as HTML and as a downloadable PDF.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h019",
+      "text": "My folder has 40 files. Is it normal to sort them by date?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h020",
+      "text": "Run this unattended and save the output for when I come back.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h021",
+      "text": "Read https://example.org/privacy and tell me whether they sell data.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h022",
+      "text": "I'm heading into a meeting; keep assembling the briefing in the background.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h023",
+      "text": "Does my services agreement include a kill fee if the project is cancelled?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h024",
+      "text": "The report lists 3.2 million. Is that a large number for a city population?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h025",
+      "text": "This crawl of example.org is going to take a while; please just keep going until the sitemap is done.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h026",
+      "text": "Write the launch checklist and save it as both a document and a printable PDF.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h027",
+      "text": "Answer quickly without starting a task: how many pages is the memo?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h028",
+      "text": "Summarize the attached policy in plain language.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h029",
+      "text": "Research ten competing products named in the list on https://example.com/catalog and compare their onboarding flows.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h030",
+      "text": "Research eight grant guidelines posted on https://example.org/grants and list eligibility rules.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h031",
+      "text": "Mind turning this into a couple of files — a short email and a longer memo?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h032",
+      "text": "Does my contractor agreement require me to assign copyright?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h033",
+      "text": "Research ten job postings on https://example.net/jobs and extract the required skills.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h034",
+      "text": "Compare the two plans described on https://example.org/plans.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h035",
+      "text": "Generate an image of a red bicycle leaning on a brick wall.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h036",
+      "text": "What is the difference between a foreground reply and background work?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h037",
+      "text": "Does my partnership agreement require unanimous consent for new members?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h038",
+      "text": "Simulate 5,000 support chats and measure average handle time under three staffing plans.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h039",
+      "text": "Continue the rewrite while I am away from chat.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h040",
+      "text": "Check https://example.com/faq and tell me how to reset a password.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h041",
+      "text": "Read seven white papers indexed at https://example.org/papers and summarize the shared recommendations.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h042",
+      "text": "Can I sublet under the lease I uploaded?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h043",
+      "text": "In my office lease, who pays for HVAC repairs?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h044",
+      "text": "Simulate 10,000 checkout sessions and report the failure rate by payment method.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h045",
+      "text": "Crawl every help article under https://example.com/support and flag dead links.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h046",
+      "text": "Would you mind looking through those eight vendor pages on example.com and telling me how they differ?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h047",
+      "text": "Look at the two course pages on https://example.org/courses and tell me which is beginner-friendly.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h048",
+      "text": "What timezone does the schedule on https://example.org/schedule use?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h049",
+      "text": "Produce both a short executive summary file and a full appendix file from these notes.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h050",
+      "text": "Keep drafting the policy while I take a call; I do not need to watch.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h051",
+      "text": "Survey six public API docs on https://example.net/apis and note authentication methods.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h052",
+      "text": "Batch-process the full ticket dump and cluster the complaints.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h053",
+      "text": "Take about an hour to review nine competitor sites on example.com and example.org and write a landscape brief.",
+      "label": "task",
+      "budget": 60,
+      "category": "research"
+    },
+    {
+      "id": "h054",
+      "text": "Spend about an hour crawling https://example.org/help and cataloguing outdated screenshots.",
+      "label": "task",
+      "budget": 60,
+      "category": "long-running"
+    },
+    {
+      "id": "h055",
+      "text": "How is a crawler different from a normal web browser?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h056",
+      "text": "I want you to survey eight blogs on example.org about onboarding.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h057",
+      "text": "Simulate a week of warehouse traffic and estimate peak staffing needs.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h058",
+      "text": "Run an extended multi-step cleanup: dedupe, normalize dates, fill gaps, then write the audit log.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h059",
+      "text": "Look across seven support forums on example.org and summarize the most common complaints.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h060",
+      "text": "Execute the full test matrix across browsers and collect the failing cases.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h061",
+      "text": "Can you just run with this in the background? I'll check later.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h062",
+      "text": "Make an illustration of a quiet city street in rain.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h063",
+      "text": "Keep going while I am away for the next hour and leave the draft ready when I return.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h064",
+      "text": "What happens under my MSA if the other party misses a milestone?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h065",
+      "text": "What is the shipping time stated on https://example.net/shipping?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h066",
+      "text": "I need a fast answer, not a background task: is this clause unusual?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h067",
+      "text": "What does the termination clause in my MSA say about unpaid invoices?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h068",
+      "text": "Same content, three formats please: PDF, slides, and a plain email.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h069",
+      "text": "Create a customer email and a matching FAQ page from the same announcement.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h070",
+      "text": "Please draw a floor-plan style diagram of a small studio apartment.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h071",
+      "text": "Monitor the status page at https://example.net/status for the next several hours and log every incident.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h072",
+      "text": "Export the lesson plan as a PDF handout and as a teacher notes document.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h073",
+      "text": "Start now and keep working in the background; I will not be available.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h074",
+      "text": "Read eight onboarding emails archived at https://example.net/mail-archive and list the steps they ask users to take.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h075",
+      "text": "I declined background work earlier; please just answer in this chat.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h076",
+      "text": "Start the background job to clean up the spreadsheet notes.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h077",
+      "text": "Crawl the product catalog at https://example.net/catalog and check each item page for missing prices.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h078",
+      "text": "Make a cute drawing of a penguin wearing a scarf.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h079",
+      "text": "Just give me a quick reply: should we delay the launch?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h080",
+      "text": "Define monitoring in the context of a status page.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h081",
+      "text": "What does it mean when software says a job is running in the background?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h082",
+      "text": "Which of these two products is cheaper: the ones on https://example.com/a and https://example.com/b?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h083",
+      "text": "Take around an hour to survey ten vendor security pages on example.com and example.net.",
+      "label": "task",
+      "budget": 60,
+      "category": "research"
+    },
+    {
+      "id": "h084",
+      "text": "Audit the entire image library for missing alt text; there are thousands of files.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h085",
+      "text": "Make a simple table of the five open action items.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h086",
+      "text": "Look up the contact email on https://example.net/contact.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h087",
+      "text": "Don't start unattended work; tell me in one line whether the numbers add up.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h088",
+      "text": "Compare the two hotel pages at https://example.com/inn and https://example.org/inn.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h089",
+      "text": "Compare six open-source licenses described on https://example.org/licenses and recommend one for a small tool.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h090",
+      "text": "Crawl the sitemap at https://example.com/sitemap.xml and list pages that return errors.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h091",
+      "text": "Index every article in the knowledge base and build a searchable outline.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h092",
+      "text": "Fast answer: who owns the action item from standup?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h093",
+      "text": "Define long-running process for someone new to operations.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h094",
+      "text": "Please produce three files: a one-page summary, a full report, and an appendix of sources.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h095",
+      "text": "Make a one-pager and a longer briefing memo covering the same findings.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h096",
+      "text": "Please create a sketch of a mountain cabin in snow.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h097",
+      "text": "Start the analysis now and continue while I step away from the desk.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h098",
+      "text": "What is a simulation, in plain language?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h099",
+      "text": "Run the Monte Carlo simulation until the confidence interval stabilizes.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h100",
+      "text": "Skip the long research and just tell me the capital of the fictional country of Lydora.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h101",
+      "text": "No need to wait on me; finish this while I'm gone.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h102",
+      "text": "Audit every PDF in the shared folder for missing signature blocks.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h103",
+      "text": "Don't crawl anything. Give me a one-sentence take on the draft.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h104",
+      "text": "Write the hiring rubric and also produce a scoring sheet as a spreadsheet.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h105",
+      "text": "What does my software license agreement say about seat counts?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h106",
+      "text": "I want the budget table as a spreadsheet and the narrative as a PDF.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h107",
+      "text": "Take around an hour and give me the vendor comparison as both a spreadsheet and a written brief.",
+      "label": "task",
+      "budget": 60,
+      "category": "formats"
+    },
+    {
+      "id": "h108",
+      "text": "I'll be away for about an hour; feel free to keep working until then.",
+      "label": "task",
+      "budget": 60,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h109",
+      "text": "Please create a diagram-like drawing of a bicycle gear.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h110",
+      "text": "What does background task mean in a chat assistant?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h111",
+      "text": "Give me a short executive summary of this report.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h112",
+      "text": "Export the survey results as CSV, JSON, and a short PDF summary.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h113",
+      "text": "There are five attachments. Can you explain what an attachment is?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h114",
+      "text": "I will be gone for about an hour; keep working on the launch plan until I return.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h115",
+      "text": "What is a web crawler, in simple terms?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h116",
+      "text": "I'm going to step out — just keep at it and I'll look when I'm back.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h117",
+      "text": "Draw a minimal line icon of a calendar.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h118",
+      "text": "Please process this request in the background rather than in a live reply.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h119",
+      "text": "Run a multi-step migration rehearsal: export, transform, validate, and report mismatches.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h120",
+      "text": "Examine nine changelog pages on https://example.org/releases and list breaking changes from the last year.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h121",
+      "text": "Run a batch audit of all 400 rows in the attached inventory export and flag duplicates.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h122",
+      "text": "No need for a long task — just tell me the deadline in the email.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h123",
+      "text": "According to my employment agreement, how many vacation days do I have?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h124",
+      "text": "Can you keep an eye on the example.net status page for a few hours and jot down anything odd?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h125",
+      "text": "Create the onboarding packet: welcome letter, first-week schedule, and FAQ, each as its own file.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h126",
+      "text": "Study six course pages on https://example.net/courses and compare how each describes beginner prerequisites.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h127",
+      "text": "Read six incident reports on https://example.net/status-history and identify recurring causes.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h128",
+      "text": "Please run this in the background; I will check back later.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h129",
+      "text": "Generate a logo concept: a leaf inside a circle.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h130",
+      "text": "Give me a short bio for the speaker introduction.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h131",
+      "text": "In my freelance agreement, when is payment due?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h132",
+      "text": "I downloaded a PDF yesterday. How do I tell if it is searchable?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h133",
+      "text": "Give me the competitive snapshot as slides and as a written memo.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h134",
+      "text": "I need two versions of the proposal: a short client PDF and a detailed internal doc.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h135",
+      "text": "The number 17 appears twice in the notes. Is that a problem for reading them?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h136",
+      "text": "Spend about an hour in the background turning these interviews into a findings memo.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h137",
+      "text": "Spend about an hour simulating the staffing scenarios and then write up what you find.",
+      "label": "task",
+      "budget": 60,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h138",
+      "text": "Quick: is the invoice total 1,240 or 1,420?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h139",
+      "text": "Give me the risk register as a spreadsheet plus a one-page PDF overview.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h140",
+      "text": "Process every row of the 50,000-line CSV and compute the cleaned totals.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h141",
+      "text": "Create the event agenda as a printable PDF and as a calendar-friendly text file.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h142",
+      "text": "What is rate limiting, and why do crawlers hit it?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h143",
+      "text": "I want a live answer, not a background crawl of example.com.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h144",
+      "text": "Monitor the example.net changelog feed for the rest of the day and collect every new entry.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h145",
+      "text": "Pull key terms from seven sample agreements published at https://example.com/samples and note differences.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h146",
+      "text": "The PDF is on my desk; can you remind me what a table of contents is for?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h147",
+      "text": "Which of the three tools on https://example.com/tools supports CSV export?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h148",
+      "text": "Check https://example.com/status and tell me if the site is up.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h149",
+      "text": "Produce the API notes as Markdown and as a collection JSON file.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h150",
+      "text": "I need the same dashboard commentary in a slide deck and in an email draft.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h151",
+      "text": "Queue this up and finish it while I am offline.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h152",
+      "text": "Draw a children's-book style moon and stars.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h153",
+      "text": "What is the liability cap in the MSA I signed with Pebblewick Studio?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h154",
+      "text": "Please compare the nine product pages listed on https://example.com/compare.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h155",
+      "text": "Read all ten policy pages on https://example.net/policies and note conflicts.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h156",
+      "text": "The chart legend uses three colors. What is a legend for?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h157",
+      "text": "Draft the welcome message for new hires.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h158",
+      "text": "What is a background worker in a web app?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h159",
+      "text": "Recompute the forecast model across all regions; this will take a while.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h160",
+      "text": "Research nine public datasets described on https://example.org/data and note update frequency.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h161",
+      "text": "Give me the training outline as slides and as a speaker-notes document.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h162",
+      "text": "Write a concise recap of the client call.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h163",
+      "text": "Please generate the style guide as a PDF and as a web page.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h164",
+      "text": "I see a PDF icon next to the invoice. Does that just mean the file type?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h165",
+      "text": "Does my lease allow a roommate?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h166",
+      "text": "Define deliverable in a project plan.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h167",
+      "text": "Please produce one PDF of the meeting agenda.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h168",
+      "text": "Create a single checklist for Friday's launch.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h169",
+      "text": "Run the cleanup as a background task and leave the summary in the thread.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h170",
+      "text": "Walk through the entire archive of 2,000 support tickets and cluster them by theme.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h171",
+      "text": "What is the purpose of a task queue?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h172",
+      "text": "Create one slide titled Q2 highlights.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h173",
+      "text": "Please make a checklist PDF and a matching spreadsheet tracker.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h174",
+      "text": "Take about an hour and read the dozen write-ups linked from example.net, then synthesize them.",
+      "label": "task",
+      "budget": 60,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h175",
+      "text": "Give me the proposal as a Word file and as a PDF.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h176",
+      "text": "If it takes about an hour, that's fine — produce the packet as PDF, CSV, and slides.",
+      "label": "task",
+      "budget": 60,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h177",
+      "text": "Draw a simple illustration of a lighthouse at dusk.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h178",
+      "text": "Spend about an hour researching eight public pages on example.com, example.org, and example.net about remote-work policies and summarize them.",
+      "label": "task",
+      "budget": 60,
+      "category": "research"
+    },
+    {
+      "id": "h179",
+      "text": "Do not wait for me; work through the remaining outline items in the background.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h180",
+      "text": "What does it mean to export a document as PDF?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h181",
+      "text": "I have three files open. Which one should I rename first if they share a prefix?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h182",
+      "text": "Summarize the event details on https://example.net/meetup.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h183",
+      "text": "Write one paragraph explaining the delay to the client.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h184",
+      "text": "Does my NDA allow me to mention the project in a portfolio?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h185",
+      "text": "I do not want you to work while I am away; just reply now with the next step.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h186",
+      "text": "Work on this in the background for about an hour while I am in meetings.",
+      "label": "task",
+      "budget": 60,
+      "category": "background"
+    },
+    {
+      "id": "h187",
+      "text": "What does https://example.com/docs/auth say about API keys?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h188",
+      "text": "Work unattended on the customer email sequence until it is complete.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h189",
+      "text": "Just a quick take on the subject line, nothing more.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h190",
+      "text": "Look across seven example.com competitor sites and summarize pricing.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h191",
+      "text": "Draw a cartoon fox reading a book.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h192",
+      "text": "What is the governing law in the contract I signed last month?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h193",
+      "text": "Produce one CSV of the cleaned contact list.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h194",
+      "text": "What is the difference between a chat reply and a background task?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h195",
+      "text": "Read these eight URLs and extract the refund rules from each: https://example.com/a https://example.com/b https://example.com/c https://example.com/d https://example.org/e https://example.org/f https://example.net/g https://example.net/h",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h196",
+      "text": "Batch-check 150 vendor invoices against the purchase orders and list exceptions.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h197",
+      "text": "Please produce one risk list for the launch.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h198",
+      "text": "Does my NDA expire after two years?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h199",
+      "text": "Create an image of a bowl of noodles on a wooden table.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h200",
+      "text": "Turn the research notes into a blog post and a short announcement for the team channel.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h201",
+      "text": "I have one zip file with several documents inside. What is a zip file?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h202",
+      "text": "Quick reply only: what time is the meeting in the notes?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h203",
+      "text": "Please handle this as a background task and store the finished memo.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h204",
+      "text": "Could you put the same recap into a PDF and also drop me a spreadsheet version?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h205",
+      "text": "Compare three laptops listed on https://example.com/laptops.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h206",
+      "text": "Work on this while I am offline and save the result for me.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h207",
+      "text": "Spend about an hour reading twelve source pages on example.net and produce a cited synthesis.",
+      "label": "task",
+      "budget": 60,
+      "category": "research"
+    },
+    {
+      "id": "h208",
+      "text": "Sketch a vintage typewriter on a desk.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h209",
+      "text": "In my consulting agreement, who owns the deliverables?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h210",
+      "text": "Gather claims from seven news posts on https://example.com/news about battery recycling and reconcile them.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h211",
+      "text": "There are thousands of rows to audit; work through the whole batch even if it runs long.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h212",
+      "text": "Run the overnight log review and leave the summary for morning.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h213",
+      "text": "Compare the refund rules on https://example.com/returns and https://example.org/returns.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h214",
+      "text": "Compare eleven FAQ pages on https://example.com/help for shipping times.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h215",
+      "text": "Draft a single decision memo recommending option B.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h216",
+      "text": "Give me a brief yes or no: can we ship on Friday?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h217",
+      "text": "Monitor three example.com endpoints overnight and note any downtime windows.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h218",
+      "text": "Batch-translate the complete help center into plain language, one article after another.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h219",
+      "text": "Survey six industry blogs on example.org and tell me how they describe data retention.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h220",
+      "text": "I need the product FAQ in HTML, Markdown, and PDF.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h221",
+      "text": "There are 12 rows in this table. What does a header row usually contain?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h222",
+      "text": "Compare https://example.com/basic, https://example.com/plus, and https://example.com/max on price.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h223",
+      "text": "I saved the contract as a PDF. Does saving change the wording?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h224",
+      "text": "There are two PDFs with similar titles. How can I tell them apart by date?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h225",
+      "text": "Make an image of a greenhouse full of plants.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h226",
+      "text": "What is a sitemap, and why do crawlers use one?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h227",
+      "text": "I'll be offline after this message, so treat the rest as unattended work.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h228",
+      "text": "Compare six pricing calculators on https://example.com/tools and explain how each estimates cost.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h229",
+      "text": "Do this as a background task so I can close the chat.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h230",
+      "text": "Examine ten product spec sheets linked from https://example.com/specs.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h231",
+      "text": "Generate a portrait-style drawing of a fictional explorer with a map.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h232",
+      "text": "I want an illustration of a cat sitting on a windowsill.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h233",
+      "text": "Sketch a friendly robot waving hello.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h234",
+      "text": "Does my NDA restrict me from working with a competitor after it ends?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h235",
+      "text": "Create a single outline for next week's workshop.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h236",
+      "text": "Illustrate a bakery window with bread on display.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h237",
+      "text": "Keep monitoring the queue depth and alert me if it stays high for more than twenty minutes.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h238",
+      "text": "Draft a one-page project plan for the website refresh.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h239",
+      "text": "Create an illustration of a train crossing a stone bridge.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h240",
+      "text": "Take around an hour to monitor example.org/status and then write the incident log.",
+      "label": "task",
+      "budget": 60,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h241",
+      "text": "Please stay in this chat and do not queue a background task.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h242",
+      "text": "Keep working after I close the chat; I will reopen it later.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h243",
+      "text": "What late fee does my lease charge?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h244",
+      "text": "Summarize the warranty on the product page at https://example.org/widget.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h245",
+      "text": "I am leaving for the afternoon; keep assembling the briefing packet.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h246",
+      "text": "Compare eight privacy policies linked from https://example.com/policies.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h247",
+      "text": "No background job — I only want a short confirmation that you received the file.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h248",
+      "text": "Can you explain the renewal date in my apartment lease?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h249",
+      "text": "I am heading out; keep working on the vendor notes until they are done.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h250",
+      "text": "Produce the release notes in Markdown and in HTML for the help center.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h251",
+      "text": "Gather definitions from seven glossary pages across example.com, example.org, and example.net.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h252",
+      "text": "Look up the opening hours on https://example.net/hours.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h253",
+      "text": "Summarize this thread in five bullet points.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h254",
+      "text": "I will be away; continue compiling the interview themes without waiting for me.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h255",
+      "text": "Generate a simple poster of a night market.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h256",
+      "text": "Define the word task as project managers use it.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h257",
+      "text": "Reply here immediately; I am not asking for background processing.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h258",
+      "text": "Give me a short FAQ with six questions about returns.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h259",
+      "text": "Can you explain what a PDF is?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h260",
+      "text": "In my lease, how much notice do I need to give before moving out?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h261",
+      "text": "What notice period does my services agreement require for cancellation?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h262",
+      "text": "Short reply only: did the client accept the date?",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h263",
+      "text": "Convert this policy draft into a PDF, a Word document, and a plain-text copy.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h264",
+      "text": "We mentioned two tables in the meeting. What is the difference between a table and a chart?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h265",
+      "text": "Compare the return windows on https://example.org/shop and https://example.net/shop.",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h266",
+      "text": "Crawl https://example.com/news for the past five years and tag stories by topic.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h267",
+      "text": "Write a single status update I can paste into chat.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h268",
+      "text": "Could you go through six or seven of those example.com help articles and pull the common advice?",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h269",
+      "text": "The spreadsheet shows 8.5 and 9.1. What does an average mean here?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h270",
+      "text": "Review eight conference agendas on https://example.org/events and note overlapping topics.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h271",
+      "text": "The table has empty cells. What does a blank cell typically mean?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h272",
+      "text": "Write a press release and a separate media kit fact sheet.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h273",
+      "text": "Kick this off as background work and I will review it tomorrow morning.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h274",
+      "text": "Please generate a scene of two hikers on a ridge.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h275",
+      "text": "Crawl https://example.org/blog from the first post to the latest and extract every author name.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h276",
+      "text": "Please write one job description for the analyst role.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h277",
+      "text": "Crawl every page under https://example.com/docs for about an hour and build a site map of broken links.",
+      "label": "task",
+      "budget": 60,
+      "category": "long-running"
+    },
+    {
+      "id": "h278",
+      "text": "Spend roughly an hour writing the playbook and delivering it as Markdown, PDF, and HTML.",
+      "label": "task",
+      "budget": 60,
+      "category": "formats"
+    },
+    {
+      "id": "h279",
+      "text": "Can you summarize the indemnity section of my MSA?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h280",
+      "text": "How does a PDF store text and images?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h281",
+      "text": "Continue without me; I will reopen the chat when the draft is ready.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h282",
+      "text": "Export the meeting notes as a PDF and as a plain text file.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h283",
+      "text": "Read twelve product pages on https://example.com/shop and rank them by stated warranty length.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h284",
+      "text": "Export the guide as a web page and as a printable PDF.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h285",
+      "text": "Queue the document review as background work for later today.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h286",
+      "text": "Review all historical contracts in the archive and extract renewal dates; this is a large batch.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h287",
+      "text": "Keep the task running in the background even if I close this window.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h288",
+      "text": "Review eight help-center articles across example.com, example.org, and example.net and list the common troubleshooting steps.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h289",
+      "text": "Please proceed in the background with the competitor notes.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h290",
+      "text": "Take about an hour to crawl https://example.net/docs and verify every internal link.",
+      "label": "task",
+      "budget": 60,
+      "category": "long-running"
+    },
+    {
+      "id": "h291",
+      "text": "Write a one-page summary of yesterday's standup notes.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h292",
+      "text": "Take about an hour to prepare the annual review as a PDF, a spreadsheet of metrics, and a slide deck.",
+      "label": "task",
+      "budget": 60,
+      "category": "formats"
+    },
+    {
+      "id": "h293",
+      "text": "Don't sit idle waiting for me; continue the draft while I'm away.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h294",
+      "text": "What ingredients does the recipe at https://example.net/soup list?",
+      "label": "short",
+      "budget": null,
+      "category": "lookup"
+    },
+    {
+      "id": "h295",
+      "text": "Explain what a batch job is.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h296",
+      "text": "I only need a quick reply about the headline, not a full rewrite.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h297",
+      "text": "What is a CSV file, briefly?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h298",
+      "text": "Draw a simple map-style image of a fictional island called Merrow Isle.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h299",
+      "text": "If you have about an hour, can you package the findings as HTML, PDF, and Markdown?",
+      "label": "task",
+      "budget": 60,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h300",
+      "text": "I'd love the notes as both a slide deck and a one-page handout, if that's doable.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h301",
+      "text": "The dashboard shows 42 open tickets. What does open usually mean?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h302",
+      "text": "Please work on the report in the background and ping me when it is ready.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h303",
+      "text": "Generate the invoice summary as a CSV and as a formatted PDF.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h304",
+      "text": "Please do not keep working after I leave; answer this question now.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h305",
+      "text": "Draft a single follow-up email to the vendor about the delayed shipment.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h306",
+      "text": "What does unattended execution mean?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h307",
+      "text": "I have a CSV and a PDF of the same report. Which one is easier to print?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h308",
+      "text": "Draw a watercolor-style landscape of a lake at sunrise.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h309",
+      "text": "Please write the apology note to the customer.",
+      "label": "short",
+      "budget": null,
+      "category": "one-deliverable"
+    },
+    {
+      "id": "h310",
+      "text": "I want the same status update as an email and as a chat-ready message file.",
+      "label": "task",
+      "budget": 30,
+      "category": "formats"
+    },
+    {
+      "id": "h311",
+      "text": "I need an icon of a coffee cup with steam.",
+      "label": "short",
+      "budget": null,
+      "category": "image"
+    },
+    {
+      "id": "h312",
+      "text": "Please do not run this in the background; answer here now.",
+      "label": "short",
+      "budget": null,
+      "category": "quick-reply"
+    },
+    {
+      "id": "h313",
+      "text": "Explain the idea of a scheduled task.",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h314",
+      "text": "I need a sense of the landscape — there are at least seven sources on example.org I care about.",
+      "label": "task",
+      "budget": 30,
+      "category": "paraphrase"
+    },
+    {
+      "id": "h315",
+      "text": "I am stepping away; keep building the FAQ until you are done.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h316",
+      "text": "The spreadsheet has columns A through F. What does a column letter mean?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h317",
+      "text": "Process the full year of server logs and produce a monthly error breakdown.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h318",
+      "text": "Spend roughly an hour running the full regression suite and compiling the failure report.",
+      "label": "task",
+      "budget": 60,
+      "category": "long-running"
+    },
+    {
+      "id": "h319",
+      "text": "Does my NDA cover conversations with my accountant?",
+      "label": "short",
+      "budget": null,
+      "category": "contract"
+    },
+    {
+      "id": "h320",
+      "text": "Please finish the research write-up while I am in transit.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h321",
+      "text": "The file name ends in .docx. What kind of file is that?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h322",
+      "text": "Keep a running watch on https://example.com/feed and record new posts as they appear.",
+      "label": "task",
+      "budget": 30,
+      "category": "long-running"
+    },
+    {
+      "id": "h323",
+      "text": "Compare the pricing pages of seven fictional vendors listed on https://example.com/vendors.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h324",
+      "text": "Look at eight restaurant menus on https://example.com/menus and compare vegetarian options.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    },
+    {
+      "id": "h325",
+      "text": "My notes mention a 15-page PDF. How long does a page usually take to read?",
+      "label": "short",
+      "budget": null,
+      "category": "near-miss"
+    },
+    {
+      "id": "h326",
+      "text": "Can you explain PDF/A versus a regular PDF?",
+      "label": "short",
+      "budget": null,
+      "category": "definition"
+    },
+    {
+      "id": "h327",
+      "text": "I need you to keep going on the audit notes after I sign off.",
+      "label": "task",
+      "budget": 30,
+      "category": "background"
+    },
+    {
+      "id": "h328",
+      "text": "Look across nine documentation sites starting at https://example.net/docs and note how each explains rate limits.",
+      "label": "task",
+      "budget": 30,
+      "category": "research"
+    }
+  ]
+}

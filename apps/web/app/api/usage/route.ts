@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUserId } from "@/lib/api-auth";
+import { taskAccess, taskCalendarEnabled } from "@/lib/chat-runs/policy";
 import { getInferenceQuota } from "@/lib/server-db";
 import {
   INFERENCE_POLICY,
@@ -18,9 +19,35 @@ export async function GET() {
   }
   try {
     const { account, service } = await getInferenceQuota(authed.userId);
+    let tasks: UsageResponse["tasks"] = taskAccess(authed.userId);
+    if (tasks && taskCalendarEnabled(authed.userId)) {
+      const { calendarConfigured, calendarAccount } = await import("@/lib/chat-runs/calendar/connection");
+      if (calendarConfigured()) {
+        const calendar = await calendarAccount(authed.userId);
+        if (calendar) {
+          const { allowsInvitations } = await import("@/lib/chat-runs/calendar/access");
+          tasks = {...tasks,calendar:{...calendar,send:calendar.send && allowsInvitations(authed.userId)}};
+        }
+      }
+    }
+    if (tasks) {
+      // The operator closed new starts (docs/agent-loop-runbook.md): offer quick replies only.
+      const { taskStartsOpen } = await import("@/lib/chat-runs/runtime-fence");
+      if (!(await taskStartsOpen()))
+        tasks = { ...tasks, automatic: false, paused: "closed" };
+      else {
+        // Today's Workflow allowance is used up (Vercel only): new starts would be refused.
+        const { workflowStartsAllowed } = await import(
+          "@/lib/chat-runs/workflow-allowance"
+        );
+        if (!(await workflowStartsAllowed()))
+          tasks = { ...tasks, automatic: false, paused: "allowance" };
+      }
+    }
     const body: UsageResponse = {
       account,
       shared: INFERENCE_POLICY.shared,
+      tasks,
       service,
     };
     return NextResponse.json(body, {

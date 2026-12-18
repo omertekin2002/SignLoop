@@ -8,6 +8,12 @@ import {
   isClarifyDecisionState,
 } from "@/lib/clarify-decision-constants";
 
+export type ChatApprovalRow = {
+  label: string;
+  value: string;
+  muted?: boolean;
+};
+
 export type ChatApprovalCardProps = {
   request: PendingToolApproval;
   busyDecision?: "approve" | "deny" | null;
@@ -15,17 +21,19 @@ export type ChatApprovalCardProps = {
   error?: string | null;
   onApprove: (request: PendingToolApproval) => void;
   onDeny: (request: PendingToolApproval) => void;
-};
-
-type ApprovalRow = {
-  label: string;
-  value: string;
-  muted?: boolean;
+  /** Rows after the change itself, such as where it is saved, its expiry and its cost. */
+  context?: readonly ChatApprovalRow[];
+  /** Replaces the default line under an answered request. */
+  decisionNote?: string;
+  /** With more than one request, numbers this one in its name and its buttons' names. */
+  position?: { index: number; total: number };
+  /** Extra classes for Approve and Deny, such as a taller touch target. */
+  actionClassName?: string;
 };
 
 type ApprovalDetails = {
   heading: string;
-  rows: readonly ApprovalRow[];
+  rows: readonly ChatApprovalRow[];
 };
 
 function readNonEmptyString(value: unknown): string | null {
@@ -116,6 +124,10 @@ export function ChatApprovalCard({
   error = null,
   onApprove,
   onDeny,
+  context = [],
+  decisionNote,
+  position,
+  actionClassName,
 }: ChatApprovalCardProps) {
   const headingId = useId();
   const details = describeApproval(request);
@@ -123,10 +135,18 @@ export function ChatApprovalCard({
   const errorMessage = readNonEmptyString(error);
   const contract =
     request.contractTitle ?? readNonEmptyString(request.input.contractId);
-  const rows: readonly ApprovalRow[] = contract
-    ? [{ label: "Contract", value: contract }, ...details.rows]
-    : details.rows;
+  const rows: readonly ChatApprovalRow[] = [
+    ...(contract ? [{ label: "Contract", value: contract }] : []),
+    ...details.rows,
+    ...context,
+  ];
   const decision = request.decision;
+  // Sibling cards share headings and button labels, so each names its place in the group.
+  const place =
+    position && position.total > 1
+      ? `${position.index} of ${position.total}`
+      : null;
+  const numbered = place ? `change ${place}` : null;
 
   return (
     <section
@@ -134,13 +154,17 @@ export function ChatApprovalCard({
       className="rounded-card border border-border bg-card p-4 text-card-foreground"
     >
       <p className="text-xs font-medium uppercase tracking-wide text-primary-text">
+        {place ? <span aria-hidden="true">Change {place} · </span> : null}
         {decision ? "Answer recorded" : "Approval required"}
       </p>
       <h3
         id={headingId}
-        className="mt-1 text-base font-semibold leading-6 text-foreground"
+        // A task moves focus here when the previous request of its group is answered.
+        tabIndex={-1}
+        className="mt-1 rounded-sm text-base font-semibold leading-6 text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {details.heading}
+        {numbered ? <span className="sr-only">, {numbered}</span> : null}
       </h3>
 
       <dl className="mt-3 space-y-2.5 border-t border-border pt-3 text-sm">
@@ -173,28 +197,43 @@ export function ChatApprovalCard({
 
       {decision ? (
         <p className="mt-4 border-t border-border pt-3 text-sm text-muted-foreground">
-          {decision.approved
-            ? "Approved. It runs once you answer the other requests."
-            : "Denied. Answer the other requests to continue."}
+          {decisionNote ??
+            (decision.approved
+              ? "Approved. It runs once you answer the other requests."
+              : "Denied. Answer the other requests to continue.")}
         </p>
       ) : (
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
           <Button
             type="button"
             size="sm"
+            className={actionClassName}
             disabled={isDisabled}
             onClick={() => onApprove(request)}
           >
             {busyDecision === "approve" ? "Approving…" : "Approve"}
+            {numbered ? (
+              <>
+                {" "}
+                <span className="sr-only">{numbered}</span>
+              </>
+            ) : null}
           </Button>
           <Button
             type="button"
             variant="outline"
             size="sm"
+            className={actionClassName}
             disabled={isDisabled}
             onClick={() => onDeny(request)}
           >
             {busyDecision === "deny" ? "Denying…" : "Deny"}
+            {numbered ? (
+              <>
+                {" "}
+                <span className="sr-only">{numbered}</span>
+              </>
+            ) : null}
           </Button>
         </div>
       )}

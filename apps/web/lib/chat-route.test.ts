@@ -16,6 +16,9 @@ const {
   hasImageInputProvider,
   updateChatThreadTitleForUser,
   after,
+  acceptRun,
+  getRunSnapshot,
+  dispatchTask,
 } = vi.hoisted(() => ({
   auth: vi.fn(),
   claimGenerationOperation: vi.fn(),
@@ -32,6 +35,9 @@ const {
   hasImageInputProvider: vi.fn(),
   updateChatThreadTitleForUser: vi.fn(),
   after: vi.fn(),
+  acceptRun: vi.fn(),
+  getRunSnapshot: vi.fn(),
+  dispatchTask: vi.fn(),
 }));
 
 vi.mock("next/server", async (importOriginal) => ({
@@ -66,6 +72,13 @@ vi.mock("@/lib/telemetry", () => ({
   isTelemetryEnabled: false,
   flushTelemetry: vi.fn(),
 }));
+// Only the routing-selection cases reach a task start; nothing here may touch the database.
+vi.mock("@/lib/chat-runs/store", () => ({
+  acceptRun,
+  getRunSnapshot,
+  RunError: class RunError extends Error {},
+}));
+vi.mock("@/lib/chat-runs/dispatch", () => ({ dispatchTask }));
 
 import { POST } from "@/app/api/chat/route";
 import { chatImage } from "./fixtures/chat-image";
@@ -383,6 +396,101 @@ describe.each([false, true])("automatic chat titles (stream=%s)", (stream) => {
       yield { type: "done", reply };
     });
     appendChatMessagesToThread.mockResolvedValue([]);
+  });
+
+  if (stream) it("uses the same single streaming call for quick and automatic short turns", async () => {
+    vi.stubEnv("CHAT_TASK_WORKERS", "1");
+    vi.stubEnv("CHAT_TASK_STARTS", "1");
+    vi.stubEnv("CHAT_TASK_AUTO", "1");
+    vi.stubEnv("CHAT_TASK_OWNER_IDS", "owner");
+    try {
+      getChatTurnByTurnId.mockResolvedValue(null);
+      const WARM_UPS = 2;
+      const PAIRS = 100;
+      // times[0] legacy (no task field), times[1] automatic; index i of each is one pair.
+      const times: number[][] = [[], []];
+      for (let i = 0; i < WARM_UPS + PAIRS; i++) {
+        for (const mode of (i % 2 ? [0, 1] : [1, 0])) {
+          const req = request({
+            turnId: crypto.randomUUID(), task: mode ? "auto" : undefined,
+            messages: [{role:"user", content:"Write a haiku."}],
+          });
+          const started = performance.now();
+          const response = await POST(req);
+          const reader = response.body!.getReader();
+          const { value } = await reader.read();
+          const elapsed = performance.now() - started;
+          if (i >= WARM_UPS) times[mode]!.push(elapsed);
+          expect(new TextDecoder().decode(value)).toContain('"type":"delta"');
+          while (!(await reader.read()).done) { /* drain through persistence */ }
+        }
+      }
+      expect(generateChatReplyStream).toHaveBeenCalledTimes(2 * (WARM_UPS + PAIRS));
+      expect(appendChatMessagesToThread).toHaveBeenCalledTimes(2 * (WARM_UPS + PAIRS));
+      const median = (list: number[]) => {
+        const sorted = [...list].sort((a, b) => a - b);
+        return (sorted[(sorted.length - 1) >> 1]! + sorted[sorted.length >> 1]!) / 2;
+      };
+      const [legacy, auto] = times.map(median) as [number, number];
+      const difference = median(times[1]!.map((ms, i) => ms - times[0]![i]!));
+      console.info("Short chat median milliseconds to first delta (100 paired synthetic turns)", {
+        legacy: legacy.toFixed(3), auto: auto.toFixed(3), pairedDifference: difference.toFixed(3),
+      });
+      // Automatic routing may add the local rule to a short turn and nothing that costs time:
+      // the median of the paired differences (auto − legacy) stays within 2 ms.
+      expect(difference).toBeLessThanOrEqual(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  if (stream) it("labels the Generation timings record with the turn's routing only for owners with task access", async () => {
+    vi.stubEnv("CHAT_TASK_WORKERS", "1");
+    vi.stubEnv("CHAT_TASK_STARTS", "1");
+    vi.stubEnv("CHAT_TASK_AUTO", "1");
+    vi.stubEnv("CHAT_TASK_OWNER_IDS", "owner");
+    const log = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      getChatTurnByTurnId.mockResolvedValue(null);
+      acceptRun.mockImplementation(async () => ({ id: "run-1", duplicate: false, quota: quota(1) }));
+      getRunSnapshot.mockResolvedValue({ id: "run-1", threadId, status: "queued" });
+      dispatchTask.mockResolvedValue(undefined);
+      const selectionOf = async (task: unknown, content = "Write a haiku.", extra: Record<string, unknown> = {}) => {
+        log.mockClear();
+        const response = await POST(request({
+          turnId: crypto.randomUUID(), ...(task === undefined ? {} : { task }),
+          messages: [{ role: "user", content }], ...extra,
+        }));
+        await response.text();
+        const records = log.mock.calls.filter(([label]) => label === "Generation timings");
+        expect(records).toHaveLength(1);
+        return (records[0]![1] as { selection?: string }).selection ?? "none";
+      };
+      expect(await selectionOf(undefined)).toBe("none");
+      expect(await selectionOf("short")).toBe("short");
+      expect(await selectionOf("auto")).toBe("auto-short");
+      expect(await selectionOf("auto", "Work on this in the background.")).toBe("auto-task");
+      expect(await selectionOf(30)).toBe("task");
+      expect(acceptRun).toHaveBeenCalledTimes(2);
+      // "auto-*" means the rule ran. A contract chat never routes automatically, and with automatic
+      // selection off the rule never runs, so neither turn may join the auto-short sample. (No
+      // contract exists here, so the focused turn ends 404 after its label is decided.)
+      expect(
+        await selectionOf("auto", "Work on this in the background.", {
+          focusContractId: "5c0d7a52-8a2e-4c55-9d43-3f1d0e6b7a10",
+        }),
+      ).toBe("none");
+      vi.stubEnv("CHAT_TASK_AUTO", "0");
+      expect(await selectionOf("auto", "Work on this in the background.")).toBe("none");
+      expect(await selectionOf("auto")).toBe("none");
+      expect(await selectionOf("short")).toBe("short");
+      vi.stubEnv("CHAT_TASK_STARTS", "0");
+      expect(await selectionOf("short")).toBe("none");
+      expect(await selectionOf("auto")).toBe("none");
+      expect(acceptRun).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("accepts an authenticated temporary document body above the anonymous limit", async () => {

@@ -1,5 +1,23 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import {
+  asksForJsonObject,
+  createStubTaskControl,
+  decideTask,
+  holdExpiredAnswer,
+  isRecord,
+  isResearcherCall,
+  readTaskCall,
+  selectScript,
+  STUB_TASK_FAILURE,
+  toolNames,
+  userMessageText,
+  type StubTaskControl,
+  type TaskAnswer,
+  type TaskCall,
+  type TaskHoldOutcome,
+} from "./stub-task-mode";
 
 export type StubModelServer = {
   url: string;
@@ -7,16 +25,40 @@ export type StubModelServer = {
   close(): Promise<void>;
 };
 
+export type StubModelServerOptions = {
+  /** How long a held task decision waits before the stub answers it anyway (HOLD_LIMIT_MS by default). */
+  holdLimitMs?: number;
+};
+
 /** What the stub keeps of each POST /responses it answered, for the tests' assertions. */
 export type StubModelRequest = {
   model: string;
-  kind: "title" | "reply" | "analysis";
-  /** The text of the last user message in the request; for an analysis, its whole prompt. */
+  kind: "title" | "reply" | "analysis" | "task" | "task-review";
+  /**
+   * The text of the last user message in the request; for an analysis, its whole prompt; for a
+   * task request, the token of the script that answered it ("" for none).
+   */
   question: string;
-  /** Names of the tools the request offered; the stub never calls one. */
+  /** Names of the tools the request offered; the stub calls one only in task mode. */
   tools: string[];
   /** The request's system text (instructions and system or developer messages), bounded. */
   system: string;
+  // Task records only: recorded on receipt and completed when the request is answered or aborted,
+  // so a spec can read a held decision's request while it waits.
+  /** The registered token that selected the script. */
+  token?: string;
+  /** A decision's current request, or a review's instructions JSON, bounded. */
+  request?: string;
+  /** The tool names the answer called, ["text"] for an answer, or ["error"] for HTTP 500. */
+  answered?: string[];
+  /** The client went away while the decision was held; nothing was written. */
+  aborted?: true;
+  /** The hold reached its limit before a release. */
+  expired?: true;
+  /** How long the decision was held, in milliseconds. */
+  heldMs?: number;
+  /** When the stub received the request, in milliseconds since the epoch. */
+  receivedAt?: number;
 };
 
 export const STUB_MODEL = "e2e-stub";
@@ -35,6 +77,7 @@ const TITLE_PROMPT = "Create a short, specific title for a conversation";
 const MAX_RECORDED_REQUESTS = 200;
 const MAX_REQUEST_BODY_BYTES = 4 * 1024 * 1024;
 const MAX_RECORDED_SYSTEM_CHARACTERS = 32_000;
+const MAX_RECORDED_TASK_REQUEST_CHARACTERS = 1_000;
 
 /** A question's first line: all the stub's reply quotes and its title names. */
 function firstLine(question: string): string {
@@ -776,20 +819,85 @@ export function stubTitle(question: string): string {
 // createOpenAI(...).responses(model)). A request that asks for a JSON object, as contract analysis
 // does (createResponsesPreferringJson in lib/analysis.ts), gets stubAnalysis() (stubRevisedAnalysis()
 // for the revised draft): streamed after STUB_ANALYSIS_REASONING when the page follows the
-// analysis's activity, otherwise as one completed Responses object; any other unstreamed request is
+// analysis's activity, otherwise as one completed Responses object. An unstreamed request with
+// tools is a saved task's decision or review, answered in task mode (e2e/stub-task-mode.ts): by
+// the script a spec registered under a token in the task's current request, or "Stub task answer."
+// without one, and refused when it offers researchers' `done`; any other unstreamed request is
 // refused. GET /__e2e/requests returns what it received, since the
-// specs run in worker processes and the stub in the runner's global setup. It listens on
-// 127.0.0.1 only and makes no outbound calls.
-export async function startStubModelServer(port: number): Promise<StubModelServer> {
+// specs run in worker processes and the stub in the runner's global setup. The task controls are
+// POST /__e2e/tasks ({ token, script, hold? }), DELETE /__e2e/tasks?token=, POST
+// /__e2e/tasks/release ({ token }) and GET /__e2e/tasks/held?token=. It listens on 127.0.0.1 only
+// and makes no outbound calls.
+export async function startStubModelServer(
+  port: number,
+  options: StubModelServerOptions = {},
+): Promise<StubModelServer> {
   const received: StubModelRequest[] = [];
   let responseCount = 0;
   const record = (request: StubModelRequest) => {
     received.push(request);
     if (received.length > MAX_RECORDED_REQUESTS) received.shift();
   };
+  const tasks = createStubTaskControl({ holdLimitMs: options.holdLimitMs });
+
+  // One task decision or review: recorded on receipt, held while its script's registration holds,
+  // then answered with the script's next step (or update_plan at the hold limit).
+  const answerTask = async (
+    body: Record<string, unknown>,
+    call: TaskCall,
+    response: ServerResponse,
+  ) => {
+    if (isResearcherCall(call)) {
+      sendJson(response, 400, { error: { message: "The stub does not answer researchers' requests." } });
+      return;
+    }
+    const model = typeof body.model === "string" ? body.model : "";
+    const registration = selectScript(call, tasks.registrations());
+    const receivedAt = Date.now();
+    const entry: StubModelRequest = {
+      model,
+      kind: call.role === "review" ? "task-review" : "task",
+      question: registration?.token ?? "",
+      tools: call.tools,
+      system: systemText(body),
+      ...(registration ? { token: registration.token } : {}),
+      request: call.request.slice(0, MAX_RECORDED_TASK_REQUEST_CHARACTERS),
+      receivedAt,
+    };
+    record(entry);
+    let outcome: TaskHoldOutcome | null = null;
+    if (call.role === "decision" && registration?.hold) {
+      const gone = new AbortController();
+      response.on("close", () => {
+        if (!response.writableEnded) gone.abort();
+      });
+      // A client that left before the listener existed.
+      if (!response.socket || response.socket.destroyed) gone.abort();
+      outcome = await tasks.hold(registration.token, receivedAt, gone.signal);
+      entry.heldMs = Date.now() - receivedAt;
+      if (outcome === "aborted") {
+        entry.aborted = true;
+        return;
+      }
+      if (outcome === "expired") entry.expired = true;
+    }
+    const answer =
+      outcome === "expired"
+        ? holdExpiredAnswer(call, registration?.script)
+        : decideTask(call, registration?.script);
+    if ("status" in answer) {
+      entry.answered = ["error"];
+      sendJson(response, 500, { error: { message: STUB_TASK_FAILURE } });
+      return;
+    }
+    entry.answered = "text" in answer ? ["text"] : answer.calls.map((stepCall) => stepCall.name);
+    responseCount += 1;
+    sendJson(response, 200, taskResponse(`resp_e2e_${responseCount}`, model || STUB_MODEL, answer));
+  };
 
   const server = createServer((request, response) => {
-    const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const path = url.pathname;
     if (request.method === "GET" && path === "/models") {
       sendJson(response, 200, {
         object: "list",
@@ -817,6 +925,8 @@ export async function startStubModelServer(port: number): Promise<StubModelServe
             );
             return;
           }
+          const call = readTaskCall(body);
+          if (call) return answerTask(body, call, response);
           if (body.stream !== true) {
             if (!asksForJsonObject(body.text)) {
               sendJson(response, 400, {
@@ -855,6 +965,10 @@ export async function startStubModelServer(port: number): Promise<StubModelServe
         .catch(() => sendJson(response, 400, { error: { message: "Invalid JSON body." } }));
     } else if (request.method === "GET" && path === "/__e2e/requests") {
       sendJson(response, 200, { data: received });
+    } else if (path === "/__e2e/tasks" || path.startsWith("/__e2e/tasks/")) {
+      void controlTasks(tasks, request, response, url).catch(() =>
+        sendJson(response, 400, { error: { message: "Invalid JSON body." } }),
+      );
     } else {
       sendJson(response, 404, { error: { message: "Not found." } });
     }
@@ -869,12 +983,79 @@ export async function startStubModelServer(port: number): Promise<StubModelServe
 
   return {
     url: `http://127.0.0.1:${boundPort}`,
-    requests: () => [...received],
+    // Copies: a held task record is still completed after it is read.
+    requests: () => received.map((entry) => ({ ...entry })),
     close: () =>
       new Promise<void>((resolve) => {
+        tasks.close();
         server.closeAllConnections();
         server.close(() => resolve());
       }),
+  };
+}
+
+// The task controls. Registering a token that is already registered is refused (409), so a spec
+// never answers with a stale script; unregistering answers the token's held decisions with their
+// script's normal step; releasing answers them and stops holding.
+async function controlTasks(
+  tasks: StubTaskControl,
+  request: IncomingMessage,
+  response: ServerResponse,
+  url: URL,
+) {
+  const path = url.pathname;
+  const tokenParameter = url.searchParams.get("token");
+  if (request.method === "POST" && path === "/__e2e/tasks") {
+    const registered = tasks.register(await readJson(request));
+    if (registered.status === 201) sendJson(response, 201, { token: registered.token });
+    else sendJson(response, registered.status, { error: { message: registered.message } });
+  } else if (request.method === "DELETE" && path === "/__e2e/tasks") {
+    if (!tokenParameter) sendJson(response, 400, { error: { message: "Name the token: ?token=" } });
+    else sendJson(response, 200, { unregistered: tasks.unregister(tokenParameter) });
+  } else if (request.method === "POST" && path === "/__e2e/tasks/release") {
+    const body = await readJson(request);
+    const token = isRecord(body) && typeof body.token === "string" ? body.token : null;
+    const released = token === null ? null : tasks.release(token);
+    if (released === null) sendJson(response, 404, { error: { message: "No task script is registered under that token." } });
+    else sendJson(response, 200, { released });
+  } else if (request.method === "GET" && path === "/__e2e/tasks/held") {
+    if (!tokenParameter) sendJson(response, 400, { error: { message: "Name the token: ?token=" } });
+    else sendJson(response, 200, tasks.held(tokenParameter));
+  } else {
+    sendJson(response, 404, { error: { message: "Not found." } });
+  }
+}
+
+// A finished, non-streamed Responses API object answering a task request: one `function_call` item
+// per call, each with its own ids, or one assistant message, with fixed usage. This is the shape
+// tests/workflows/built-task.test.ts proves @ai-sdk/openai reads as tool calls.
+function taskResponse(id: string, model: string, answer: Exclude<TaskAnswer, { status: 500 }>) {
+  const output =
+    "text" in answer
+      ? [
+          {
+            type: "message", id: `msg_${id}`, role: "assistant", status: "completed",
+            content: [{ type: "output_text", text: answer.text, annotations: [] }],
+          },
+        ]
+      : answer.calls.map(({ name, input }) => ({
+          type: "function_call",
+          id: `fc_${randomUUID()}`,
+          call_id: `call_${randomUUID()}`,
+          name,
+          arguments: JSON.stringify(input),
+          status: "completed",
+        }));
+  return {
+    id,
+    object: "response",
+    created_at: Math.floor(Date.now() / 1000),
+    model,
+    status: "completed",
+    error: null,
+    incomplete_details: null,
+    output,
+    usage: { input_tokens: 100, output_tokens: 50, total_tokens: 150 },
   };
 }
 
@@ -961,11 +1142,6 @@ function completedResponse(id: string, model: string, text: string) {
   };
 }
 
-// `text: { format: { type: "json_object" } }`, the Responses API's JSON mode.
-function asksForJsonObject(text: unknown): boolean {
-  return isRecord(text) && isRecord(text.format) && text.format.type === "json_object";
-}
-
 async function readJson(request: IncomingMessage): Promise<unknown> {
   let body = "";
   let size = 0;
@@ -978,17 +1154,8 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
 }
 
 // Responses API input: a list of items, where a user message's content is a string or a list of
-// parts, its text in `input_text` parts. Skip internal quotation-repair feedback prompts so the
-// stub keeps answering the user's original question during a repair pass.
-function userMessageText(user: Record<string, unknown>): string {
-  if (typeof user.content === "string") return user.content;
-  if (!Array.isArray(user.content)) return "";
-  return user.content
-    .filter((part) => isRecord(part) && part.type === "input_text" && typeof part.text === "string")
-    .map((part) => (part as { text: string }).text)
-    .join("\n");
-}
-
+// parts, its text in `input_text` parts (userMessageText). Skip internal quotation-repair feedback
+// prompts so the stub keeps answering the user's original question during a repair pass.
 function lastUserText(input: unknown): string {
   if (typeof input === "string") return input;
   if (!Array.isArray(input)) return "";
@@ -1015,11 +1182,6 @@ function systemText(body: Record<string, unknown>): string {
   return parts.join("\n").slice(0, MAX_RECORDED_SYSTEM_CHARACTERS);
 }
 
-function toolNames(tools: unknown): string[] {
-  if (!Array.isArray(tools)) return [];
-  return tools.flatMap((tool) => (isRecord(tool) && typeof tool.name === "string" ? [tool.name] : []));
-}
-
 function unquote(text: string): string {
   try {
     const value: unknown = JSON.parse(text);
@@ -1027,10 +1189,6 @@ function unquote(text: string): string {
   } catch {
     return text;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function sendJson(response: ServerResponse, status: number, body: unknown) {

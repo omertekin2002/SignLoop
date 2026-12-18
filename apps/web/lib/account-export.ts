@@ -3,6 +3,9 @@ import { readObject } from "@/lib/object-storage";
 import {
   getChatFileForUser,
   getChatImageForUser,
+  getChatRunFileForUser,
+  getChatRunScreenshotForUser,
+  isVerifiedChatRunScreenshot,
   type AccountExportData,
 } from "@/lib/server-db";
 
@@ -27,11 +30,36 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[]): string
     "projects.json    Your projects with their reference documents and extracted text.",
     "chats.json       Your saved chats with their messages, files and images. \"plan\" is the",
     "                 checklist the assistant kept for a chat (null if it kept none).",
+    "                 \"tasks\" are the background tasks you started in a chat: your request,",
+    "                 its requirements, checks, check history, blockers, assumptions and",
+    "                 optional ideas, your instructions, progress updates, the changes you",
+    "                 approved or declined, the sources it captured and every version of its",
+    "                 files. \"published\" is true for a version it delivered to the chat.",
+    "                 The others are provisional drafts. \"records\" holds the latest result",
+    "                 of each check and \"invalidations\" when and why an earlier result",
+    "                 stopped counting. \"blockers\" says what kept a requirement from being",
+    "                 met and how to unblock it. \"improvements\" are optional ideas it",
+    "                 suggested and did not do.",
+    '                 Each action includes the proposed change, your decision and its time',
+    '                 when available. An unanswered proposal has a null "approved" value.',
+    '                 Matching "fileId" values link revisions across tasks. Each "id" identifies',
+    '                 a single immutable version. Its "digest" is the SHA-256 of the download.',
+    '                 "jobs" lists isolated runs, test results and capped logs when present.',
+    "                 Inspect scripts before running any downloaded code.",
+    '                 A source the task read in a browser also has "browserState", what the',
+    '                 page showed, and "screenshot", a PNG whose "digest" is its SHA-256.',
+    '                 A browser session\'s capture also has "browserSteps", the steps that led',
+    '                 to it, and "browserLocation", the address the page showed.',
+    "                 Calendar tasks can include private invitation drafts and decisions.",
+    "calendar.json    Your connected Google Calendar account and permission, if present.",
+    "                 Credentials and sign-in details are excluded.",
     "settings.json    Your model and personality settings (null if you never changed them).",
     "",
     "files/contracts/<contract id>/   Original contract uploads.",
     "files/projects/<project id>/     Original project reference documents.",
     "files/chats/<chat id>/           Files and generated images from saved chats.",
+    "files/chats/<chat id>/tasks/<task id>/   Every file version a background task saved.",
+    "files/chats/<chat id>/tasks/<task id>/screenshots/   Its browser screenshots, by source id.",
     "",
     'Each "path" in the JSON files points to the file in this archive. Files are exactly as',
     "they were stored. File names were made safe for every system, and repeated names were",
@@ -50,13 +78,13 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[]): string
   return `${lines.join("\n")}\n`;
 }
 
-/** Group rows by thread, dropping the now-implied threadId. */
-function groupByThread<T extends { threadId: string }>(rows: T[]): Map<string, Omit<T, "threadId">[]> {
-  const groups = new Map<string, Omit<T, "threadId">[]>();
-  for (const { threadId, ...row } of rows) {
-    const group = groups.get(threadId) ?? [];
+/** Group rows by a parent id, dropping the now-implied key. Rows keep their order. */
+function groupBy<K extends string, T extends Record<K, string>>(rows: T[], key: K): Map<string, Omit<T, K>[]> {
+  const groups = new Map<string, Omit<T, K>[]>();
+  for (const { [key]: parent, ...row } of rows) {
+    const group = groups.get(parent) ?? [];
     group.push(row);
-    groups.set(threadId, group);
+    groups.set(parent, group);
   }
   return groups;
 }
@@ -124,9 +152,17 @@ export function createAccountExport(input: {
     documentsByProject.set(projectId, documents);
   }
 
-  const messages = groupByThread(data.chatMessages);
-  const chatFiles = groupByThread(data.chatFiles);
-  const chatImages = groupByThread(data.chatImages);
+  const messages = groupBy(data.chatMessages, "threadId");
+  const chatFiles = groupBy(data.chatFiles, "threadId");
+  const chatImages = groupBy(data.chatImages, "threadId");
+  const runs = groupBy(data.chatRuns, "threadId");
+  const instructions = groupBy(data.chatRunInstructions, "runId");
+  const progress = groupBy(data.chatRunProgress, "runId");
+  const actions = groupBy(data.chatRunActions, "runId");
+  const jobs = groupBy(data.chatRunJobs, "runId");
+  const invitations = groupBy(data.calendarDrafts ?? [], "runId");
+  const sources = groupBy(data.chatRunSources, "runId");
+  const runFiles = groupBy(data.chatRunFiles, "runId");
   const chats = data.chatThreads.map((thread) => ({
     ...thread,
     messages: messages.get(thread.id) ?? [],
@@ -142,6 +178,42 @@ export function createAccountExport(input: {
       path: archive.addFile(["files", "chats", thread.id], `${image.id}.png`, () =>
         getChatImageForUser(userId, thread.id, image.id),
       ),
+    })),
+    tasks: (runs.get(thread.id) ?? []).map(({ requestText, requestFiles, ...run }) => ({
+      ...run,
+      request: { text: requestText, files: requestFiles },
+      instructions: instructions.get(run.id) ?? [],
+      progress: progress.get(run.id) ?? [],
+      actions: actions.get(run.id) ?? [],
+      ...(invitations.has(run.id) ? { invitations: invitations.get(run.id) } : {}),
+      ...(jobs.has(run.id) ? { jobs: jobs.get(run.id) } : {}),
+      sources: (sources.get(run.id) ?? []).map(({ screenshot, ...source }) =>
+        screenshot
+          ? {
+              ...source,
+              screenshot: {
+                ...screenshot,
+                // Archived only when the bytes still match the digest listed beside them.
+                path: archive.addFile(
+                  ["files", "chats", thread.id, "tasks", run.id, "screenshots"],
+                  `${source.id}.png`,
+                  async () => {
+                    const shot = await getChatRunScreenshotForUser(userId, run.id, source.id, thread.id);
+                    return shot?.digest === screenshot.digest && isVerifiedChatRunScreenshot(shot.data, shot.digest)
+                      ? shot.data
+                      : null;
+                  },
+                ),
+              },
+            }
+          : source,
+      ),
+      files: (runFiles.get(run.id) ?? []).map((file) => ({
+        ...file,
+        path: archive.addFile(["files", "chats", thread.id, "tasks", run.id], file.filename, () =>
+          getChatRunFileForUser(userId, thread.id, run.id, file.id),
+        ),
+      })),
     })),
   }));
 
@@ -161,6 +233,7 @@ export function createAccountExport(input: {
         contextDocuments: documentsByProject.get(project.id) ?? [],
       })),
       "chats.json": chats,
+      ...(data.calendarConnection ? { "calendar.json": data.calendarConnection } : {}),
       "settings.json": data.settings,
     },
     readme: (missing) => readme(exportedAt, missing, unlinked),

@@ -12,6 +12,17 @@ async function load(env: Record<string, string>) {
 }
 
 describe("chat engine tool settings", () => {
+  it("can roll back menu selection independently of signed approvals", async () => {
+    const config = await load({
+      CHAT_TOOL_SELECTION: "0",
+      CHAT_TOOL_APPROVAL_SECRET: "test-secret-long-enough",
+    });
+    expect(config.chatToolSelectionEnabled()).toBe(false);
+    expect(config.chatToolApprovalSecret()).toBe("test-secret-long-enough");
+    vi.stubEnv("CHAT_TOOL_SELECTION", undefined);
+    expect(config.chatToolSelectionEnabled()).toBe(true);
+  });
+
   it("reads search, reader and fetch settings from the environment on every call", async () => {
     const config = await load({
       WEB_SEARCH_PROVIDER: "brave",
@@ -32,6 +43,8 @@ describe("chat engine tool settings", () => {
     expect(config.urlReaderConfig()).toEqual({
       firecrawlApiKey: "fc-key",
       jinaApiKey: "jina-key",
+      jinaDoNotTrack: true,
+      failOnOriginError: true,
     });
     expect(config.httpFetchConfig()).toEqual({
       userAgent: "SignLoop/1.0 (+https://signloop.test)",

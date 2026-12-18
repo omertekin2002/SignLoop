@@ -63,6 +63,29 @@ it.each([false, true])(
   },
 );
 
+it("adds the turn's routing selection to the same single record only when it is set", () => {
+  let now = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const log = vi.spyOn(console, "info").mockImplementation(() => {});
+  const timings = new GenerationTimings("chat");
+  timings.enabled = true;
+  timings.selection = "auto-short";
+  timings.outcome = "success";
+  now = 12;
+  timings.mark("first_output");
+  now = 20;
+  timings.finish(false);
+  timings.finish(false);
+  expect(log).toHaveBeenCalledExactlyOnceWith("Generation timings", {
+    route: "chat",
+    outcome: "success",
+    totalMs: 20,
+    phasesMs: {},
+    milestonesMs: { first_output: 12 },
+    selection: "auto-short",
+  });
+});
+
 it("emits no record when disabled for temporary chat", () => {
   const log = vi.spyOn(console, "info").mockImplementation(() => {});
   const timings = new GenerationTimings("chat");

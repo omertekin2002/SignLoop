@@ -5,6 +5,10 @@ import {
   parseWebSources,
 } from "@repo/chat-engine/chat-history-shared";
 import {
+  MAX_CHAT_MESSAGES,
+  MAX_CHAT_MESSAGE_LENGTH,
+  MAX_CHAT_REQUEST_BODY_BYTES,
+  MAX_CHAT_TOTAL_MESSAGE_LENGTH,
   boundTemporaryChatHistory,
   compactInlineImageDataUris,
 } from "@/lib/chat-history-bounds";
@@ -17,6 +21,8 @@ import {
   type ChatUpload,
   type ChatFileInfo,
 } from "@/lib/chat-files-constants";
+
+import { isPromotableTool, TEMPORARY_MEDIA } from "./chat-runs/replay-policy";
 
 type ChatApiMessage = {
   images?: ChatImage[];
@@ -167,4 +173,92 @@ export function toApiMessages(
       })
       .filter((message) => message.content.length > 0),
   );
+}
+
+const attachmentError =
+  "Temporary files and images cannot be moved. Copy the draft and reattach files in the saved chat.";
+const incompleteError =
+  "Only completed questions and answers can be moved. Copy the draft instead.";
+const tooLong =
+  "This conversation is too long to move. Copy the draft instead.";
+
+/** A save must cover the entire visible conversation. The transport for a normal temporary
+ * turn deliberately trims older turns and includes file data, so it cannot be used here. */
+export function promotionBody(
+  promotionId: string,
+  history: readonly ThreadMessage[],
+  hasDraftAttachments: boolean,
+): { body: string } | { error: string } {
+  if (hasDraftAttachments) return { error: attachmentError };
+  if (history.length > MAX_CHAT_MESSAGES) return { error: tooLong };
+  if (!history.length || history.length % 2) return { error: incompleteError };
+  const messages: ChatApiMessage[] = [];
+  let characters = 0;
+  for (const message of history) {
+    const custom = message.metadata.custom;
+    const hasItems = (value: unknown) =>
+      Array.isArray(value) && value.length > 0;
+    if (
+      (message.role === "user" && message.attachments.length) ||
+      hasItems(custom.files) ||
+      hasItems(custom.documents) ||
+      message.content.some((part) => part.type !== "text")
+    )
+      return { error: attachmentError };
+    const content = message.content
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("\n");
+    if (TEMPORARY_MEDIA.test(content)) return { error: attachmentError };
+    if (
+      message.role !== (messages.length % 2 === 0 ? "user" : "assistant") ||
+      !content.trim() ||
+      custom.paused ||
+      custom.interrupted ||
+      custom.requestError ||
+      hasItems(custom.pendingApprovals) ||
+      (message.role === "assistant" && message.status.type !== "complete")
+    )
+      return { error: incompleteError };
+    characters += content.length;
+    if (
+      content.length > MAX_CHAT_MESSAGE_LENGTH ||
+      characters > MAX_CHAT_TOTAL_MESSAGE_LENGTH
+    )
+      return { error: tooLong };
+    const agentMessages =
+      message.role === "assistant" && Array.isArray(custom.agentMessages)
+        ? (custom.agentMessages as ModelMessage[])
+        : [];
+    if (
+      (Array.isArray(custom.toolActivity) &&
+        custom.toolActivity.some((entry) => !isPromotableTool(entry?.tool))) ||
+      agentMessages.some(
+        (entry) =>
+          Array.isArray(entry?.content) &&
+          entry.content.some(
+            (part) =>
+              part.type === "tool-approval-request" ||
+              part.type === "tool-approval-response" ||
+              ((part.type === "tool-call" || part.type === "tool-result") &&
+                !isPromotableTool(part.toolName)),
+          ),
+      )
+    )
+      return {
+        error:
+          "This conversation used tools that cannot be moved. Copy the draft instead.",
+      };
+    messages.push({
+      role: message.role,
+      content,
+      ...(agentMessages.length ? { agentMessages } : {}),
+    });
+  }
+  // Measure the exact outgoing body, including JSON escapes, multi-byte text
+  // and any tool exchanges. Refuse the whole move before uploading any of it.
+  const body = JSON.stringify({ promotionId, messages });
+  if (new TextEncoder().encode(body).byteLength > MAX_CHAT_REQUEST_BODY_BYTES)
+    return { error: tooLong };
+  if (TEMPORARY_MEDIA.test(body)) return { error: attachmentError };
+  return { body };
 }

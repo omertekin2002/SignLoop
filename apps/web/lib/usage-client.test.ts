@@ -164,6 +164,36 @@ describe("parsing", () => {
     expect(parseUsageResponse({ ...usage(18), account: {} })).toBeNull();
   });
 
+  it("keeps why new background tasks are paused, and nothing else there", () => {
+    for (const paused of ["closed", "allowance"] as const)
+      expect(
+        parseUsageResponse({ ...usage(18), tasks: { automatic: false, paused } })
+          ?.tasks,
+      ).toEqual({ automatic: false, paused });
+    expect(
+      parseUsageResponse({
+        ...usage(18),
+        tasks: { automatic: false, paused: "maintenance" },
+      })?.tasks,
+    ).toEqual({ automatic: false });
+  });
+
+  it("keeps the escalation offer only when it is exactly true", () => {
+    expect(
+      parseUsageResponse({
+        ...usage(18),
+        tasks: { automatic: false, escalation: true },
+      })?.tasks,
+    ).toEqual({ automatic: false, escalation: true });
+    for (const escalation of [false, "true", 1, null])
+      expect(
+        parseUsageResponse({
+          ...usage(18),
+          tasks: { automatic: false, escalation },
+        })?.tasks,
+      ).toEqual({ automatic: false });
+  });
+
   it("reads a rejection's reason, reset, and optional quota", () => {
     expect(
       parseAdmissionRejection({ reason: "hourly", resetAt, quota: quota(30) }),

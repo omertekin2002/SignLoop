@@ -80,6 +80,8 @@ export interface ProjectDetail {
 }
 
 export type ChatThreadMessage = {
+  computation?: { id: string; threadId: string };
+  taskDetails?: { id: string; threadId: string; kind: "browser" };
   files?: import("@/lib/chat-files-shared").ChatFileInfo[];
   toolActivity?: ChatToolActivity[];
   id: string;
@@ -98,6 +100,11 @@ export type ChatThreadMessage = {
   pendingApprovals?: import("@/lib/chat-approval").PendingToolApproval[];
   /** Set on a reply that ran out of time partway; Continue resumes it in place. */
   paused?: "out_of_time";
+  /** Set on a paused reply continued as a background task; `status` once that task ended. */
+  escalated?: {
+    runId: string;
+    status?: "completed" | "partial" | "blocked" | "cancelled" | "failed";
+  };
 };
 
 /**
@@ -110,6 +117,8 @@ export type ChatThreadFocus = {
 };
 
 export type ChatThreadDetail = {
+  activeRun?: { id: string; turnId: string };
+  savedFiles?: { id: string; name: string; revision: number; mediaType: string }[];
   id: string;
   title: string;
   messages: ChatThreadMessage[];

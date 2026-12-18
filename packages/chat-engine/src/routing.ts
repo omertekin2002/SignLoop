@@ -223,7 +223,8 @@ async function openStreamWithDeadline(
   }
 }
 
-function createLanguageModel(
+/** The AI SDK model a candidate describes; routing wraps it with fallback and deadlines. */
+export function createLanguageModel(
   candidate: ChatProviderCandidate,
 ): ChatLanguageModel {
   if (candidate.kind === "language-model") return candidate.languageModel;

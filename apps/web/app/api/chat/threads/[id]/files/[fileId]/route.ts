@@ -21,7 +21,10 @@ export async function GET(
   );
   return new Response(new Uint8Array(file.data), {
     headers: {
-      "Content-Type": file.mediaType,
+      // Uploaded code is always an opaque attachment, even in a script request.
+      "Content-Type": file.mediaType === "text/javascript" || file.mediaType === "text/x-python"
+        ? "application/octet-stream" : file.mediaType,
+      "Content-Security-Policy": "default-src 'none'; sandbox",
       "Content-Disposition": `attachment; filename="document.${
         file.name
           .split(".")

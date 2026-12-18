@@ -31,6 +31,8 @@ export function toPublicChatMessage(message: ChatMessageRecord) {
     provider: message.provider,
     toolActivity: message.toolActivity,
     ...(message.files?.length ? { files: message.files } : {}),
+    ...(message.computation ? { computation: message.computation } : {}),
+    ...(message.taskDetails ? { taskDetails: message.taskDetails } : {}),
     // A reloaded thread needs the turn id to retry an interrupted turn, and the flag to mark it.
     ...(message.turnId ? { turnId: message.turnId } : {}),
     ...(message.interrupted ? { interrupted: message.interrupted } : {}),
@@ -42,5 +44,8 @@ export function toPublicChatMessage(message: ChatMessageRecord) {
       : {}),
     // A reply that ran out of time, so Continue survives a reload.
     ...(message.paused ? { paused: message.paused } : {}),
+    // A reply continued as a background task, so "Continue in background" is not offered again
+    // once that task ended without an answer.
+    ...(message.escalated ? { escalated: message.escalated } : {}),
   };
 }

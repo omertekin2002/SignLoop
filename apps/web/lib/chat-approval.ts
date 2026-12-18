@@ -1,3 +1,4 @@
+import type { CalendarAccount, CalendarInvitation } from "./chat-runs/calendar/types";
 import { isRecord } from "@/lib/utils";
 
 // Browser-safe (no `ai` or `zod` runtime imports) so chat UI components, client stream parsing,
@@ -93,4 +94,70 @@ export function hasUndecidedApproval(
   approvals: readonly PendingToolApproval[] | undefined,
 ): boolean {
   return Boolean(approvals?.some((approval) => !approval.decision));
+}
+
+/** Timed tasks address an immutable operation, never a client-supplied change.
+ * Only the original contract card above is accepted by the legacy chat stream. */
+export type TaskApprovalBase = {
+  operationId: string;
+  goalVersion: number;
+  expiresAt: string;
+  cost: 0;
+  decision?: Pick<ToolApprovalDecision, "approved">;
+};
+
+export type ContractTaskApproval = TaskApprovalBase & {
+  kind: "contract";
+  tool: ContractWriteToolName;
+  contractTitle: string;
+  input: Record<string, unknown>;
+};
+export type CalendarTaskApproval = TaskApprovalBase & {
+  kind: "calendar";
+  tool: "send_invitation";
+  account: CalendarAccount;
+  input: CalendarInvitation;
+  draftId: string;
+};
+export type TaskApproval = ContractTaskApproval | CalendarTaskApproval;
+
+export type TaskEffect = {
+  operationId: string;
+  tool: string;
+  /** "executing": a calendar send was claimed and may be in flight. Only read-back resolves it. */
+  state: "succeeded" | "failed" | "denied" | "unknown" | "obsolete" | "executing";
+  summary: string;
+};
+
+const changeNames: Record<ContractWriteToolName, string> = {
+  save_notes: "Contract notes",
+  set_party: "Confirmed party",
+  set_jurisdiction: "Confirmed jurisdiction",
+  record_decision: "Checklist decision",
+};
+
+/** Shared by the active card and saved reply. Only the owner sees this projection. */
+export function describeTaskEffect(
+  tool: string,
+  state: string,
+  summary: string,
+) {
+  if (tool === "send_invitation") {
+    if (state === "denied")
+      return "Calendar invitation — you declined it. Nothing was sent.";
+    if (state === "obsolete")
+      return "Calendar invitation — you approved it, but it was not sent.";
+    if (state === "executing")
+      return "Calendar invitation — sending now. SignLoop checks Google Calendar before doing anything else.";
+    if (state === "unknown")
+      return "Outcome unknown. Check Google Calendar before trying again.";
+  }
+  const label = isContractWriteToolName(tool) ? changeNames[tool] : "Change";
+  if (state === "denied")
+    return label + " — you declined this change. It was not made.";
+  if (state === "obsolete")
+    return label + " — you approved this change, but it was not made.";
+  if (state === "unknown")
+    return "Outcome unknown. Check the destination before trying again.";
+  return summary.slice(0, 500);
 }

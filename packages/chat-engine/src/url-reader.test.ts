@@ -6,6 +6,7 @@ let config: UrlReaderConfig = {};
 afterEach(() => {
   config = {};
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function json(body: unknown, status = 200) {
@@ -56,6 +57,51 @@ it("uses Jina Reader when Firecrawl is not configured and truncates long pages",
   expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("Authorization");
   expect(result).toMatchObject({ provider: "jina", title: "Long page", truncated: true });
   expect(result.content).toHaveLength(MAX_PAGE_CHARACTERS);
+});
+
+const jinaPage = () =>
+  json({ code: 200, data: { title: "Page", url: "https://site.test/p", content: "Body" } });
+
+it("asks Jina Reader not to cache with DNT: 1 only when jinaDoNotTrack is set", async () => {
+  const fetchMock = vi.fn().mockImplementation(async () => jinaPage());
+  vi.stubGlobal("fetch", fetchMock);
+
+  await readUrl("https://site.test/p", { config: { jinaApiKey: "jina-key", jinaDoNotTrack: true } });
+  expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+    Accept: "application/json",
+    "X-Return-Format": "markdown",
+    Authorization: "Bearer jina-key",
+    DNT: "1",
+  });
+
+  for (const off of [{}, { jinaDoNotTrack: false }]) {
+    fetchMock.mockClear();
+    await readUrl("https://site.test/p", { config: off });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://r.jina.ai/https://site.test/p");
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+      Accept: "application/json",
+      "X-Return-Format": "markdown",
+    });
+  }
+  fetchMock.mockClear();
+  await readUrl("https://site.test/p");
+  expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("DNT");
+});
+
+it("sends DNT to Jina Reader on a Firecrawl fallback but never to Firecrawl", async () => {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(json({ success: false }, 500))
+    .mockResolvedValueOnce(jinaPage());
+  vi.stubGlobal("fetch", fetchMock);
+  const result = await readUrl("https://site.test/p", {
+    config: { firecrawlApiKey: "fc-test", jinaDoNotTrack: true, quietFallback: true },
+  });
+  expect(result.provider).toBe("jina");
+  expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.firecrawl.dev/v2/scrape");
+  expect(fetchMock.mock.calls[0]?.[1]?.headers).not.toHaveProperty("DNT");
+  expect(fetchMock.mock.calls[1]?.[0]).toBe("https://r.jina.ai/https://site.test/p");
+  expect(fetchMock.mock.calls[1]?.[1]?.headers).toHaveProperty("DNT", "1");
 });
 
 it("prefers Firecrawl when configured and falls back to Jina when it fails", async () => {
@@ -110,6 +156,69 @@ it("cites the validated requested URL rather than reader-supplied metadata", asy
 
   const result = await readUrl("https://law.test/source", { config });
   expect(result.url).toBe("https://law.test/source");
+});
+
+it("exposes a typed status and retry hint without logging private fallback details",async()=>{
+  const logged=vi.spyOn(console,"warn").mockImplementation(()=>{});
+  try{
+    vi.stubGlobal("fetch",vi.fn()
+      .mockRejectedValueOnce(new Error("private provider body"))
+      .mockResolvedValueOnce(new Response("private failure",{status:429,headers:{"retry-after":"7"}})));
+    await expect(readUrl("https://site.test/reader",{config:{firecrawlApiKey:"test",quietFallback:true}}))
+      .rejects.toMatchObject({status:429,retryAfter:"7"});
+    expect(logged).not.toHaveBeenCalled();
+  }finally{logged.mockRestore();}
+});
+
+it("fails with the origin status without falling back to Jina when failOnOriginError is set", async () => {
+  const notFound = () =>
+    json({
+      success: true,
+      data: {
+        markdown: "# 404 Not Found",
+        metadata: { title: "404", statusCode: 404 },
+      },
+    });
+  const fetchMock = vi.fn().mockImplementation(async () => notFound());
+  vi.stubGlobal("fetch", fetchMock);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+  // Off by default (gateway behaviour unchanged).
+  for (const off of [{ firecrawlApiKey: "fc-test" }, { firecrawlApiKey: "fc-test", failOnOriginError: false }]) {
+    fetchMock.mockClear();
+    const page = await readUrl("https://site.test/missing", { config: off });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(page).toMatchObject({ provider: "firecrawl", content: "# 404 Not Found" });
+  }
+
+  // Opt-in: throws UrlReadError carrying the origin status, with no Jina fallback and no warning.
+  fetchMock.mockClear();
+  await expect(
+    readUrl("https://site.test/missing", {
+      config: { firecrawlApiKey: "fc-test", failOnOriginError: true },
+    }),
+  ).rejects.toMatchObject({
+    name: "UrlReadError",
+    status: 404,
+    retryAfter: undefined,
+    publicMessage: expect.stringMatching(/could not be read/),
+  });
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.firecrawl.dev/v2/scrape");
+  expect(warn).not.toHaveBeenCalled();
+
+  // Origin 200 still succeeds when failOnOriginError is set.
+  fetchMock.mockReset();
+  fetchMock.mockResolvedValueOnce(
+    json({
+      success: true,
+      data: { markdown: "OK body", metadata: { title: "OK", statusCode: 200 } },
+    }),
+  );
+  const ok = await readUrl("https://site.test/ok", {
+    config: { firecrawlApiKey: "fc-test", failOnOriginError: true },
+  });
+  expect(ok).toMatchObject({ provider: "firecrawl", content: "OK body" });
 });
 
 it("wraps reader failures in a public-safe error", async () => {

@@ -28,12 +28,43 @@ function isBlobEnabled(): boolean {
   );
 }
 
+const BLOB_KEY_PREFIX_FORMAT = /^trial-[0-9a-f]{8}$/;
+
+/**
+ * Previews only: a hosted trial sets BLOB_KEY_PREFIX so every Blob object it writes sits under
+ * one folder of the shared store, apart from everything else. Unset (or empty) means no prefix.
+ * A prefix in production, or any value other than `trial-` and eight lowercase hex digits,
+ * refuses Blob writes instead of putting them anywhere else.
+ */
+export function blobKeyPrefix(): string | null {
+  const prefix = process.env.BLOB_KEY_PREFIX;
+  if (!prefix) return null;
+  if (
+    process.env.VERCEL_ENV === "production" ||
+    !BLOB_KEY_PREFIX_FORMAT.test(prefix)
+  ) {
+    throw new Error("BLOB_KEY_PREFIX is not allowed here.");
+  }
+  return prefix;
+}
+
+/** Where a new object is written: Blob pathnames gain the trial prefix, local keys never do. */
+function objectKey(cleanKey: string): string {
+  if (!isBlobEnabled()) return cleanKey;
+  const prefix = blobKeyPrefix();
+  return prefix ? `${prefix}/${cleanKey}` : cleanKey;
+}
+
 /**
  * Browsers can upload straight to Blob only with client tokens, which are signed with a
- * read-write token; store-ID (OIDC) setups keep the multipart path.
+ * read-write token; store-ID (OIDC) setups keep the multipart path. While BLOB_KEY_PREFIX is set
+ * (valid or not) the browser would choose an unprefixed pathname, so uploads go through the
+ * server, which applies the prefix or refuses.
  */
 export function isDirectUploadAvailable(): boolean {
-  return Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+  return (
+    Boolean(process.env.BLOB_READ_WRITE_TOKEN) && !process.env.BLOB_KEY_PREFIX
+  );
 }
 
 export function getBlobAccess(): "public" | "private" {
@@ -68,9 +99,8 @@ function toAbsolutePath(storageKey: string): string {
 
 /** Record the actual backend, independently of the configurable local bucket label. */
 export function getUploadCleanupKey(storageKey: string): string {
-  return isBlobEnabled()
-    ? `blob:${sanitizeStorageKey(storageKey)}`
-    : sanitizeStorageKey(storageKey);
+  const key = objectKey(sanitizeStorageKey(storageKey));
+  return isBlobEnabled() ? `blob:${key}` : key;
 }
 
 export async function uploadObject(
@@ -83,7 +113,7 @@ export async function uploadObject(
   const cleanKey = sanitizeStorageKey(storageKey);
 
   if (isBlobEnabled()) {
-    const blob = await put(cleanKey, buffer, {
+    const blob = await put(objectKey(cleanKey), buffer, {
       // Existing public stores must opt in explicitly with BLOB_ACCESS=public.
       access: getBlobAccess(),
       addRandomSuffix: false,

@@ -1,7 +1,8 @@
 // Zod-free chat file constants, types, and helpers for client bundles.
 // `chat-files-shared.ts` re-exports these next to its validation schemas.
 
-export const CHAT_FILE_ACCEPT = ".pdf,.txt,.md,.markdown,.docx,.png,.jpg,.jpeg,.webp";
+export const CHAT_FILE_ACCEPT =
+  ".pdf,.txt,.md,.markdown,.docx,.png,.jpg,.jpeg,.webp";
 export const MAX_CHAT_FILES_PER_MESSAGE = 4;
 // Four inline images leave room for text/documents under the 3 MiB temporary request limit.
 export const MAX_CHAT_IMAGE_BYTES = 384 * 1024;
@@ -18,10 +19,27 @@ export const MAX_CHAT_FILE_TEXT = 200_000;
 export const MAX_CHAT_DOCUMENT_CONTEXT = 400_000;
 // Two base64 downloads plus reply text must fit beneath Vercel's 4.5 MB response limit.
 export const MAX_CHAT_GENERATED_FILE_BYTES = 1024 * 1024;
-export const CHAT_FILE_TYPES = {
+export const COMPUTE_FILE_TYPES = {
+  csv: "text/csv",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  py: "text/x-python",
+  js: "text/javascript",
+} as const;
+export type ComputeFormat = keyof typeof COMPUTE_FILE_TYPES;
+export function computeFormat(mediaType: string) {
+  return (Object.keys(COMPUTE_FILE_TYPES) as ComputeFormat[]).find(
+    (format) => COMPUTE_FILE_TYPES[format] === mediaType,
+  );
+}
+export const CHAT_DOCUMENT_TYPES = {
   pdf: "application/pdf",
   txt: "text/plain",
+  md: "text/markdown",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+} as const;
+export const CHAT_FILE_TYPES = {
+  ...CHAT_DOCUMENT_TYPES,
+  ...COMPUTE_FILE_TYPES,
 } as const;
 export type ChatFileFormat = keyof typeof CHAT_FILE_TYPES;
 
@@ -61,14 +79,31 @@ const MAX_CHAT_FILE_INFO_BYTES = 4 * 1024 * 1024;
 const UUID =
   /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
 const SAVED_FILE_URL =
-  /^\/api\/chat\/threads\/[\da-f-]{36}\/files\/[\da-f-]{36}$/i;
+  /^\/api\/chat\/threads\/([\da-f-]{36})\/files\/([\da-f-]{36})$/i;
+
+export function validDownloadAddress({
+  id,
+  url,
+}: {
+  id: string;
+  url?: string;
+}) {
+  if (url === undefined) return true;
+  const match = SAVED_FILE_URL.exec(url);
+  return (
+    !!match &&
+    UUID.test(match[1]!) &&
+    match[2]!.toLowerCase() === id.toLowerCase()
+  );
+}
 const IMAGE_BASE64 =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const DOWNLOAD_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
-const FILE_MEDIA_TYPES: readonly string[] = Object.values(CHAT_FILE_TYPES);
+const DOCUMENT_MEDIA_TYPES: readonly string[] =
+  Object.values(CHAT_DOCUMENT_TYPES);
 const ALL_MEDIA_TYPES: readonly string[] = [
   ...CHAT_IMAGE_TYPES,
-  ...FILE_MEDIA_TYPES,
+  ...Object.values(CHAT_FILE_TYPES),
 ];
 
 type FileBase = Omit<ChatFileInfo, "url">;
@@ -83,7 +118,9 @@ function isBoundedString(
   min: number,
   max: number,
 ): value is string {
-  return typeof value === "string" && value.length >= min && value.length <= max;
+  return (
+    typeof value === "string" && value.length >= min && value.length <= max
+  );
 }
 
 function isPositiveSize(value: unknown, max: number): value is number {
@@ -127,7 +164,8 @@ function parseFileInfo(value: unknown): ChatFileInfo | null {
   const { url } = value;
   if (
     !base ||
-    (url !== undefined && (typeof url !== "string" || !SAVED_FILE_URL.test(url)))
+    (url !== undefined &&
+      (typeof url !== "string" || !validDownloadAddress({ id: base.id, url })))
   )
     return null;
   const { warning, ...rest } = base;
@@ -140,7 +178,7 @@ function parseFileInfo(value: unknown): ChatFileInfo | null {
 
 function parseDocument(value: unknown): ChatDocument | null {
   if (!isObject(value)) return null;
-  const base = fileBase(value, FILE_MEDIA_TYPES, MAX_CHAT_FILE_INFO_BYTES);
+  const base = fileBase(value, DOCUMENT_MEDIA_TYPES, MAX_CHAT_FILE_INFO_BYTES);
   const { text } = value;
   if (!base || !isBoundedString(text, 1, MAX_CHAT_FILE_TEXT)) return null;
   return { ...base, text };
@@ -163,9 +201,15 @@ function parseDownload(value: unknown): ChatDownloadFile | null {
   const info = parseFileInfo(value);
   if (!info || !isObject(value)) return null;
   const { data } = value;
+  if (computeFormat(info.mediaType) && (!info.url || data !== undefined))
+    return null;
   if (data === undefined) return "data" in value ? { ...info, data } : info;
   if (
-    !isBoundedString(data, 0, Math.ceil(MAX_CHAT_GENERATED_FILE_BYTES / 3) * 4) ||
+    !isBoundedString(
+      data,
+      0,
+      Math.ceil(MAX_CHAT_GENERATED_FILE_BYTES / 3) * 4,
+    ) ||
     !DOWNLOAD_BASE64.test(data)
   )
     return null;

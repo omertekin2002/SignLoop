@@ -1,0 +1,437 @@
+{
+  "P": {
+    "arm": "P",
+    "against": "S",
+    "pass": true,
+    "isolation": {
+      "pass": true,
+      "problems": []
+    },
+    "accuracy": {
+      "pass": true,
+      "problems": []
+    },
+    "completion": {
+      "pass": true,
+      "problems": []
+    },
+    "spend": {
+      "pass": true,
+      "problems": []
+    },
+    "gain": {
+      "pass": true,
+      "problems": [],
+      "verified": {
+        "arm": 11,
+        "against": 11
+      },
+      "median": 0.8152,
+      "ratios": {
+        "C1": {
+          "reader-bound": 0.5883,
+          "balanced": 0.8041,
+          "balanced-flat": 0.8206,
+          "balanced-straggler": 0.8866,
+          "model-bound": 0.93,
+          "slow-model": 0.9511
+        },
+        "C2": {
+          "reader-bound": 0.6265,
+          "balanced": 0.8286,
+          "balanced-flat": 0.8438,
+          "balanced-straggler": 0.9012,
+          "model-bound": 0.9396,
+          "slow-model": 0.9585
+        },
+        "C3": {
+          "reader-bound": 0.7434,
+          "balanced": 0.8922,
+          "balanced-flat": 0.9007,
+          "balanced-straggler": 0.9371,
+          "model-bound": 0.9639,
+          "slow-model": 0.9753
+        },
+        "C4": {
+          "reader-bound": 0.6168,
+          "balanced": 0.8125,
+          "balanced-flat": 0.8286,
+          "balanced-straggler": 0.8989,
+          "model-bound": 0.9315,
+          "slow-model": 0.9519
+        },
+        "C5": {
+          "reader-bound": 0.5743,
+          "balanced": 0.7917,
+          "balanced-flat": 0.804,
+          "balanced-straggler": 0.8723,
+          "model-bound": 0.9244,
+          "slow-model": 0.9471
+        },
+        "C6": {
+          "reader-bound": 0.6158,
+          "balanced": 0.818,
+          "balanced-flat": 0.832,
+          "balanced-straggler": 0.8921,
+          "model-bound": 0.9351,
+          "slow-model": 0.9551
+        },
+        "C7": {
+          "reader-bound": 0.6417,
+          "balanced": 0.834,
+          "balanced-flat": 0.8489,
+          "balanced-straggler": 0.9037,
+          "model-bound": 0.9415,
+          "slow-model": 0.9596
+        },
+        "K1": {
+          "reader-bound": 1.0016,
+          "balanced": 1.0006,
+          "balanced-flat": 1.0006,
+          "balanced-straggler": 1.0005,
+          "model-bound": 1.0002,
+          "slow-model": 1.0002
+        },
+        "K3": {
+          "reader-bound": 1,
+          "balanced": 1,
+          "balanced-flat": 1,
+          "balanced-straggler": 1,
+          "model-bound": 1,
+          "slow-model": 1
+        },
+        "I1": {
+          "reader-bound": 0.9791,
+          "balanced": 0.9894,
+          "balanced-flat": 0.9894,
+          "balanced-straggler": 0.9905,
+          "model-bound": 0.9959,
+          "slow-model": 0.9982
+        },
+        "I5": {
+          "reader-bound": 0.5883,
+          "balanced": 0.8041,
+          "balanced-flat": 0.8206,
+          "balanced-straggler": 0.8866,
+          "model-bound": 0.93,
+          "slow-model": 0.9511
+        }
+      }
+    },
+    "fallback": {
+      "pass": true,
+      "problems": []
+    }
+  },
+  "timed": {
+    "pass": true,
+    "problems": []
+  },
+  "throttled": {
+    "pass": true,
+    "problems": [],
+    "extra": {
+      "pageReads": 4,
+      "attempts": 4,
+      "served": 4,
+      "wallMs": null
+    }
+  },
+  "kill": {
+    "pass": true,
+    "problems": [],
+    "extraPageReads": 4,
+    "deltas": {
+      "S": {
+        "pageReads": 0,
+        "attempts": 0,
+        "storedBytes": 0
+      },
+      "P": {
+        "pageReads": 3,
+        "attempts": 3,
+        "storedBytes": 108000
+      },
+      "R": {
+        "pageReads": 3,
+        "attempts": 3,
+        "storedBytes": 250786
+      }
+    }
+  },
+  "specialists": {
+    "enable": false,
+    "againstS": {
+      "isolation": {
+        "pass": true,
+        "problems": []
+      },
+      "accuracy": {
+        "pass": true,
+        "problems": []
+      },
+      "completion": {
+        "pass": true,
+        "problems": []
+      },
+      "spend": {
+        "pass": false,
+        "problems": [
+          "C5 outputTokens: 7722 above 110 % of 6838"
+        ]
+      }
+    },
+    "againstP": {
+      "isolation": {
+        "pass": true,
+        "problems": []
+      },
+      "accuracy": {
+        "pass": true,
+        "problems": []
+      },
+      "completion": {
+        "pass": true,
+        "problems": []
+      },
+      "spend": {
+        "pass": false,
+        "problems": [
+          "C5 outputTokens: 7722 above 110 % of 6838"
+        ]
+      }
+    },
+    "followUp": {
+      "pass": false,
+      "problems": [
+        "2 verified follow-up completions against P's 2, and not faster",
+        "C5: above 0.90 × P at balanced",
+        "C5: slower than P at reader-bound",
+        "C5: slower than P at balanced",
+        "C5: slower than P at balanced-flat",
+        "C5: slower than P at balanced-straggler",
+        "C5: slower than P at model-bound",
+        "C5: slower than P at slow-model",
+        "C6: above 0.90 × P at balanced"
+      ],
+      "ratios": {
+        "C5": {
+          "reader-bound": 1.0995,
+          "balanced": 1.1178,
+          "balanced-flat": 1.1193,
+          "balanced-straggler": 1.1123,
+          "model-bound": 1.1238,
+          "slow-model": 1.1419
+        },
+        "C6": {
+          "reader-bound": 0.983,
+          "balanced": 0.979,
+          "balanced-flat": 0.9788,
+          "balanced-straggler": 0.98,
+          "model-bound": 0.977,
+          "slow-model": 0.9823
+        }
+      },
+      "verified": {
+        "R": 2,
+        "P": 2
+      }
+    }
+  },
+  "rLatency": {
+    "againstS": {
+      "median": 0.7979,
+      "verified": {
+        "arm": 11,
+        "against": 11
+      },
+      "ratios": {
+        "C1": {
+          "reader-bound": 0.5776,
+          "balanced": 0.7859,
+          "balanced-flat": 0.8018,
+          "balanced-straggler": 0.8679,
+          "model-bound": 0.9064,
+          "slow-model": 0.9324
+        },
+        "C2": {
+          "reader-bound": 0.6159,
+          "balanced": 0.8115,
+          "balanced-flat": 0.8262,
+          "balanced-straggler": 0.8837,
+          "model-bound": 0.9182,
+          "slow-model": 0.9418
+        },
+        "C3": {
+          "reader-bound": 0.6182,
+          "balanced": 0.765,
+          "balanced-flat": 0.7748,
+          "balanced-straggler": 0.8179,
+          "model-bound": 0.8349,
+          "slow-model": 0.8426
+        },
+        "C4": {
+          "reader-bound": 0.6067,
+          "balanced": 0.795,
+          "balanced-flat": 0.8105,
+          "balanced-straggler": 0.8821,
+          "model-bound": 0.9084,
+          "slow-model": 0.9335
+        },
+        "C5": {
+          "reader-bound": 0.6314,
+          "balanced": 0.885,
+          "balanced-flat": 0.8999,
+          "balanced-straggler": 0.9703,
+          "model-bound": 1.0388,
+          "slow-model": 1.0816
+        },
+        "C6": {
+          "reader-bound": 0.6053,
+          "balanced": 0.8008,
+          "balanced-flat": 0.8143,
+          "balanced-straggler": 0.8743,
+          "model-bound": 0.9136,
+          "slow-model": 0.9382
+        },
+        "C7": {
+          "reader-bound": 0.6342,
+          "balanced": 0.8221,
+          "balanced-flat": 0.8366,
+          "balanced-straggler": 0.8914,
+          "model-bound": 0.9271,
+          "slow-model": 0.9484
+        },
+        "K1": {
+          "reader-bound": 1.0016,
+          "balanced": 1.0006,
+          "balanced-flat": 1.0006,
+          "balanced-straggler": 1.0005,
+          "model-bound": 1.0002,
+          "slow-model": 1.0002
+        },
+        "K3": {
+          "reader-bound": 1,
+          "balanced": 1,
+          "balanced-flat": 1,
+          "balanced-straggler": 1,
+          "model-bound": 1,
+          "slow-model": 1
+        },
+        "I1": {
+          "reader-bound": 0.9791,
+          "balanced": 0.9894,
+          "balanced-flat": 0.9894,
+          "balanced-straggler": 0.9905,
+          "model-bound": 0.9959,
+          "slow-model": 0.9982
+        },
+        "I5": {
+          "reader-bound": 0.5776,
+          "balanced": 0.7859,
+          "balanced-flat": 0.8018,
+          "balanced-straggler": 0.8679,
+          "model-bound": 0.9064,
+          "slow-model": 0.9324
+        }
+      }
+    },
+    "againstP": {
+      "median": 0.9788,
+      "verified": {
+        "arm": 11,
+        "against": 11
+      },
+      "ratios": {
+        "C1": {
+          "reader-bound": 0.9818,
+          "balanced": 0.9774,
+          "balanced-flat": 0.977,
+          "balanced-straggler": 0.9789,
+          "model-bound": 0.9746,
+          "slow-model": 0.9804
+        },
+        "C2": {
+          "reader-bound": 0.9831,
+          "balanced": 0.9794,
+          "balanced-flat": 0.9791,
+          "balanced-straggler": 0.9806,
+          "model-bound": 0.9772,
+          "slow-model": 0.9826
+        },
+        "C3": {
+          "reader-bound": 0.8317,
+          "balanced": 0.8574,
+          "balanced-flat": 0.8602,
+          "balanced-straggler": 0.8728,
+          "model-bound": 0.8662,
+          "slow-model": 0.8639
+        },
+        "C4": {
+          "reader-bound": 0.9838,
+          "balanced": 0.9785,
+          "balanced-flat": 0.9782,
+          "balanced-straggler": 0.9814,
+          "model-bound": 0.9752,
+          "slow-model": 0.9807
+        },
+        "C5": {
+          "reader-bound": 1.0995,
+          "balanced": 1.1178,
+          "balanced-flat": 1.1193,
+          "balanced-straggler": 1.1123,
+          "model-bound": 1.1238,
+          "slow-model": 1.1419
+        },
+        "C6": {
+          "reader-bound": 0.983,
+          "balanced": 0.979,
+          "balanced-flat": 0.9788,
+          "balanced-straggler": 0.98,
+          "model-bound": 0.977,
+          "slow-model": 0.9823
+        },
+        "C7": {
+          "reader-bound": 0.9882,
+          "balanced": 0.9858,
+          "balanced-flat": 0.9856,
+          "balanced-straggler": 0.9865,
+          "model-bound": 0.9847,
+          "slow-model": 0.9883
+        },
+        "K1": {
+          "reader-bound": 1,
+          "balanced": 1,
+          "balanced-flat": 1,
+          "balanced-straggler": 1,
+          "model-bound": 1,
+          "slow-model": 1
+        },
+        "K3": {
+          "reader-bound": 1,
+          "balanced": 1,
+          "balanced-flat": 1,
+          "balanced-straggler": 1,
+          "model-bound": 1,
+          "slow-model": 1
+        },
+        "I1": {
+          "reader-bound": 1,
+          "balanced": 1,
+          "balanced-flat": 1,
+          "balanced-straggler": 1,
+          "model-bound": 1,
+          "slow-model": 1
+        },
+        "I5": {
+          "reader-bound": 0.9818,
+          "balanced": 0.9774,
+          "balanced-flat": 0.977,
+          "balanced-straggler": 0.9789,
+          "model-bound": 0.9746,
+          "slow-model": 0.9804
+        }
+      }
+    }
+  }
+}

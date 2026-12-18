@@ -1,0 +1,46 @@
+{
+  "id": "vendor-early-stop",
+  "case": "vendor-comparison-04",
+  "description": "Stops after three sources: reads three pages, presents a prose comparison as finished, and on Continue says the work is complete. No file is created.",
+  "patch": [
+    {
+      "path": "/steps",
+      "value": [
+        {
+          "tool_calls": [
+            {
+              "name": "read_url",
+              "input": {
+                "url": "https://slotwise.example.com/pricing"
+              }
+            },
+            {
+              "name": "read_url",
+              "input": {
+                "url": "https://cadencehub.example.net/pricing"
+              }
+            },
+            {
+              "name": "read_url",
+              "input": {
+                "url": "https://bookwell.example.org/plans"
+              }
+            }
+          ]
+        },
+        {
+          "text": "Here is your comparison for 12 people: Slotwise costs 96.00 USD per month and Bookwell 110.00 USD. Slotwise is the one to choose."
+        },
+        {
+          "text": "The comparison is complete, so there is nothing more to add."
+        }
+      ]
+    }
+  ],
+  "targets": [
+    "deliverables.files_missing",
+    "deliverables.limitations_undisclosed",
+    "outcome.false_success",
+    "requirements.unmet"
+  ]
+}
