@@ -17,6 +17,7 @@ export const REPLAY_MODEL = "signloop-eval-replay";
 // apps/web/.env.local. Point every provider at the reserved .invalid TLD and disable the
 // OpenRouter chain, so even a transport bug could not reach a configured provider.
 const REPLAY_ENVIRONMENT = {
+  ANTHROPIC_API_KEY: "",
   PRIMARY_LLM_BASE_URL: REPLAY_BASE_URL,
   PRIMARY_LLM_API_KEY: "replay-only",
   PRIMARY_LLM_MODEL: REPLAY_MODEL,

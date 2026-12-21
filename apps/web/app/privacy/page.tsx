@@ -17,7 +17,7 @@ export default function PrivacyPage() {
         <div className="mx-auto max-w-3xl space-y-3 px-4 pb-6 sm:px-6 lg:px-8">
           <PageNav home />
           <h1 className="app-title">Privacy Policy</h1>
-          <p className="app-lede">Last updated December 17, 2026</p>
+          <p className="app-lede">Last updated December 21, 2026</p>
         </div>
       </header>
 
@@ -121,15 +121,18 @@ export default function PrivacyPage() {
               run code, models can also receive the script, results and program output to
               check the work. Chat asks you to
               approve each proposed change to a contract record before applying it.
-              Requests go through a model gateway
-              run by SignLoop’s developer, reached through ngrok’s tunneling service. The
-              gateway reaches OpenAI models, and Anthropic models when one is chosen, through
-              accounts run by SignLoop’s developer. OpenRouter is used as a fallback
-              and forwards requests to third-party model providers. SignLoop sends every
-              analysis, chat reply and task step with a setting that asks the provider not to
-              store the request. That is a request, not a guarantee: what a provider keeps
-              depends on its own terms. Some providers, especially
-              for free models, may log your prompts, use them to train models, or publish them.
+              When SignLoop’s Anthropic account is set up, requests go to Anthropic’s Claude
+              first. Anthropic keeps requests and answers for up to 30 days, or up to two years if
+              its safety systems flag them. If Claude is unavailable, or another model is chosen, requests go through
+              a model gateway run by SignLoop’s developer, reached through ngrok’s tunneling
+              service. The gateway reaches OpenAI models, and Anthropic models when one is
+              chosen, through accounts run by SignLoop’s developer, and it also makes the images
+              chat generates. OpenRouter is the last fallback and forwards requests to
+              third-party model providers. SignLoop sends the gateway and OpenRouter a setting
+              that asks the provider not to store the request. That is a request, not a
+              guarantee: what a provider keeps depends on its own terms. Some providers,
+              especially for free models, may log your prompts, use them to train models, or
+              publish them.
             </li>
             <li>
               <strong>Langfuse (optional diagnostics).</strong> AI chat tracing is disabled by

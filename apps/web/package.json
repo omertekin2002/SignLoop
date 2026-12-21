@@ -25,6 +25,7 @@
     "trial:hosted": "bun --no-env-file ./tests/hosted-trial/run.ts"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "4.0.127",
     "@ai-sdk/openai": "^4.0.62",
     "@assistant-ui/react": "0.12.22",
     "@langfuse/otel": "^5.11.0",

@@ -58,6 +58,7 @@ export const E2E_MODEL_STUB_URL = `http://127.0.0.1:${E2E_MODEL_STUB_PORT}`;
 // production values) still cannot write to the production Blob store or point a migration client
 // at production. CI sets none of them.
 const UNCONFIGURED = [
+  "ANTHROPIC_API_KEY",
   "PRIMARY_LLM_API_KEY",
   "OPENROUTER_API_KEY",
   "WEB_SEARCH_PROVIDER",

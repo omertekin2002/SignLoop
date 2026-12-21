@@ -131,6 +131,17 @@ export function parseAgentMessages(value: unknown): ModelMessage[] | undefined {
   return parseAndPreserveApprovalFields(value);
 }
 
+/**
+ * Claude accepts its own thinking back only after an unchanged history. A compacted replay changes
+ * it, so its signatures would only use up the replay's size limit.
+ */
+function isClaudeThinking(part: {
+  type: string;
+  providerOptions?: Record<string, unknown>;
+}): boolean {
+  return part.type === "reasoning" && Boolean(part.providerOptions?.anthropic);
+}
+
 /** Keep tool exchanges and approval requests/responses; the canonical answer is replayed separately. */
 export function compactAgentMessages(
   value: unknown,
@@ -156,7 +167,9 @@ export function compactAgentMessages(
           (part) =>
             part.type === "tool-call" || part.type === "tool-approval-request",
         )
-          ? message.content.filter((part) => part.type !== "text")
+          ? message.content.filter(
+              (part) => part.type !== "text" && !isClaudeThinking(part),
+            )
           : [];
       groups.push(
         content.length

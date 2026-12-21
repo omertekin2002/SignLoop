@@ -191,6 +191,7 @@ database("compiled chat worker in Next", () => {
             POSTGRES_LOCAL_PROXY: "127.0.0.1:" + proxyPort,
             SKIP_SCHEMA_BOOTSTRAP: "1",
             PRIMARY_LLM_BASE_URL: "http://127.0.0.1:" + address.port,
+            ANTHROPIC_API_KEY: "",
             PRIMARY_LLM_API_KEY: "unused",
             PRIMARY_LLM_MODEL: "synthetic-task",
             OPENROUTER_API_KEY: "",

@@ -13,9 +13,12 @@ import {
   SITE_URL,
 } from "@/lib/llm-client";
 import {
+  customEndpointFallback,
   IMAGE_GENERATION_MODEL,
+  isDirectClaudeModel,
   orderOpenRouterModels,
 } from "@/lib/model-settings";
+import { claudeCandidate } from "@/lib/anthropic-provider";
 import { knownImageInputModel } from "@/lib/model-image-input";
 
 // The chat engine never reads the environment. These builders map this deployment's variables
@@ -50,24 +53,35 @@ export function httpFetchConfig(): HttpFetchConfig {
 }
 
 /**
- * SignLoop's provider chain: the user's primary model on the configured endpoint, then the
- * OpenRouter chain. A pinned OpenRouter model skips the primary endpoint and heads that chain.
+ * SignLoop's provider chain. Claude, the standard model, goes to the Anthropic API, then to the
+ * custom endpoint with its own default model. Any other primary model goes straight to the custom
+ * endpoint. The OpenRouter chain comes last; a pinned OpenRouter model skips the rest and heads it.
  */
 export function chatProviderCandidates(
   primaryModel: string | null,
   primaryImageInputSupported?: boolean,
 ): ChatProviderCandidate[] {
   const pinnedFallback = isOpenRouterModel(primaryModel);
+  const claude = isDirectClaudeModel(primaryModel) ? claudeCandidate() : null;
+  const endpoint = claude
+    ? customEndpointFallback()
+    : primaryModel && !pinnedFallback && PRIMARY_LLM_BASE_URL
+      ? {
+          model: primaryModel,
+          imageInput:
+            primaryImageInputSupported ?? knownImageInputModel(primaryModel),
+        }
+      : null;
   const headers = { "HTTP-Referer": SITE_URL, "X-Title": APP_NAME };
   return [
-    ...(primaryModel && !pinnedFallback && PRIMARY_LLM_BASE_URL
+    ...(claude ? [claude] : []),
+    ...(endpoint
       ? [
           {
             kind: "openai-responses" as const,
             provider: "primary-openai-compatible",
-            model: primaryModel,
-            supportsImageInput:
-              primaryImageInputSupported ?? knownImageInputModel(primaryModel),
+            model: endpoint.model,
+            supportsImageInput: endpoint.imageInput,
             baseURL: PRIMARY_LLM_BASE_URL,
             apiKey: PRIMARY_LLM_API_KEY,
             headers,
@@ -88,7 +102,7 @@ export function chatProviderCandidates(
   ];
 }
 
-/** Images are generated on the primary endpoint. */
+/** Images are generated on the custom endpoint, whichever model writes the text. */
 export function imageGenerationConfig(): ImageGenerationConfig {
   return {
     baseURL: PRIMARY_LLM_BASE_URL,

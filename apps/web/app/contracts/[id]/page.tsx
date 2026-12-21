@@ -518,6 +518,8 @@ const ContractDetails = () => {
   const llmProviderLabel =
     llmProvider === "openrouter"
       ? "OpenRouter"
+      : llmProvider === "anthropic"
+        ? "Anthropic"
       : llmProvider === "primary-openai-compatible"
         ? "Primary provider"
         : llmProvider === "openai"

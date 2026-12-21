@@ -1,9 +1,24 @@
 import { readBoundedJson } from "@repo/chat-engine/bounded-response";
 import { getErrorMessage, isRecord } from "@/lib/utils";
-import { modelSupportsImageInput } from "@/lib/model-image-input";
+import {
+  knownImageInputModel,
+  modelSupportsImageInput,
+} from "@/lib/model-image-input";
 
 export type PrimaryModel = string;
 type DiscoveredModel = { id: string; imageInput: boolean };
+
+/** SignLoop's standard model, called through the Anthropic API when ANTHROPIC_API_KEY is set. */
+export const CLAUDE_MODEL = "claude-opus-5-6";
+export const ANTHROPIC_API_KEY =
+  process.env.ANTHROPIC_API_KEY?.trim() || undefined;
+
+/** Whether this model is served by the Anthropic API rather than the custom endpoint. */
+export function isDirectClaudeModel(
+  model: string | null | undefined,
+): model is typeof CLAUDE_MODEL {
+  return Boolean(ANTHROPIC_API_KEY) && model === CLAUDE_MODEL;
+}
 
 export const IMAGE_GENERATION_MODEL = "gpt-image-2.5-sunburst";
 
@@ -71,16 +86,49 @@ export type ModelAvailabilitySnapshot = {
   imageGenerationAvailable: boolean;
 };
 
+// Image-only models cannot satisfy the Responses API calls used by chat and analysis.
+function isTextModel(model: string): boolean {
+  return !/^gpt-image-/i.test(model) && model !== "chatgpt-image-latest";
+}
+
+/**
+ * The custom endpoint's model when it stands in for Claude: PRIMARY_LLM_MODEL, or without one the
+ * first text model the endpoint last listed. Null when the endpoint is not configured.
+ */
+export function customEndpointFallback(): {
+  model: string;
+  imageInput: boolean;
+} | null {
+  if (!PRIMARY_LLM_BASE_URL) return null;
+  const listed = lastSuccessfulSnapshot?.value ?? [];
+  const model =
+    process.env.PRIMARY_LLM_MODEL?.trim() ||
+    listed.find((entry) => isTextModel(entry.id))?.id;
+  if (!model) return null;
+  return {
+    model,
+    imageInput:
+      listed.find((entry) => entry.id === model)?.imageInput ??
+      knownImageInputModel(model),
+  };
+}
+
 function toModelAvailabilitySnapshot(
   remoteModels: readonly DiscoveredModel[],
 ): ModelAvailabilitySnapshot {
   const remoteModelIds = remoteModels.map((model) => model.id);
+  // Claude heads the list, so it is the default, and it stays available when the custom endpoint
+  // is down. The endpoint may list the same model; the direct path serves it.
+  const direct = ANTHROPIC_API_KEY ? [CLAUDE_MODEL] : [];
   return {
-    availableImageInputModels: remoteModels.filter((model) => model.imageInput).map((model) => model.id),
-    // Image-only models cannot satisfy the Responses API calls used by chat and analysis.
-    availablePrimaryModels: remoteModelIds.filter(
-      (model) =>
-        !/^gpt-image-/i.test(model) && model !== "chatgpt-image-latest",
+    availableImageInputModels: Array.from(
+      new Set([
+        ...direct,
+        ...remoteModels.filter((model) => model.imageInput).map((model) => model.id),
+      ]),
+    ),
+    availablePrimaryModels: Array.from(
+      new Set([...direct, ...remoteModelIds.filter(isTextModel)]),
     ),
     imageGenerationAvailable: remoteModelIds.includes(IMAGE_GENERATION_MODEL),
   };

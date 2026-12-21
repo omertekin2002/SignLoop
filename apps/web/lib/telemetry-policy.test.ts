@@ -248,6 +248,8 @@ describe("model call sites", () => {
         "generateChatTitle",
       ],
       "lib/chat.ts": ["generateChatReplyStream"],
+      // Contract analysis on Claude, under the tasks' untraced policy.
+      "lib/anthropic-provider.ts": ["streamText"],
       // Names a saved chat under lib/chat.ts's saved-chat policy (it passes no recordTelemetry).
       "lib/chat-title.ts": ["generateChatReply"],
       "lib/chat-runs/model.ts": ["generateChatDecision"],
