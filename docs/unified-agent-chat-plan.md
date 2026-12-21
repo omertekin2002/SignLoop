@@ -681,7 +681,7 @@ After the cell, `sl-cell` waits for a confirmed cgroup freeze. It resolves each 
 
 **Authority.** Record each version in `chat_workspace_files` with digest, size, type, origin, privacy, display name and contract or analysis provenance. Reference uploads once. Resolve owner, thread and immutable revision on receipt and again on use. Tombstone deletions.
 
-**Storage.** Only the server reaches the private Cloudflare R2 Standard bucket through an adapter in `lib/python-workspace/`. Use opaque keys. Keep files of 64 KiB or less inline in PostgreSQL. Store larger workspace files in R2, never Vercel Blob. Enforce 8 GB total and 200 MiB per thread across retained revisions. Reserve space before writing. Add an R2 kind to the deletion outbox. Contract uploads stay on Blob.
+**Storage.** Only the server reaches the private Cloudflare R2 Standard bucket through an adapter in `lib/python-workspace/`. Use opaque keys. Keep files of 64 KiB or less inline in PostgreSQL. Store larger workspace files in R2, never Vercel Blob. Enforce 5 GB total and 200 MiB per thread across retained revisions. The free 10 GB covers the whole Cloudflare account, so half is left for other projects. Reserve space before writing. Add an R2 kind to the deletion outbox. Contract uploads stay on Blob.
 
 **Without R2.** Keep unshared files only on the VM, even small ones. Tell the model and owner they disappear when it ends. Persist only files the model shares, one Blob upload per file, capped at 1,000 such uploads per month. Check remaining Blob capacity first (§12). Validate and commit the shared digest before publishing a link. Never use Blob for workspace sync.
 
@@ -1393,7 +1393,7 @@ Free limits checked 21 December 2026. Allowances are monthly unless stated other
 | [Cloudflare Workers Free with SQLite Durable Objects](https://developers.cloudflare.com/durable-objects/platform/pricing/) | 100,000 requests and 100,000 rows written daily, 5 GB stored. Each alarm costs one row and one request | Operations fail until 00:00 UTC |
 | [Cloudflare R2 Standard](https://developers.cloudflare.com/r2/pricing/) | 10 GB-month, 1 million Class A and 10 million Class B operations, free egress | Billed per use. No documented hard stop |
 
-The owner must enable R2. A payment card may be required (unverified). Enforce §5.5 caps and track operations. Without R2 reserve Blob for contracts and at most 1,000 shared-file uploads monthly. Count lists and other uploads against the same advanced allowance.
+R2 is enabled on the owner’s Cloudflare account (checked 22 December 2026). Create a private bucket for SignLoop in phase 8, with a key limited to it. Enforce §5.5 caps and track operations. Without R2 reserve Blob for contracts and at most 1,000 shared-file uploads monthly. Count lists and other uploads against the same advanced allowance.
 
 ### 12.2 Service limits
 
@@ -1409,7 +1409,7 @@ Keep the shared Workflow allowance at 250 units per database per day. Each start
 | Live workspaces | 4 per owner, 8 service-wide. Up to 100 creates per owner per day within §5.3’s monthly ledger |
 | Cell wall time | 60 s default, 200 s maximum. Defer when the invocation cannot cover execution and margins |
 | Cell memory, pids | VM memory − 512 MiB, 256 |
-| `/work` | 4 GiB filesystem, 5,000 files; 200 MiB stored per thread, 8 GB total |
+| `/work` | 4 GiB filesystem, 5,000 files; 200 MiB stored per thread, 5 GB total |
 | One file | 64 MiB stored or shared; jail `fsize` 256 MiB |
 | Jail `/tmp` | 1 GiB tmpfs (today's compute job: 16 MiB) |
 | Cell output | Combined stdout and stderr up to 16 KiB for the model, 64 KiB stored in the summary. Result text up to 4 KiB |
