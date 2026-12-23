@@ -74,7 +74,7 @@ const RESEARCHER_TOOL = "done";
 // Kept bounded so a long run cannot grow the stub's memory without limit.
 const MAX_TASK_REGISTRATIONS = 100;
 const TOKEN_CHARACTER = /^[A-Za-z0-9_-]$/;
-const TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
+export const TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/;
 const DEFAULT_SCRIPT: StubTaskScript = { kind: "answer", text: STUB_TASK_ANSWER };
 
 const text = z.string().min(1).max(16_000);
@@ -281,9 +281,12 @@ function scriptSteps(script: Extract<StubTaskScript, { answer: string }>): TaskS
 /** Why a held decision may be answered, or that its client went away. */
 export type TaskHoldOutcome = "released" | "unregistered" | "expired" | "aborted";
 
-export type StubTaskControl = {
+/** A spec's registration in one of the stub's scripted modes. */
+type StubRegistration = { token: string; hold?: boolean };
+
+export type StubControl<T extends StubRegistration> = {
   /** The current registrations, oldest first. */
-  registrations(): readonly StubTaskRegistration[];
+  registrations(): readonly T[];
   register(value: unknown): { status: 201; token: string } | { status: 400 | 409; message: string };
   /** Unregisters a token and answers its held decisions with their script's normal step. */
   unregister(token: string): boolean;
@@ -301,11 +304,21 @@ export type StubTaskControl = {
 
 type HeldDecision = { token: string; receivedAt: number; settle(outcome: TaskHoldOutcome): void };
 
-/** The registrations and holds of one stub server. */
-export function createStubTaskControl({ holdLimitMs = HOLD_LIMIT_MS }: { holdLimitMs?: number } = {}): StubTaskControl {
+export type StubTaskControl = StubControl<StubTaskRegistration>;
+
+/** The task registrations and holds of one stub server. */
+export function createStubTaskControl(options: { holdLimitMs?: number } = {}): StubTaskControl {
+  return createStubControl(registrationSchema, options);
+}
+
+/** The registrations and holds of one scripted mode, whose registrations `schema` parses. */
+export function createStubControl<T extends StubRegistration>(
+  schema: z.ZodType<T>,
+  { holdLimitMs = HOLD_LIMIT_MS }: { holdLimitMs?: number } = {},
+): StubControl<T> {
   if (!Number.isSafeInteger(holdLimitMs) || holdLimitMs < 1)
     throw new RangeError("holdLimitMs must be a positive integer");
-  const registered: StubTaskRegistration[] = [];
+  const registered: T[] = [];
   const holding = new Set<HeldDecision>();
   const settleAll = (token: string | null, outcome: TaskHoldOutcome) => {
     let count = 0;
@@ -319,7 +332,7 @@ export function createStubTaskControl({ holdLimitMs = HOLD_LIMIT_MS }: { holdLim
   return {
     registrations: () => registered,
     register(value) {
-      const parsed = registrationSchema.safeParse(value);
+      const parsed = schema.safeParse(value);
       if (!parsed.success)
         return { status: 400, message: "Register { token, script, hold? } with a known script kind and its fields." };
       const { token } = parsed.data;
@@ -428,7 +441,7 @@ function parseJson(text: string): unknown {
 
 // A whole token: not part of a longer run of token characters, so E2E-FILE-1 never selects for
 // E2E-FILE-12.
-function namesToken(text: string, token: string): boolean {
+export function namesToken(text: string, token: string): boolean {
   if (!token) return false;
   for (let at = text.indexOf(token); at >= 0; at = text.indexOf(token, at + 1)) {
     const before = text[at - 1] ?? "";
