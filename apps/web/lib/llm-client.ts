@@ -1,6 +1,10 @@
 import type OpenAI from "openai";
 import { createOpenAiCompatibleClient as createEngineClient } from "@repo/chat-engine/openai-client";
 import {
+  ANTHROPIC_API_KEY,
+  CLAUDE_MODEL,
+  customEndpointFallback,
+  isDirectClaudeModel,
   isOpenRouterModel,
   OPENROUTER_MODELS,
   orderOpenRouterModels,
@@ -8,7 +12,7 @@ import {
 } from "@/lib/model-settings";
 import { getErrorMessage } from "@/lib/utils";
 
-// Shared LLM provider configuration and the primary -> OpenRouter fallback used by the
+// Shared LLM provider configuration and the Claude -> custom endpoint -> OpenRouter fallback used by the
 // contract-analysis pipeline (lib/analysis.ts). The chat pipeline builds its provider chain from
 // the same settings in lib/chat-engine-config.ts.
 
@@ -26,7 +30,10 @@ export const SITE_URL =
   process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
 export const APP_NAME = "SignLoop";
 
-export type LlmProvider = "primary-openai-compatible" | "openrouter";
+export type LlmProvider =
+  | "anthropic"
+  | "primary-openai-compatible"
+  | "openrouter";
 
 /** A provider returned content, but that content cannot safely be treated as an analysis. */
 export class LlmResponseValidationError extends Error {
@@ -87,24 +94,29 @@ export function extractResponseOutputText(
   return joined.length > 0 ? joined : null;
 }
 
-// Resolve the model to call: honor a caller-requested non-empty model, otherwise fall back to
-// the configured default.
+// Resolve the model to call: honor a caller-requested non-empty model, otherwise use Claude when
+// its key is set, or else the custom endpoint's configured default.
 export function resolvePrimaryModel(requested?: string | null): string | null {
   if (requested === null) return null;
   return typeof requested === "string" && requested.trim()
     ? requested.trim()
-    : PRIMARY_LLM_MODEL;
+    : ANTHROPIC_API_KEY
+      ? CLAUDE_MODEL
+      : PRIMARY_LLM_MODEL;
 }
 
-// Run `run` against the primary endpoint, and on failure iterate the ordered OpenRouter
-// fallback models. A pinned OpenRouter model skips the primary endpoint entirely. Aborts (via
-// options.signal) are re-thrown without triggering fallback.
+// Run `run` against the custom endpoint, and on failure iterate the ordered OpenRouter fallback
+// models. When Claude is selected, `options.runClaude` goes first and the custom endpoint follows
+// with its own default model. A pinned OpenRouter model skips both. Aborts (via options.signal)
+// are re-thrown without triggering fallback.
 export async function runWithPrimaryAndOpenRouterFallback<T>(
   selectedPrimaryModel: string | null,
   run: (client: OpenAI, model: string) => Promise<T>,
   options?: {
     signal?: AbortSignal;
     shouldFallback?: (error: unknown) => boolean;
+    /** Calls the Anthropic API, which takes no OpenAI client. Required to serve Claude directly. */
+    runClaude?: (model: string) => Promise<T>;
     /**
      * Per-request client timeout. Callers whose operation budget is longer than the client
      * default must set this, or a healthy-but-slow model is abandoned mid-answer and the whole
@@ -113,6 +125,27 @@ export async function runWithPrimaryAndOpenRouterFallback<T>(
     timeoutMs?: number;
   },
 ): Promise<{ result: T; provider: LlmProvider; model: string }> {
+  if (options?.runClaude && isDirectClaudeModel(selectedPrimaryModel)) {
+    try {
+      options.signal?.throwIfAborted();
+      const result = await options.runClaude(selectedPrimaryModel);
+      return { result, provider: "anthropic", model: selectedPrimaryModel };
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      if (options.shouldFallback && !options.shouldFallback(error)) throw error;
+      const reason = getErrorMessage(error);
+      const endpoint = customEndpointFallback();
+      console.warn("Claude call failed, falling back", {
+        model: selectedPrimaryModel,
+        fallback: endpoint ? "custom endpoint" : "OpenRouter",
+        error: reason,
+      });
+      if (!endpoint)
+        return runOpenRouterChain(OPENROUTER_MODELS, run, options, reason);
+      selectedPrimaryModel = endpoint.model;
+    }
+  }
+
   if (selectedPrimaryModel === null || isOpenRouterModel(selectedPrimaryModel)) {
     return runOpenRouterChain(
       orderOpenRouterModels(selectedPrimaryModel),

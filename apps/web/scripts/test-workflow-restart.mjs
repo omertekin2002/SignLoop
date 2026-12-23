@@ -52,6 +52,7 @@ const env = {
   PORT: String(port),
   POSTGRES_URL: "",
   POSTGRES_URL_NON_POOLING: "",
+  ANTHROPIC_API_KEY: "",
   PRIMARY_LLM_BASE_URL: "",
   OPENROUTER_API_KEY: "",
   LANGFUSE_PUBLIC_KEY: "",

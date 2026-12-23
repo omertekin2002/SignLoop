@@ -57,6 +57,7 @@ const TASK_APP_ENV = {
   NODE_ENV: "production" as const,
   POSTGRES_URL_NON_POOLING: "",
   SKIP_SCHEMA_BOOTSTRAP: "1",
+  ANTHROPIC_API_KEY: "",
   PRIMARY_LLM_API_KEY: "unused",
   PRIMARY_LLM_MODEL: "synthetic-task",
   OPENROUTER_API_KEY: "",

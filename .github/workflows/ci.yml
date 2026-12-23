@@ -16,7 +16,8 @@ jobs:
   checks:
     name: Lint, type-check, test, build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # A pull request runs every suite below in 18 to 21 minutes, depending on the runner.
+    timeout-minutes: 30
     services:
       # An empty database for the signed-in end-to-end tests, which apply every migration on first
       # use. The Workflow and database integration tests share a separate signloop_test database.

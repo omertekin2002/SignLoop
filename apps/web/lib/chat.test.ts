@@ -18,6 +18,10 @@ vi.mock("@ai-sdk/openai", () => ({
   createOpenAI: () => ({ responses: mocks.responses }),
 }));
 vi.mock("@/lib/model-settings", () => ({
+  ANTHROPIC_API_KEY: undefined,
+  CLAUDE_MODEL: "claude-opus-5-6",
+  customEndpointFallback: () => null,
+  isDirectClaudeModel: () => false,
   IMAGE_GENERATION_MODEL: "image-model",
   orderOpenRouterModels: (pinned: string) =>
     pinned === "openrouter/free" ? [pinned, "fallback"] : ["fallback"],

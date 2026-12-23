@@ -230,9 +230,10 @@ export default function SettingsPage() {
                     <Boxes aria-hidden /> Analysis model
                   </CardTitle>
                   <CardDescription>
-                    Used for reviews and chat. SignLoop switches to OpenRouter
-                    if the primary model fails. You can also choose an
-                    OpenRouter model directly.
+                    Used for reviews and chat. If the chosen model fails,
+                    SignLoop tries its other configured providers, ending with
+                    OpenRouter. You can also choose an OpenRouter model
+                    directly.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">

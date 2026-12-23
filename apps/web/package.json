@@ -25,6 +25,7 @@
     "trial:hosted": "bun --no-env-file ./tests/hosted-trial/run.ts"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "4.0.127",
     "@ai-sdk/openai": "^4.0.62",
     "@assistant-ui/react": "0.12.22",
     "@langfuse/otel": "^5.11.0",
@@ -49,7 +50,7 @@
     "@workos-inc/authkit-nextjs": "^4.4.0",
     "@workos-inc/node": "^10.14.0",
     "ai": "7.0.93",
-    "axios": "^1.20.0",
+    "axios": "^1.21.1",
     "cbor-x": "1.6.9",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",

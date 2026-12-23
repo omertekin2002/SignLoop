@@ -393,3 +393,48 @@ it("rejects malformed approval fields in parseAgentMessages", () => {
     ]),
   ).toBeUndefined();
 });
+
+it("drops Claude's signed thinking from a compacted replay and keeps other providers' reasoning", () => {
+  const step = (reasoning: object) => [
+    {
+      role: "assistant",
+      content: [
+        reasoning,
+        { type: "tool-call", toolCallId: "call-1", toolName: "read_url", input: {} },
+      ],
+    },
+    {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: "call-1",
+          toolName: "read_url",
+          output: { type: "text", value: "Page" },
+        },
+      ],
+    },
+  ];
+  const parts = (value: unknown) =>
+    (compactAgentMessages(value)![0]!.content as { type: string }[]).map(
+      (part) => part.type,
+    );
+  expect(
+    parts(
+      step({
+        type: "reasoning",
+        text: "",
+        providerOptions: { anthropic: { signature: "sig" } },
+      }),
+    ),
+  ).toEqual(["tool-call"]);
+  expect(
+    parts(
+      step({
+        type: "reasoning",
+        text: "",
+        providerOptions: { openai: { itemId: "rs_1" } },
+      }),
+    ),
+  ).toEqual(["reasoning", "tool-call"]);
+});

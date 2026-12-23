@@ -38,6 +38,7 @@ import {
 } from "@/lib/listed-citations";
 import { namesKeyDate } from "@/lib/key-date-citations";
 import { attributeObligationsFrom } from "@/lib/obligation-attribution";
+import { generateClaudeText } from "@/lib/anthropic-provider";
 import {
   extractResponseOutputText,
   LlmResponseValidationError,
@@ -63,6 +64,10 @@ import {
 // the fallback chain. The operation signal remains the hard ceiling for the chain as a whole.
 const ANALYSIS_REQUEST_TIMEOUT_MS = 120_000;
 const MAX_ANALYSIS_OUTPUT_TOKENS = 8_192;
+// Claude's thinking always counts towards its output limit, so it gets room beside the answer.
+const MAX_CLAUDE_ANALYSIS_OUTPUT_TOKENS = 16_384;
+const ANALYSIS_INSTRUCTIONS =
+  "Return only valid JSON with the exact required keys.";
 const MAX_PROJECT_CONTEXT_PROMPT_CHARS = 8000;
 const MAX_CONTEXT_DOCUMENTS = 8;
 const MAX_CONTEXT_DOCUMENT_PROMPT_CHARS = 3000;
@@ -1114,9 +1119,11 @@ function isLikelyUnsupportedReasoningSummaryError(error: unknown): boolean {
   );
 }
 
+type AnalysisUsage = { input_tokens?: number; output_tokens?: number };
+
 type LlmRequestOptions = {
   signal?: AbortSignal;
-  onUsage?: (usage: OpenAI.Responses.ResponseUsage | undefined) => void;
+  onUsage?: (usage: AnalysisUsage | undefined) => void;
   /**
    * Stream the response and receive its reasoning summaries as they arrive. Without it the call
    * is one unstreamed request, as before activity existed.
@@ -1262,13 +1269,42 @@ async function runAnalysisWithResponsesModel<T = AnalysisResult>(
   const response = await createResponsesPreferringJson(
     openai,
     model,
-    "Return only valid JSON with the exact required keys.",
+    ANALYSIS_INSTRUCTIONS,
     prompt,
     requestOptions,
   );
 
   requireCompletedAnalysisResponse(response);
-  const content = extractResponseOutputText(response);
+  return parseAnalysisContent(extractResponseOutputText(response), parse);
+}
+
+/** The same analysis call through the Anthropic API, with the same rules for a usable answer. */
+async function runAnalysisWithClaude<T>(
+  prompt: string,
+  requestOptions: LlmRequestOptions,
+  parse: (content: string) => T,
+): Promise<T> {
+  const { onUsage, ...options } = requestOptions;
+  const { text, truncated } = await generateClaudeText({
+    ...options,
+    instructions: ANALYSIS_INSTRUCTIONS,
+    prompt,
+    maxOutputTokens: MAX_CLAUDE_ANALYSIS_OUTPUT_TOKENS,
+    onUsage: ({ inputTokens, outputTokens }) =>
+      onUsage?.({ input_tokens: inputTokens, output_tokens: outputTokens }),
+  });
+  if (truncated) {
+    throw new LlmResponseValidationError(
+      "Analysis response did not complete (incomplete: max_output_tokens)",
+    );
+  }
+  return parseAnalysisContent(text, parse);
+}
+
+function parseAnalysisContent<T>(
+  content: string | null,
+  parse: (content: string) => T,
+): T {
   if (!content) {
     throw new LlmResponseValidationError("Empty analysis response from AI");
   }
@@ -2495,7 +2531,7 @@ export async function analyzeText(
 }> {
   let promptTokens: number | null = null;
   let completionTokens: number | null = null;
-  const onUsage = (usage: OpenAI.Responses.ResponseUsage | undefined) => {
+  const onUsage = (usage: AnalysisUsage | undefined) => {
     if (typeof usage?.input_tokens === "number")
       promptTokens = (promptTokens ?? 0) + usage.input_tokens;
     if (typeof usage?.output_tokens === "number")
@@ -2522,34 +2558,43 @@ export async function analyzeText(
         ...(model ? { model } : {}),
         attempt: Math.max(attempt, 1),
       });
+    const startAttempt = (runModel: string): LlmRequestOptions => {
+      attempt += 1;
+      model = runModel;
+      reportCall("running");
+      return {
+        onUsage,
+        signal,
+        ...(report
+          ? {
+              timeoutMs,
+              onReasoning: (text: string) =>
+                report({ kind: "reasoning", id: activity!.id, text }),
+              onWriting: () => reportCall("writing"),
+            }
+          : {}),
+      };
+    };
     try {
       const answer = await runWithPrimaryAndOpenRouterFallback(
         selectedPrimaryModel,
-        (client, runModel) => {
-          attempt += 1;
-          model = runModel;
-          reportCall("running");
-          return runAnalysisWithResponsesModel(
+        (client, runModel) =>
+          runAnalysisWithResponsesModel(
             client,
             runModel,
             prompt,
-            {
-              onUsage,
-              signal,
-              ...(report
-                ? {
-                    timeoutMs,
-                    onReasoning: (text: string) =>
-                      report({ kind: "reasoning", id: activity!.id, text }),
-                    onWriting: () => reportCall("writing"),
-                  }
-                : {}),
-            },
+            startAttempt(runModel),
             parse,
-          );
-        },
+          ),
         {
           signal,
+          // Claude's answer is always streamed, so its whole body needs the bound.
+          runClaude: (runModel) =>
+            runAnalysisWithClaude(
+              prompt,
+              { ...startAttempt(runModel), timeoutMs },
+              parse,
+            ),
           shouldFallback: (error) =>
             !(error instanceof LlmResponseValidationError),
           timeoutMs,

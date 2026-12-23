@@ -35,6 +35,7 @@ import {
 // TLD and the OpenRouter chain is off unless a run asks for the simulated fallback; search,
 // page-reading and tracing keys are blanked too.
 const AGENT_ENVIRONMENT = {
+  ANTHROPIC_API_KEY: "",
   PRIMARY_LLM_BASE_URL: REPLAY_BASE_URL,
   PRIMARY_LLM_API_KEY: "replay-only",
   PRIMARY_LLM_MODEL: REPLAY_MODEL,
