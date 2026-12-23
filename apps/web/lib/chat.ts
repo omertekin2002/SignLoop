@@ -63,7 +63,7 @@ export type ChatReplyStreamChunk =
   | Exclude<EngineChatReplyStreamChunk<ChatToolName>, { type: "done" }>
   | { type: "done"; reply: ChatReply };
 
-type ChatGenerationOptions = {
+export type ChatGenerationOptions = {
   /** The route opts in. Server-owned pending approvals keep their original tools on resume. */
   toolSelection?: { resuming?: readonly ContractWriteToolName[] };
   primaryImageInputSupported?: boolean;

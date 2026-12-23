@@ -3,7 +3,6 @@ import {
   assistantMessageForClient,
   toPublicChatMessage,
 } from "@/lib/chat-public-message";
-import { appendWebSourcesToMessage } from "@repo/chat-engine/web-citations";
 import { NextResponse, after } from "next/server";
 import { z } from "zod";
 import { flushTelemetry, isTelemetryEnabled } from "@/lib/telemetry";
@@ -17,7 +16,9 @@ import {
   type ChatToolActivity,
   type ChatToolApprovalResponse,
 } from "@/lib/chat";
-import { chatToolApprovalSecret, chatToolSelectionEnabled } from "@/lib/chat-engine-config";
+import { chatToolApprovalSecret } from "@/lib/chat-engine-config";
+import { chatGenerationOptions } from "@/lib/chat-generation-options";
+import { finishReplyContent } from "@/lib/chat-reply-content";
 import {
   MAX_APPROVAL_REASON_CHARACTERS,
   MAX_PENDING_APPROVALS,
@@ -25,8 +26,6 @@ import {
   parsePendingToolApprovals,
   type PendingToolApproval,
 } from "@/lib/chat-approval";
-import { CHAT_PAUSE_AFTER_MS } from "@repo/chat-engine/chat";
-import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
 import { IMAGE_INPUT_UNAVAILABLE } from "@repo/chat-engine/routing";
 import { GeminiWebSearchError } from "@repo/chat-engine/gemini-search";
 import { WebSearchError } from "@repo/chat-engine/web-search";
@@ -62,18 +61,11 @@ import {
   getChatThreadFocusForUser,
   getChatThreadPlanForUser,
   getContractRevisionForUser,
-  getContractTextForUser,
   recordChatApprovalDecisionForUser,
   updateChatAssistantMessageForUser,
   updateChatThreadTitleForUser,
 } from "@/lib/server-db";
-import {
-  checkQuotations,
-  extractQuotations,
-  type ChatQuoteChecks,
-  type QuoteCheck,
-} from "@/lib/chat-quote-checks";
-import { checkReplyQuotations } from "@/lib/check-reply-quotations";
+import type { ChatQuoteChecks } from "@/lib/chat-quote-checks";
 import { isContractToolName } from "@/lib/contract-evidence";
 import type { ChatPlan } from "@/lib/chat-plan";
 import {
@@ -531,50 +523,6 @@ async function persistChatMessages(input: {
       },
     ],
   });
-}
-
-const QUOTE_REPAIR_PREFIX =
-  "Quotation verification failed for your previous answer.";
-
-function formatUnverifiedQuotesFeedback(
-  missing: readonly QuoteCheck[],
-  contractId: string,
-): string {
-  const listed = missing.map((item) => `- "${item.quote}"`).join("\n");
-  return [
-    QUOTE_REPAIR_PREFIX,
-    "The following quotation(s) were not found verbatim in the contract text:",
-    fenceUntrusted(listed),
-    `Call read_contract with contractId ${contractId} to inspect the exact wording (and check_quotes to verify your draft quotes), then rewrite your complete answer using only verbatim quotations from the contract text—or explain the point in plain prose without quoting text that is not in the contract. Do not apologize or mention this check; output only the corrected answer.`,
-  ].join("\n\n");
-}
-
-/**
- * In-loop quotation verifier for a focused chat. Returns repair feedback when any quotation in the
- * model's answer fails checkQuotations, or null when every quotation verifies (or none are present,
- * or the contract text cannot be read).
- */
-async function verifyFocusedReplyQuotations(input: {
-  userId: string;
-  focusContract: ChatFocusContractRecord;
-  reply: string;
-}): Promise<string | null> {
-  try {
-    const quotations = extractQuotations(input.reply);
-    if (!quotations.length) return null;
-    const contract = await getContractTextForUser(
-      input.userId,
-      input.focusContract.id,
-    );
-    if (!contract?.text) return null;
-    const checks = checkQuotations(quotations, contract.text);
-    const missing = checks.filter((check) => check.status === "not_found");
-    if (!missing.length) return null;
-    return formatUnverifiedQuotesFeedback(missing, input.focusContract.id);
-  } catch (error) {
-    console.error("Chat quotation verification failed:", error);
-    return null;
-  }
 }
 
 /**
@@ -1598,25 +1546,12 @@ export async function POST(req: Request) {
       });
     };
 
-    // Only a saved chat about one of the user's contracts has its reply's quotations checked.
-    const checksQuotations = Boolean(userId && !isTemporaryChat && focusContract);
-    const verifyAnswer = checksQuotations
-      ? (answer: string) =>
-          verifyFocusedReplyQuotations({
-            userId: userId!,
-            focusContract: focusContract!,
-            reply: answer,
-          })
-      : undefined;
     // Retrying an interrupted first turn replaces that row, so keep its recorded focus id even
     // after the contract was deleted so the thread does not lose its deleted-contract notice.
     const focusContractIdToPersist =
       focusContract?.id ??
       (persistedMessages.length === 0 ? storedFocusContractId : null);
 
-    const enableContractWrites = Boolean(
-      userId && !isTemporaryChat && approvalSecret,
-    );
     // The SDK checks the signed calls before executing them. Consume the whole answered step
     // once, even when several writes run concurrently. A lost connection or failed follow-up
     // model call can then never leave an already executed approval available for a second run.
@@ -1738,8 +1673,6 @@ export async function POST(req: Request) {
         signal: operationSignal,
       });
     };
-    // Saved chats keep a plan and can resume a reply, so only they get update_plan and the pause.
-    const resumable = Boolean(userId && !isTemporaryChat);
 
     // The two transports share the same tools, checkpoint validation and saved reply.
     let turnSaved = false;
@@ -1747,49 +1680,36 @@ export async function POST(req: Request) {
     let latestPlan: ChatPlan | null | undefined;
     const generationOptions = (
       controller?: ReadableStreamDefaultController<Uint8Array>,
-    ): NonNullable<Parameters<typeof generateChatReply>[1]> => ({
-      primaryModel: selectedPrimaryModel,
-      primaryImageInputSupported,
-      signal: operationSignal,
-      enableWebSearch,
-      enableDocuments: Boolean(userId),
-      documents,
-      enableUrlReader: enableWebSearch,
-      enableHttpFetch: enableWebSearch,
-      contractsUserId: userId,
-      toolSelection: chatToolSelectionEnabled() ? {
-        resuming: isApprovalResume
-          ? pendingAssistantMessage?.pendingApprovals?.map(({ tool }) => tool)
+    ) =>
+      chatGenerationOptions({
+        primaryModel: selectedPrimaryModel,
+        primaryImageInputSupported,
+        signal: operationSignal,
+        enableWebSearch,
+        documents,
+        userId,
+        temporary: isTemporaryChat,
+        focusContract,
+        approvalSecret,
+        resumingApprovals: isApprovalResume
+          ? pendingAssistantMessage?.pendingApprovals
           : undefined,
-      } : undefined,
-      focusContract,
-      enableContractWrites,
-      beforeContractWrite,
-      previousDownloadCount: pendingAssistantMessage?.files?.length,
-      toolApprovalSecret: approvalSecret,
-      verifyAnswer,
-      recordTelemetry: !isTemporaryChat,
-      onTiming: isTemporaryChat ? undefined : timings.mark,
-      enableImageGeneration: modelSnapshot.imageGenerationAvailable,
-      userId,
-      ...(resumable
-        ? {
-            pauseAfterMs: CHAT_PAUSE_AFTER_MS,
-            plan: {
-              threadId,
-              plan: threadPlan,
-              onPlan: (plan) => {
-                latestPlan = plan;
-                if (controller && !operationSignal.aborted)
-                  controller.enqueue(streamEvent({ type: "plan", plan }));
-              },
-            },
-          }
-        : {}),
-    });
+        beforeContractWrite,
+        previousDownloadCount: pendingAssistantMessage?.files?.length,
+        onTiming: timings.mark,
+        enableImageGeneration: modelSnapshot.imageGenerationAvailable,
+        plan: {
+          threadId,
+          plan: threadPlan,
+          onPlan: (plan) => {
+            latestPlan = plan;
+            if (controller && !operationSignal.aborted)
+              controller.enqueue(streamEvent({ type: "plan", plan }));
+          },
+        },
+      });
 
     const finishReply = async (reply: ChatReply) => {
-      const { message, webSearch, readSources, figures } = reply;
       endGeneration();
       timings.mark("generation_complete");
       const parsedApprovals = checkedApprovals(reply);
@@ -1799,20 +1719,14 @@ export async function POST(req: Request) {
           : undefined;
       const awaitingApproval = Boolean(pendingApprovals?.length);
       const paused = !awaitingApproval && reply.paused === "out_of_time";
-      const assistantMessage =
-        awaitingApproval || paused
-          ? message
-          : appendWebSourcesToMessage(message, webSearch?.sources ?? [], {
-              readThisTurn: readSources,
-              figures,
-              unmatchedFigureNotice:
-                "_The source text does not show these figures directly. Check the calculations before relying on them._",
-            });
-
-      const [quoteChecks, title] = await Promise.all([
-        checksQuotations && !awaitingApproval && !paused
-          ? checkReplyQuotations({ userId, focusContract, reply: message })
-          : null,
+      const [{ assistantMessage, quoteChecks }, title] = await Promise.all([
+        finishReplyContent({
+          reply,
+          unfinished: awaitingApproval || paused,
+          userId,
+          temporary: isTemporaryChat,
+          focusContract,
+        }),
         timings.measure("title_wait", () =>
           titleWithin(generatedTitle, TITLE_GRACE_MS),
         ),
@@ -1941,10 +1855,18 @@ export async function POST(req: Request) {
                 continue;
               }
 
-              const completed = await finishReply(chunk.reply);
-              if (req.signal.aborted || disconnect.signal.aborted) return;
-              controller.enqueue(streamEvent({ type: "done", ...completed }));
-              sentDone = true;
+              if (chunk.type === "done") {
+                const completed = await finishReply(chunk.reply);
+                if (req.signal.aborted || disconnect.signal.aborted) return;
+                controller.enqueue(streamEvent({ type: "done", ...completed }));
+                sentDone = true;
+                continue;
+              }
+
+              // Every chunk is handled above. One this route does not know must end the turn as
+              // an error, never settle it as a finished reply.
+              chunk satisfies never;
+              throw new Error("Unknown chat stream chunk.");
             }
 
             if (

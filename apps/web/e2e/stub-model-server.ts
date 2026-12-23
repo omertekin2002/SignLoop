@@ -13,11 +13,19 @@ import {
   STUB_TASK_FAILURE,
   toolNames,
   userMessageText,
-  type StubTaskControl,
+  type StubControl,
   type TaskAnswer,
   type TaskCall,
   type TaskHoldOutcome,
 } from "./stub-task-mode";
+import {
+  createStubTurnControl,
+  decideTurn,
+  readTurnCall,
+  STUB_TURN_FAILURE,
+  turnCallId,
+  type TurnCall,
+} from "./stub-turn-mode";
 
 export type StubModelServer = {
   url: string;
@@ -33,17 +41,17 @@ export type StubModelServerOptions = {
 /** What the stub keeps of each POST /responses it answered, for the tests' assertions. */
 export type StubModelRequest = {
   model: string;
-  kind: "title" | "reply" | "analysis" | "task" | "task-review";
+  kind: "title" | "reply" | "analysis" | "task" | "task-review" | "turn";
   /**
    * The text of the last user message in the request; for an analysis, its whole prompt; for a
-   * task request, the token of the script that answered it ("" for none).
+   * task or scripted-turn request, the token of the script that answered it ("" for none).
    */
   question: string;
-  /** Names of the tools the request offered; the stub calls one only in task mode. */
+  /** Names of the tools the request offered; the stub calls one only in task and turn mode. */
   tools: string[];
   /** The request's system text (instructions and system or developer messages), bounded. */
   system: string;
-  // Task records only: recorded on receipt and completed when the request is answered or aborted,
+  // Task and turn records only: recorded on receipt and completed when the request is answered or aborted,
   // so a spec can read a held decision's request while it waits.
   /** The registered token that selected the script. */
   token?: string;
@@ -57,6 +65,10 @@ export type StubModelRequest = {
   expired?: true;
   /** How long the decision was held, in milliseconds. */
   heldMs?: number;
+  /** Turn records only: the script step this request asked for, from 0. */
+  step?: number;
+  /** Turn records only: the owner's messages that arrived while the turn worked. */
+  steers?: string[];
   /** When the stub received the request, in milliseconds since the epoch. */
   receivedAt?: number;
 };
@@ -826,7 +838,10 @@ export function stubTitle(question: string): string {
 // refused. GET /__e2e/requests returns what it received, since the
 // specs run in worker processes and the stub in the runner's global setup. The task controls are
 // POST /__e2e/tasks ({ token, script, hold? }), DELETE /__e2e/tasks?token=, POST
-// /__e2e/tasks/release ({ token }) and GET /__e2e/tasks/held?token=. It listens on 127.0.0.1 only
+// /__e2e/tasks/release ({ token }) and GET /__e2e/tasks/held?token=. A streamed request with tools
+// whose current words name a token registered at /__e2e/turns, which has the same controls, is
+// answered in turn mode (e2e/stub-turn-mode.ts): streamed function calls, then the answer to their
+// results. It listens on 127.0.0.1 only
 // and makes no outbound calls.
 export async function startStubModelServer(
   port: number,
@@ -839,6 +854,7 @@ export async function startStubModelServer(
     if (received.length > MAX_RECORDED_REQUESTS) received.shift();
   };
   const tasks = createStubTaskControl({ holdLimitMs: options.holdLimitMs });
+  const turns = createStubTurnControl({ holdLimitMs: options.holdLimitMs });
 
   // One task decision or review: recorded on receipt, held while its script's registration holds,
   // then answered with the script's next step (or update_plan at the hold limit).
@@ -867,13 +883,7 @@ export async function startStubModelServer(
     record(entry);
     let outcome: TaskHoldOutcome | null = null;
     if (call.role === "decision" && registration?.hold) {
-      const gone = new AbortController();
-      response.on("close", () => {
-        if (!response.writableEnded) gone.abort();
-      });
-      // A client that left before the listener existed.
-      if (!response.socket || response.socket.destroyed) gone.abort();
-      outcome = await tasks.hold(registration.token, receivedAt, gone.signal);
+      outcome = await tasks.hold(registration.token, receivedAt, clientGone(response));
       entry.heldMs = Date.now() - receivedAt;
       if (outcome === "aborted") {
         entry.aborted = true;
@@ -893,6 +903,46 @@ export async function startStubModelServer(
     entry.answered = "text" in answer ? ["text"] : answer.calls.map((stepCall) => stepCall.name);
     responseCount += 1;
     sendJson(response, 200, taskResponse(`resp_e2e_${responseCount}`, model || STUB_MODEL, answer));
+  };
+
+  // One step of a scripted turn: recorded on receipt, then streamed. A held response opens first
+  // (streamTurn), because the app gives up on a provider that stays silent; at the hold limit it
+  // goes on with the same step.
+  const answerTurn = async (
+    body: Record<string, unknown>,
+    call: TurnCall,
+    response: ServerResponse,
+  ) => {
+    const model = typeof body.model === "string" ? body.model : "";
+    const { token } = call.registration;
+    const receivedAt = Date.now();
+    const entry: StubModelRequest = {
+      model,
+      kind: "turn",
+      question: token,
+      tools: call.tools,
+      system: systemText(body),
+      token,
+      step: call.step,
+      steers: call.steers,
+      receivedAt,
+    };
+    record(entry);
+    const answer = decideTurn(call);
+    if ("status" in answer) {
+      entry.answered = ["error"];
+      sendJson(response, 500, { error: { message: STUB_TURN_FAILURE } });
+      return;
+    }
+    responseCount += 1;
+    const finished = await streamTurn(response, `resp_e2e_${responseCount}`, model || STUB_MODEL, call.step, answer, async () => {
+      const outcome = await turns.hold(token, Date.now(), clientGone(response));
+      entry.heldMs = Date.now() - receivedAt;
+      if (outcome === "aborted") entry.aborted = true;
+      if (outcome === "expired") entry.expired = true;
+      return outcome !== "aborted";
+    });
+    if (finished) entry.answered = "text" in answer ? ["text"] : answer.calls.map(({ name }) => name);
   };
 
   const server = createServer((request, response) => {
@@ -927,6 +977,8 @@ export async function startStubModelServer(
           }
           const call = readTaskCall(body);
           if (call) return answerTask(body, call, response);
+          const turn = readTurnCall(body, turns.registrations());
+          if (turn) return answerTurn(body, turn, response);
           if (body.stream !== true) {
             if (!asksForJsonObject(body.text)) {
               sendJson(response, 400, {
@@ -966,7 +1018,11 @@ export async function startStubModelServer(
     } else if (request.method === "GET" && path === "/__e2e/requests") {
       sendJson(response, 200, { data: received });
     } else if (path === "/__e2e/tasks" || path.startsWith("/__e2e/tasks/")) {
-      void controlTasks(tasks, request, response, url).catch(() =>
+      void controlScripts(tasks, "/__e2e/tasks", request, response, url).catch(() =>
+        sendJson(response, 400, { error: { message: "Invalid JSON body." } }),
+      );
+    } else if (path === "/__e2e/turns" || path.startsWith("/__e2e/turns/")) {
+      void controlScripts(turns, "/__e2e/turns", request, response, url).catch(() =>
         sendJson(response, 400, { error: { message: "Invalid JSON body." } }),
       );
     } else {
@@ -988,42 +1044,55 @@ export async function startStubModelServer(
     close: () =>
       new Promise<void>((resolve) => {
         tasks.close();
+        turns.close();
         server.closeAllConnections();
         server.close(() => resolve());
       }),
   };
 }
 
-// The task controls. Registering a token that is already registered is refused (409), so a spec
+// The controls of one scripted mode, under `base`. Registering a token that is already registered is refused (409), so a spec
 // never answers with a stale script; unregistering answers the token's held decisions with their
 // script's normal step; releasing answers them and stops holding.
-async function controlTasks(
-  tasks: StubTaskControl,
+async function controlScripts<T extends { token: string }>(
+  scripts: StubControl<T>,
+  base: string,
   request: IncomingMessage,
   response: ServerResponse,
   url: URL,
 ) {
   const path = url.pathname;
   const tokenParameter = url.searchParams.get("token");
-  if (request.method === "POST" && path === "/__e2e/tasks") {
-    const registered = tasks.register(await readJson(request));
+  if (request.method === "POST" && path === base) {
+    const registered = scripts.register(await readJson(request));
     if (registered.status === 201) sendJson(response, 201, { token: registered.token });
     else sendJson(response, registered.status, { error: { message: registered.message } });
-  } else if (request.method === "DELETE" && path === "/__e2e/tasks") {
+  } else if (request.method === "DELETE" && path === base) {
     if (!tokenParameter) sendJson(response, 400, { error: { message: "Name the token: ?token=" } });
-    else sendJson(response, 200, { unregistered: tasks.unregister(tokenParameter) });
-  } else if (request.method === "POST" && path === "/__e2e/tasks/release") {
+    else sendJson(response, 200, { unregistered: scripts.unregister(tokenParameter) });
+  } else if (request.method === "POST" && path === `${base}/release`) {
     const body = await readJson(request);
     const token = isRecord(body) && typeof body.token === "string" ? body.token : null;
-    const released = token === null ? null : tasks.release(token);
-    if (released === null) sendJson(response, 404, { error: { message: "No task script is registered under that token." } });
+    const released = token === null ? null : scripts.release(token);
+    if (released === null) sendJson(response, 404, { error: { message: "No script is registered under that token." } });
     else sendJson(response, 200, { released });
-  } else if (request.method === "GET" && path === "/__e2e/tasks/held") {
+  } else if (request.method === "GET" && path === `${base}/held`) {
     if (!tokenParameter) sendJson(response, 400, { error: { message: "Name the token: ?token=" } });
-    else sendJson(response, 200, tasks.held(tokenParameter));
+    else sendJson(response, 200, scripts.held(tokenParameter));
   } else {
     sendJson(response, 404, { error: { message: "Not found." } });
   }
+}
+
+/** Aborts when the client goes away before the response has ended. */
+function clientGone(response: ServerResponse): AbortSignal {
+  const gone = new AbortController();
+  response.on("close", () => {
+    if (!response.writableEnded) gone.abort();
+  });
+  // A client that left before the listener existed.
+  if (!response.socket || response.socket.destroyed) gone.abort();
+  return gone.signal;
 }
 
 // A finished, non-streamed Responses API object answering a task request: one `function_call` item
@@ -1119,6 +1188,87 @@ function streamResponse(
     response.write(`event: ${event.type}\ndata: ${JSON.stringify({ ...event, sequence_number: sequence })}\n\n`);
   }
   response.end();
+}
+
+/** The reasoning a held turn opens with, so the app has received content before the wait. */
+export const STUB_HOLD_REASONING = "Waiting for the spec to release this step.";
+
+// One step of a scripted turn as Responses events: narration and text as message items, and each
+// call as a `function_call` item whose arguments arrive in two deltas. A held response streams a
+// reasoning item, or the answer's first line, then waits. False when the client left meanwhile.
+async function streamTurn(
+  response: ServerResponse,
+  id: string,
+  model: string,
+  step: number,
+  answer: { say?: string; calls: { name: string; input: unknown }[]; hold?: "before" } | { text: string; hold?: "before" | "midAnswer" },
+  waitForRelease: () => Promise<boolean>,
+): Promise<boolean> {
+  let sequence = 0;
+  let outputIndex = 0;
+  const createdAt = Math.floor(Date.now() / 1000);
+  const send = (event: Record<string, unknown>) => {
+    response.write(`event: ${String(event.type)}\ndata: ${JSON.stringify({ ...event, sequence_number: sequence })}\n\n`);
+    sequence += 1;
+  };
+  response.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache",
+    Connection: "keep-alive",
+  });
+  send({ type: "response.created", response: { id, object: "response", created_at: createdAt, model, status: "in_progress" } });
+
+  if (answer.hold === "before") {
+    const itemId = `rs_${id}`;
+    const at = { item_id: itemId, output_index: outputIndex, summary_index: 0 };
+    const part = { type: "summary_text", text: STUB_HOLD_REASONING };
+    send({ type: "response.output_item.added", output_index: outputIndex, item: { type: "reasoning", id: itemId, summary: [] } });
+    send({ type: "response.reasoning_summary_part.added", ...at, part: { type: "summary_text", text: "" } });
+    send({ type: "response.reasoning_summary_text.delta", ...at, delta: STUB_HOLD_REASONING });
+    if (!(await waitForRelease())) return false;
+    send({ type: "response.reasoning_summary_text.done", ...at, text: STUB_HOLD_REASONING });
+    send({ type: "response.reasoning_summary_part.done", ...at, part });
+    send({ type: "response.output_item.done", output_index: outputIndex, item: { type: "reasoning", id: itemId, summary: [part] } });
+    outputIndex += 1;
+  }
+
+  const words = "text" in answer ? answer.text : answer.say;
+  if (words) {
+    const itemId = `msg_${id}`;
+    send({ type: "response.output_item.added", output_index: outputIndex, item: { type: "message", id: itemId, role: "assistant", status: "in_progress", content: [] } });
+    for (const [index, delta] of words.match(/[^\n]*\n?/g)!.filter(Boolean).entries()) {
+      send({ type: "response.output_text.delta", item_id: itemId, output_index: outputIndex, content_index: 0, delta });
+      if (index === 0 && answer.hold === "midAnswer" && !(await waitForRelease())) return false;
+    }
+    send({
+      type: "response.output_item.done", output_index: outputIndex,
+      item: { type: "message", id: itemId, role: "assistant", status: "completed", content: [{ type: "output_text", text: words, annotations: [] }] },
+    });
+    outputIndex += 1;
+  }
+
+  for (const { name, input } of "calls" in answer ? answer.calls : []) {
+    const itemId = `fc_${randomUUID()}`;
+    const item = { type: "function_call", id: itemId, call_id: turnCallId(step, randomUUID()), name };
+    const args = JSON.stringify(input);
+    const half = Math.ceil(args.length / 2);
+    send({ type: "response.output_item.added", output_index: outputIndex, item: { ...item, arguments: "", status: "in_progress" } });
+    for (const delta of [args.slice(0, half), args.slice(half)].filter(Boolean))
+      send({ type: "response.function_call_arguments.delta", item_id: itemId, output_index: outputIndex, delta });
+    send({ type: "response.function_call_arguments.done", item_id: itemId, output_index: outputIndex, arguments: args });
+    send({ type: "response.output_item.done", output_index: outputIndex, item: { ...item, arguments: args, status: "completed" } });
+    outputIndex += 1;
+  }
+
+  send({
+    type: "response.completed",
+    response: {
+      id, object: "response", created_at: createdAt, model, status: "completed", incomplete_details: null,
+      usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
+    },
+  });
+  response.end();
+  return true;
 }
 
 // A finished, non-streamed Responses API object with one assistant message, the shape the openai
