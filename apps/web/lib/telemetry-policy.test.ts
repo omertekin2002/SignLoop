@@ -143,9 +143,10 @@ describe("model call sites", () => {
     "lib/chat-runs/model.ts": ["telemetry: taskTelemetryOptions()"],
     // A temporary chat's turns pass false, and only a saved chat's first turn is named.
     "app/api/chat/route.ts": [
-      "recordTelemetry: !isTemporaryChat",
+      "temporary: isTemporaryChat",
       /\bnamesThread =\s*!isTemporaryChat &&/,
     ],
+    "lib/chat-generation-options.ts": ["recordTelemetry: !temporary"],
   };
 
   function sources(dir: string): string[] {
