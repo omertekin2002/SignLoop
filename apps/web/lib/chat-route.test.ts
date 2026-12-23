@@ -1518,6 +1518,42 @@ describe("interrupted saved-chat streams", () => {
     expect(appendChatMessagesToThread).not.toHaveBeenCalled();
   });
 
+  it("refuses a stream chunk it does not know instead of settling it as a finished reply", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    generateChatReplyStream.mockImplementation(async function* () {
+      yield { type: "delta", text: "Renewal " };
+      // It carries a reply, so falling through to the done handling would save it as finished.
+      yield {
+        type: "future",
+        reply: { message: "Never settled.", model: "m", provider: "p", webSearch: null },
+      };
+      yield { type: "done", reply: { message: "Late.", model: "m", provider: "p", webSearch: null } };
+    });
+
+    const events = (await (await POST(request())).text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    await runAfterTasks();
+
+    expect(events).toEqual([
+      { type: "delta", text: "Renewal " },
+      { type: "error", error: "Chat request failed. Please try again." },
+    ]);
+    expect(error).toHaveBeenCalledWith(
+      "Chat stream error:",
+      expect.objectContaining({ message: "Unknown chat stream chunk." }),
+    );
+    // Saved once, as an interrupted turn holding only what had streamed.
+    expect(appendChatMessagesToThread).toHaveBeenCalledOnce();
+    expect(appendChatMessagesToThread.mock.calls[0]![0].messages[1]).toEqual({
+      role: "assistant",
+      content: "Renewal",
+      metadata: { interrupted: true, interruptedReason: "error" },
+    });
+    expect(releaseLease).toHaveBeenCalledOnce();
+  });
+
   it("does not save the turn again after the finished reply was saved", async () => {
     const reply = { message: "Renewal extends the term.", model: "m", provider: "p", webSearch: null };
     generateChatReplyStream.mockImplementation(async function* () {

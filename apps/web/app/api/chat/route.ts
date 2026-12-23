@@ -1941,10 +1941,18 @@ export async function POST(req: Request) {
                 continue;
               }
 
-              const completed = await finishReply(chunk.reply);
-              if (req.signal.aborted || disconnect.signal.aborted) return;
-              controller.enqueue(streamEvent({ type: "done", ...completed }));
-              sentDone = true;
+              if (chunk.type === "done") {
+                const completed = await finishReply(chunk.reply);
+                if (req.signal.aborted || disconnect.signal.aborted) return;
+                controller.enqueue(streamEvent({ type: "done", ...completed }));
+                sentDone = true;
+                continue;
+              }
+
+              // Every chunk is handled above. One this route does not know must end the turn as
+              // an error, never settle it as a finished reply.
+              chunk satisfies never;
+              throw new Error("Unknown chat stream chunk.");
             }
 
             if (
