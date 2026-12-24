@@ -1,5 +1,5 @@
 // Import first in a suite that runs turns through the routes: it replaces sign-in, after() and the
-// provider chain, and nothing else. Tests only.
+// provider chain, the image endpoint, and nothing else. Tests only.
 import { vi } from "vitest";
 import { candidate, scriptedModel, type Script } from "./test-host";
 
@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   after: vi.fn(),
   providers: vi.fn(),
   title: vi.fn(),
+  image: vi.fn(),
+  images: false,
 }));
 vi.mock("next/server", async (original) => ({
   ...(await original<typeof import("next/server")>()),
@@ -24,10 +26,24 @@ vi.mock("@/lib/model-settings", async (original) => ({
   getModelAvailabilitySnapshot: vi.fn(async () => ({
     availablePrimaryModels: [],
     availableImageInputModels: [],
-    imageGenerationAvailable: false,
+    imageGenerationAvailable: mocks.images,
   })),
 }));
 
+vi.mock("@repo/chat-engine/image-generation", async (original) => ({
+  ...(await original<typeof import("@repo/chat-engine/image-generation")>()),
+  generateImageReply: mocks.image,
+}));
+
+/** Offers generate_image, which returns this PNG. */
+export function useImages(base64: string) {
+  mocks.images = true;
+  mocks.image.mockResolvedValue({
+    message: `![Generated image](data:image/png;base64,${base64})`,
+    model: "image",
+    provider: "test",
+  });
+}
 export const routeMocks = mocks;
 export const signIn = (userId: string | null) => mocks.auth.mockResolvedValue({ userId });
 export function useModel(script: Script) {
@@ -44,6 +60,8 @@ export async function afterwards() {
 }
 export function resetRoute() {
   mocks.after.mockReset();
+  mocks.image.mockReset();
+  mocks.images = false;
   mocks.providers.mockReset();
   mocks.title.mockReset().mockResolvedValue("A better title");
 }

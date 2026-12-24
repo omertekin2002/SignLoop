@@ -1,5 +1,5 @@
 import { database, db, setupTaskDatabase } from "../chat-runs/test-database";
-import { afterwards, resetRoute, signIn, useModel } from "./test-route";
+import { afterwards, resetRoute, signIn, useImages, useModel } from "./test-route";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/chat/route";
@@ -73,6 +73,28 @@ database("a unified turn in its request", () => {
         admissionLimits(userId).principal,
       ]);
     vi.restoreAllMocks();
+  });
+
+  it("shows a generated image in the answer when another step comes in between", async () => {
+    const o = await owner();
+    useImages("iVBORw0KGgo=");
+    const script: Reply[] = [
+      { calls: [{ name: "generate_image", input: { prompt: "A lighthouse" } }] },
+      { text: "Noting it.", calls: [plan("Describe it")] },
+      { text: "Here is the lighthouse." },
+    ];
+    useModel((_call, index) => script[index]!);
+    await readLines(await POST(chatRequest(o, "Draw a lighthouse"))).all();
+    const reply = (await messagesOf(o)).at(-1)!;
+    const { rows } = await db().query<{ id: string }>(
+      "SELECT id FROM chat_attachments WHERE thread_id=$1",
+      [o.threadId],
+    );
+    expect(rows).toHaveLength(1);
+    expect(reply.content).toBe(
+      `![Generated image](/api/chat/threads/${o.threadId}/images/${rows[0]!.id})\n\nHere is the lighthouse.`,
+    );
+    expect(reply.turn?.commentary).toEqual([{ step: 1, text: "Noting it." }]);
   });
 
   it("saves every step, and a reload mid-answer shows what the live page shows", async () => {
