@@ -1534,8 +1534,10 @@ export function ChatTurnPanel({
   };
 
   const last = savedMessages?.at(-1);
+  const messagesRef = useRef<HTMLDivElement>(null);
   useSeen({
     threadId,
+    messages: messagesRef,
     // A reply that waits for its owner is seen with each thing it asks, and one that ended once.
     runId: shown
       ? shown.turn.status === "needs_input"
@@ -1718,7 +1720,7 @@ export function ChatTurnPanel({
                           signedIn={Boolean(user)}
                         />
                       )}
-                      <div className="mx-auto w-full max-w-3xl">
+                      <div ref={messagesRef} className="mx-auto w-full max-w-3xl">
                         <ThreadPrimitive.Messages
                           components={{ Message: ChatMessage }}
                         />
