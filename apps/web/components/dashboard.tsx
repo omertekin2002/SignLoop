@@ -565,7 +565,7 @@ const Dashboard = ({
   const activityOf = useThreadActivity(canUseSavedWorkspace && hasTurns);
   /** What is new about a chat. The one on screen shows its own reply, so only its work is said. */
   const newsOf = (thread: ChatThreadSummary): ThreadNews => {
-    const news = activityOf?.(thread.id) ?? thread;
+    const news = activityOf?.(thread) ?? thread;
     return thread.id !== chatOnScreen
       ? news
       : news.activity === "failed"

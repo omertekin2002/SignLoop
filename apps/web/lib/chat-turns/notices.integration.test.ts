@@ -382,4 +382,16 @@ database("notifications", { timeout: 20_000 }, () => {
     await db().query("UPDATE chat_runs SET status='working',frozen_at=NULL,slot_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '10 minutes' WHERE id=$1", [id]);
     expect(await activity()).toEqual({ threads: [{ id: o.threadId, activity: "working" }], busy: false });
   });
+
+  it("says where the chats it looked at end", async () => {
+    const o = await owner();
+    inOrder([{ text: "Done." }]);
+    await ask(o, "Go");
+    await db().query("UPDATE chat_threads SET seen_at=NULL,updated_at='2020-01-01T00:00:00.5Z' WHERE id=$1", [o.threadId]);
+    const add = (n: number) => db().query("INSERT INTO chat_threads(user_id,title) SELECT $1,'Quiet' FROM generate_series(1,$2)", [o.userId, n]);
+    await add(199);
+    expect(await activity()).toEqual({ threads: [{ id: o.threadId, unread: true }], busy: false });
+    await add(1);
+    expect(await activity()).toEqual({ threads: [], busy: false, notBefore: "2020-01-01T00:00:00.500Z" });
+  });
 });

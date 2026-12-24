@@ -24,8 +24,13 @@ export const nextAsk = (busy: boolean, quiet: number) =>
 
 const NOTHING: ThreadNews = {};
 
-/** The news of each chat, or null until it is known. Asks nothing while `enabled` is false. */
-export function useThreadActivity(enabled: boolean): ((id: string) => ThreadNews) | null {
+/**
+ * The news of each chat, or null until it is known. It is undefined for a chat too old to have been
+ * looked at: what the list said of it stands. Asks nothing while `enabled` is false.
+ */
+export function useThreadActivity(
+  enabled: boolean,
+): ((thread: { id: string; updatedAt: string }) => ThreadNews | undefined) | null {
   const queryClient = useQueryClient();
   /** The last answer that said something new, and how many answers had come by then. */
   const last = useRef<{ data?: ThreadActivity; answers: number }>({ answers: 0 });
@@ -62,6 +67,7 @@ export function useThreadActivity(enabled: boolean): ((id: string) => ThreadNews
   // A reply that began or ended elsewhere also changes the list: its order, a title, a count.
   const known = useRef<ThreadActivity["threads"]>(undefined);
   const threads = data?.threads;
+  const notBefore = data?.notBefore;
   useEffect(() => {
     const before = known.current;
     known.current = threads;
@@ -79,6 +85,8 @@ export function useThreadActivity(enabled: boolean): ((id: string) => ThreadNews
   return useMemo(() => {
     if (!enabled || !threads) return null;
     const news = new Map(threads.map(({ id, ...rest }) => [id, rest]));
-    return (id) => news.get(id) ?? NOTHING;
-  }, [enabled, threads]);
+    return ({ id, updatedAt }) =>
+      news.get(id) ??
+      (notBefore && Date.parse(updatedAt) <= Date.parse(notBefore) ? undefined : NOTHING);
+  }, [enabled, threads, notBefore]);
 }

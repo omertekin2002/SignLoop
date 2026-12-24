@@ -10,7 +10,8 @@ import { nextAsk, useThreadActivity } from "./use-thread-activity";
 // How often an open page asks, which decides how long the database can sleep.
 
 let visibility: DocumentVisibilityState;
-let state: { threads: object[]; busy: boolean };
+let state: { threads: object[]; busy: boolean; notBefore?: string };
+const chat = (id: string, updatedAt = "2026-12-24T10:00:00.000Z") => ({ id, updatedAt });
 beforeEach(() => {
   vi.useFakeTimers();
   visibility = "visible";
@@ -49,14 +50,14 @@ it("asks ever more rarely while nothing happens", async () => {
 it("asks every ten seconds while something is being worked on, and slows down once it ended", async () => {
   state = { threads: [{ id: "a", activity: "working" }], busy: true };
   const { result } = await open();
-  expect(result.current!("a")).toEqual({ activity: "working" });
+  expect(result.current!(chat("a"))).toEqual({ activity: "working" });
   await wait(30_000);
   expect(get).toHaveBeenCalledTimes(4);
   state = { threads: [{ id: "a", unread: true }], busy: false };
   // The answer is painted a moment after it came.
   await wait(10_005);
-  expect(result.current!("a")).toEqual({ unread: true });
-  expect(result.current!("b")).toEqual({});
+  expect(result.current!(chat("a"))).toEqual({ unread: true });
+  expect(result.current!(chat("b"))).toEqual({});
   // Refreshing the list for it asked once more, so the first pause is over already.
   get.mockClear();
   await wait(119_000);
@@ -88,4 +89,13 @@ it("does not hammer a server that fails, and asks nothing when it is off", async
   const { result } = await open(false);
   await wait(60 * 60_000);
   expect(result.current).toBeNull();
+});
+
+it("says nothing of a chat that is too old to have been looked at", async () => {
+  state = { threads: [{ id: "a", unread: true }], busy: false, notBefore: "2026-12-01T00:00:00.000Z" };
+  const { result } = await open();
+  expect(result.current!(chat("a"))).toEqual({ unread: true });
+  expect(result.current!(chat("newer"))).toEqual({});
+  expect(result.current!(chat("oldest looked at", "2026-12-01T00:00:00.001Z"))).toEqual({});
+  expect(result.current!(chat("older", "2026-12-01T00:00:00.000Z"))).toBeUndefined();
 });

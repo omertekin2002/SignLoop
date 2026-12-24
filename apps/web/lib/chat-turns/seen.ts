@@ -36,20 +36,29 @@ export type ThreadActivity = {
   threads: ({ id: string } & ThreadNews)[];
   /** Something is being worked on right now, so it is worth asking again soon. */
   busy: boolean;
+  /** Chats last changed then or earlier were not looked at. Absent when all were. */
+  notBefore?: string;
 };
 
 /** The owner's newest chats that are not simply at rest. Much smaller than the list itself. */
 export async function readActivity(userId: string): Promise<ThreadActivity> {
   await ensureSchema();
-  const { rows } = await sql.query<{ id: string; activity: string | null; unread: boolean; busy: boolean }>(
-    `SELECT t.id, news.activity, news.unread, news.busy
-     FROM (SELECT id, seen_at, updated_at FROM chat_threads WHERE user_id=$1 ORDER BY updated_at DESC LIMIT ${ACTIVITY.threads}) t
-     ${threadNewsSql({ id: "t.id", seen: "t.seen_at", recovers: "$2::boolean", turns: "$3::boolean" })}
-     WHERE news.activity IS NOT NULL OR news.unread ORDER BY t.updated_at DESC, t.id`,
-    [userId, turnHandoffEnabled(userId), turnsEnabled(userId)],
-  );
+  const [{ rows }, { rows: rest }] = await Promise.all([
+    sql.query<{ id: string; activity: string | null; unread: boolean; busy: boolean }>(
+      `SELECT t.id, news.activity, news.unread, news.busy
+       FROM (SELECT id, seen_at, updated_at FROM chat_threads WHERE user_id=$1 ORDER BY updated_at DESC LIMIT ${ACTIVITY.threads}) t
+       ${threadNewsSql({ id: "t.id", seen: "t.seen_at", recovers: "$2::boolean", turns: "$3::boolean" })}
+       WHERE news.activity IS NOT NULL OR news.unread ORDER BY t.updated_at DESC, t.id`,
+      [userId, turnHandoffEnabled(userId), turnsEnabled(userId)],
+    ),
+    sql.query<{ at: Date }>(
+      `SELECT updated_at AS at FROM chat_threads WHERE user_id=$1 ORDER BY updated_at DESC OFFSET ${ACTIVITY.threads} LIMIT 1`,
+      [userId],
+    ),
+  ]);
   return {
     threads: rows.map((row) => ({ id: row.id, ...threadNews(row) })),
     busy: rows.some(({ busy }) => busy),
+    ...(rest[0] ? { notBefore: new Date(rest[0].at).toISOString() } : {}),
   };
 }
