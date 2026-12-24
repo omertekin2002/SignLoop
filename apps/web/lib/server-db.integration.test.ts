@@ -118,6 +118,7 @@ import { screenshotPng } from "./chat-runs/browser/fixtures";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { countTurnData, seedTurnData } from "./chat-turns/test-turns";
 
 // db/test-integration.sh sets this and runs vitest directly, outside turbo's env filtering.
 // eslint-disable-next-line turbo/no-undeclared-env-vars
@@ -5510,6 +5511,10 @@ describe.skipIf(!connectionString)("database integration", () => {
       await seedCalendar(userId, crypto.randomUUID());
       expect(await claimGenerationOperation(userId, "contract", contracts[0]!.id, 60)).toBeTypeOf("function");
       expect(await claimGenerationOperation(userId, "chat", thread.id, 60)).toBeTypeOf("function");
+      // A unified turn in its own chat, with a row in every table migrations 044-047 add. Its private
+      // text is the owner ID, so the sweep below finds any copy the deletion leaves.
+      const turnThread = await createChatThreadForUser({ userId });
+      const turn = await seedTurnData(pool.current!, { userId, threadId: turnThread.id }, userId);
       // Acceptance holds this lease. A later short turn cannot start alongside a live task.
       const runs = await seedChatRuns(thread.id, crypto.randomUUID());
       await pool.current!.query(
@@ -5522,7 +5527,9 @@ describe.skipIf(!connectionString)("database integration", () => {
       );
       return {
         userId, principal, projectIds: [project.id], threadIds: [thread.id], runs,
-        contractIds: contracts.map((item) => item.id), storageKeys: [contextKey, ...fileKeys, legacyKey],
+        contractIds: contracts.map((item) => item.id),
+        storageKeys: [contextKey, ...fileKeys, legacyKey, turn.objectKey],
+        turn: { owner: { userId, threadId: turnThread.id }, runId: turn.run.id },
       };
     }
     type Account = Awaited<ReturnType<typeof seed>>;
@@ -5548,6 +5555,7 @@ describe.skipIf(!connectionString)("database integration", () => {
       attachments: await count("chat_attachments", "thread_id = ANY($1::uuid[])", [account.threadIds]),
       chatFiles: await count("chat_files", "thread_id = ANY($1::uuid[])", [account.threadIds]),
       ...(await chatRunRows(account.runs.runIds)),
+      ...(await countTurnData(pool.current!, account.turn.owner, account.turn.runId)),
       settings: await count("user_settings", "user_id = $1", [account.userId]),
       calendarConnections: await count("calendar_connections", "user_id = $1", [account.userId]),
       calendarConsents: await count("calendar_oauth_states", "user_id = $1", [account.userId]),
@@ -5653,7 +5661,8 @@ describe.skipIf(!connectionString)("database integration", () => {
        WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE' AND c.data_type IN ('text', 'character varying')`,
     );
     expect(columns.length).toBeGreaterThan(10);
-    expect(columns.some((col) => col.table_name === "chat_browser_copies")).toBe(true);
+    for (const table of ["chat_browser_copies", "chat_turn_bodies", "chat_turn_inbox", "chat_thread_queue", "chat_python_cells", "push_subscriptions"])
+      expect(columns.some((col) => col.table_name === table), table).toBe(true);
     for (const { table_name, column_name } of columns) {
       expect(await count(`"${table_name}"`, `"${column_name}" = $1`, [deleted.userId]), `${table_name}.${column_name}`).toBe(0);
     }
