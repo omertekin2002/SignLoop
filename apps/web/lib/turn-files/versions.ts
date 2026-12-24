@@ -97,6 +97,13 @@ export async function resolveRefs(
   return rows.map((row) => described(row, threadId));
 }
 
+/** Whether any of these files was made by a reply: its text may quote what that reply had read. */
+export async function includesShared(threadId: string, ids: readonly string[]): Promise<boolean> {
+  if (!ids.length) return false;
+  const { rowCount } = await sql.query("SELECT 1 FROM chat_shared_files WHERE thread_id=$1 AND id=ANY($2::uuid[]) LIMIT 1", [threadId, ids]);
+  return Boolean(rowCount);
+}
+
 /** Every version its owner's messages named in this turn. */
 async function namedIn(db: Db, runId: string): Promise<string[]> {
   const { rows } = await db.query<{ id: string }>(

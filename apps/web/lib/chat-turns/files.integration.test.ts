@@ -527,6 +527,54 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     expect((await get(other, theirs.id)).status).toBe(200);
   });
 
+  it("records every contract the chat has seen before it shares, and before it reads a shared file again", async () => {
+    const o = await owner();
+    const { id: contractId } = await analysedContract(o.userId);
+    inOrder([
+      { calls: [{ name: "python", input: { code: text("outputs/a.txt", "quoted words"), attach: [`contract:${contractId}`] } }] },
+      { text: "Saved." },
+    ]);
+    await ask(o, "Go");
+    // Another reply shares what that one wrote, without running anything itself.
+    inOrder([{ calls: [share("outputs/a.txt")] }, { text: "Attached." }]);
+    const second = await ask(o, "Attach it");
+    expect((await turnRowOf(second.id)).work_json).toMatchObject({ contracts: [contractId] });
+    // A third only has its text among the chat's documents. Its contract is deleted while it waits.
+    inOrder([{ calls: [{ name: "ask_owner", input: { question: "Which part?", blocking: true } }] }, { text: "Fine." }]);
+    const third = await ask(o, "Shorten it");
+    expect((await live(o, third.id)).status).toBe("needs_input");
+    expect((await turnRowOf(third.id)).work_json).toMatchObject({ contracts: [contractId] });
+    await deleteContractForUser({ userId: o.userId, contractId });
+    expect((await db().query("SELECT 1 FROM chat_runs WHERE thread_id=$1", [o.threadId])).rowCount).toBe(0);
+    expect((await db().query("SELECT 1 FROM chat_files WHERE thread_id=$1", [o.threadId])).rowCount).toBe(0);
+  });
+
+  it("counts a shared version once towards the chat's 200 MiB", async () => {
+    const o = await owner();
+    const { reserveSpace } = await import("../python-workspace/files");
+    const { FILES } = await import("../python-workspace/limits");
+    inOrder([{ calls: [python('Path("outputs/big.txt").write_bytes(b"x" * 1000000)'), share("outputs/big.txt")] }, { text: "Attached." }]);
+    await ask(o, "Go");
+    const room = async (size: number) => (await reserveSpace(o.threadId, [{ path: "x", size }])).taken.length;
+    expect(await room(FILES.threadBytes - 1_000_000 + 1)).toBe(0);
+    expect(await room(FILES.threadBytes - 1_000_000)).toBe(1);
+  });
+
+  it("shares nothing for a host that lost its turn while it fetched the file", async () => {
+    const o = await owner();
+    const sanitize = await import("../python-workspace/sanitize");
+    const real = sanitize.sanitizeFile;
+    const { loseHost } = await import("./test-background");
+    vi.spyOn(sanitize, "sanitizeFile").mockImplementation(async (name, data) => {
+      const { rows } = await db().query<{ id: string }>("SELECT id FROM chat_runs WHERE thread_id=$1", [o.threadId]);
+      await loseHost(rows[0]!.id);
+      return real(name, data);
+    });
+    inOrder([{ calls: [python(text("outputs/a.txt", "x")), share("outputs/a.txt")] }, { text: "Attached." }]);
+    await ask(o, "Go").catch(() => {});
+    expect((await db().query("SELECT 1 FROM chat_files WHERE thread_id=$1", [o.threadId])).rowCount).toBe(0);
+  });
+
   it("exports every version by name, and deletes one of two owners without a trace", async () => {
     const [o, other] = [await owner(), await owner()];
     for (const who of [o, other]) {

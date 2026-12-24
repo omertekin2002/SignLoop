@@ -75,6 +75,8 @@ async function admit(name: string, owner: { userId: string; threadId: string }):
     return null;
   } catch (error) {
     if (error instanceof Refused) return error.reason;
+    // The chat was deleted meanwhile, and nothing was started.
+    if ((error as { code?: string }).code === "23503") return "failed";
     throw error;
   }
 }

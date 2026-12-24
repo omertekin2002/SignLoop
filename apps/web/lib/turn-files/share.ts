@@ -8,6 +8,7 @@ import { runTransaction } from "@/lib/chat-runs/store";
 import type { DeferrableTool } from "@/lib/chat-turns/deferred";
 import { lockHeldTurn } from "@/lib/chat-turns/lease";
 import { TurnFencedError, type TurnLease } from "@/lib/chat-turns/types";
+import { recordForTurn, type WorkspaceContract } from "@/lib/python-workspace/contracts";
 import { currentFiles, type WorkspaceFile } from "@/lib/python-workspace/files";
 import { FILES, WORKSPACE } from "@/lib/python-workspace/limits";
 import { modelPath } from "@/lib/python-workspace/paths";
@@ -33,6 +34,8 @@ type ShareRequest = z.output<typeof share>;
 
 export type SharingTurn = {
   lease: TurnLease;
+  /** The contracts the workspace may hold, recorded on the turn before a file of it is looked at. */
+  onContracts: (contracts: WorkspaceContract[]) => void;
   onShared: (file: ChatFileInfo, path: string) => void;
   /** A refused file stays on the list of what this reply still owes. */
   onRefused: (file: RefusedShare) => void;
@@ -156,6 +159,7 @@ export async function shareFiles(
   const shared: { id: string; path: string; name: string; version: number; basedOn?: number; size: number }[] = [];
   const refused: { path: string; reason: string }[] = [];
   let isPrivate = false;
+  turn.onContracts(await recordForTurn(turn.lease));
   for (const request of requests) {
     signal.throwIfAborted();
     try {

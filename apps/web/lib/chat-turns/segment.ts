@@ -64,6 +64,7 @@ import {
   type WorkspaceTurn,
 } from "@/lib/python-workspace/tools";
 import type { RefusedShare, SharingTurn } from "@/lib/turn-files/share";
+import { includesShared } from "@/lib/turn-files/versions";
 import { effortExtension } from "@/lib/turn-tools/effort-tool";
 import { encodeStep, loadSteps, withoutPictures, type StepBody } from "./bodies";
 import type { TurnContext } from "./context";
@@ -275,6 +276,7 @@ function workspaceOf(
 export function sharingOf(
   { session, emit }: Pick<SegmentInput, "session" | "emit">,
   setup: TurnWork["setup"],
+  onContracts: (contracts: readonly { id: string; revision: string; phrases: string[] }[]) => void = () => {},
 ): SharingTurn | undefined {
   if (!setup?.files || !setup.python) return undefined;
   const keep = (refusedShares: RefusedShare[]) => {
@@ -283,6 +285,10 @@ export function sharingOf(
   const owed = () => session.work.refusedShares ?? [];
   return {
     lease: session.lease,
+    onContracts: (contracts) => {
+      rememberContracts(session, contracts);
+      onContracts(contracts);
+    },
     onShared: (file, path) => {
       emit({ type: "file", file });
       // Another file of the same kind takes the place of one that was refused.
@@ -310,6 +316,8 @@ const cellState = ({ cells, workspace }: LiveTurn) => ({
 async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
   const { session, clock, signal } = input;
   const ran: { answer?: CellAnswer } = {};
+  /** What a call that shares files may have seen. A cell's answer names its own. */
+  let seen: readonly { id: string; revision: string }[] = [];
   const claimed = new Set<string>();
   const tools = deferrableTools(
     workspaceOf(input, {
@@ -321,7 +329,9 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
         ran.answer = answer;
       },
     }),
-    sharingOf(input, input.context.setup),
+    sharingOf(input, input.context.setup, (contracts) => {
+      seen = contracts;
+    }),
   );
   let used = false;
   for (;;) {
@@ -371,7 +381,14 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
         toolActivity: session.turn.toolActivity,
         files: session.turn.files,
         ...cellState(session.turn),
-        ...(answered ? { state: stateAfter(checkpoint.state, answered) } : {}),
+        ...(answered || seen.length
+          ? {
+              state: stateAfter(checkpoint.state, {
+                privacy: { private: answered?.privacy.private === true || seen.length > 0 },
+                contracts: [...seen, ...(answered?.contracts ?? [])],
+              }),
+            }
+          : {}),
         deferred,
       },
       // With those the call was told of, also when it has no answer.
@@ -397,7 +414,7 @@ function rememberContracts(session: TurnSession, contracts: readonly { id: strin
 /** A cell saw contracts, or anything private: later requests to outside services must know. */
 function stateAfter(
   state: NonNullable<TurnWork["checkpoint"]>["state"],
-  { privacy, contracts }: CellAnswer,
+  { privacy, contracts }: { privacy: { private: boolean }; contracts: readonly { id: string; revision: string }[] },
 ) {
   const known = new Map(
     [...state.contractEvidence, ...contracts].map((ref) => [`${ref.id}:${ref.revision}`, ref]),
@@ -452,7 +469,17 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       for (const ref of contracts) onContractEvidence?.(ref);
     },
   });
-  const extraTools = deferrableTools(workspace, sharingOf(input, input.context.setup)).map((item) => ({
+  /** Later requests to outside services may not repeat these contracts. */
+  const protect = (contracts: readonly { id: string; revision: string; phrases: string[] }[]) => {
+    for (const { id, revision, phrases } of contracts) {
+      onContractEvidence?.({ id, revision });
+      for (const phrase of phrases) guard?.addPrivatePhrase(phrase);
+    }
+  };
+  // The text of a file an earlier reply made may quote any contract that reply had seen.
+  if (setup.files && (await includesShared(lease.threadId, context.documents.map(({ id }) => id))))
+    rememberContracts(session, await recordForTurn(lease));
+  const extraTools = deferrableTools(workspace, sharingOf(input, setup, protect)).map((item) => ({
     ...item,
     run: ((value, call) => track(session, item.run(value, call))) as typeof item.run,
   }));
@@ -965,10 +992,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
                   recordForTurn: async () => {
                     const contracts = await recordForTurn(lease);
                     rememberContracts(session, contracts);
-                    for (const { id, revision, phrases } of contracts) {
-                      onContractEvidence?.({ id, revision });
-                      for (const phrase of phrases) guard?.addPrivatePhrase(phrase);
-                    }
+                    protect(contracts);
                   },
                   images: takesPictures(setup.primaryModel, setup.imageInput),
                   takeView: () => {

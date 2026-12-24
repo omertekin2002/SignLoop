@@ -169,7 +169,11 @@ export async function finishUpload(
   const digest = digestOf(data);
   await runTransaction(async (db) => {
     await lockThread(db, owner);
-    const { rows } = await db.query<{ count: number }>("SELECT count(*)::integer AS count FROM chat_files WHERE thread_id=$1", [owner.threadId]);
+    const { rows } = await db.query<{ count: number }>(
+      // Files that replies made have a limit of their own (lib/turn-files/limits.ts).
+      "SELECT count(*)::integer AS count FROM chat_files f WHERE thread_id=$1 AND NOT EXISTS (SELECT 1 FROM chat_shared_files s WHERE s.id=f.id)",
+      [owner.threadId],
+    );
     if (rows[0]!.count >= 100) throw new UploadError("This chat has reached its 100-file limit. Start a new chat.", 409);
     // The binding goes with its intent, so the same upload cannot be finished twice.
     const consumed = await db.query(
