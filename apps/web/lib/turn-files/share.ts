@@ -19,7 +19,7 @@ import { bindBlob, storeInBlob, type BlobObject } from "./blob";
 import { fetchWorkspaceFile } from "./fetch";
 import { SHARING } from "./limits";
 import { SHARE_NOTE } from "./note";
-import { filesOfRun, FULL, insertVersion, VersionError } from "./versions";
+import { BaseError, filesOfRun, FULL, insertVersion, VersionError } from "./versions";
 
 // share_files: a file of the workspace becomes one its owner can download. Its bytes are fetched whole,
 // compared with their digest and checked again now, whatever was known before. Until the reply ends it
@@ -37,13 +37,25 @@ export type SharingTurn = {
   lease: TurnLease;
   /** The contracts the workspace may hold, recorded on the turn before a file of it is looked at. */
   onContracts: (contracts: WorkspaceContract[]) => void;
-  onShared: (file: ChatFileInfo, path: string) => void;
+  /** `writtenAt` is when code last wrote it. Absent for one this reply had shared before. */
+  onShared: (file: ChatFileInfo, path: string, writtenAt?: Date) => void;
+  /** Digests of files refused for the version they were made from. */
+  refusedContent?: () => readonly RefusedContent[];
   /** A refused file stays on the list of what this reply still owes. */
-  onRefused: (file: RefusedShare) => void;
+  onRefused: (file: RefusedShare, content?: RefusedContent) => void;
   /** Room in the chat's limit that calls of this step have taken and not used yet. */
   room?: { taken: number };
 };
-export type RefusedShare = { path: string; name: string; reason: string };
+/** The bytes of a file refused for its base. Where its owner had chosen another version they stay
+ * refused, whatever is said of them afterwards. Otherwise they need a base that is named. */
+export type RefusedContent = { digest: string; chosen: boolean };
+export type RefusedShare = {
+  path: string;
+  name: string;
+  reason: string;
+  /** When code had last written anything then. Only a file written later can be its replacement. */
+  at?: string;
+};
 
 /** Types a chat's files may have (chat_files_media_type_check), less those only an upload has. */
 const SHAREABLE = new Set([
@@ -55,6 +67,16 @@ const NO_TEXT = "This file's text was not extracted. Open it with Python to read
 const OFF = "Sharing files is switched off now. Tell the user that the file was made but cannot be attached.";
 
 class Refused extends Error {}
+class RefusedForBase extends Refused {
+  constructor(
+    reason: string,
+    readonly content: RefusedContent,
+  ) {
+    super(reason);
+  }
+}
+const SAME_CONTENT =
+  "This is the content that was refused, because it was made from another version than it should be. Make the file again from the right version. Another name or basedOn does not change what it was made from.";
 const must: (condition: unknown, reason: string) => asserts condition = (condition, reason) => {
   if (!condition) throw new Refused(reason);
 };
@@ -80,7 +102,7 @@ async function shareOne(
   turn: SharingTurn,
   request: ShareRequest,
   signal: AbortSignal,
-): Promise<{ file: ChatFileInfo; private: boolean }> {
+): Promise<{ file: ChatFileInfo; private: boolean; writtenAt?: Date }> {
   const { lease } = turn;
   const path = modelPath(request.path);
   const file = path && (await currentFiles(lease.threadId)).find((item) => item.path === path);
@@ -93,6 +115,9 @@ async function shareOne(
     must(known && again.runId === lease.id, "This exact file was already shared in an earlier reply. Change it first, or tell the user it is there.");
     return { file: known, private: file.private };
   }
+  // By whichever road it comes back: another call, another name or base, or a link in the answer.
+  const before = turn.refusedContent?.().find(({ digest }) => digest === file.digest);
+  if (before && (before.chosen || !request.basedOn)) throw new RefusedForBase(SAME_CONTENT, before);
   const name = displayName(file, request.name);
   must(file.size > 0, "The file is empty.");
   must(file.size <= FILES.fileBytes, "The file is larger than 64 MB.");
@@ -110,7 +135,7 @@ async function shareOne(
   const inline = data.length <= FILES.inlineBytes;
   let blob: BlobObject | null = null;
   if (!inline && !file.stored) {
-    blob = await storeInBlob({ id: file.id, size: file.size, digest: file.digest }, data, checked.mediaType, signal);
+    blob = await storeInBlob(lease, { id: file.id, size: file.size, digest: file.digest }, data, checked.mediaType, signal);
     must(blob, "There is no room for another large file this month. Make it smaller than 64 KB, or give the content in the answer.");
   }
   const text = checked.text.replaceAll("\0", "").replace(/\p{Surrogate}/gu, "\ufffd");
@@ -153,10 +178,14 @@ async function shareOne(
         content: inline ? { data } : { size: file.size, digest: file.digest },
       },
     );
-  }).finally(() => {
-    room.taken -= 1;
-  });
-  return { file: saved, private: file.private };
+  })
+    .catch((error: unknown) => {
+      throw error instanceof BaseError ? new RefusedForBase(error.message, { digest: file.digest, chosen: error.chosen }) : error;
+    })
+    .finally(() => {
+      room.taken -= 1;
+    });
+  return { file: saved, private: file.private, writtenAt: file.createdAt };
 }
 
 /** Shares files one after another. What was refused says why. */
@@ -177,7 +206,7 @@ export async function shareFiles(
   for (const request of requests) {
     signal.throwIfAborted();
     try {
-      const { file, private: own } = await shareOne(turn, request, inTime);
+      const { file, private: own, writtenAt } = await shareOne(turn, request, inTime);
       isPrivate ||= own;
       shared.push({
         id: file.id,
@@ -187,7 +216,7 @@ export async function shareFiles(
         ...(file.basedOn ? { basedOn: file.basedOn } : {}),
         size: file.size,
       });
-      turn.onShared(file, request.path);
+      turn.onShared(file, request.path, writtenAt);
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof TurnFencedError) throw error;
@@ -199,11 +228,16 @@ export async function shareFiles(
           ? "There was not enough time left to share this file. Share it in another call."
           : "The file could not be shared just now. Try again.";
       refused.push({ path: request.path, reason });
-      turn.onRefused({
-        path: request.path.slice(0, 300),
-        name: clean(request.name ?? request.path.split("/").at(-1)!).slice(0, 180),
-        reason,
-      });
+      const newest = Math.max(0, ...(await currentFiles(turn.lease.threadId)).map(({ createdAt }) => createdAt.getTime()));
+      turn.onRefused(
+        {
+          path: request.path.slice(0, 300),
+          name: clean(request.name ?? request.path.split("/").at(-1)!).slice(0, 180),
+          reason,
+          at: new Date(newest).toISOString(),
+        },
+        error instanceof RefusedForBase ? error.content : undefined,
+      );
     }
   }
   return { ...(isPrivate ? { private: true as const } : {}), shared, refused };

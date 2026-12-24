@@ -9,7 +9,7 @@ import {
   MAX_CHAT_FILES_PER_MESSAGE,
   type ChatFileInfo,
 } from "@/lib/chat-files-constants";
-import { turnFilesEnabled, turnHandoffEnabled, turnHandoffOwners } from "@/lib/chat-runs/policy";
+import { turnHandoffEnabled, turnHandoffOwners } from "@/lib/chat-runs/policy";
 import { lockThread, RunError, runTransaction } from "@/lib/chat-runs/store";
 import { storableText } from "@/lib/chat-runs/text";
 import { ensureSchema } from "@/lib/server-db";
@@ -28,11 +28,11 @@ import { QUEUE_RETRY_SECONDS } from "./limits";
 import {
   blockHead,
   insertQueued,
-  markTaken,
+  isRecorded,
   queuedLevel,
   readQueue,
+  recordInQueue,
   removeQueued,
-  wasTaken,
 } from "./queue-rows";
 import { endOwnerWait } from "./settle";
 import { lockTurn } from "./store";
@@ -119,7 +119,7 @@ export async function changeQueue(
           [threadId, commandId],
         );
         const waits = before.some((item) => item.id === commandId);
-        if (sent || waits || (await wasTaken(db, threadId, commandId)))
+        if (sent || waits || (await isRecorded(db, threadId, commandId)))
           // A repeat is not a new wish to send: it leaves a stopped line stopped.
           return {
             kind: "saved",
@@ -127,14 +127,14 @@ export async function changeQueue(
             idle: !live && before[0]?.blocked !== "stopped",
           };
         const files: ChatFileInfo[] = await readFiles(db, threadId, command.files);
-        const refs = turnFilesEnabled(owner.userId)
-          ? await resolveRefs(db, threadId, command.artifactRefs ?? [])
-          : [];
+        const refs = await resolveRefs(db, owner, command.artifactRefs ?? []);
         if (!(await insertQueued(db, threadId, { id: commandId, text: command.text, files, refs, ...queuedLevel(command.level) })))
           throw new TurnError("queue_full");
         break;
       }
       case "queue_update": {
+        // Repeated, it would clear a reason that arose since, or bring back older words.
+        if (await isRecorded(db, threadId, commandId)) break;
         // Editing also clears why it was held back, so it is tried again. Without the file that is gone.
         const { rowCount } = await db.query(
           `UPDATE chat_thread_queue SET text=$3,
@@ -144,12 +144,13 @@ export async function changeQueue(
           [threadId, command.itemId, command.text],
         );
         if (!rowCount) throw new TurnError("stale");
+        await recordInQueue(db, threadId, commandId);
         break;
       }
       case "queue_delete":
         // Deleted before, or sent meanwhile: either way it no longer waits.
         if (await removeQueued(db, threadId, command.itemId)) {
-          await markTaken(db, threadId, command.itemId);
+          await recordInQueue(db, threadId, command.itemId);
           // The stop was meant for the whole line, not for its first message.
           if (before[0]?.id === command.itemId && before[0].blocked === "stopped")
             await blockHead(db, threadId, "stopped");
@@ -157,6 +158,8 @@ export async function changeQueue(
         break;
       case "queue_send_now": {
         const item = before.find((queued) => queued.id === command.itemId);
+        // Sent already, perhaps by this very command.
+        if (!item && (await isRecorded(db, threadId, command.itemId))) return { kind: "saved", queue: before, idle: false };
         if (!item) throw new TurnError("stale");
         // Its owner has to say first what it means without the file.
         if (item.blocked === "file_gone") throw new TurnError("version_gone");
@@ -176,7 +179,7 @@ export async function changeQueue(
           return { kind: "saved", queue: await readQueue(db, threadId), idle: true };
         }
         await removeQueued(db, threadId, item.id);
-        await markTaken(db, threadId, item.id);
+        await recordInQueue(db, threadId, item.id);
         await addMessage(db, row, item.text, item.refs);
         await announce(db, live);
         const { resume } =
@@ -209,6 +212,8 @@ function blockFor(error: TurnError): { reason: QueueBlock; retryAt?: string } | 
       return { reason: "invalid" };
     case "version_gone":
       return { reason: "file_gone" };
+    case "files_off":
+      return { reason: "files_off", retryAt: inSeconds(QUEUE_RETRY_SECONDS) };
     default:
       return null;
   }
@@ -239,6 +244,7 @@ export async function promoteHead(
       // Its reply is already saved, so it only has to leave the line.
       if (accepted.kind === "degraded") throw new TurnError("closed");
       await removeQueued(db, owner.threadId, item.id);
+      await recordInQueue(db, owner.threadId, item.id);
       return accepted.kind === "accepted" ? accepted : null;
     });
   } catch (error) {

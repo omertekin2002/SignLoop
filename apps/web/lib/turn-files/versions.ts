@@ -4,7 +4,9 @@ import { savedChatFile, type ChatFileInfo, type FileCheck } from "@/lib/chat-fil
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
 import { FILES_CONTRACT } from "@/lib/chat-runs/runtime-fence";
 import { uploadPath } from "@/lib/python-workspace/paths";
-import { TurnError, type TurnLease } from "@/lib/chat-turns/types";
+import { turnFilesEnabled } from "@/lib/chat-runs/policy";
+import { currentChoices, runsInLine } from "@/lib/chat-turns/line";
+import { TurnError, type TurnLease, type TurnOwner } from "@/lib/chat-turns/types";
 import { SHARING } from "./limits";
 
 // The versions of the files a chat's replies made. Each is a row of chat_files, which never changes,
@@ -70,11 +72,12 @@ export async function versionsForOwner(userId: string, threadId: string): Promis
  */
 export async function resolveRefs(
   db: Db,
-  threadId: string,
+  { userId, threadId }: TurnOwner,
   refs: readonly { id: string; version?: number }[],
 ): Promise<ChatFileInfo[]> {
   if (!refs.length) return [];
-  if (refs.length > SHARING.refs) throw new TurnError("invalid");
+  // Without the switch nothing would know the version, and the message would mean something else.
+  if (!turnFilesEnabled(userId)) throw new TurnError("files_off");
   const { rows } = await db.query<Row>(
     `SELECT ${COLUMNS} FROM chat_files f JOIN chat_shared_files s ON s.id=f.id
      WHERE f.thread_id=$1 AND f.id=ANY($2::uuid[]) ORDER BY array_position($2::uuid[],f.id)`,
@@ -96,34 +99,10 @@ export async function resolveRefs(
   return rows.map((row) => described(row, threadId));
 }
 
-/** The newest content of every path of the workspace, also of one that code has deleted since. */
-export async function newestContents(threadId: string): Promise<{ id: string; path: string }[]> {
-  const { rows } = await sql.query<{ id: string; path: string }>(
-    "SELECT DISTINCT ON (path) id, path FROM chat_workspace_files WHERE thread_id=$1 AND NOT deleted ORDER BY path, revision DESC",
-    [threadId],
-  );
-  return rows;
-}
-
 /** How many versions a chat's replies have made. */
 export async function countShared(threadId: string, db: Db = sql): Promise<number> {
   const { rows } = await db.query<{ n: number }>("SELECT count(*)::integer AS n FROM chat_shared_files WHERE thread_id=$1", [threadId]);
   return rows[0]!.n;
-}
-
-/** Every version its owner's messages named in this turn, and in those it goes on from ("Keep working",
- * "Think longer"), which are still about the same thing. */
-async function chosenIn(db: Db, runId: string): Promise<{ runs: string[]; named: string[] }> {
-  const { rows } = await db.query<{ runs: string[]; named: string[] | null }>(
-    `WITH RECURSIVE line AS (
-       SELECT id, thread_id, input_json FROM chat_runs WHERE id=$1
-       UNION SELECT r.id, r.thread_id, r.input_json FROM line JOIN chat_runs r ON r.id::text=line.input_json->>'continues' AND r.thread_id=line.thread_id)
-     SELECT (SELECT array_agg(id::text) FROM line) AS runs, (SELECT array_agg(DISTINCT id) FROM (
-       SELECT v->>'id' AS id FROM line, jsonb_array_elements(coalesce(line.input_json->'refs','[]')) AS v
-       UNION SELECT v->>'id' FROM chat_turn_inbox i JOIN line ON line.id=i.run_id, jsonb_array_elements(i.artifact_refs) AS v) AS ids) AS named`,
-    [runId],
-  );
-  return { runs: rows[0]?.runs ?? [runId], named: rows[0]?.named ?? [] };
 }
 
 export type NewVersion = {
@@ -146,6 +125,16 @@ export const FULL = `This chat has reached its limit of ${SHARING.perThread} sha
 
 /** Why a file cannot become a version, in words the model can act on. */
 export class VersionError extends Error {}
+/** It was made from a version it may not follow. Saying otherwise does not change that. */
+export class BaseError extends VersionError {
+  constructor(
+    message: string,
+    /** Its owner had chosen another version. Otherwise the maker may have named the wrong one by mistake. */
+    readonly chosen: boolean,
+  ) {
+    super(message);
+  }
+}
 
 const endingOf = (name: string) => extname(name).toLowerCase();
 const sameName = (a: string, b: string) =>
@@ -171,7 +160,7 @@ type Known = {
 export function placeVersion(
   known: readonly Known[],
   file: { name: string; path: string | null; basedOn?: string },
-  /** This reply, with those it goes on from, and what their owner chose. */
+  /** This reply, with those it goes on from, and what its owner has chosen last of each file. */
   about: { runs: readonly string[]; named: readonly string[] },
 ): { fileId: string; base: number; revision: number } | null {
   const ending = endingOf(file.name);
@@ -199,13 +188,15 @@ export function placeVersion(
     if (!alike.includes(base)) return null;
     const wanted = chosen(base.fileId);
     if (wanted.length && !follows(base))
-      throw new VersionError(
+      throw new BaseError(
         `The user chose ${wanted.map(({ name, revision, id }) => `${name} version ${revision} (id ${id})`).join(" or ")} for this. Work from that version, not from version ${base.revision}, and share the result with its id as basedOn.`,
+        true,
       );
     const head = newest(base.fileId);
     if (!wanted.length && base.id !== head.id && !own(base))
-      throw new VersionError(
+      throw new BaseError(
         `${base.name} has a newer version ${head.revision} (id ${head.id}), and the user did not ask to go back. Start from that one and share again.`,
+        false,
       );
     return from(base);
   }
@@ -231,7 +222,7 @@ export async function insertVersion(
     [run.threadId],
   );
   if (known.filter(({ shared }) => shared).length >= SHARING.perThread) throw new VersionError(FULL);
-  const place = placeVersion(known, file, await chosenIn(db, run.id));
+  const place = placeVersion(known, file, { runs: await runsInLine(db, run.id), named: await currentChoices(db, run.id) });
   const inline = "data" in file.content ? file.content.data : null;
   const object = "data" in file.content ? null : file.content;
   const picture = file.mediaType.startsWith("image/");

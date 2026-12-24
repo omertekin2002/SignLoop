@@ -26,6 +26,7 @@ import type { TurnContext } from "./context";
 import { EventWriter } from "./event-log";
 import { rewindTo } from "./fold";
 import { readAdded } from "./inbox";
+import { earlierInLine, NOTHING_EARLIER, type Earlier } from "./line";
 import { claimNote, recap } from "./note";
 import {
   appendTurnEvents,
@@ -198,13 +199,19 @@ export async function runTurnHost(input: {
     },
   };
 
+  /** What was asked and done in the turns this one goes on from. They have ended, so it never changes. */
+  let line: Promise<Earlier> | undefined;
+  const earlier = () => (line ??= request.continues ? earlierInLine(lease.id) : Promise.resolve(NOTHING_EARLIER));
+
   /** What the saved answer claims without a receipt, or left out. */
   const findGaps = async (
     added: Awaited<ReturnType<typeof readAdded>>,
     checked: CheckedReply | null,
   ) => {
     const { work, turn } = session;
+    const before = await earlier();
     return commitmentGaps({
+      earlier: { ...before, files: before.files.length },
       requests: [request.text, ...added.map(({ text }) => text)],
       answer: turn.answerText,
       actions: work.batch ? await readActions(sql, lease.id) : [],
@@ -219,9 +226,11 @@ export async function runTurnHost(input: {
   const check = async (added: Awaited<ReturnType<typeof readAdded>>): Promise<CheckedReply | null> => {
     const { setup } = session.work;
     if (!setup?.files) return null;
+    const before = await earlier();
     const checked = await checkReply({
       session,
-      requests: [request.text, ...added.map(({ text }) => text)],
+      earlier: before,
+      requests: [...before.requests, request.text, ...added.map(({ text }) => text)],
       sharing: sharingOf({ session, emit }, setup),
       interim: isInterim(session, added),
       signal: AbortSignal.any([lost.signal, AbortSignal.timeout(Math.max(1, clock.hardAt - Date.now()))]),

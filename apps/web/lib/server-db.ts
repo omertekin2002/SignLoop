@@ -26,6 +26,7 @@ import {
 import { countAppliedMigrations, listMigrationFiles, runMigrations } from "../db/migrations.js";
 // Applies POSTGRES_LOCAL_PROXY (local PostgreSQL only) before the first query.
 import "@/lib/postgres-local-proxy";
+import { forgetNames } from "@/lib/turn-files/forget";
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import { createHash, randomInt, randomUUID } from "node:crypto";
 import {
@@ -3331,6 +3332,7 @@ async function deleteOwnedAndScrubChatReplay(
     }
     if (contractIds.length) {
       // First, while the runs still say which contracts they read.
+      await forgetNames(client, userId, contractIds, CONTRACT_REACHED_CHAT);
       await purgeSharedFiles(client, userId, contractIds);
       await client.query(PURGE_CONTRACT_WORKSPACE, [userId, contractIds]);
       // Drop private reads, approvals and unfinished drafts, including queued

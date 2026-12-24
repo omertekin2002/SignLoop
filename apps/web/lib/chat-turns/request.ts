@@ -109,7 +109,7 @@ function runAccepted(
   settings: Promise<TurnSettings>,
   scope: RequestScope,
 ): Response {
-  const { lease, input, userMessage, contracts, quota, provisionalTitle } = accepted;
+  const { lease, input, userMessage, work, quota, provisionalTitle } = accepted;
   const owner = { userId: lease.userId, threadId: lease.threadId };
   const naming = provisionalTitle
     ? nameThread(owner, input.text, provisionalTitle, settings)
@@ -130,10 +130,7 @@ function runAccepted(
         outcome = await runInlineTurn({
           session: {
             lease,
-            work: {
-              ...newTurnWork(accepted.level),
-              contracts,
-            },
+            work,
             turn: {
               ...turnFromCheckpoint({
                 id: lease.id,

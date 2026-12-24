@@ -432,7 +432,9 @@ export type QueueBlock =
   | "stopped"
   | "invalid"
   /** A file it is about was deleted. Only its owner can say what it means now. */
-  | "file_gone";
+  | "file_gone"
+  /** It is about a version of a file, and those are switched off. */
+  | "files_off";
 export type QueuedMessage = {
   id: string;
   text: string;
