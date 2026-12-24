@@ -68,8 +68,8 @@ export function ChatTurnHeader({ view }: { view: TurnView }) {
   const done = view.status === "completed";
   const label = done ? null : phaseLabel(view, time);
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-      <SignLoopMark className="size-7 shrink-0" />
+    <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground">
+      <SignLoopMark className="mr-1 size-7 shrink-0" />
       {who ? (
         <span className="min-w-0 truncate" title={view.model}>
           {who}
@@ -163,8 +163,12 @@ export function ChatTurnActivity({ view }: { view: TurnView }) {
   const compact = isCompact(view);
   const open = choice?.live === live ? choice.open : live && !compact;
   const rows = turnRows(view);
-  const hidden =
+  const earlier =
     live && !allSteps ? Math.max(0, rows.length - VISIBLE_STEPS) : 0;
+  const earlierSteps = rows
+    .slice(0, earlier)
+    .filter((row) => row.kind === "tool").length;
+  const hidden = earlierSteps ? earlier : 0;
   const line = compact
     ? live
       ? currentStep(rows)
@@ -218,7 +222,7 @@ export function ChatTurnActivity({ view }: { view: TurnView }) {
             className="-ml-2 px-2 text-muted-foreground [@media(pointer:coarse)]:min-h-11"
             onClick={() => setAllSteps(true)}
           >
-            Show {hidden} earlier {hidden === 1 ? "step" : "steps"}
+            Show {earlierSteps} earlier {earlierSteps === 1 ? "step" : "steps"}
           </Button>
         ) : null}
         <ol>

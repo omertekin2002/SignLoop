@@ -229,7 +229,6 @@ export function ChatTurnPanel({
 }: ChatTurnPanelProps) {
   const threadId = selectedThreadId;
   const { user } = useAuth();
-  const userId = user?.id;
   const queryClient = useQueryClient();
   const usage = useUsage(Boolean(user)).data;
   const privacyAcknowledged = usePrivacyAcknowledged();
@@ -987,7 +986,7 @@ export function ChatTurnPanel({
     returned.delete(key);
     giveBack.current(held.draft);
     setProblem(held.problem);
-  }, [active, threadId, userId]);
+  }, [active, threadId]);
 
   // The older panel serves accounts without turns, once no turn is left to show here.
   const leave = Boolean(
@@ -1059,19 +1058,22 @@ export function ChatTurnPanel({
     !privacyAcknowledged || isHydrating || isUnavailable || unsaved;
   const plan = shown?.turn.plan;
   const steps = plan ? planProgress(plan) : null;
-  const caption = isHydrating
-    ? "Conversation history is loading. Sending is disabled until it finishes."
-    : live.connection ||
-      (isRunning
-        ? steps
-          ? `Step ${Math.min(steps.done + 1, steps.total)} of ${steps.total} · SignLoop keeps working if you leave this chat.`
-          : shown
-            ? "SignLoop keeps working if you leave this chat."
-            : ""
-        : usage?.turns?.paused
-          ? "Long work is paused today. SignLoop can still answer."
-          : "") ||
-      "AI may produce inaccurate information about laws or guidelines. Keep original records.";
+  const caption = (() => {
+    if (isHydrating)
+      return "Conversation history is loading. Sending is disabled until it finishes.";
+    if (live.connection) return live.connection;
+    if (shown?.turn.status === "waiting")
+      return "This reply waits for you to continue or stop it.";
+    if (shown)
+      return (
+        (steps
+          ? `Step ${Math.min(steps.done + 1, steps.total)} of ${steps.total} · `
+          : "") + "SignLoop keeps working if you leave this chat."
+      );
+    if (usage?.turns?.paused)
+      return "Long work is paused today. SignLoop can still answer.";
+    return "AI may produce inaccurate information about laws or guidelines. Keep original records.";
+  })();
 
   const approvalContext: ChatApprovalContextValue = {
     canResolve:

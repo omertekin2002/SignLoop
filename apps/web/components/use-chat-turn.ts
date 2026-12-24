@@ -13,6 +13,7 @@ import {
   TurnRequestError,
   type TurnReplyStream,
 } from "@/lib/chat-turn-client";
+import { isRecord } from "@/lib/utils";
 import type { ChatThreadDetail } from "@/lib/workspace-query-options";
 
 /** Text paints at most this often while it streams; everything else paints at once. */
@@ -32,10 +33,12 @@ const isWorking = (status: RunStatus) =>
 // Tabs of one browser tell each other when a chat gets or ends a turn, so an open but idle tab
 // needs no polling. It carries only the chat's id.
 const CHANNEL = "signloop-chat-turns";
+let page: string | undefined;
+const thisPage = () => (page ??= crypto.randomUUID());
 export function announceTurnChange(threadId: string) {
   if (typeof BroadcastChannel === "undefined") return;
   const channel = new BroadcastChannel(CHANNEL);
-  channel.postMessage(threadId);
+  channel.postMessage({ threadId, page: thisPage() });
   channel.close();
 }
 export function useTurnChanges(onChange: (threadId: string) => void) {
@@ -47,7 +50,9 @@ export function useTurnChanges(onChange: (threadId: string) => void) {
     if (typeof BroadcastChannel === "undefined") return;
     const channel = new BroadcastChannel(CHANNEL);
     channel.onmessage = ({ data }: MessageEvent<unknown>) => {
-      if (typeof data === "string") latest.current(data);
+      // This page hears its own channel too, and already knows.
+      if (isRecord(data) && data.page !== thisPage() && typeof data.threadId === "string")
+        latest.current(data.threadId);
     };
     return () => channel.close();
   }, []);
@@ -195,9 +200,15 @@ export function useChatTurn(input: {
     };
     /** True while the turn still lives. */
     const reload = async (signal: AbortSignal) => {
-      const thread = await callbacks.current.load(threadId);
+      const thread = await callbacks.current
+        .load(threadId)
+        .catch((error: unknown) => {
+          // The chat was deleted, on this page or another, and its turn with it.
+          if ((error as { status?: unknown }).status === 404) return null;
+          throw error;
+        });
       signal.throwIfAborted();
-      if (thread.liveTurn?.runId === runId) {
+      if (thread?.liveTurn?.runId === runId) {
         adopt(threadId, thread.liveTurn, Date.now());
         return true;
       }

@@ -284,6 +284,47 @@ describe("a turn another page works on", () => {
   });
 });
 
+it("stops asking about a chat that was deleted", async () => {
+  liveChat({ lastSeq: 2 });
+  open();
+  await waitFor(() => expect(server.follows).toHaveLength(1));
+  delete server.threads[ids.thread];
+  await send(server.follows[0]!.stream, { type: "resync" });
+  await waitFor(() => expect(button("Send message")).toBeVisible(), { timeout: 2_000 });
+  const reads = server.reads;
+  await new Promise((resolve) => setTimeout(resolve, 1_200));
+  expect(server.reads).toBe(reads);
+  expect(server.follows).toHaveLength(1);
+});
+
+it("hears from another tab that a chat has a new turn, and not from itself", async () => {
+  const channels: { onmessage?: (event: object) => void; postMessage: ReturnType<typeof vi.fn>; close: () => void }[] = [];
+  vi.stubGlobal("BroadcastChannel", class {
+    onmessage?: (event: object) => void;
+    postMessage = vi.fn();
+    close() {}
+    constructor() { channels.push(this); }
+  });
+  server.chat();
+  open();
+  await waitFor(() => expect(box()).toBeEnabled());
+  const listener = channels.find(({ onmessage }) => onmessage)!;
+  liveChat({ answerText: "From the other tab" });
+  await act(async () => listener.onmessage!({ data: { threadId: ids.thread, page: "another" } }));
+  expect(await screen.findByText("From the other tab")).toBeVisible();
+  server.onCommand = () => json({ ok: true, seq: 9, status: "cancelled" });
+  await userEvent.click(button("Stop"));
+  const said = await waitFor(() => {
+    const sent = channels.flatMap(({ postMessage }) => postMessage.mock.calls);
+    expect(sent.length).toBeGreaterThan(0);
+    return sent[0]![0] as object;
+  });
+  expect(Object.keys(said)).toEqual(["threadId", "page"]);
+  const reads = server.reads;
+  await act(async () => listener.onmessage!({ data: said }));
+  expect(server.reads).toBe(reads);
+});
+
 describe("the page's own stream", () => {
   it("replaces what it showed too early with the saved state when it breaks off", async () => {
     const next = acceptNext();
@@ -427,6 +468,7 @@ describe("Stop, Continue and Keep working", () => {
     open();
     expect(await screen.findByText(/Waiting to continue/)).toBeVisible();
     expect(button("Stop")).toBeEnabled();
+    expect(screen.queryByText(/keeps working/)).toBeNull();
     await userEvent.dblClick(button("Continue"));
     await send(held.stream, { type: "delta", step: 1, text: "And the rest." });
     expect(await screen.findByText("And the rest.")).toBeVisible();

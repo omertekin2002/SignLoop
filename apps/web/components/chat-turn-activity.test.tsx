@@ -113,7 +113,7 @@ describe("the header", () => {
   it("counts the time while the reply works, and stops while it waits", () => {
     const working = view({ toolActivity: calls(1), activeMs: 60_000, measuredAt: 1_000_000 });
     const { rerender, container } = render(<ChatTurnHeader view={working} />);
-    expect(container).toHaveTextContent("Opus 5.6 · Instant· Working · 1m 00s");
+    expect(container).toHaveTextContent(/Opus 5\.6 · Instant· Working · 1m 00s/);
     act(() => vi.advanceTimersByTime(74_000));
     expect(container).toHaveTextContent("Working · 2m 14s");
     rerender(<ChatTurnHeader view={{ ...working, status: "waiting", activeMs: 134_000 }} />);
