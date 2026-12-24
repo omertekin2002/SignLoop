@@ -565,14 +565,9 @@ export function ChatTurnPanel({
   };
 
   /** After a lost answer: whether the server has this turn, live or saved. */
-  const wasAccepted = async (id: string, turnId: string) => {
-    const found = await load(id).catch(() => null);
-    if (!found) return null;
-    return (
-      found.liveTurn?.turnId === turnId ||
-      found.messages.some((message) => message.turnId === turnId)
-    );
-  };
+  const holdsTurn = (found: ChatThreadDetail | null, turnId: string) =>
+    found?.liveTurn?.turnId === turnId ||
+    Boolean(found?.messages.some((message) => message.turnId === turnId));
 
   const send = async (
     question: {
@@ -715,8 +710,15 @@ export function ChatTurnPanel({
               ? { message: error.message }
               : LOST_SEND,
         );
-      } else if (!(await wasAccepted(sent.threadId!, turnId)))
-        returnDraft(draft, LOST_SEND);
+      } else {
+        const found = await load(sent.threadId!).catch(() => null);
+        if (!holdsTurn(found, turnId)) returnDraft(draft, LOST_SEND);
+        else if (own.stopped && found?.liveTurn?.turnId === turnId) {
+          // Stop was pressed before the turn had a name, and only this read tells it.
+          stopSent = true;
+          void command("stop", found.liveTurn.runId, sent.threadId!);
+        }
+      }
     } finally {
       if (request.current === own) request.current = null;
       if (!stopSent) setStopping(false);
@@ -732,8 +734,8 @@ export function ChatTurnPanel({
     for (let attempt = 0; attempt < 6; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 500));
       if (!place.current.mounted) return;
-      if (turnId ? await wasAccepted(id, turnId) : await load(id).catch(() => null))
-        return;
+      const found = await load(id).catch(() => null);
+      if (turnId ? holdsTurn(found, turnId) : found) return;
     }
   };
 
