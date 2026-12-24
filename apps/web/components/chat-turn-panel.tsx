@@ -95,6 +95,7 @@ import {
   type TurnView,
 } from "@/lib/chat-turn-view";
 import {
+  openQuestion,
   openRequest,
   type EffortChoice,
   type QueuedMessage,
@@ -521,6 +522,15 @@ export function ChatTurnPanel({
     } else returned.set(sent.threadId ?? NEW_CHAT, { draft, problem: why });
   };
 
+  /** Read the chat after the server confirmed a change. The change stands when this fails, so it must
+   * not look refused; following the reply reads the chat again. */
+  const loadAfter = async (id: string) => {
+    await load(id).catch(() => {
+      void queryClient.invalidateQueries({ queryKey: ["chat-thread", id] });
+      if (isHere(id) && !live.streaming) live.refresh();
+    });
+  };
+
   /** Show a turn this page's request opened, and follow it while its chat stays on screen. */
   const followOpened = async (
     id: string,
@@ -534,7 +544,7 @@ export function ChatTurnPanel({
     // A repeat of a request the server already had: the chat itself says how it stands.
     if (!question && !opening.liveTurn) {
       controller.abort();
-      await load(id);
+      await loadAfter(id);
       return;
     }
     const turn = openedTurn(opening, question?.id ?? "");
@@ -955,7 +965,7 @@ export function ChatTurnPanel({
         // The reply this page is reading does not say what reached it meanwhile.
         if (body.type === "steer" && result.added && isHere(id))
           live.note({ type: "steer", id: result.added, text: body.text, state: "received" });
-        await load(id);
+        await loadAfter(id);
         if (isHere(id) && !live.streaming) live.refresh();
       }
       announceTurnChange(id);
@@ -1011,7 +1021,7 @@ export function ChatTurnPanel({
       const result = await sendQueueCommand(id, body, commandId, controller.signal);
       commandIds.current.delete(key);
       if (result.kind === "turn") await followOpened(id, result, controller);
-      else await load(id);
+      else await loadAfter(id);
       announceTurnChange(id);
       return null;
     } catch (error) {
@@ -1042,10 +1052,9 @@ export function ChatTurnPanel({
     adding.current = true;
     setProblem(null);
     composer.setText("");
-    void composer.clearAttachments();
-    const question = turn.questions.find(
-      (item) => item.blocking && item.answer === undefined,
-    );
+    // Only a message of its own can take files, so they stay for the next one.
+    if (mode === "queue") void composer.clearAttachments();
+    const question = openQuestion(turn);
     try {
       if (mode === "queue") {
         const uploaded = await uploadAll(id, files, new AbortController().signal);
@@ -1068,7 +1077,7 @@ export function ChatTurnPanel({
       setPlanChange(null);
     } catch (error) {
       returnDraft(
-        { from: id, threadId: id, text, files },
+        { from: id, threadId: id, text, files: mode === "queue" ? files : [] },
         error instanceof TurnRequestError
           ? error.failure
           : {
@@ -1123,7 +1132,7 @@ export function ChatTurnPanel({
       commandIds.current.delete(key);
       if (result.kind === "turn") await followOpened(id, result, controller);
       else {
-        await load(id);
+        await loadAfter(id);
         if (isHere(id)) live.refresh();
         announceTurnChange(id);
       }
@@ -1150,7 +1159,8 @@ export function ChatTurnPanel({
     // The button is about to go; the next thing to do is to write.
     inputRef.current?.focus();
     const now = request.current;
-    if (now) {
+    // Another chat's message may still be on its way.
+    if (now && now.threadId === threadId) {
       now.stopped = true;
       setStopping(true);
       // Once it is sent only the server can stop it, as soon as the turn has a name.

@@ -273,7 +273,9 @@ export function TurnComposer({
         </div>
       </div>
       <div className="mx-auto mt-3 max-w-3xl text-center text-caption text-muted-foreground">
-        {caption}
+        {running && files && (mode === "answer" || mode === "plan")
+          ? "Your files stay here for your next message."
+          : caption}
         {usageNote ? " · " : null}
         {/* Rendered while empty so the count is announced when it first appears. */}
         <span aria-live="polite">{usageNote}</span>

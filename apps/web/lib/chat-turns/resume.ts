@@ -2,11 +2,19 @@ import type { VercelPoolClient } from "@vercel/postgres";
 import { parseContractEvidence } from "@/lib/contract-evidence";
 import { CONTRACT_TEXT_REVISION } from "@/lib/server-db";
 import { cancelOpenActions } from "./approvals";
+import { isOutboundTool } from "@repo/chat-engine/outbound-policy";
+import { deferrableTools } from "@/lib/turn-tools/deferrable";
 import { uncertainCalls } from "./lease";
 import type { TurnRow, TurnWork } from "./types";
 
 // What a new host starts from: the saved work, less what can no longer be used, plus what the last
 // host may have spent without saving it.
+
+/** Calls that count as long work (long-work.ts). */
+const isLongWork = (tool: string) =>
+  isOutboundTool(tool) ||
+  tool === "create_file" ||
+  deferrableTools().some(({ name }) => name === tool);
 
 /** Whether every contract the saved work quotes still has the text it was read from. */
 async function evidenceIsCurrent(db: VercelPoolClient, row: TurnRow) {
@@ -24,16 +32,35 @@ async function evidenceIsCurrent(db: VercelPoolClient, row: TurnRow) {
   return refs.every(({ id, revision }) => current.get(id) === revision);
 }
 
-/** A host that was lost used up a fault, and the model call it was making. */
-export function chargeLoss(row: TurnRow): TurnWork {
+/** A host that was lost used up a fault, the model call it was making, and every tool call it made
+ * since its last save. One that stopped by itself saved what it had spent. */
+export async function chargeLoss(
+  db: VercelPoolClient,
+  row: TurnRow,
+): Promise<TurnWork> {
   const { work } = row;
   if (!row.lost) return work;
+  const spent = await uncertainCalls(db, row);
+  const call = (tool: string) => spent[tool] ?? 0;
+  const { usage, longWork } = work;
   return {
     ...work,
     faults: work.faults + 1,
+    // A refused call counts too: an owner who wants to be asked is asked early rather than late.
+    longWork: {
+      ...longWork,
+      calls: Object.entries(spent).reduce(
+        (total, [tool, n]) => total + (isLongWork(tool) ? n : 0),
+        longWork.calls,
+      ),
+    },
     usage: {
-      ...work.usage,
-      modelCalls: work.usage.modelCalls + (work.next === "segment" ? 1 : 0),
+      ...usage,
+      modelCalls: usage.modelCalls + (work.next === "segment" ? 1 : 0),
+      searches: usage.searches + call("search_web"),
+      pageReads: usage.pageReads + call("read_url"),
+      httpFetches: usage.httpFetches + call("http_get"),
+      images: usage.images + call("generate_image"),
     },
   };
 }
@@ -63,20 +90,7 @@ export async function workToResume(
   db: VercelPoolClient,
   row: TurnRow,
 ): Promise<TurnWork> {
-  const spent = await uncertainCalls(db, row);
-  const call = (tool: string) => spent[tool] ?? 0;
-  const charged = chargeLoss(row);
-  const { usage } = charged;
-  const work: TurnWork = {
-    ...charged,
-    usage: {
-      ...usage,
-      searches: usage.searches + call("search_web"),
-      pageReads: usage.pageReads + call("read_url"),
-      httpFetches: usage.httpFetches + call("http_get"),
-      images: usage.images + call("generate_image"),
-    },
-  };
+  const work = await chargeLoss(db, row);
   // Saved work that quotes a contract's old text cannot be used. Answer again from the question.
   return (await evidenceIsCurrent(db, row))
     ? work

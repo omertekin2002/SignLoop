@@ -8,6 +8,7 @@ import {
   TURN_CONTRACT,
   turnStartsOpen,
 } from "@/lib/chat-runs/runtime-fence";
+import { turnsEnabled } from "@/lib/chat-runs/policy";
 import {
   canonicalDigest,
   digest,
@@ -203,7 +204,9 @@ export async function acceptInTransaction(
   )
     throw new TurnError("invalid");
   const identity = currentIdentity();
-  if (!(await turnStartsOpen(db, identity))) return { kind: "degraded" };
+  // Read here too: a queued message is accepted long after the request that wrote it.
+  if (!turnsEnabled(owner.userId) || !(await turnStartsOpen(db, identity)))
+    return { kind: "degraded" };
 
   const files = await readFiles(db, owner.threadId, submission.fileIds);
   // A deleted contract no longer shapes the chat, but a first message keeps naming it.

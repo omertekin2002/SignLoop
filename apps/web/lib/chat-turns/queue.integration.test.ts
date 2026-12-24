@@ -139,6 +139,45 @@ database("a chat's queue", { timeout: 20_000 }, () => {
     expect(await said(o)).toHaveLength(4);
   });
 
+  it.each(["0", "1"])(
+    "wakes a reply that waits for its owner when a queued message joins it (background work %s)",
+    async (handoff) => {
+      vi.stubEnv("CHAT_TASK_TURN_HANDOFF", handoff);
+      const o = await owner();
+      const model = inOrder([
+        { calls: [{ name: "ask_owner", input: { question: "Which one?", blocking: true } }] },
+        { text: "All of them, then." },
+      ]);
+      const { id } = await ask(o, "Compare them");
+      await add(o, "Just do all of them");
+      const [item] = (await threadOf(o)).queue!;
+      const { lines } = await finish(await queue(o.threadId, { type: "queue_send_now", itemId: item!.id }));
+      expect(lines.at(-1)).toMatchObject({ type: "done", status: "completed" });
+      expect(promptText(model.doStreamCalls[1]!)).toContain("Just do all of them");
+      expect(await turnRowOf(id)).toMatchObject({ status: "completed" });
+      expect((await account(o)).charged).toBe(1);
+      expect(await waiting(o)).toEqual([]);
+    },
+  );
+
+  it("starts a new reply with a queued message when the one that waited has run out of time", async () => {
+    const o = await owner();
+    inOrder([
+      { calls: [{ name: "ask_owner", input: { question: "Which one?", blocking: true } }] },
+      { text: "A fresh answer." },
+    ]);
+    const { id } = await ask(o, "Compare them");
+    await add(o, "Never mind, summarise them");
+    const [item] = (await threadOf(o)).queue!;
+    await db().query("UPDATE chat_runs SET next_wake_at=clock_timestamp() WHERE id=$1", [id]);
+    const { lines } = await finish(await queue(o.threadId, { type: "queue_send_now", itemId: item!.id }));
+    expect(lines[0]).toMatchObject({ type: "turn", run: { turnId: item!.id } });
+    expect(lines.at(-1)).toMatchObject({ type: "done", status: "completed" });
+    expect((await turnRowOf(id)).status).toBe("partial");
+    expect(await waiting(o)).toEqual([]);
+    expect((await account(o)).charged).toBe(2);
+  });
+
   it("still saves the answer when starts close while it ends, and keeps the queue until they open", async () => {
     const o = await owner();
     const { reader, open, id } = await busy(o, ["Second answer."]);

@@ -55,11 +55,13 @@ export class EventWriter {
     },
   ) {}
 
-  private held = false;
+  /** How many of the pending events came before hold(), or null when nothing is held. */
+  private free: number | null = null;
 
-  /** Write nothing on its own until the next commit, which then saves everything pushed before it. */
+  /** From here on, leave what is pushed to the next commit. What came before is still written by the
+   * flush it asked for: a tool call must be in the log even if this host is lost before that commit. */
   hold() {
-    this.held = true;
+    this.free ??= this.pending.length;
   }
 
   push(event: TurnEventBody) {
@@ -67,14 +69,15 @@ export class EventWriter {
     if (
       event.type === "delta" &&
       last?.type === "delta" &&
-      last.step === event.step
+      last.step === event.step &&
+      this.pending.length !== this.free
     )
       this.pending[this.pending.length - 1] = {
         ...last,
         text: last.text + event.text,
       };
     else this.pending.push(event);
-    if (this.held) return;
+    if (this.free !== null) return;
     if (event.type !== "delta") void this.flush().catch(this.deps.onError);
     else
       this.timer ??= setTimeout(
@@ -83,29 +86,30 @@ export class EventWriter {
       );
   }
 
-  private take(): TurnEventBody[] {
-    this.held = false;
+  private take(count = this.pending.length): TurnEventBody[] {
     clearTimeout(this.timer);
     this.timer = undefined;
-    const events = this.pending.flatMap((event) =>
-      fitEvents(storableJson(event)),
-    );
-    this.pending = [];
-    return events;
+    return this.pending
+      .splice(0, count)
+      .flatMap((event) => fitEvents(storableJson(event)));
+  }
+
+  private takeAll(): TurnEventBody[] {
+    this.free = null;
+    return this.take();
   }
 
   flush(): Promise<void> {
     return this.enqueue(async () => {
-      // A held step belongs to the commit that follows, even if this flush was queued before it.
-      if (this.held) return null;
-      const events = this.take();
+      const events = this.take(this.free ?? undefined);
+      if (this.free !== null) this.free = 0;
       return events.length ? this.deps.append(events) : null;
     });
   }
 
   /** Give everything not yet written to `write`, which saves it with something else. */
   commit(write: (events: TurnEventBody[]) => Promise<number>): Promise<void> {
-    return this.enqueue(() => write(this.take()));
+    return this.enqueue(() => write(this.takeAll()));
   }
 
   private enqueue(write: () => Promise<number | null>): Promise<void> {
@@ -120,6 +124,6 @@ export class EventWriter {
   /** Drop what was not written, for a step that is given up. */
   async discard() {
     await this.tail;
-    this.take();
+    this.takeAll();
   }
 }

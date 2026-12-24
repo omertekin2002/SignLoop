@@ -11,7 +11,7 @@ import {
 } from "../server-db";
 import { PLAN_FIRST_ERROR } from "../turn-tools/long-work";
 import { unzip } from "../test-unzip";
-import { INLINE_HOST, TURN_LIMITS } from "./limits";
+import { INLINE_HOST, TURN_LEASE, TURN_LIMITS } from "./limits";
 import { chatRequest, eventsOf, promptText, readLines, runOf, turnRowOf } from "./test-host";
 import {
   account,
@@ -27,7 +27,25 @@ import {
   send,
   threadOf,
 } from "./test-owner";
+import { OWNER_CONTRACT, TURN_CONTRACT } from "../chat-runs/runtime-fence";
+import { openQuestion } from "../chat-turn-events";
 import type { TurnOwner } from "./types";
+
+/** Runs once right after a host has read what its owner answered, and before it acts on it. */
+const afterRead = vi.hoisted(() => ({ run: null as null | (() => Promise<unknown>) }));
+vi.mock("./approvals", async (original) => {
+  const actual = await original<typeof import("./approvals")>();
+  return {
+    ...actual,
+    readActions: async (...args: Parameters<typeof actual.readActions>) => {
+      const actions = await actual.readActions(...args);
+      const run = afterRead.run;
+      afterRead.run = null;
+      await run?.();
+      return actions;
+    },
+  };
+});
 
 // What an owner says while a turn is at work: added messages, answers to its questions, and the plan
 // of long work.
@@ -112,6 +130,31 @@ database("what the owner says to a unified turn", { timeout: 20_000 }, () => {
     expect((await turnRowOf(id)).work_json).toMatchObject({ faults: 0, usage: { modelCalls: 2 } });
     expect((await account(o)).charged).toBe(1);
   });
+
+  it("lets a slow answer that already follows the message finish, and stops only for a newer one", async () => {
+    const o = await owner();
+    const gates = [gate(), gate()];
+    const model = useModel((_call, index) =>
+      index === 0
+        ? { text: "Enterprise firms", hold: never }
+        : { text: index === 1 ? "Mid-market firms" : "Mid-market firms in Europe.", hold: gates[index - 1]!.hold },
+    );
+    const { reader, id } = await start(o);
+    await reader.until((line) => line.type === "delta");
+    await steer(id, "Mid-market only");
+    await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(2), { timeout: 5_000 });
+    // Several of the host's checks pass while the second answer is written.
+    await new Promise((resolve) => setTimeout(resolve, TURN_LEASE.watchMs * 2.5));
+    expect(model.doStreamCalls).toHaveLength(2);
+    expect(model.doStreamCalls[1]!.abortSignal!.aborted).toBe(false);
+    await steer(id, "Only in Europe");
+    await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(3), { timeout: 5_000 });
+    expect(promptText(model.doStreamCalls[2]!)).toContain("Only in Europe");
+    gates.forEach(({ open }) => open());
+    expect((await reader.all()).at(-1)).toMatchObject({ type: "done", status: "completed" });
+    expect((await threadOf(o)).messages[1]!.content).toBe("Mid-market firms in Europe.");
+    expect((await turnRowOf(id)).work_json).toMatchObject({ usage: { modelCalls: 3 } });
+  }, 25_000);
 
   it("reads a message that arrives after the answer was written but before it is published", async () => {
     const o = await owner();
@@ -290,6 +333,48 @@ database("what the owner says to a unified turn", { timeout: 20_000 }, () => {
     ]);
   });
 
+  it("can ask again after a message took the first question's place", async () => {
+    const o = await owner();
+    inOrder([
+      { calls: [{ name: "ask_owner", input: { question: "Which firm?", blocking: true } }] },
+      { calls: [{ name: "ask_owner", input: { question: "Which year?", blocking: true } }] },
+      { text: "2026 it is." },
+    ]);
+    const { id } = await ask(o, "Compare them");
+    await finish(await steer(id, "All firms"));
+    const waiting = await live(o, id);
+    expect(waiting.questions).toMatchObject([{ text: "Which firm?", withdrawn: true }, { text: "Which year?" }]);
+    const open = openQuestion(waiting)!;
+    expect(open.text).toBe("Which year?");
+    expect((await send(id, { type: "answer", questionId: waiting.questions[0]!.id, text: "x" })).status).toBe(409);
+    expect((await finish(await send(id, { type: "answer", questionId: open.id, text: "2026" }))).lines.at(-1)).toMatchObject({
+      type: "done", status: "completed",
+    });
+  });
+
+  it("keeps builds that cannot read an answer or an added message away from the turn", async () => {
+    const o = await owner();
+    inOrder([
+      { calls: [{ name: "ask_owner", input: { question: "Which one?", blocking: true } }] },
+      { text: "That one." },
+    ]);
+    const { id } = await ask(o, "Compare them");
+    expect((await turnRowOf(id)).required_contract).toBe(OWNER_CONTRACT);
+    const [question] = (await live(o, id)).questions;
+    await finish(await send(id, { type: "answer", questionId: question!.id, text: "The first" }));
+    expect((await turnRowOf(id)).required_contract).toBe(OWNER_CONTRACT);
+
+    // A turn nobody was asked about, and nothing was added to, needs no newer build.
+    const plain = await owner();
+    useModel((_call, index) => (index ? { text: "Second." } : { text: "First", hold: never }));
+    const { reader, id: other } = await start(plain);
+    await reader.until((line) => line.type === "delta");
+    expect((await turnRowOf(other)).required_contract).toBe(TURN_CONTRACT);
+    await steer(other, "Shorter");
+    expect((await turnRowOf(other)).required_contract).toBe(OWNER_CONTRACT);
+    await reader.all();
+  });
+
   it("takes a message in place of an answer", async () => {
     const o = await owner();
     const model = inOrder([
@@ -331,6 +416,27 @@ database("what the owner says to a unified turn", { timeout: 20_000 }, () => {
     expect((await finish(await send(id, { type: "start_plan", operationId: card!.operationId }))).lines.at(-1)).toMatchObject({ status: "completed" });
     expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(promptText(model.doStreamCalls[1]!)).toContain("the user started this plan");
+  });
+
+  it("does not start a plan that a message withdrew at the last moment", async () => {
+    const { o, fetchMock } = await asksFirst();
+    const model = inOrder([
+      { calls: [plan("Search", "Read", "Write")] },
+      { calls: [1, 2, 3, 4, 5].map((n) => search(`topic ${n}`)) },
+      { text: "The report." },
+    ]);
+    const { id } = await ask(o, "Write a long report");
+    const [card] = (await live(o, id)).approvals;
+    afterRead.run = () => steer(id, "Wait, only the summary");
+    const { lines } = await finish(await send(id, { type: "start_plan", operationId: card!.operationId }));
+    expect(afterRead.run).toBeNull();
+    expect(promptText(model.doStreamCalls[1]!)).not.toContain("the user started this plan");
+    // The long work was not allowed, so the owner is asked again.
+    expect(fetchMock.mock.calls.length).toBeLessThan(5);
+    expect(lines.at(-1)).toMatchObject({ type: "handoff", status: "needs_input" });
+    expect((await live(o, id)).steers).toMatchObject([{ text: "Wait, only the summary", state: "applied" }]);
+    expect((await rowsOf(id))[0]).toMatchObject({ tool: "start_plan", state: "obsolete" });
+    await send(id, { type: "stop" });
   });
 
   it("changes the plan as its owner says, and asks again about the new one", async () => {

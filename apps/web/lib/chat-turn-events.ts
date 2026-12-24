@@ -50,6 +50,8 @@ export type OwnerQuestion = {
   options: string[];
   blocking: boolean;
   answer?: string;
+  /** The owner added a message instead, so nobody waits for an answer any more. */
+  withdrawn?: true;
 };
 /** `step` puts a call in order with the notes. Calls saved before it existed carry none. */
 export type TurnToolActivity = ChatToolActivity & {
@@ -146,12 +148,17 @@ export type LiveTurn = {
   effects: TurnEffect[];
 };
 
+/** The question that waits for its answer. */
+export const openQuestion = ({ questions }: Pick<LiveTurn, "questions">) =>
+  questions.find(
+    (item) => item.blocking && item.answer === undefined && !item.withdrawn,
+  );
+
 /** What an owner who is asked for something is asked for first. */
 export function openRequest(
   turn: Pick<LiveTurn, "questions" | "approvals">,
 ): "question" | "plan" | "approval" | null {
-  if (turn.questions.some((item) => item.blocking && item.answer === undefined))
-    return "question";
+  if (openQuestion(turn)) return "question";
   const open = turn.approvals.find((item) => !item.decision);
   return open ? (open.kind === "plan" ? "plan" : "approval") : null;
 }
@@ -251,6 +258,17 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
       };
       return {
         ...turn,
+        // The message took back everything that was still open (lib/chat-turns/inbox.ts).
+        ...(state === "received"
+          ? {
+              approvals: [],
+              questions: turn.questions.map((item) =>
+                item.blocking && item.answer === undefined
+                  ? { ...item, withdrawn: true as const }
+                  : item,
+              ),
+            }
+          : {}),
         steers: known
           ? turn.steers.map((item) => (item.id === id ? steer : item))
           : [...turn.steers, steer],

@@ -23,7 +23,7 @@ import {
 import { addMessage, MAX_ADDED_CHARACTERS } from "./inbox";
 import { appendLocked, claimTurn, waitLocked, wakeForOwner } from "./lease";
 import { KEEP_WORKING_TEXT, THINK_LONGER_TEXT } from "./note";
-import { insertQueued, queuedLevel, readQueue } from "./queue-rows";
+import { insertQueued, queuedLevel, readQueue, wasTaken } from "./queue-rows";
 import { workToResume } from "./resume";
 import { endOwnerWait, settleInTransaction } from "./settle";
 import { findRun, lockTurn, readLocked } from "./store";
@@ -128,7 +128,7 @@ export type OwnerReceipt = {
   status: RunStatus;
   /** Nothing is left to ask, so the turn goes on now, in the request that says so. */
   resume: boolean;
-  /** The turn had ended before this message: it becomes the next one. */
+  /** The turn had ended first. An added message becomes the next one; nothing else can count. */
   ended: boolean;
   /** The id of the added message. */
   added?: string;
@@ -187,6 +187,24 @@ async function decide(
 }
 
 /**
+ * After the owner said something to a turn that waited for them: true when nothing is left to ask, and
+ * the turn is due at once. Every way to answer or add to a turn ends with this, under the turn's lock.
+ */
+export async function wakeIfAnswered(
+  db: VercelPoolClient,
+  row: TurnRow,
+): Promise<{ seq: number; resume: boolean }> {
+  const { rows } = await db.query<{ open: number }>(
+    "SELECT count(*)::integer AS open FROM chat_run_actions WHERE run_id=$1 AND state='proposed'",
+    [row.id],
+  );
+  const { open } = rows[0]!;
+  const seq = await appendLocked(db, row.id, [{ type: "approval", pending: open }]);
+  if (!open) await wakeForOwner(db, row, turnHandoffEnabled(row.userId));
+  return { seq, resume: !open };
+}
+
+/**
  * Something the owner says to a live turn: a message to take into account, a decision, or an answer.
  * It is saved under the turn's lock. When nothing is left to ask, the turn is due at once.
  */
@@ -197,7 +215,7 @@ export async function answerTurn(
   command: OwnerCommand,
 ): Promise<OwnerReceipt> {
   const target = await ref(userId, id);
-  return runTransaction(async (db) => {
+  const receipt = await runTransaction<OwnerReceipt>(async (db) => {
     let row = await lockTurn(db, target);
     if (await wasApplied(db, row, commandId, command))
       return { seq: row.lastSeq, status: row.status, resume: false, ended: false };
@@ -205,12 +223,8 @@ export async function answerTurn(
       await endOwnerWait(db, row);
       row = await lockTurn(db, target);
     }
-    if (isFinished(row.status)) {
-      if (command.type === "steer")
-        return { seq: row.lastSeq, status: row.status, resume: false, ended: true };
-      // Its turn has just been ended here, so say so rather than undo that.
-      return { seq: row.lastSeq, status: row.status, resume: false, ended: false };
-    }
+    if (isFinished(row.status))
+      return { seq: row.lastSeq, status: row.status, resume: false, ended: true };
     let added: string | undefined;
     switch (command.type) {
       case "steer":
@@ -253,17 +267,12 @@ export async function answerTurn(
     await record(db, row, commandId, command);
     if (row.status !== "needs_input")
       return { seq: row.lastSeq + 1, status: row.status, resume: false, ended: false, added };
-    const { rows } = await db.query<{ open: number }>(
-      "SELECT count(*)::integer AS open FROM chat_run_actions WHERE run_id=$1 AND state='proposed'",
-      [row.id],
-    );
-    const { open } = rows[0]!;
-    const seq = await appendLocked(db, row.id, [{ type: "approval", pending: open }]);
-    if (open)
-      return { seq, status: row.status, resume: false, ended: false };
-    await wakeForOwner(db, row, turnHandoffEnabled(userId));
-    return { seq, status: "working", resume: true, ended: false };
+    const { seq, resume } = await wakeIfAnswered(db, row);
+    return { seq, status: resume ? "working" : row.status, resume, ended: false };
   });
+  // Said after the commit, so that a wait that ran out stays ended.
+  if (receipt.ended && command.type !== "steer") throw new TurnError("stale");
+  return receipt;
 }
 
 /**
@@ -310,7 +319,11 @@ export async function sendAfterEnd(
   return runTransaction(async (db) => {
     const row = await lockTurn(db, target);
     const queue = await readQueue(db, row.threadId);
-    if (queue.some((item) => item.id === commandId)) return { kind: "queued" };
+    if (
+      queue.some((item) => item.id === commandId) ||
+      (await wasTaken(db, row.threadId, commandId))
+    )
+      return { kind: "queued" };
     if (queue.length) {
       if (!(await insertQueued(db, row.threadId, { id: commandId, text, files: [], ...queuedLevel(row.input.level) })))
         throw new TurnError("queue_full");
@@ -377,6 +390,11 @@ export async function continueTurn(
     if (await wasApplied(db, row, commandId, command))
       return { kind: "running", id };
     if (isFinished(row.status)) throw new TurnError("stale");
+    if (row.status === "needs_input") {
+      // Only an answer goes on with it, or the end of its wait.
+      if (row.expired) await endOwnerWait(db, row);
+      return { kind: "running", id };
+    }
     if (
       row.leaseLive ||
       (turnHandoffEnabled(userId) &&
