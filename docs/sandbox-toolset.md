@@ -1001,6 +1001,7 @@ Built and measured on 24 December 2026, with synthetic data. The files are in `a
 - **More is refused than the plan lists.** The filter also refuses files that exist only in memory (`memfd_create`), new namespaces, `ptrace` and `io_uring`. `/proc` is read-only, because a process could otherwise write machine code into itself through `/proc/self/mem`. Attestation probes these too.
 - **The jail sees only approved programs.** `/usr` is shared, but `/usr/bin` in the jail is a folder of its own with only the programs of `allowed-executables.txt`. There is no shell. `sudo`, `mount` and the like exist only outside.
 - **Attestation hashes the folders that hold programs, not all of `/usr`.** Reading 44,000 entries took 2 seconds on a cold disk. The image test and the build read all of them.
+- **A machine that shuts down ends its jail first.** Frozen processes cannot answer the signal to end, and Vercel waited 20 seconds for them. `sl-init` leaves a small helper outside the jail that ends it. Deleting a machine now takes about 2 seconds.
 - **`en_core_web_sm`, NLTK data and docopt** come by hash from `data.lock`. docopt is built offline in the image build and must match `wheels.lock`.
 
 ### Findings
@@ -1031,18 +1032,47 @@ From a computer in Turkey to `fra1`, 2 vCPU and 4 GB. A round trip through the S
 | | Samples | p50 | p95 | Target |
 | --- | --- | --- | --- | --- |
 | Cold: `Sandbox.create` to the first cell's result | 8 | 2.4 s | 7.4 s (the maximum) | p50 4 s or less: met |
-| Warm: one empty cell, as the server sees it | 60 | 545 ms | 605 ms | p95 600 ms or less: **missed by 5 ms** |
-| The same cell, timed inside the machine | 60 | 43 ms | 48 ms | |
+| Warm: `sl-cell` alone, with an empty cell | 60 | 532 ms | 602 ms | p95 600 ms or less: **missed by 2 ms** |
+| The same cell, timed inside the machine | 60 | 34 ms | 36 ms | |
 
-- Other runs of the warm measurement from the same place: a p95 of 606 ms on an earlier build, 568 ms in the spike, and 756 ms while the computer was also downloading and linting (37 ms in the machine at that moment). Nearly all of it is the way there and back, so measure again from a `fra1` Function before changing either the target or the code.
+- The cold samples are of the first build. The other rows are of the image now in `release.json`. Earlier runs of the warm row gave a p95 of 605 and 606 ms, 568 ms in the spike, and 756 ms on a busy computer. Nearly all of it is the way there and back, so measure again from a `fra1` Function before changing either the target or the code.
 - The slowest cold start, 7.4 s, was the first after a push: creating the machine took 6.0 s. The other seven took 2.0 to 3.8 s, but they followed each other closely, so a machine after a long pause may be nearer the first.
 - `sl-init` takes about 0.2 s in the machine (0.8 s with the round trip): mounts, cgroup, attestation and Python.
 - Output reaches the server while the cell runs: the first line after 0.5 s, 3 s before the end.
 - The cold samples upload the cell's code while `sl-init` runs. Code waits outside the jail, and no owner file goes in before the attestation is accepted.
 
+### The server and the image together
+
+`lib/python-workspace/cell.ts` ran real cells on 24 December 2026, with a disposable PostgreSQL and the private R2 bucket (synthetic data under a random prefix, deleted afterwards). 24 machines were used over all runs, never more than two at once, and each one's removal was confirmed by a lookup.
+
+| Check | Result |
+| --- | --- |
+| A variable over 3 cells; an uploaded CSV read by pandas; a chart with its values and a table | The files saved had the digests they had in the machine, and both CSVs equalled the upload byte for byte |
+| Time limit, Stop cell, Stop cell before the code had arrived | Variables kept each time; the result was there 1.3 s and 2.3 s after the press |
+| Code that ignores Stop | Python ended and the cell was saved, 4.3 s after the press |
+| A child out of memory, then Python itself | The first kept all variables. The second started a new Python, and saved files stayed |
+| A reply stopped during a cell | The cell's file was saved, and the next reply went on with the same machine |
+| DOCX, XLSX and PPTX to PDF | The Turkish line was in all three |
+| Machine removed behind the server's back; machine near 40 minutes old | A new one with the same files, one of them from R2. The age was set in the database |
+| Host lost after the cell, and during it | The first was saved from its receipt without a second run. The second answered `unknown`, and a new machine had the files from before |
+| A cell of 197 s with a limit of 200 s | 201 s in all |
+| Idle | The machine ended by itself after 5 min 45 s, and the next cell had its files |
+
+The limit, Stop, restore, recycle and idle checks ran on the image in `release.json`. The upload, Office, lost-host and 200 s checks ran on the build before it, which differs only in the shutdown helper.
+
+| Whole call of `runCell`, from Turkey | Samples | p50 | p95 |
+| --- | --- | --- | --- |
+| First cell of a chat, machine included | 5 | 3.5 s | 5.0 s (the maximum) |
+| Later cell | 40 | 1.86 s | 1.96 s |
+
+A later cell makes four calls one after the other: find the machine (0.2 s), send the code (0.6 s), run it (0.5 s) and read the receipt (0.5 s). If a `fra1` Function is not much faster, sending the code and reading the receipt with the run itself would save two of them.
+
 ### Run the live checks
 
-`SIGNLOOP_LIVE_SANDBOX_TRIAL=manifest bun --no-env-file run test:task-sandbox --reporter=verbose` (from `apps/web`, in a checkout linked to the Vercel project, with the owner's approval) starts two machines from the pushed digest: one for the policy, the attestation and the protocol, and one that runs the whole image test on the real kernel. `SANDBOX_IMAGE_COLD_STARTS=8` adds eight more to measure cold starts. It deletes every machine and confirms each by a lookup. It needs no database.
+Both start real machines, so ask the owner first. Run them from `apps/web`, in a checkout linked to the Vercel project. They delete every machine and confirm each by a lookup.
+
+- `SIGNLOOP_LIVE_SANDBOX_TRIAL=manifest bun --no-env-file run test:task-sandbox --reporter=verbose` uses two machines: one for the policy, the attestation and the protocol, and one that runs the whole image test on the real kernel. `SANDBOX_IMAGE_COLD_STARTS=8` adds eight more to measure starts. It needs no database.
+- `SIGNLOOP_LIVE_SANDBOX_TRIAL=workspace` runs the server's own cells and uses up to 16 machines in all; `-t` picks one test. It needs `SIGNLOOP_TEST_DATABASE_URL` (a disposable `localhost/signloop_test`). With the four `R2_*` variables it uses the real bucket under a random prefix that it empties.
 
 ## Image smoke test
 
