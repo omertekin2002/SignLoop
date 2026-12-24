@@ -165,6 +165,8 @@ export type RunSnapshot = {
   remainingMs: number;
   asOf: string;
   expiresAt: string | null;
+  /** A unified turn this build cannot run or change. It has no controls. */
+  parked?: true;
 };
 
 export type Proposal = {

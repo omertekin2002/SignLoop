@@ -9,6 +9,7 @@ import {
   savedChatFile,
   MAX_CHAT_FILES_PER_MESSAGE,
   MAX_CHAT_DOCUMENT_CONTEXT,
+  parseChatFileInfos,
   type ChatFileInfo,
 } from "@/lib/chat-files-constants";
 import { MAX_CHAT_MESSAGE_LENGTH } from "@/lib/chat-history-bounds";
@@ -27,10 +28,16 @@ import { contractTarget, type ContractTarget } from "./focus";
 import { storableText } from "./text";
 import { EMPTY_USAGE } from "./budget";
 import { requirementStates } from "./records";
-import { currentIdentity, isStartsClosed, taskStartsOpen } from "./runtime-fence";
+import {
+  currentIdentity,
+  isStartsClosed,
+  taskStartsOpen,
+  TURN_CONTRACT,
+} from "./runtime-fence";
 import { workflowStartsAllowed } from "./workflow-allowance";
 import {
   initialWork,
+  isFinished,
   type ClaimIdentity,
   type RunInput,
   type RunRow,
@@ -66,6 +73,8 @@ export class RunError extends Error {
       | "ineligible"
       /** Background tasks are not available for this chat. */
       | "unavailable"
+      /** A unified turn, which this build's task commands cannot change. */
+      | "parked"
       /** Today's Workflow allowance has no room for a new background task. */
       | "exhausted",
     readonly rejection?: AdmissionRejection,
@@ -113,6 +122,8 @@ export async function runTransaction<T>(
   }
 }
 
+// A unified turn with no time to resume at stores next_wake_at 'infinity' (migration 044), which can
+// neither be subtracted from nor fit an integer, so the wake is capped at 24 days.
 export const RUN_COLUMNS = `r.id, r.thread_id AS "threadId", t.user_id AS "userId", r.turn_id AS "turnId",
   r.input_json AS input, r.input_digest AS "inputDigest", r.state_version AS version, r.goal_version AS "goalVersion",
   r.status, r.event_seq AS "lastSeq", r.command_seq AS "commandSeq", r.last_message AS message, r.work_json AS work,
@@ -120,7 +131,7 @@ export const RUN_COLUMNS = `r.id, r.thread_id AS "threadId", t.user_id AS "userI
   coalesce(r.lease_until > clock_timestamp(),false) AS "leaseLive", r.dispatch_key AS "dispatchKey",
   r.workflow_id AS "workflowId", r.runtime_version AS "runtimeVersion",r.focus_json AS focus,
   greatest(0,extract(epoch FROM (r.deadline_at - coalesce(r.frozen_at, r.completed_at, clock_timestamp()))) * 1000)::integer AS "remainingMs",
-  greatest(0,extract(epoch FROM (r.next_wake_at - clock_timestamp())) * 1000)::integer AS "wakeInMs",
+  greatest(0,extract(epoch FROM (least(r.next_wake_at, clock_timestamp() + interval '24 days') - clock_timestamp())) * 1000)::integer AS "wakeInMs",
   clock_timestamp() AS "asOf", r.frozen_at + interval '24 hours' AS "expiresAt"`;
 
 export type Owner = { userId: string; threadId: string };
@@ -468,6 +479,10 @@ export async function loadWorkerRun(
   return rows[0] ?? null;
 }
 
+/** Whether the row is a unified turn, whose checkpoint, input and events have their own shapes. */
+export const isTurn = (run: Pick<RunRow, "runtimeVersion">) =>
+  run.runtimeVersion >= TURN_CONTRACT;
+
 export async function getActiveRunId({ userId, threadId }: Owner) {
   await ensureSchema();
   const { rows } = await sql.query<{ id: string; turnId: string }>(
@@ -549,6 +564,42 @@ function researchersOf(research: unknown, goalVersion: number): Researchers | un
   return researchers.length ? researchers : undefined;
 }
 
+/** What a unified turn looks like to this build's task card: the saved question and one line, with
+ * nothing read from its checkpoint. A live one reads as waiting, whatever its status, because this
+ * build never advances it. */
+function parkedSnapshot(run: RunRow): RunSnapshot {
+  const input: Partial<Record<keyof RunInput, unknown>> = run.input;
+  const finished = isFinished(run.status);
+  return {
+    id: run.id,
+    threadId: run.threadId,
+    turnId: run.turnId,
+    version: run.version,
+    goalVersion: run.goalVersion,
+    status: finished ? run.status : "waiting",
+    lastSeq: run.lastSeq,
+    message: finished
+      ? "This reply has ended."
+      : "This reply is parked. Your question is saved, and the reply continues after SignLoop's next update.",
+    // A turn has no time budget. The wire type needs one; the card shows no clock when parked.
+    input: {
+      text: typeof input.text === "string" ? input.text : "",
+      files: parseChatFileInfos(input.files),
+      budgetMinutes: 30,
+    },
+    amendments: [],
+    requirements: [],
+    assumptions: [],
+    files: [],
+    sources: [],
+    queued: null,
+    remainingMs: run.remainingMs,
+    asOf: new Date(run.asOf).toISOString(),
+    expiresAt: null,
+    parked: true,
+  };
+}
+
 /** Immutable public projection at a single cursor. Never spread private work into a response. */
 export async function getRunSnapshot(
   userId: string,
@@ -607,6 +658,7 @@ export async function getRunSnapshot(
   );
   const run = rows[0];
   if (!run) return null;
+  if (isTurn(run)) return parkedSnapshot(run);
   // The next lease holder will reconcile the receipt. Until then a dead
   // worker cannot produce an accepted result or handle a job cancellation.
   // A submitted long job runs between probes with no lease, and reads as running until the run
@@ -699,9 +751,11 @@ export async function getRunEvents(userId: string, id: string, after: number) {
   const { rows } = await sql.query<{
     lastSeq: number;
     finished: boolean;
+    runtimeVersion: number;
     events: RunEvent[];
   }>(
     `SELECT r.event_seq AS "lastSeq", r.completed_at IS NOT NULL AS finished,
+      r.runtime_version AS "runtimeVersion",
       coalesce((SELECT jsonb_agg(e ORDER BY e.seq) FROM (
         SELECT seq,state_version AS version,status,message,created_at AS "createdAt"
         FROM chat_run_events WHERE run_id=r.id AND seq>$3 ORDER BY seq LIMIT 128) e),'[]') AS events
@@ -710,6 +764,9 @@ export async function getRunEvents(userId: string, id: string, after: number) {
   );
   const data = rows[0];
   if (!data) return null;
+  // A unified turn numbers its own event log and writes no milestones. Keep the reader's cursor, so
+  // it waits here for the end instead of finding a gap and reloading the snapshot in a loop.
+  if (isTurn(data)) return { ...data, lastSeq: after, events: [] };
   if (
     after > data.lastSeq ||
     data.events.length !== data.lastSeq - after ||

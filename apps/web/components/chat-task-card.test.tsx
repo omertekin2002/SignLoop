@@ -92,6 +92,42 @@ afterEach(() => {
   message.custom = {};
 });
 
+describe("a parked reply", () => {
+  it("shows the saved question and one line, with no clock and no controls", async () => {
+    const parked: RunSnapshot = {
+      ...task,
+      status: "waiting",
+      message: "This reply is parked. Your question is saved.",
+      sources: [],
+      parked: true,
+    };
+    useChatTask.mockReturnValue({
+      state: { task: parked, received: Date.now() },
+      connection: "",
+      feedback: "",
+      pending: undefined,
+      submit: vi.fn(),
+      retry: vi.fn(),
+    });
+    render(
+      <ChatTaskCard
+        threadId={threadId}
+        id={runId}
+        onEnd={async () => true}
+        onQuotaChange={() => {}}
+        canQueue
+      />,
+    );
+    const card = screen.getByRole("region", { name: "Background task" });
+    expect(within(card).getByText("Parked")).toBeInTheDocument();
+    expect(within(card).getByRole("status")).toHaveTextContent(parked.message);
+    expect(within(card).getByText(parked.input.text)).toBeInTheDocument();
+    expect(within(card).queryByText(/of 30 min/)).not.toBeInTheDocument();
+    // The details toggle is the only button: nothing here can change the reply.
+    expect(within(card).getAllByRole("button")).toHaveLength(1);
+  });
+});
+
 describe("browser captures in a task", () => {
   it("shows each capture's observed state and the owner's screenshot download in the task details", async () => {
     useChatTask.mockReturnValue({
