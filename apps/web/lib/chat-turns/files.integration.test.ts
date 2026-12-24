@@ -291,7 +291,9 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     const o = await owner();
     const opened = vi.spyOn(await import("../python-workspace/sanitize"), "sanitizeFile");
     inOrder([{ text: "Old pond.\n\nIt costs 1,234.50 in all." }]);
-    const { lines } = await ask(o, "Write a haiku about a spreadsheet");
+    const { lines, id } = await ask(o, "Write a haiku about a spreadsheet");
+    // Its menu had sharing on it, so an older worker may not go on with it.
+    expect((await turnRowOf(id)).required_contract).toBe(FILES_CONTRACT);
     expect(lines.some((line) => line.type === "status" && line.status === "verifying")).toBe(false);
     expect((await last(o)).turn).not.toHaveProperty("checks");
     expect(opened).not.toHaveBeenCalled();
@@ -539,10 +541,15 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
       { text: "Saved." },
     ]);
     await ask(o, "Go");
+    // In a long chat a later reply no longer reads that one, so nothing in its history names the contract.
+    const forget = () =>
+      db().query("UPDATE chat_messages SET metadata_json=metadata_json-'contractEvidence'-'agentMessages' WHERE thread_id=$1 AND role='assistant'", [o.threadId]);
+    await forget();
     // Another reply shares what that one wrote, without running anything itself.
     inOrder([{ calls: [share("outputs/a.txt")] }, { text: "Attached." }]);
     const second = await ask(o, "Attach it");
     expect((await turnRowOf(second.id)).work_json).toMatchObject({ contracts: [contractId] });
+    await forget();
     // A third only has its text among the chat's documents. Its contract is deleted while it waits.
     inOrder([{ calls: [{ name: "ask_owner", input: { question: "Which part?", blocking: true } }] }, { text: "Fine." }]);
     const third = await ask(o, "Shorten it");
