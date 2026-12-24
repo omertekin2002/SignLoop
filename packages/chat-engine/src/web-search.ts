@@ -39,6 +39,9 @@ export type WebSearchConfig = {
   firecrawlApiKey?: string | null;
   geminiApiKey?: string | null;
   geminiModel?: string | null;
+  /** Ask Gemini, when it has a key, once Brave or Firecrawl fails or has no credits left. Off by
+   * default, so another caller's provider never changes by itself. */
+  geminiFallback?: boolean;
 };
 
 export class WebSearchError extends Error {
@@ -197,19 +200,20 @@ export async function searchWeb(
     );
   }
 
-  if (provider === "gemini") {
+  const askGemini = async (): Promise<WebSearchResponse> => {
     // Already wrapped in GeminiWebSearchError, which carries its own publicMessage.
     const grounded = await geminiGroundedSearch(trimmed, {
       signal: options?.signal,
       config: { apiKey: config?.geminiApiKey, model: config?.geminiModel },
     });
     return {
-      provider,
+      provider: "gemini",
       query: grounded.metadata.query || trimmed,
       results: grounded.metadata.sources,
       brief: grounded.brief,
     };
-  }
+  };
+  if (provider === "gemini") return askGemini();
 
   const signal = AbortSignal.any([
     AbortSignal.timeout(SEARCH_TIMEOUT_MS),
@@ -231,6 +235,7 @@ export async function searchWeb(
   } catch (error) {
     if (error instanceof WebSearchError) throw error;
     if (options?.signal?.aborted) throw error;
+    if (config?.geminiFallback && value(config.geminiApiKey)) return askGemini();
     const message = getErrorMessage(error);
     throw new WebSearchError(
       `${provider} search failed: ${message}`,

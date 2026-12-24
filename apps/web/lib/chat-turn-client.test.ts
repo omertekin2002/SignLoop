@@ -110,7 +110,7 @@ it.each([
   [404, "contract", "Contract not found"],
   [409, "conflict", "A reply is already running in this chat."],
   [409, "focus", "This chat is not about that contract."],
-  [409, "too_many", "Too many replies are in progress."],
+  [409, "too_many", "Three of your replies are unfinished."],
   [409, "closed", "This reply can't continue right now."],
   [503, undefined, "Chat is temporarily unavailable. Please try again shortly."],
 ])("keeps the words and the code of a %i %s refusal", async (status, code, error) => {

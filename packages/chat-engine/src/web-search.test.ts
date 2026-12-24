@@ -107,6 +107,21 @@ describe("searchWeb", () => {
     expect(result.results).toEqual([{ title: "T", url: "https://c.test/", snippet: "D" }]);
   });
 
+  it("asks Gemini when the search account has no credits left, but only where that is allowed", async () => {
+    configure({ FIRECRAWL_API_KEY: "fc-key", GEMINI_API_KEY: "g" });
+    vi.stubGlobal("fetch", vi.fn(async () => json({ error: "Insufficient credits" }, 402)));
+    await expect(searchWeb("contract law", { config })).rejects.toThrow("firecrawl search failed");
+    expect(geminiGroundedSearch).not.toHaveBeenCalled();
+    vi.mocked(geminiGroundedSearch).mockResolvedValue({
+      brief: "Brief", metadata: { query: "contract law", sources: [] },
+    } as never);
+    expect(await searchWeb("contract law", { config: { ...config, geminiFallback: true } })).toMatchObject({
+      provider: "gemini", brief: "Brief",
+    });
+    const noKey = { ...config, geminiApiKey: " ", geminiFallback: true };
+    await expect(searchWeb("contract law", { config: noKey })).rejects.toThrow("firecrawl search failed");
+  });
+
   it("drops duplicates and non-http entries, and caps the result count", async () => {
     configure({ BRAVE_SEARCH_API_KEY: "b" });
     const results = [

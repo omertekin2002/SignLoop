@@ -39,6 +39,7 @@ describe("chat engine tool settings", () => {
       firecrawlApiKey: "fc-key",
       geminiApiKey: "gemini-key",
       geminiModel: "gemini-2.5-pro",
+      geminiFallback: true,
     });
     expect(config.urlReaderConfig()).toEqual({
       firecrawlApiKey: "fc-key",
