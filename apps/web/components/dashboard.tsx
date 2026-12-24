@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -28,6 +29,8 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  CircleAlert,
+  CircleDot,
   Clock,
   FileText,
   FlaskConical,
@@ -99,6 +102,7 @@ import { UploadDialog } from "@/components/upload-dialog";
 import { NewProjectDialog } from "@/components/new-project-dialog";
 import type { SavedDraft } from "@/components/chat-task-choice";
 import { ChatPanel } from "@/components/chat-panel";
+import { useThreadActivity } from "@/components/use-thread-activity";
 import {
   ChatMatchExcerpt,
   ChatSearchField,
@@ -113,6 +117,8 @@ import {
   useIsolatedWorkspaceSearch,
   WorkspaceSearchInput,
 } from "@/components/contract-search";
+import { useUsage } from "@/lib/usage-client";
+import type { ThreadNews } from "@/lib/chat-turns/thread-news";
 import type {
   ChatSearchMatch,
   ContractSearchMatch,
@@ -143,7 +149,7 @@ interface Project {
   contextDocumentCount: number;
 }
 
-interface ChatThreadSummary {
+interface ChatThreadSummary extends ThreadNews {
   id: string;
   title: string;
   updatedAt: string;
@@ -336,11 +342,46 @@ function ModelSelector({
   );
 }
 
+/** How a chat's newest reply stands, in place of its message count. */
+function ThreadState({ news, children }: { news: ThreadNews; children: ReactNode }) {
+  if (news.activity === "working")
+    return (
+      <span className="inline-flex items-center gap-1.5">
+        <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden />
+        Working
+      </span>
+    );
+  if (news.activity === "needs_you")
+    return (
+      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+        <CircleDot className="size-3 text-highlight" aria-hidden />
+        Needs you
+      </span>
+    );
+  if (news.activity === "failed")
+    return (
+      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+        <CircleAlert className="size-3 text-destructive" aria-hidden />
+        Couldn’t finish
+      </span>
+    );
+  return news.unread ? (
+    <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+      <span className="size-2 rounded-full bg-primary-text" aria-hidden />
+      New reply
+    </span>
+  ) : (
+    children
+  );
+}
+
 type DashboardProps = {
   startTemporary?: boolean;
   initialTemporaryPrompt?: string;
   /** Open this saved chat (from a contract page's list of its chats). */
   focusThreadId?: string;
+  /** With `focusThreadId`: the reply to bring into view (from a notification). */
+  focusReplyId?: string;
   /** Open a new saved chat about this contract (from its page's "Ask about this contract"). */
   focusContractId?: string;
   /**
@@ -354,6 +395,7 @@ const Dashboard = ({
   startTemporary = false,
   initialTemporaryPrompt,
   focusThreadId: initialFocusThreadId,
+  focusReplyId,
   focusContractId: requestedFocusContractId,
   focusAsk: initialFocusAsk,
 }: DashboardProps) => {
@@ -514,6 +556,33 @@ const Dashboard = ({
     isLoadingError: chatThreadsFailed,
     refetch: refetchChatThreads,
   } = threadList;
+  const chatOnScreen =
+    activeTab === "chat" && !isTemporaryChatSelected ? selectedChatThreadId : null;
+  const hasTurns = Boolean(useUsage(canUseSavedWorkspace).data?.turns);
+  const activityOf = useThreadActivity(canUseSavedWorkspace && hasTurns);
+  /** What is new about a chat. The one on screen shows its own reply, so only its work is said. */
+  const newsOf = (thread: ChatThreadSummary): ThreadNews => {
+    const news = activityOf?.(thread.id) ?? thread;
+    return thread.id !== chatOnScreen
+      ? news
+      : news.activity === "failed"
+        ? {}
+        : { activity: news.activity };
+  };
+  const chatsWithNews = hasTurns
+    ? (chatThreads ?? []).filter((thread) => {
+        const { activity, unread } = newsOf(thread);
+        return thread.id !== chatOnScreen && (unread || activity === "needs_you");
+      }).length
+    : 0;
+  useEffect(() => {
+    if (!chatsWithNews) return;
+    const { title } = document;
+    document.title = `(${chatsWithNews}) ${title}`;
+    return () => {
+      document.title = title;
+    };
+  }, [chatsWithNews]);
   const renderLoadMore = (list: {
     hasNextPage: boolean;
     isFetchingNextPage: boolean;
@@ -1081,7 +1150,9 @@ const Dashboard = ({
       >
         <p className="truncate font-medium">{thread.title}</p>
         <p className="mt-0.5 text-caption">
-          {thread.taskActive ? "Task in progress" : <>{thread.messageCount} msg{thread.messageCount !== 1 ? "s" : ""}</>}
+          <ThreadState news={newsOf(thread)}>
+            {thread.taskActive ? "Task in progress" : <>{thread.messageCount} msg{thread.messageCount !== 1 ? "s" : ""}</>}
+          </ThreadState>
         </p>
         {search ? (
           <ChatMatchExcerpt match={thread.match} search={search} />
@@ -1395,9 +1466,21 @@ const Dashboard = ({
                 size="icon"
                 className="size-10 shrink-0 text-subtle-foreground [&_svg]:size-[19px]"
                 onClick={() => setSidebarOpen(true)}
-                aria-label="Open sidebar"
+                aria-label={
+                  chatsWithNews
+                    ? `Open sidebar. News in ${chatsWithNews} ${chatsWithNews === 1 ? "chat" : "chats"}`
+                    : "Open sidebar"
+                }
               >
-                <PanelLeft />
+                <span className="relative">
+                  <PanelLeft />
+                  {chatsWithNews ? (
+                    <span
+                      aria-hidden
+                      className="absolute -right-1 -top-1 size-2 rounded-full bg-primary-text"
+                    />
+                  ) : null}
+                </span>
               </Button>
               <Link href="/" className="flex items-center">
                 <SignLoopWordmark className="text-lg sm:text-xl" compact={canUseSavedWorkspace && activeTab === "chat"} />
@@ -1682,6 +1765,8 @@ const Dashboard = ({
                       : undefined
                   }
                   active={!isTemporaryChatSelected}
+                  onScreen={activeTab === "chat"}
+                  focusReplyId={selectedChatThreadId === initialFocusThreadId ? focusReplyId : undefined}
                   selectedThreadId={selectedChatThreadId}
                   focusContract={focusContract}
                   focusDraft={focusDraft}
@@ -1800,6 +1885,7 @@ export function DashboardFromUrl() {
   const [focus] = useState(() =>
     dashboardFocusFromSearchParams({
       thread: searchParams?.get("thread") ?? undefined,
+      reply: searchParams?.get("reply") ?? undefined,
       contract: searchParams?.get("contract") ?? undefined,
       analysis: searchParams?.get("analysis") ?? undefined,
       ask: searchParams?.get("ask") ?? undefined,

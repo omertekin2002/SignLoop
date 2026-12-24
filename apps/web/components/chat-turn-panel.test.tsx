@@ -893,3 +893,65 @@ it("announces each phase once, and never a chat's history", async () => {
   expect(said).toEqual(["Generating reply", "Working on your reply", "Reply ready"]);
   expect(within(status as HTMLElement).queryByText(/Found it/)).toBeNull();
 });
+
+describe("what its owner has seen", () => {
+  const run = (n: number) => `${n}`.repeat(8) + "-f71f-4ecd-a901-adbf24edbb8a";
+  const ended = (runId: string) => server.chat({ messages: [question, settled("Done.", { runId })] });
+
+  it("reports a reply once it is on screen in a focused tab, and only once", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    ended(run(1));
+    open();
+    expect(await screen.findByText("Done.")).toBeVisible();
+    expect(server.seen).toEqual([]);
+    focus.mockReturnValue(true);
+    await show(false);
+    expect(server.seen).toEqual([]);
+    await show(true);
+    expect(server.seen).toEqual([{ threadId: ids.thread, runId: run(1) }]);
+    await show(true);
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(server.seen).toHaveLength(1);
+  });
+
+  it("does not report a chat that another part of the workspace covers", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    ended(run(2));
+    open(ids.thread, { onScreen: false });
+    expect(await screen.findByText("Done.")).toBeInTheDocument();
+    expect(server.seen).toEqual([]);
+  });
+
+  it("reports each thing a live reply asks, but not its work", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    liveChat({ runId: run(3), answerText: "Half" });
+    const page = open();
+    expect(await screen.findByText("Half")).toBeVisible();
+    expect(server.seen).toEqual([]);
+    page.unmount();
+    const asked = (id: string) =>
+      liveChat({ runId: run(3), status: "needs_input", questions: [{ id, text: "Which one?", options: [], blocking: true }] });
+    asked("a");
+    const { client } = open();
+    await waitFor(() => expect(server.seen).toHaveLength(1));
+    asked("b");
+    await act(() => client.invalidateQueries());
+    await waitFor(() => expect(server.seen).toHaveLength(2));
+  });
+
+  it("brings the reply a notification names into view when it is not the newest", async () => {
+    const into = vi.fn();
+    Element.prototype.scrollIntoView = into;
+    server.chat({
+      messages: [
+        question,
+        settled("The first.", { runId: run(4) }),
+        message("q2", 3, "user", "And?"),
+        { ...settled("The second.", { runId: run(5) }), id: "a2", position: 4 },
+      ],
+    });
+    open(ids.thread, { focusReplyId: run(4) });
+    await waitFor(() => expect(into).toHaveBeenCalledOnce());
+    expect(into.mock.contexts[0]).toHaveTextContent("The first.");
+  });
+});

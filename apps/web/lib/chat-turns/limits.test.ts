@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 import {
+  ACTIVITY,
   BACKGROUND_HOST,
   EVENT_FLUSH_MS,
   EVENT_RETENTION_SECONDS,
@@ -10,6 +11,7 @@ import {
   LONG_WORK,
   MAX_DEFERRED_MS,
   MAX_QUEUED,
+  NOTICE,
   QUEUE_RETRY_SECONDS,
   TURN_ADMISSION,
   TURN_DISPATCH,
@@ -35,6 +37,8 @@ const VALUES = new Map<string, number>([
   ...flat("TURN_FOLLOW", TURN_FOLLOW),
   ...flat("TURN_LEASE", TURN_LEASE),
   ...flat("LONG_WORK", LONG_WORK),
+  ...flat("NOTICE", NOTICE),
+  ...flat("ACTIVITY", ACTIVITY),
   ["MAX_QUEUED", MAX_QUEUED],
   ["QUEUE_RETRY_SECONDS", QUEUE_RETRY_SECONDS],
   ["WRAP_UP_AT", WRAP_UP_AT],
@@ -68,5 +72,8 @@ it("leaves the request time to save and end before the function does", () => {
   // A fresh background host has room for the longest call another host may put off.
   expect(MAX_DEFERRED_MS).toBeLessThan(functionMs - hardReserveMs);
   expect(TURN_FOLLOW.streamMs).toBeLessThan(chatDuration * 1_000);
+  // The last thing a function does: wait for the page, then send.
+  expect(NOTICE.graceMs + NOTICE.sendMs).toBeLessThan(functionMs - INLINE_HOST.hardMs);
+  expect(NOTICE.graceMs + NOTICE.sendMs).toBeLessThan(hardReserveMs);
   expect(TURN_LEASE.renewMs * 3).toBeLessThan(TURN_LEASE.seconds * 1_000);
 });

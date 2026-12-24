@@ -89,6 +89,8 @@ export function createTurnServer() {
     reads: 0,
     created: 0,
     offline: false,
+    /** Replies the page said its owner looks at. */
+    seen: [] as { threadId: string; runId: unknown }[],
     onChat: (() => json({ error: "Unexpected" }, 500)) as Handler,
     onCommand: (() => json({ error: "Unexpected" }, 500)) as Handler,
     onQueue: (() => json({ ok: true })) as Handler,
@@ -152,6 +154,11 @@ export function createTurnServer() {
         return server.previews[preview]
           ? json({ data: server.previews[preview] })
           : json({ error: "This file is no longer available." }, 404);
+      const seen = /^\/api\/chat\/threads\/([\w-]+)\/seen$/.exec(url.pathname)?.[1];
+      if (seen) {
+        server.seen.push({ threadId: seen, runId: body.runId });
+        return json({ ok: true });
+      }
       const run = /^\/api\/chat\/runs\/([\w-]+)\/(events|commands)$/.exec(url.pathname);
       if (run?.[2] === "commands") {
         const command = { runId: run[1]!, commandId: String(body.commandId), type: (body.command as { type: string }).type, body: body.command as Record<string, unknown> };

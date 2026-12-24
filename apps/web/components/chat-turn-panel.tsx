@@ -65,6 +65,7 @@ import {
   useChatTurn,
   useTurnChanges,
 } from "@/components/use-chat-turn";
+import { useSeen } from "@/components/use-seen";
 import { usePrivacyAcknowledged } from "@/components/use-privacy-acknowledged";
 import {
   createChatImageUrls,
@@ -182,6 +183,7 @@ const LOST_SEND: ComposerProblem = {
 };
 const TITLE_REFRESH_MS = 5_000;
 const DOUBLE_CLICK_MS = 600;
+const SCROLL_AFTER_MS = 100;
 /** After a reply ended: how often, and how long, the page looks for the next message's reply. */
 const NEXT_LOOK_MS = 700;
 const NEXT_LOOKS = 8;
@@ -272,6 +274,8 @@ export type ChatTurnPanelProps = {
   selectedThreadId?: string | null;
   onThreadSelected?: (threadId: string | null) => void;
   active?: boolean;
+  onScreen?: boolean;
+  focusReplyId?: string;
   focusContract?: ChatThreadFocus | null;
   focusDraft?: string | null;
   copiedDraft?: { text: string };
@@ -284,6 +288,8 @@ export function ChatTurnPanel({
   selectedThreadId = null,
   onThreadSelected,
   active = true,
+  onScreen = true,
+  focusReplyId,
   focusContract = null,
   focusDraft,
   copiedDraft,
@@ -1525,6 +1531,36 @@ export function ChatTurnPanel({
       void editQueue(item, { type: "queue_send_now", itemId: item.id });
     },
   };
+
+  const last = savedMessages?.at(-1);
+  useSeen({
+    threadId,
+    // A reply that waits for its owner is seen with each thing it asks, and one that ended once.
+    runId: shown
+      ? shown.turn.status === "needs_input"
+        ? shown.turn.runId
+        : null
+      : (last?.turn?.runId ?? null),
+    state: shown
+      ? [...shown.turn.approvals.map((item) => item.operationId), ...shown.turn.questions.map(({ id }) => id)].join()
+      : "ended",
+    onScreen: active && onScreen && !isHydrating,
+  });
+  // A notification names the reply it is about, which need not be the newest any more.
+  const wanted = useRef(focusReplyId);
+  const loaded = Boolean(detail);
+  useEffect(() => {
+    const reply = wanted.current;
+    if (!reply || !loaded) return;
+    wanted.current = undefined;
+    // After the message list has scrolled to its end.
+    const timer = setTimeout(() => {
+      const found = document.querySelector(`[data-message-id="${turnMessageId(reply)}"]`);
+      if (found && found !== [...document.querySelectorAll("[data-message-id]")].at(-1))
+        found.scrollIntoView({ block: "start" });
+    }, SCROLL_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [loaded]);
 
   const threadFocus = threadId ? focusHere : null;
   const scopeFocus = threadFocus ?? newFocus;

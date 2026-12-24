@@ -1296,3 +1296,89 @@ describe("reading the URL on the client", () => {
     expect(savedPanel()?.focusContract).toEqual({ contractId, title: "Office lease" });
   });
 });
+
+describe("what the chat list says about each chat", () => {
+  const usage = (turns?: object) => ({
+    data: { account: { limit: 30, used: 1, remaining: 29, resetAt: "2099-01-01T00:00:00Z", concurrency: { limit: 4, inUse: 0 } }, service: "ok", shared: [], ...(turns ? { turns } : {}) },
+  });
+  const chats: Row[] = [{ id: "open", title: "Open chat" }, { id: "b", title: "Report" }, { id: "c", title: "Lease" }, { id: "d", title: "Quiet" }];
+  function serve(state: { threads: object[]; busy: boolean }, turns: object | undefined = {}, listed: object = {}) {
+    const asked: string[] = [];
+    mocks.get.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url, "https://app.test");
+      asked.push(pathname);
+      if (pathname === "/settings") return { data: { primaryModel: "model", availablePrimaryModels: ["model"] } };
+      if (pathname === "/usage") return usage(turns);
+      if (pathname === "/chat/threads/activity") return { data: { data: structuredClone(state) } };
+      if (pathname === "/chat/threads") {
+        const list = page(chats);
+        return { data: { ...list.data, data: list.data.data.map((row) => ({ ...row, ...listed })) } };
+      }
+      return page([]);
+    });
+    return asked;
+  }
+  const row = (title: string) => screen.getByRole("button", { name: new RegExp(`^${title}`) });
+
+  it("shows work, a new reply and what needs its owner, and counts the news in the tab's title", async () => {
+    document.title = "SignLoop";
+    const state = {
+      threads: [{ id: "open", unread: true }, { id: "b", activity: "working" }, { id: "c", activity: "needs_you" }] as object[],
+      busy: true,
+    };
+    serve(state);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    await openDashboard(client);
+    await waitFor(() => expect(row("Report")).toHaveTextContent("Working"));
+    expect(row("Lease")).toHaveTextContent("Needs you");
+    expect(row("Quiet")).toHaveTextContent("2 msgs");
+    // The chat on screen shows its own reply.
+    expect(row("Open chat")).toHaveTextContent("2 msgs");
+    expect(document.title).toBe("(1) SignLoop");
+
+    state.threads = [{ id: "b", unread: true }, { id: "c", activity: "failed", unread: true }];
+    state.busy = false;
+    const lists = () => mocks.get.mock.calls.filter(([url]) => String(url).startsWith("/chat/threads?")).length;
+    const before = lists();
+    await act(() => client.invalidateQueries({ queryKey: ["chat-threads", "activity"] }));
+    await waitFor(() => expect(row("Report")).toHaveTextContent("New reply"));
+    expect(row("Lease")).toHaveTextContent("Couldn’t finish");
+    expect(document.title).toBe("(2) SignLoop");
+    // A reply that ended changes the list too: its order, its title, its count.
+    await waitFor(() => expect(lists()).toBe(before + 1));
+    await userEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    expect(screen.getByRole("button", { name: "Open sidebar. News in 2 chats" })).toBeVisible();
+    cleanup();
+    expect(document.title).toBe("SignLoop");
+  });
+
+  it("asks nothing more for an account without turns, and lists its chats as before", async () => {
+    const asked = serve({ threads: [], busy: false }, undefined);
+    // `undefined` would take the default.
+    mocks.get.mockImplementation(((inner) => async (url: string) => (url === "/usage" ? usage() : inner(url)))(mocks.get.getMockImplementation()!));
+    await openDashboard();
+    await waitFor(() => expect(row("Report")).toHaveTextContent("2 msgs"));
+    expect(asked).not.toContain("/chat/threads/activity");
+    expect(screen.queryByText(/Working|New reply/)).toBeNull();
+    cleanup();
+    serve({ threads: [], busy: false }, undefined, { taskActive: true });
+    mocks.get.mockImplementation(((inner) => async (url: string) => (url === "/usage" ? usage() : inner(url)))(mocks.get.getMockImplementation()!));
+    await openDashboard();
+    await waitFor(() => expect(row("Report")).toHaveTextContent("Task in progress"));
+  });
+
+  it("opens the reply a notification names", async () => {
+    serve({ threads: [], busy: false });
+    const thread = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+    const reply = "33e3e947-f71f-4ecd-a901-adbf24edbb8a";
+    mocks.searchParams = new URLSearchParams({ thread, reply });
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <DashboardFromUrl />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(mocks.chatPanel).toHaveBeenCalledWith(expect.objectContaining({ selectedThreadId: thread, focusReplyId: reply, onScreen: true })),
+    );
+  });
+});

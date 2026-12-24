@@ -200,6 +200,14 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 | 2,000 | `TURN_LEASE.watchMs` | between checks that the host still holds its turn |
 | 15 | `TURN_LEASE.graceSeconds` | recovery is due this long after a lease ends |
 | 0.8 | `WRAP_UP_AT` | share of the active time after which the model is asked to finish |
+| 5,000 | `NOTICE.graceMs` | a focused page has this long to say it shows the chat before a notification is sent |
+| 5,000 | `NOTICE.sendMs` | one request to a push service |
+| 7,200 | `NOTICE.maxAgeSeconds` | older news is not sent any more |
+| 86,400 | `NOTICE.ttlSeconds` | how long a push service keeps a message for a device that is off |
+| 8 | `NOTICE.batch` | notifications one sweep makes up for |
+| 10 | `NOTICE.browsers` | browsers of one account that get them; one more replaces the oldest |
+| 200 | `ACTIVITY.threads` | newest chats whose state the chat list asks for |
+| 180 | `ACTIVITY.busySeconds` | how long after its host's lease a turn still counts as being worked on |
 | 400 | `EVENT_FLUSH_MS` | streamed text is saved at least this often |
 | 15,000 | `HEARTBEAT_MS` | between keep-alive lines on a quiet stream |
 | 3,600 | `EVENT_RETENTION_SECONDS` | a finished turn's event log is deleted after an hour |

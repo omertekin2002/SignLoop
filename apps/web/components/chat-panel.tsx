@@ -156,6 +156,10 @@ type ChatPanelProps = {
   onCopyDraft?: (draft: SavedDraft) => void;
   onPromotedThread?: (result: { threadId: string; draft: SavedDraft }) => void;
   active?: boolean;
+  /** False while another part of the workspace covers the chat. */
+  onScreen?: boolean;
+  /** Saved chat only: the unified turn to bring into view once. */
+  focusReplyId?: string;
   onContentChange?: (hasContent: boolean) => void;
   /**
    * Saved chat only: the contract a new chat is about. It applies until the chat's first message
@@ -259,6 +263,8 @@ function SavedChat(props: ChatPanelProps) {
       selectedThreadId={props.selectedThreadId}
       onThreadSelected={props.onThreadSelected}
       active={props.active}
+      onScreen={props.onScreen}
+      focusReplyId={props.focusReplyId}
       focusContract={props.focusContract}
       focusDraft={props.focusDraft}
       copiedDraft={props.copiedDraft}
