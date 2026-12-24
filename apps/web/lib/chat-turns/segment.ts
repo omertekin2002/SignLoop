@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { extname } from "node:path";
 import { getChatDocumentsForUser } from "@/lib/server-db";
 import type { ModelMessage } from "ai";
 import type { OutboundRequest } from "@repo/chat-engine";
@@ -66,7 +65,7 @@ import {
   workspaceExtension,
   type WorkspaceTurn,
 } from "@/lib/python-workspace/tools";
-import type { RefusedShare, SharingTurn } from "@/lib/turn-files/share";
+import type { SharingTurn } from "@/lib/turn-files/share";
 import { SHARING } from "@/lib/turn-files/limits";
 import { countShared, FULL } from "@/lib/turn-files/versions";
 import { effortExtension } from "@/lib/turn-tools/effort-tool";
@@ -279,7 +278,7 @@ function workspaceOf(
   };
 }
 
-/** Sharing files, in a turn that may: each shown at once, and each refused one kept as still owed. */
+/** Sharing files, in a turn that may: each shown at once. */
 export function sharingOf(
   { session, emit }: Pick<SegmentInput, "session" | "emit">,
   setup: TurnWork["setup"],
@@ -287,10 +286,6 @@ export function sharingOf(
   room?: SharingTurn["room"],
 ): SharingTurn | undefined {
   if (!setup?.files || !setup.python) return undefined;
-  const keep = (refusedShares: RefusedShare[]) => {
-    session.work = { ...session.work, refusedShares };
-  };
-  const owed = () => session.work.refusedShares ?? [];
   return {
     lease: session.lease,
     ...(room ? { room } : {}),
@@ -298,28 +293,14 @@ export function sharingOf(
       rememberContracts(session, contracts);
       onContracts(contracts);
     },
-    onShared: (file, path, writtenAt) => {
-      emit({ type: "file", file });
-      // It takes the place of one that was refused: the same file, or else one of its kind that was
-      // written since. Another file of the step, or one shared again, replaces nothing.
-      const kind = extname(file.name).toLowerCase();
-      const list = owed();
-      const same = list.findIndex((item) => item.path === path || item.name === file.name);
-      const at = same >= 0 ? same : list.findIndex(
-        (item) => extname(item.path).toLowerCase() === kind && writtenAt && item.at && writtenAt.getTime() > Date.parse(item.at),
-      );
-      if (at >= 0) keep(list.filter((_, index) => index !== at));
-    },
+    onShared: (file) => emit({ type: "file", file }),
     refusedContent: () => session.work.refusedContent ?? [],
-    onRefused: (item, content) => {
-      keep([...owed().filter(({ path }) => path !== item.path), item].slice(-MAX_OWED));
-      const known = session.work.refusedContent ?? [];
-      if (content)
-        session.work = { ...session.work, refusedContent: [...known.filter(({ digest }) => digest !== content.digest), content] };
+    onRefused: (content) => {
+      const others = (session.work.refusedContent ?? []).filter(({ digest }) => digest !== content.digest);
+      session.work = { ...session.work, refusedContent: [...others, { ...content, inbox: Math.max(session.heard, session.work.consumedInbox) }] };
     },
   };
 }
-const MAX_OWED = 20;
 
 /** What changed in the turn's cells, apart from their numbers: a cell that only repeats is no progress. */
 const cellsKey = ({ cells = [] }: LiveTurn) =>
@@ -394,7 +375,6 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
       });
     const nextWork: TurnWork = {
       ...work,
-      ...(session.work.refusedShares ? { refusedShares: session.work.refusedShares } : {}),
       ...(session.work.refusedContent ? { refusedContent: session.work.refusedContent } : {}),
       faults: 0,
       checkpoint: {

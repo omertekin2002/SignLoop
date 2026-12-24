@@ -45,13 +45,17 @@ const sentences = (text: string) =>
     .replace(/^>.*$/gmu, " ")
     .split(/(?<=[.!?])\s+|\n+/u);
 
+/** Whether the answer says that something of this kind was done. */
+export const claims = (answer: string, kind: Kind): boolean =>
+  sentences(answer).some((sentence) => CLAIM.test(sentence) && !UNDONE.test(sentence) && NOUNS[kind].test(sentence));
+
 export function commitmentGaps(input: {
   /** The question and every message the owner added, newest last. */
   requests: readonly string[];
   answer: string;
   actions: readonly Pick<TurnAction, "tool" | "state">[];
   files: number;
-  /** Files that were asked for are compared elsewhere (verify.ts), which reads requests more closely. */
+  /** What is asked and said of files is compared elsewhere (verify.ts), with the files themselves. */
   filesChecked?: boolean;
   /** The replies this one goes on from, whose requests still stand. */
   earlier?: { requests: readonly string[]; actions: readonly Pick<TurnAction, "tool" | "state">[]; files: number };
@@ -61,30 +65,26 @@ export function commitmentGaps(input: {
   first: boolean;
 }): string[] {
   const { answer, actions } = input;
-  const did = (kind: Kind, ...states: TurnAction["state"][]) =>
+  const { earlier } = input;
+  const did = (kind: Kind) =>
+    kind === "file" ? input.files > 0 : actions.some(({ tool }) => tool === kind);
+  const didBefore = (kind: Kind) =>
+    kind === "file" ? Boolean(earlier?.files) : Boolean(earlier?.actions.some(({ tool }) => tool === kind));
+  /** What was tried in this reply decides. Where nothing was, what the replies before it did counts. */
+  const receipt = (kind: Kind) =>
     kind === "file"
-      ? input.files > 0
-      : actions.some(
-          ({ tool, state }) =>
-            tool === kind && (!states.length || states.includes(state)),
-        );
-  const kinds = Object.keys(NOUNS) as Kind[];
-  const claims = sentences(answer).filter(
-    (sentence) => CLAIM.test(sentence) && !UNDONE.test(sentence),
-  );
-  const claimed = kinds.filter(
-    (kind) =>
-      !did(kind, "succeeded") &&
-      claims.some((sentence) => NOUNS[kind].test(sentence)),
-  );
+      ? did(kind) || didBefore(kind)
+      : (did(kind) ? actions : (earlier?.actions ?? [])).some(({ tool, state }) => tool === kind && state === "succeeded");
+  const kinds = (Object.keys(NOUNS) as Kind[]).filter((kind) => kind !== "file" || !input.filesChecked);
+  const claimed = kinds.filter((kind) => !receipt(kind) && claims(answer, kind));
   const missing = input.first
     ? kinds.filter(
         (kind) =>
           !claimed.includes(kind) &&
-          (kind === "file" ? !input.filesChecked : input.canWrite) &&
+          (kind === "file" || input.canWrite) &&
           !did(kind) &&
-          !(kind === "file" ? input.earlier?.files : input.earlier?.actions.some(({ tool }) => tool === kind)) &&
-          [...(input.earlier?.requests ?? []), ...input.requests].some((request) =>
+          !didBefore(kind) &&
+          [...(earlier?.requests ?? []), ...input.requests].some((request) =>
             sentences(request).some(
               (sentence) => ASKED[kind].test(sentence) && !REFUSING.test(sentence),
             ),
@@ -104,4 +104,35 @@ export function commitmentGaps(input: {
       (kind) => `The user asked for ${LABELS[kind]}, and no tool was called for it.`,
     ),
   ];
+}
+
+const COUNTS: Record<string, number> = { both: 2, two: 2, three: 3, four: 4, five: 5, ikisi: 2, üçü: 3 };
+const COUNTED =
+  /\b(both|two|three|four|five)(?: of them)?(?: (?:separate )?(?:files?|documents?|pdfs?|spreadsheets?|versions|schedules|letters|charts))?(?: are)?(?: now)? attached\b(?! to\b)|\battached (?:the )?(both|two|three|four|five)\b|(?:^|\s)(ikisi|üçü)(?: de)? ekte/iu;
+/** The answer hands something over itself. "The lease is attached" can also mean what its owner sent. */
+const HANDS_OVER = /^\W*(?:(?:it|they|both)(?:['’]s| is| are)? )?(?:now )?attached\b(?! to\b)|\bI(?:['’]ve| have)?(?: now| just| also)? attached\b/iu;
+const MAY_HAND_OVER = /\b(?:is|are) (?:now )?attached\b(?! to\b)|\bekte\b/iu;
+const FILE_NAME = /[\p{L}\p{N}_][\p{L}\p{N}_.-]*\.(?:pdf|docx|xlsx|pptx|csv|tsv|txt|md|json|xml|html|svg|zip|png|jpe?g|webp|py)\b/giu;
+/** Another reply, or what its owner sent. */
+const ELSEWHERE = /\b(?:above|you|your|yours)\b|\byukarıda/iu;
+
+/**
+ * What the answer says it hands over and does not: `delivered` are the names of the files this reply and
+ * those it goes on from gave their owner, one for each file, and `others` of every other file of the chat.
+ */
+export function fileClaimGaps(answer: string, delivered: readonly string[], others: readonly string[]): { count?: number; name?: string }[] {
+  const has = (name: string) => [...delivered, ...others].some((known) => known.toLowerCase().endsWith(name.toLowerCase()));
+  const gaps: { count?: number; name?: string }[] = [];
+  let empty = false;
+  for (const sentence of sentences(answer)) {
+    if (UNDONE.test(sentence) || ELSEWHERE.test(sentence)) continue;
+    const counted = COUNTED.exec(sentence);
+    const count = counted ? COUNTS[(counted[1] ?? counted[2] ?? counted[3])!.toLowerCase()]! : 0;
+    const hands = HANDS_OVER.test(sentence);
+    if (delivered.length && count > delivered.length) gaps.push({ count });
+    if (count || hands || MAY_HAND_OVER.test(sentence))
+      for (const [name] of sentence.matchAll(FILE_NAME)) if (!has(name)) gaps.push({ name });
+    empty ||= !delivered.length && (count > 0 || hands || (!others.length && (MAY_HAND_OVER.test(sentence) || claims(sentence, "file"))));
+  }
+  return empty && !gaps.length ? [{}] : gaps;
 }

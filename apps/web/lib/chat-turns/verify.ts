@@ -13,7 +13,6 @@ import {
   asksWhatToMake,
   deliverableLabel,
   mentions,
-  provides,
   requestedOutputs,
   sentencesOf,
   unanswered,
@@ -21,10 +20,11 @@ import {
 } from "@/lib/turn-files/deliverables";
 import { figuresInOutput } from "@/lib/turn-files/figures";
 import { CHECKS } from "@/lib/turn-files/limits";
-import { fileLinks, plainWords, rewriteLinks, versionFor } from "@/lib/turn-files/links";
+import { fileLinks, plainWords, rewriteLinks, versionFor, type FileLink } from "@/lib/turn-files/links";
 import { reviewReply } from "@/lib/turn-files/review";
 import { shareFiles, type SharingTurn } from "@/lib/turn-files/share";
 import { filesOfRun } from "@/lib/turn-files/versions";
+import { fileClaimGaps } from "./commitments";
 import type { Earlier } from "./line";
 import type { TurnSession } from "./segment";
 import type { TurnReview } from "./types";
@@ -76,8 +76,15 @@ async function sourcesOf(runId: string) {
   );
   return new Map(rows.map(({ id, ...source }) => [id, source]));
 }
-const knownFiles = async (threadId: string) =>
-  new Set((await sql.query<{ id: string }>("SELECT id FROM chat_files WHERE thread_id=$1", [threadId])).rows.map(({ id }) => id));
+type ChatFile = { id: string; name: string };
+const chatFiles = async (threadId: string): Promise<ChatFile[]> =>
+  (await sql.query<ChatFile>("SELECT id, filename AS name FROM chat_files WHERE thread_id=$1", [threadId])).rows;
+/** One name for each file, whatever number of versions it has. */
+const namesOnce = (files: readonly { name: string; family: string }[]) => [...new Map(files.map(({ family, name }) => [family, name])).values()];
+const namesOf = (chat: readonly ChatFile[], less: readonly { name: string }[]) => {
+  const names = new Set(less.map(({ name }) => name));
+  return chat.map(({ name }) => name).filter((name) => !names.has(name));
+};
 
 /** What the reply's cells printed and showed, and how many ran. */
 async function cellOutputs(runId: string): Promise<{ texts: string[]; ran: number }> {
@@ -118,7 +125,8 @@ async function shareLinked(answer: string, shared: readonly Shared[], sharing: S
   const links = fileLinks(answer);
   if (!links.length) return;
   const { threadId } = sharing.lease;
-  const [files, known] = await Promise.all([currentFiles(threadId), knownFiles(threadId)]);
+  const [files, chat] = await Promise.all([currentFiles(threadId), chatFiles(threadId)]);
+  const known = new Set(chat.map(({ id }) => id));
   const there = new Set(
     links.flatMap((link) => {
       const found = versionFor(link, files, named(shared));
@@ -170,7 +178,7 @@ type CheckInput = {
   /** The question and every message the owner added, newest last. */
   requests: readonly string[];
   /** What the turns it goes on from delivered. Their requests are among `requests`. */
-  earlier: Pick<Earlier, "runs" | "files" | "charts">;
+  earlier: Pick<Earlier, "runs" | "files" | "cells" | "charts">;
   /** Absent without a workspace. */
   sharing: SharingTurn | undefined;
   signal: AbortSignal;
@@ -191,10 +199,19 @@ export async function checkReply(input: CheckInput): Promise<CheckedReply | null
   const wanted = requestedOutputs(requests);
   const cells = turn.cells?.length ? await cellOutputs(lease.id) : { texts: [], ran: 0 };
   const figures = figuresInOutput(answer, cells.texts);
-  const owed = work.refusedShares ?? [];
+  const refused = (work.refusedContent ?? []).filter(({ inbox }) => inbox === work.consumedInbox);
   const links = fileLinks(answer);
-  const claimsRun = !cells.ran && CLAIMS_RUN.test(answer);
-  if (!turn.files.length && !wanted.length && !figures.length && !owed.length && !links.length && !claimsRun) return null;
+  const claimsRun = !cells.ran && !input.earlier.cells && CLAIMS_RUN.test(answer);
+  const charts = input.earlier.charts + (turn.cells ?? []).flatMap(({ displays }) => displays.filter(({ kind }) => kind === "image")).length +
+    (/!\[Generated image\]\(/.test(answer) ? 1 : 0);
+  /** What the owner has of this reply: a chart on the page is handed over too. */
+  const inHand = (files: readonly { name: string; family: string }[]) => [...namesOnce(files), ...Array<string>(charts).fill("")];
+  if (!turn.files.length && !wanted.length && !figures.length && !refused.length && !links.length && !claimsRun) {
+    // Only what the answer says of files is left. Mostly it says nothing, or what is so.
+    const delivered = inHand(input.earlier.files);
+    if (!fileClaimGaps(answer, delivered, []).length) return null;
+    if (!fileClaimGaps(answer, delivered, namesOf(await chatFiles(lease.threadId), input.earlier.files)).length) return null;
+  }
   input.onStart();
 
   const list = async (): Promise<Shared[]> => {
@@ -205,11 +222,13 @@ export async function checkReply(input: CheckInput): Promise<CheckedReply | null
   const shared = await list();
   const passed: string[] = [];
   const broken: Gap[] = [];
-  for (const { file } of shared) {
+  // A later version takes the place of an earlier one.
+  const newest = new Map(shared.map((item) => [item.family, item]));
+  for (const { file, family } of shared) {
     signal.throwIfAborted();
     const problem = await problemOf(session, file);
     if (!problem) passed.push(file.id);
-    else
+    else if (newest.get(family)?.file.id === file.id)
       broken.push({
         model: "A shared file did not pass its check. Make it again and share it.",
         details: { file: file.name, problem },
@@ -217,12 +236,14 @@ export async function checkReply(input: CheckInput): Promise<CheckedReply | null
       });
   }
 
+  const before: Earlier["files"] = [];
+  for (const file of input.earlier.files)
+    // A reply that ended without a check, as after a wait nobody answered, still delivered its files.
+    if (file.check !== "unchecked" || !(await problemOf(session, file))) before.push(file);
   const sound = [
-    ...input.earlier.files,
+    ...before,
     ...shared.filter(({ file }) => passed.includes(file.id)).map(({ file, family }) => ({ name: file.name, family })),
   ];
-  const charts = input.earlier.charts + (turn.cells ?? []).flatMap(({ displays }) => displays.filter(({ kind }) => kind === "image")).length +
-    (/!\[Generated image\]\(/.test(answer) ? 1 : 0);
   const waits = !input.interim && (asksWhatToMake(answer) || turn.questions.some(({ answer: given, withdrawn }) => given === undefined && !withdrawn));
   const open = waits ? [] : unanswered(wanted, sound, charts);
   const missing = [...new Set(open)].map((kind): Gap => {
@@ -238,22 +259,43 @@ export async function checkReply(input: CheckInput): Promise<CheckedReply | null
       ...(!input.interim && explains(answer, kind) ? { explained: true as const } : {}),
     };
   });
-  // A refused file is owed as well, unless it is one of those that are missing.
-  const absent = [...open];
-  const refused = (session.work.refusedShares ?? [])
-    .filter(({ name }) => {
-      const at = absent.findIndex((kind) => provides(kind, name));
-      if (at >= 0) absent.splice(at, 1);
-      return at < 0;
-    })
-    .map(({ name, reason }): Gap => ({
-      model: "A file could not be shared. Correct it and share it, or make another.",
-      details: { file: name, reason },
-      owner: `${name} could not be shared`,
-    }));
+  const chat = await chatFiles(lease.threadId);
+  // One that did not pass its check is there, and has a gap of its own.
+  const there = [...before, ...named(shared)];
+  const have = inHand(there).length;
+  const said = fileClaimGaps(answer, inHand(there), namesOf(chat, there)).flatMap(({ count, name }): Gap[] => {
+    if (name) return [{ model: "The answer says that a file is attached, and there is none of that name.", details: { file: name }, owner: `${name} is not attached` }];
+    // What was ordered and is missing says it already.
+    if (missing.length) return [];
+    const words = count ? `${count} files are attached, and there ${have === 1 ? "is" : "are"} ${have || "none"}` : "a file is attached, and there is none";
+    return [{ model: `The answer says that ${words}.`, owner: `it says that ${words}` }];
+  });
+  const known = new Set(chat.map(({ id }) => id));
+  const contents = links.length ? await currentFiles(lease.threadId) : [];
+  const addressOf = (link: FileLink) => {
+    const found = versionFor(link, contents, named(shared));
+    return found && known.has(found.id)
+      ? savedChatFile({ id: found.id, name: "", mediaType: "", size: 0 } as ChatFileInfo, lease.threadId).url!
+      : null;
+  };
+  // Nothing at all came of it: a link that leads nowhere, or an edit that was refused for its base.
+  const dead = links.find((link) => !addressOf(link));
+  const nothing: Gap[] =
+    have || missing.length || said.length
+      ? []
+      : dead
+        ? [{ model: "The answer links to a file that is not attached. Share it, or say that there is none.", details: { file: dead.path }, owner: "a file it links to is not attached" }]
+        : refused.length
+          ? [{
+              model: "The changed file was refused because of the version it was made from, and nothing took its place.",
+              owner: "the changed file was not delivered",
+              ...(EXPLAINS.test(answer) ? { explained: true as const } : {}),
+            }]
+          : [];
   const gaps = [
     ...missing,
-    ...refused,
+    ...said,
+    ...nothing,
     ...broken,
     ...(claimsRun
       ? [{ model: "The answer says that code was run, but none ran in this reply.", owner: "it mentions code that did not run" }]
@@ -275,14 +317,6 @@ export async function checkReply(input: CheckInput): Promise<CheckedReply | null
     for (const problem of problems ?? [])
       gaps.push({ model: "A second reader found something wrong with the result. Correct it if that is so.", details: { found: problem }, owner: problem.replace(/[.\s]+$/, "") });
   }
-  const known = links.length || /\/api\/chat\/threads\//.test(answer) ? await knownFiles(lease.threadId) : new Set<string>();
-  const contents = links.length ? await currentFiles(lease.threadId) : [];
-  const addressOf = (link: Parameters<typeof versionFor>[0]) => {
-    const found = versionFor(link, contents, named(shared));
-    return found && known.has(found.id)
-      ? savedChatFile({ id: found.id, name: "", mediaType: "", size: 0 } as ChatFileInfo, lease.threadId).url!
-      : null;
-  };
   return { gaps, missing: open.length > 0, passed, record, link: (text) => rewriteLinks(text, addressOf, lease.threadId, known) };
 }
 

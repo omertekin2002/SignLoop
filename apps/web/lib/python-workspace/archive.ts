@@ -19,13 +19,15 @@ export const ARCHIVE_LIMITS = {
   entries: 10_000,
   bytes: 256 * 1024 * 1024,
   ratio: 100,
+  /** How often a sound file's parts are read while it is checked, at most. */
+  reads: 4,
 } as const;
 const BROKEN = "The file is damaged and cannot be opened.";
 const BOMB = "The archive unpacks to far more than its size.";
 
 export type Archive = {
   names: string[];
-  /** Every read counts towards the archive's limit. */
+  /** A part can be named by many others. All reads together stay within a few times what the archive holds. */
   read: (name: string) => Buffer;
   has: (name: string) => boolean;
 };
@@ -34,7 +36,8 @@ const END = 0x06054b50;
 const DIRECTORY = 0x02014b50;
 const LOCAL = 0x04034b50;
 
-export function openZip(data: Buffer): Archive {
+/** `room` is what archives inside one another may unpack to together. */
+export function openZip(data: Buffer, room?: { bytes: number }): Archive {
   must(data.length >= 22 && data.readUInt32LE(0) === LOCAL, BROKEN);
   let tail = data.length - 22;
   const first = Math.max(0, tail - 65_535);
@@ -76,6 +79,11 @@ export function openZip(data: Buffer): Archive {
     offset += 46 + length + data.readUInt16LE(offset + 30) + data.readUInt16LE(offset + 32);
   }
   must(claimed <= Math.max(1024 * 1024, data.length * ARCHIVE_LIMITS.ratio), BOMB);
+  if (room) {
+    room.bytes -= claimed;
+    must(room.bytes >= 0, BOMB);
+  }
+  let left = claimed * ARCHIVE_LIMITS.reads + 1024 * 1024;
   return {
     names: [...entries.keys()].filter((name) => !name.endsWith("/")),
     has: (name) => entries.has(name),
@@ -83,6 +91,8 @@ export function openZip(data: Buffer): Archive {
       const entry = entries.get(name);
       must(entry, `The file lacks its part ${name}.`);
       const { at, method, crc, packed, size } = entry;
+      left -= size;
+      must(left >= 0, "The file uses one of its parts too often.");
       must(at + 30 <= data.length && data.readUInt32LE(at) === LOCAL, BROKEN);
       const start = at + 30 + data.readUInt16LE(at + 26) + data.readUInt16LE(at + 28);
       must(start + packed <= data.length, BROKEN);

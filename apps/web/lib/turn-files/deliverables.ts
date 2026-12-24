@@ -86,6 +86,12 @@ const wantAt = new RegExp(`^${FILLER}${WANT}`, "iu");
 const ELSEWHERE =
   /\b(?:that|which|who|whose|where|when|while|because|since|if|unless|whether|before|after|until|how|why|asking|requiring|requesting|telling|saying|stating|explaining|reminding|about|shall|must|should|would|has to|have to|had|was|were|is|are|(?:to|for) (?=(?:parse|open|read|check|convert|be|send|file|show|explain|deliver|return|create|make|use|ask|tell|remind|review|compare|redact|edit|sign|print|process|extract|import)\b))/iu;
 
+/** After "I need a PDF". What somebody needs is often somebody else's to make: "from the landlord", "by
+ * March". Only words about what is in it are taken. */
+const END_WANT = "(?=$|[.;:!)]|, *(?:please|and)\\b|\\s+(?:and|plus|please|of|with|listing|showing|containing|covering|explaining|comparing|tracking|summari[sz]ing|that (?:shows|lists|explains|compares|tracks))\\b)";
+/** A deck can stand behind a house. */
+const BARE_DECK = /^(?:an? )?(?:(?!slide|pitch)\w+ )?decks?\b/iu;
+
 const NUMBERS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
 const countOf = (word: string) => {
   const n = /^\d+$/.test(word) ? Number(word) : NUMBERS.indexOf(word.toLowerCase()) + 1;
@@ -104,7 +110,7 @@ const END_IN = "(?=$|[,.;:!?)]|\\s+(?:and|or|so|for|please|then|next|today|tomor
 /** "In a word" asks for brevity: the program's name alone is a file only without an article. */
 const articled = (kind: Deliverable) => (kind === "word" ? "(?:word (?:documents?|files?|docs?|versions?)|docx(?: files?)?)" : nounOf(kind));
 
-const OBJECT = NAMES.map((kind) => ({
+const objects = (END: string) => NAMES.map((kind) => ({
   kind,
   // "a one-page PDF summary", "two separate PDFs", "slides", "the spreadsheet we discussed"
   counted: new RegExp(`^${DETERMINED}(?: (?!(?:of|for|from|in|on|about|with|to|and|or|plus|an?|one|two|three)(?= ))[^\\s,.;:!?]+){0,4}? ${articled(kind)}(?: (?:${AS_FILE}))?${END}`, "iu"),
@@ -113,7 +119,12 @@ const OBJECT = NAMES.map((kind) => ({
   in: new RegExp(`\\bin (?:(?:an? |one )(?:[a-z-]+ )?${articled(kind)}|(?:(?!an?\\b|one\\b|the\\b)[a-z-]+ )?${nounOf(kind)})(?: format)?${END_IN}`, "iu"),
   asOnly: new RegExp(`\\bas (?:(?:an? |one )(?:(?!single\\b)[a-z-]+ )?${articled(kind)}|(?:(?!an?\\b|one\\b|the\\b|single\\b)[a-z-]+ )?${nounOf(kind)})(?: format)?${END}`, "iu"),
   into: new RegExp(`\\b(?:into|to) (?:(?:an? |one )(?:[a-z-]+ )?${articled(kind)}|(?:(?!an?\\b|one\\b|the\\b)[a-z-]+ )?${nounOf(kind)})(?: format)?${END}`, "iu"),
+  // "I need the signed agreement converted to PDF"
+  converted: new RegExp(`\\bconverted (?:in)?to (?:an? )?${nounOf(kind)}${END}`, "iu"),
 }));
+const OBJECT = objects(END);
+/** A website is what many contracts are about, so a wish for one says nothing. */
+const WANTED = objects(END_WANT).filter(({ kind }) => kind !== "page");
 
 const FURTHER = /^(?:another|one more|an? (?:second|third|further|separate|additional))\b/iu;
 const REPLACES = /\b(?:instead|rather|again|wrong|correct(?:ed)?|fix(?:ed)?|better|new version|replac\w+)\b/iu;
@@ -127,14 +138,19 @@ function readOrder(verb: string, rest: string, wanted: Counts) {
   const reach = ELSEWHERE.exec(made)?.index ?? made.length;
   const own = made.slice(0, reach).trimEnd();
   const hands = starts(HAND, verb);
-  if (starts(MAKE, verb) || hands || /^show$/iu.test(verb) || verb === "want") {
+  const wish = verb === "want";
+  // What a wish names may be somebody else's to make, and what was left out may say so.
+  if (wish && /\bfrom\b/iu.test(made)) return;
+  const told = /^(?:explaining|that (?:shows|lists|explains|compares|tracks))\b/iu.exec(made.slice(reach))?.[0] ?? "…";
+  const subject = wish && own.length < made.trimEnd().length ? `${own} ${told}` : own;
+  if (starts(MAKE, verb) || hands || /^show$/iu.test(verb) || (wish && !BARE_DECK.test(own))) {
     // A list of objects ends with the first that is not one: what follows belongs to that.
-    let left = own;
+    let left = subject;
     for (;;) {
       left = left.replace(/^(?:[,&] *|and |plus |or |also |then |both )+/iu, "");
-      const item = OBJECT.map(({ kind, counted, bare, known }) => {
+      const item = (wish ? WANTED : OBJECT).map(({ kind, counted, bare, known }) => {
         if (/^show$/iu.test(verb) && kind !== "chart") return null;
-        const match = counted.exec(left) ?? bare?.exec(left) ?? (hands || verb === "want" ? null : known.exec(made));
+        const match = counted.exec(left) ?? bare?.exec(left) ?? (hands || wish ? null : known.exec(made));
         return match && { kind, match };
       }).find((entry) => entry);
       if (!item) break;
@@ -147,13 +163,12 @@ function readOrder(verb: string, rest: string, wanted: Counts) {
     }
   }
   if (!found.size)
-    for (const { kind, in: inside, asOnly, into } of OBJECT) {
+    for (const { kind, in: inside, asOnly, into, converted } of wish ? WANTED : OBJECT) {
       const formed =
-        ((starts(`${SHAPE}|${PUT_IN}`, verb) || verb === "want") && asOnly.test(own)) ||
+        ((starts(`${SHAPE}|${PUT_IN}`, verb) || wish) && asOnly.test(subject)) ||
         (starts(PUT_IN, verb) && inside.test(own)) ||
         (starts(PUT, verb) && into.test(own)) ||
-        // "I need the signed agreement converted to PDF"
-        (verb === "want" && new RegExp(`\\bconverted (?:in)?to (?:an? )?${nounOf(kind)}${END}`, "iu").test(own));
+        (wish && converted.test(subject));
       if (formed) add(found, kind);
     }
   // "Another PDF" comes on top of those asked for before, unless it is to replace one.
@@ -172,7 +187,9 @@ const AND_THEN = new RegExp(`(?:[,;:] *(?:(?:and|but|then|so|please|also) +)*|\\
 /** The same after words that are no order: only where it plainly turns to the reader. */
 const TURNS_TO_READER = new RegExp(`[,;:] *(?:(?:and|but|then|so) +)*(?=(?:please|can you|could you|would you|will you) )|[,;] *so +(?=(?:${MAKE}) (?:me|us)\\b)`, "iu");
 
-function readEnglish(sentence: string, wanted: Counts) {
+/** `wishes`: whether "I need…" can be an order. In a message that also asks something, it is what the
+ * question is about. */
+function readEnglish(sentence: string, wanted: Counts, wishes: boolean) {
   const asks = /\?\s*["”')]*$/u.test(sentence);
   let left = sentence.trim();
   let polite = false;
@@ -190,7 +207,7 @@ function readEnglish(sentence: string, wanted: Counts) {
       for (const kind of NAMES) if (mentions(part, kind)) wanted.delete(kind);
     } else if (!asks || polite) {
       if (order) readOrder(order[1]!, part.slice(order[0].length), wanted);
-      else if (want && !asks) readOrder("want", part.slice(want[0].length), wanted);
+      else if (want && wishes) readOrder("want", part.slice(want[0].length), wanted);
     }
     if (!next || buried) return;
     left = left.slice(next.index + next[0].length);
@@ -264,11 +281,11 @@ function readTurkish(sentence: string, wanted: Counts) {
  */
 export function requestedOutputs(requests: readonly string[]): Deliverable[] {
   const wanted: Counts = new Map();
-  for (const sentence of requests.flatMap(sentencesOf)) {
+  for (const { sentence, wishes } of requests.flatMap((request) => sentencesOf(request).map((sentence) => ({ sentence, wishes: !request.includes("?") })))) {
     // Words in quotation marks are somebody else's, or a clause.
     const own = sentence.replace(/["“„][^"”“\n]*["”“]/gu, " … ");
     if (DROP_ALL.test(own)) wanted.clear();
-    readEnglish(own, wanted);
+    readEnglish(own, wanted, wishes);
     readTurkish(own, wanted);
   }
   return [...wanted].flatMap(([kind, n]) => Array<Deliverable>(n).fill(kind));

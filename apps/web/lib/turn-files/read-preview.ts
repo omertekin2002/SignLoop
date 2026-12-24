@@ -11,7 +11,8 @@ import { PREVIEWS } from "./limits";
 // Nothing in the file runs, and nothing outside it is loaded.
 
 const short = (text: string, max: number = PREVIEWS.cellCharacters) => {
-  const plain = clean(text);
+  // Cut first: a long text can stand in thousands of cells.
+  const plain = clean(text.slice(0, max + 1));
   return plain.length > max ? `${plain.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : plain;
 };
 
@@ -156,7 +157,10 @@ function documentOutline(data: Buffer): FilePreview {
     },
     close(name) {
       if (name === "p") {
-        if (row?.length) row[row.length - 1] = [row.at(-1), text].filter(Boolean).join(" ");
+        const before = row?.at(-1) ?? "";
+        if (row?.length) {
+          if (text && before.length < 2_000) row[row.length - 1] = before ? `${before} ${text.slice(0, 2_000)}` : text.slice(0, 2_000);
+        }
         else add({ text: short(text, 2_000), ...(level ? { level } : {}) });
         text = "";
       } else if (name === "tr") {
@@ -179,17 +183,18 @@ function slidesOutline(data: Buffer): FilePreview {
           targets.set(attribute(tag, "Id") ?? "", target.startsWith("/") ? target.slice(1) : `ppt/${target.replace(/^\.\//, "")}`);
       },
     });
-  const names: string[] = [];
+  // A slide stands in a presentation once, however often a file names it.
+  const names = new Set<string>();
   readXml(archive.read("ppt/presentation.xml"), {
     open(tag) {
       if (tag.local !== "sldId") return;
       const id = Object.values(tag.attributes).find(({ local, prefix }) => local === "id" && prefix)?.value ?? "";
       const name = targets.get(id);
-      if (name && archive.has(name)) names.push(name);
+      if (name && archive.has(name)) names.add(name);
     },
   });
   let left: number = PREVIEWS.outlineLines;
-  const parts = names.slice(0, 200).map((name, n) => {
+  const parts = [...names].slice(0, 200).map((name, n) => {
     const lines: PreviewLine[] = [];
     let title = "";
     let text = "";
@@ -212,7 +217,7 @@ function slidesOutline(data: Buffer): FilePreview {
     });
     return { title: `Slide ${n + 1}${title ? `: ${title}` : ""}`, lines };
   });
-  return { kind: "outline", parts, ...(left < 0 || names.length > parts.length ? { truncated: true as const } : {}) };
+  return { kind: "outline", parts, ...(left < 0 || names.size > parts.length ? { truncated: true as const } : {}) };
 }
 
 /**

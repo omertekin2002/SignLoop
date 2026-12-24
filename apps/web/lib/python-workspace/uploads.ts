@@ -111,7 +111,7 @@ export function uploadText(name: string, data: Buffer): { text: string; warning?
             [
               sheet,
               // First, so that it stays when the text itself is cut.
-              ...(truncated ? ["[This sheet has more than is shown here: only its first 2,000 rows and 256 columns.]"] : []),
+              ...(truncated ? ["[This sheet has more than is shown here: at most its first 2,000 rows and 256 columns.]"] : []),
               ...rows.map((row) => row.join("\t")),
             ].join("\n"),
           )

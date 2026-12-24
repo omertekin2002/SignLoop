@@ -158,11 +158,14 @@ export async function changeQueue(
         break;
       case "queue_send_now": {
         const item = before.find((queued) => queued.id === command.itemId);
-        // Sent already, perhaps by this very command.
-        if (!item && (await isRecorded(db, threadId, command.itemId))) return { kind: "saved", queue: before, idle: false };
-        if (!item) throw new TurnError("stale");
+        if (!item) {
+          // This very command has sent it. Otherwise it was deleted, or sent, on another device.
+          if (await isRecorded(db, threadId, commandId)) return { kind: "saved", queue: before, idle: false };
+          throw new TurnError("stale");
+        }
         // Its owner has to say first what it means without the file.
         if (item.blocked === "file_gone") throw new TurnError("version_gone");
+        await recordInQueue(db, threadId, commandId);
         if (!live) {
           await removeQueued(db, threadId, item.id);
           await insertQueued(db, threadId, item, "first");
