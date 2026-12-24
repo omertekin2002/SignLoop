@@ -269,6 +269,47 @@ describe("onStepEnd", () => {
   });
 });
 
+describe("a repair pass that asks for approval", () => {
+  it("saves what it was asked to fix, so the resumed turn still knows", async () => {
+    const options = {
+      toolApproval: { work: "user-approval" as const },
+      experimental_toolApprovalSecret: "a-long-enough-test-secret",
+      replayLimits: { messages: 240, characters: 400_000 },
+    };
+    let saved: ModelMessage[] = [];
+    const steps: ChatStep[] = [];
+    const paused = await generateChatReply([QUESTION], {
+      ...engine(scripted([answer("It is 30."), call("c1", "work", { id: "1" })]), options),
+      verifyAnswer: async () => "The amount is wrong.",
+      onStepEnd: (ended) => {
+        steps.push(ended);
+        saved = mergeAgentMessages(saved, ended.messages);
+      },
+    });
+    expect(steps.map(({ repair }) => repair)).toEqual([false, true]);
+    expect(paused.agentMessages).toEqual(saved);
+    const model = scripted([answer("It is 40.")]);
+    await generateChatReply(
+      [
+        QUESTION,
+        {
+          role: "assistant",
+          content: "",
+          awaitingApproval: true,
+          agentMessages: JSON.parse(JSON.stringify(saved)),
+          approvalResponses: [
+            { approvalId: paused.pendingApprovals![0]!.approvalId, approved: true },
+          ],
+        },
+      ],
+      engine(model, options),
+    );
+    const sent = prompt(model, 0).slice(1);
+    expect(sent.map(({ role }) => role)).toEqual(["user", "assistant", "user", "assistant", "tool"]);
+    expect(JSON.stringify(sent[2])).toContain("The amount is wrong.");
+  });
+});
+
 describe("pauseWhen", () => {
   it("stops between steps with its reason and without a forced answer", async () => {
     const model = scripted([call("c1", "work", { id: "1" }, "Working.")]);

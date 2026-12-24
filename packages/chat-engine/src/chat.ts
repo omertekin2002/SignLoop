@@ -346,8 +346,9 @@ export type ChatStep<TTool extends string = string> = {
   /** This step belongs to the repair pass that verifyAnswer started. */
   repair: boolean;
   /**
-   * What this step added to the turn, in order: results of calls approved before a resume, messages
-   * from injectMessages, the model's message and its tool results. Append with mergeAgentMessages.
+   * What this step added to the turn, in order: verifyAnswer's feedback (a repair pass's first step),
+   * results of calls approved before a resume, messages from injectMessages, the model's message and
+   * its tool results. Append with mergeAgentMessages.
    */
   messages: ModelMessage[];
   /** The step's own text: narration when it called tools, otherwise the answer. */
@@ -1164,6 +1165,8 @@ export async function* generateChatReplyStream<TTool extends string = string>(
   const efforts: ChatStepEffort[] = [];
   // Messages the current step's prompt gained since the last step ended.
   let stepPrefix: ModelMessage[] = [];
+  // What the check asked a repair pass to fix, saved with that pass's first step.
+  let repairRequest: ModelMessage[] = [];
   // The turn's own work in order, including injected messages, which the SDK's record leaves out.
   let work: ModelMessage[] = [];
   let passWork: ModelMessage[] = [];
@@ -1191,7 +1194,10 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     responseMessages: readonly ModelMessage[];
   }): Promise<{ messages?: ModelMessage[] }> => {
     // The first step's prompt already holds the results of calls approved before the resume.
-    stepPrefix = step.stepNumber === 0 ? [...step.responseMessages] : [];
+    stepPrefix =
+      step.stepNumber === 0
+        ? [...repairRequest, ...step.responseMessages]
+        : [];
     const effort = options.reasoningEffort;
     if (effort)
       routed.setEffort(typeof effort === "function" ? effort(stepCount) : effort);
@@ -1673,12 +1679,13 @@ export async function* generateChatReplyStream<TTool extends string = string>(
           // Filter the actual implementations as well as the schemas the model can see.
           const repairTools = options.repairTools;
           inRepair = true;
+          repairRequest = [{ role: "user", content: feedback.trim() }];
           const repairPass =
             yield *
             runAgentPass(
               mergeAgentMessages(initialMessages, [
                 ...repairHistory,
-                { role: "user", content: feedback.trim() },
+                ...repairRequest,
               ]),
               false,
               repairTools
