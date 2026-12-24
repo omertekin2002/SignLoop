@@ -223,9 +223,12 @@ database("races of shared files", { timeout: 20_000 }, () => {
       reported: { ...r.reported, status: "error", stdout: "" },
     });
     const shown = await previewOf(o, file.id, new AbortController().signal);
+    // All pages are there, and yet the drawing did not end well.
+    fakeControl.forge = (r) => ({ ...r, reported: { ...r.reported, status: "error" } });
+    expect(await previewOf(o, file.id, new AbortController().signal)).toMatchObject({ kind: "none" });
     delete fakeControl.forge;
     const next = await previewOf(o, file.id, new AbortController().signal);
-    expect({ shown, next }).toMatchObject({ shown: { kind: "none" }, next: { kind: "pages", total: 2 } });
+    expect({ shown, next }).toMatchObject({ shown: { kind: "none" }, next: { kind: "pages", shown: 2, total: 2 } });
   });
   it("honors a sharing rollback when automatically attaching links", async () => {
     const o = await owner();
@@ -250,15 +253,23 @@ database("races of shared files", { timeout: 20_000 }, () => {
         "INSERT INTO chat_file_objects(version_id,thread_id,storage_key,size_bytes,digest) SELECT gen_random_uuid(),$1,'existing-'||n,65536000-10000,repeat('0',64) FROM generate_series(1,11) n",
         [o.threadId],
       );
+      // Everything that counts, also what other suites left in this database.
       const existing = Number(
-        (await db().query("SELECT sum(size_bytes) n FROM chat_file_objects WHERE backend='blob'")).rows[0].n,
+        (
+          await db().query(
+            `SELECT (SELECT coalesce(sum(size_bytes),0) FROM chat_file_objects WHERE backend='blob')+(SELECT coalesce(sum(size_bytes),0) FROM contract_files)
+               +(SELECT coalesce(sum(size_bytes),0) FROM context_documents WHERE storage_key IS NOT NULL)+(SELECT coalesce(sum(size_bytes),0) FROM chat_file_uploads) AS n`,
+          )
+        ).rows[0].n,
       );
+      expect(existing).toBeLessThan(SHARING.blobBytes);
       const chunk = Buffer.alloc(Math.ceil((SHARING.blobBytes - existing) * 0.55), 65);
       const staged = await Promise.all(
         [1, 2].map(() =>
           storeInBlob({ id: crypto.randomUUID(), size: chunk.length, digest: "1".repeat(64) }, chunk, "text/plain", new AbortController().signal),
         ),
       );
+      expect(staged.filter(Boolean)).toHaveLength(1);
       for (const blob of staged)
         if (blob)
           await runTransaction((db) =>
@@ -616,6 +627,36 @@ database("races of shared files", { timeout: 20_000 }, () => {
     return { contractId: id, file: (await last(o)).files![0]! };
   };
 
+  /** Moves everything so far out of what the next prompt loads by itself. */
+  const age = (o: TurnOwner) =>
+    db().query(
+      `INSERT INTO chat_messages(thread_id,role,content,position) SELECT $1,CASE WHEN n%2=1 THEN 'user' ELSE 'assistant' END,'More messages',
+         n+(SELECT max(position) FROM chat_messages WHERE thread_id=$1) FROM generate_series(1,32) n`,
+      [o.threadId],
+    );
+
+  it.each(["before", "after"])("ends a reply when an earlier file of the chat goes away just %s its text is read", async (when) => {
+    const o = await owner();
+    const { contractId, file } = await withContractFile(o);
+    const data = await import("../server-db");
+    const load = data.getChatDocumentsForUser;
+    let named = true;
+    vi.spyOn(data, "getChatDocumentsForUser").mockImplementationOnce(async (user, thread, ids) => {
+      const { rows } = await db().query("SELECT input_json AS input FROM chat_runs WHERE thread_id=$1 AND completed_at IS NULL", [thread]);
+      named = JSON.stringify(rows).includes(file.id);
+      const remove = () => deleteContractForUser({ userId: o.userId, contractId });
+      if (when === "before") await remove();
+      const files = await load(user, thread, ids);
+      if (when === "after") await remove();
+      return files;
+    });
+    const model = inOrder([{ calls: [{ name: "create_file", input: { name: "copy", format: "txt", content: "PrivateExcerptMarker" } }] }, { text: "Done." }]);
+    await ask(o, "Go on");
+    expect(named).toBe(false);
+    expect(await versions(o)).toEqual([]);
+    expect(model.doStreamCalls).toHaveLength(0);
+  });
+
   it("holds a waiting message whose file is gone until its owner has changed it", async () => {
     const o = await owner();
     const { contractId, file } = await withContractFile(o);
@@ -694,6 +735,7 @@ database("races of shared files", { timeout: 20_000 }, () => {
   it("keeps a contract on the run when an older checkpoint is saved after a message named its file", async () => {
     const o = await owner();
     const { contractId, file } = await withContractFile(o);
+    await age(o);
     let open = () => {};
     const hold = new Promise<void>((resolve) => (open = resolve));
     const model = inOrder([{ text: "Reading", hold, calls: [{ name: "list_contracts", input: {} }] }, { text: "Done." }]);
@@ -863,11 +905,13 @@ database("races of shared files", { timeout: 20_000 }, () => {
   it("takes back what a reply without a turn read of a contract's file", async () => {
     const o = await owner();
     const { contractId, file } = await withContractFile(o);
+    await age(o);
     vi.stubEnv("CHAT_TASK_TURNS", "0");
     vi.stubEnv("CHAT_TASK_TURN_FILES", "0");
     vi.stubEnv("CHAT_TASK_TURN_PYTHON", "0");
     let model = inOrder([{ calls: [{ name: "read_file", input: { fileId: file.id } }] }, { text: "I have read it." }]);
-    await readLines(await POST(chatRequest(o, "What does it say?"))).all();
+    const words = "What does it say?";
+    await readLines(await POST(chatRequest(o, words, { messages: [{ role: "user", content: words, fileIds: [file.id] }] }))).all();
     expect(promptText(model.doStreamCalls[1]!)).toContain("PrivateExcerptMarker");
     const saved = async () =>
       JSON.stringify((await db().query("SELECT metadata_json FROM chat_messages WHERE thread_id=$1 ORDER BY position DESC LIMIT 1", [o.threadId])).rows);
