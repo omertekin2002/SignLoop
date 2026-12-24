@@ -85,6 +85,10 @@ export const CHAT_TOOL_REGISTRY = {
     "Change how hard the reply thinks",
     "the level from the next step",
   ),
+  // Only unified turns with a workspace offer these three (lib/python-workspace/tools.ts).
+  python: describe("chat", "Run Python", "output, charts and files", "local", "draft"),
+  workspace_files: describe("chat", "List workspace files", "paths and names"),
+  view_image: describe("chat", "Look at a workspace picture", "the picture"),
   update_plan: describe(
     "chat",
     "Keep a checklist",

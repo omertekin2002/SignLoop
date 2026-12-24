@@ -1,6 +1,7 @@
 import { database, db, setupTaskDatabase } from "../chat-runs/test-database";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+import { TASK_WORKER_CONTRACT } from "../chat-runs/runtime-fence";
 import { admissionLimits } from "../inference-policy";
 import { createContractForUser, getChatThreadByIdForUser } from "../server-db";
 import { acceptTurn } from "./accept";
@@ -113,7 +114,7 @@ database("a turn's lease", () => {
       "SELECT worker_contract AS contract, worker_deployment AS deployment, outcome FROM chat_run_attempts WHERE run_id=$1",
       [lease.id],
     );
-    expect(attempt.rows).toEqual([{ contract: 6, deployment: "local", outcome: null }]);
+    expect(attempt.rows).toEqual([{ contract: TASK_WORKER_CONTRACT, deployment: "local", outcome: null }]);
   });
 
   it("saves a step's events, results and checkpoint together, and stores each result once", async () => {

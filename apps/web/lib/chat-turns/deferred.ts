@@ -13,6 +13,14 @@ export type DeferrableTool = {
   name: string;
   description: string;
   inputSchema: z.ZodType;
+  /** One call at a time, in the order the model made them. Once one is put off, so are the rest. */
+  serial?: boolean;
+  /** As ChatToolExtension.privateResults. */
+  privateResults?: ChatToolExtension["privateResults"];
+  /** What the step shows of a call. */
+  describe?: (input: unknown) => string;
+  /** Whether a call may run now, or its owner is asked first. Asked before every call. */
+  consent?: () => Promise<"run" | "ask" | { error: string }>;
   /** The most time this call can take, with everything it does before and after the work itself. */
   needsMs: (input: unknown) => number;
   /** Must have stopped by `deadlineAt`. A call may run again if its host is lost. */
@@ -30,30 +38,66 @@ export const DEFERRED_RESULT = { deferred: true } as const;
 const fits = (needsMs: number, deadlineAt: number) =>
   Date.now() + needsMs <= deadlineAt;
 
+export const CANNOT_ASK_ERROR =
+  "The user would have to allow this first and cannot be asked now, so it was not done.";
+
 export function deferrableExtension(
   tools: readonly DeferrableTool[],
   onDefer: (call: DeferredCall) => void,
+  /** Puts a call to its owner. Absent when nobody can be asked. */
+  onAsk?: (call: DeferredCall) => void,
 ): ChatToolExtension {
+  const named = new Map(tools.map((item) => [item.name, item]));
   return {
     toolNames: tools.map(({ name }) => name),
+    ...(tools[0]?.privateResults ? { privateResults: tools[0].privateResults } : {}),
+    describeInput: (name, input) => named.get(name)?.describe?.(input) ?? "",
     createTools: ({ signal, deadlineAt = Infinity, requestPause }) =>
       Object.fromEntries(
-        tools.map((item) => [
-          item.name,
-          tool({
-            description: item.description,
-            inputSchema: item.inputSchema,
-            execute: async (input: unknown, { toolCallId: callId }) => {
-              const needsMs = item.needsMs(input);
-              if (needsMs > MAX_DEFERRED_MS) return { error: TOO_LONG_ERROR };
-              if (fits(needsMs, deadlineAt))
-                return item.run(input, { callId, signal, deadlineAt });
+        tools.map((item) => {
+          let before: Promise<unknown> = Promise.resolve();
+          let putOff = false;
+          const execute = async (input: unknown, callId: string) => {
+            const call = { callId, tool: item.name, input };
+            const needsMs = item.needsMs(input);
+            if (needsMs > MAX_DEFERRED_MS) return { error: TOO_LONG_ERROR };
+            const later = () => {
               if (!requestPause?.("defer")) return { error: TOO_LONG_ERROR };
-              onDefer({ callId, tool: item.name, input });
+              putOff = Boolean(item.serial);
+              onDefer(call);
               return DEFERRED_RESULT;
-            },
-          }),
-        ]),
+            };
+            if (putOff) return later();
+            const consent = (await item.consent?.()) ?? "run";
+            if (typeof consent === "object") return consent;
+            if (consent === "ask") {
+              if (!onAsk || !requestPause?.("owner")) return { error: CANNOT_ASK_ERROR };
+              onAsk(call);
+              // The calls after it wait for the same answer.
+              putOff = Boolean(item.serial);
+              return DEFERRED_RESULT;
+            }
+            return fits(needsMs, deadlineAt)
+              ? item.run(input, { callId, signal, deadlineAt })
+              : later();
+          };
+          return [
+            item.name,
+            tool({
+              description: item.description,
+              inputSchema: item.inputSchema,
+              execute: (input: unknown, { toolCallId }) => {
+                if (!item.serial) return execute(input, toolCallId);
+                const done = before.then(() => {
+                  signal.throwIfAborted();
+                  return execute(input, toolCallId);
+                });
+                before = done.catch(() => {});
+                return done;
+              },
+            }),
+          ];
+        }),
       ) as ToolSet,
   };
 }
@@ -79,6 +123,10 @@ export async function runDeferred(
     return { result: { error: NOT_PERMITTED_ERROR } };
   if (!fits(item.needsMs(call.input), host.deadlineAt))
     return host.used ? "later" : { result: { error: TOO_LONG_ERROR } };
+  // Whoever had to be asked has answered by now, so anything but yes is no.
+  const consent = (await item.consent?.()) ?? "run";
+  if (consent !== "run")
+    return { result: consent === "ask" ? { error: CANNOT_ASK_ERROR } : consent };
   try {
     const { signal, deadlineAt } = host;
     return { result: await item.run(call.input, {

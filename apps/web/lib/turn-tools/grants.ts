@@ -34,6 +34,13 @@ export function guardTools(input: {
       input.calls[key] = made + 1;
     return null;
   };
+  // One check after another, so calls of one step reach their tools in the order the model made them.
+  let last: Promise<unknown> = Promise.resolve();
+  const refuseInOrder = (name: string, value: unknown) => {
+    const next = last.then(() => refuse(name, value));
+    last = next.catch(() => {});
+    return next;
+  };
   return (extension: ChatToolExtension): ChatToolExtension => {
     const { createTools } = extension;
     if (!createTools) return extension;
@@ -55,7 +62,7 @@ export function guardTools(input: {
             ? ({
                 ...definition,
                 execute: async (value: never, options: never) => {
-                  const error = await refuse(name, value);
+                  const error = await refuseInOrder(name, value);
                   return error ? { error } : execute(value, options);
                 },
               } as typeof definition)

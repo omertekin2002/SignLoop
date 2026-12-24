@@ -344,7 +344,23 @@ test("unauthenticated viewers cannot queue a message or answer for a reply", asy
   }
 });
 
-for (const path of ["/api/usage", "/api/contracts", "/api/account/export", "/api/uploads", privateTask, privateTask + "/events?after=0"]) {
+const privateWorkspace = "/api/chat/threads/11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+test("unauthenticated viewers cannot attach a file to a workspace", async ({ request }) => {
+  const id = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+  for (const response of [
+    await request.post(`${privateWorkspace}/uploads`, { data: { name: "a.csv", size: 3 }, maxRedirects: 0 }),
+    await request.put(`${privateWorkspace}/uploads?upload=${id}&part=0`, { data: "a,b", maxRedirects: 0 }),
+  ]) {
+    expect(response.status()).toBe(401);
+    expect(await response.json()).toEqual({ error: "Unauthorized" });
+  }
+});
+
+for (const path of [
+  "/api/usage", "/api/contracts", "/api/account/export", "/api/uploads", privateTask, privateTask + "/events?after=0",
+  `${privateWorkspace}/cells/11e3e947-f71f-4ecd-a901-adbf24edbb8a`,
+  `${privateWorkspace}/workspace/11e3e947-f71f-4ecd-a901-adbf24edbb8a`,
+]) {
   test(`unauthenticated GET ${path} returns a JSON 401`, async ({ request }) => {
     const response = await request.get(path, { maxRedirects: 0 });
     expect(response.status()).toBe(401);

@@ -94,7 +94,7 @@ test("a message refused because too much is running stays in the composer", asyn
   }
   const words = `The fourth question. ${token}`;
   await ask(page, words);
-  const alert = page.getByRole("alert").filter({ hasText: "Too many replies are in progress" });
+  const alert = page.getByRole("alert").filter({ hasText: "Three of your replies are unfinished" });
   await expect(alert).toBeVisible();
   await expect(composer(page)).toHaveValue(words);
   await expectSound(desk, "dark", "a refused message");

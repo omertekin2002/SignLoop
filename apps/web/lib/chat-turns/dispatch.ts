@@ -285,6 +285,10 @@ export async function recoverTurns(
   };
   let open = true;
   const sweep = async () => {
+    // Beside the turns: a machine or an object that cannot be removed now is tried again later.
+    void import("@/lib/python-workspace/cleanup")
+      .then(({ cleanWorkspaces }) => cleanWorkspaces())
+      .catch(() => report("workspace clean-up"));
     while (
       counts.claimed < budget.maxRuns &&
       Date.now() - begun < budget.claimMs

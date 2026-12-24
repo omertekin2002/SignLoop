@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OutboundRequest } from "@repo/chat-engine";
-import { decideOutbound, hasEncodedText, MAX_SEARCH_CHARACTERS, requestKey, turnOutboundPolicy } from "./egress";
+import { decideOutbound, hasEncodedText, MAX_SEARCH_CHARACTERS, requestKey, SEARCH_FIRST_ERROR, turnOutboundPolicy } from "./egress";
 import { hasHiddenText, revealHidden } from "./hidden-text";
 
 const request = (change: Partial<OutboundRequest> = {}): OutboundRequest => ({
@@ -63,6 +63,21 @@ describe("what may be sent out", () => {
       privateThread: true, mayDispatch: () => true, canAsk: true, approved: new Set([requestKey("search_web", hidden)]),
     });
     expect(wide(request({ approved: true, text: hidden }))).toBe("deny");
+  });
+  it("sends an address of the model's own to search once, then asks, and never lets it through", () => {
+    const refused: string[] = [];
+    const policy = turnOutboundPolicy({
+      privateThread: false, mayDispatch: () => true, canAsk: true, redirected: new Set(),
+      onRefused: ({ text }, reason) => refused.push(`${text} ${reason}`), mayStart: () => "Plan first.",
+    });
+    expect(policy(page("https://a.example/x"))).toEqual({ deny: SEARCH_FIRST_ERROR });
+    expect(policy(page("https://a.example/y"))).toEqual({ deny: SEARCH_FIRST_ERROR });
+    expect(refused).toEqual(["https://a.example/x address", "https://a.example/y address"]);
+    const asks = turnOutboundPolicy({ privateThread: false, mayDispatch: () => true, canAsk: true, redirected: new Set(["read_url https://a.example/x"]) });
+    expect(asks(page("https://a.example/x"))).toBe("approve");
+    // Private material is asked about at once: searching first would not make it public.
+    const priv = turnOutboundPolicy({ privateThread: true, mayDispatch: () => true, canAsk: true, redirected: new Set() });
+    expect(priv(page("https://a.example/x"))).toBe("approve");
   });
   it("refuses long work that was not started, but not a request already approved", () => {
     const policy = turnOutboundPolicy({

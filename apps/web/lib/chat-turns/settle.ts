@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { VercelPoolClient } from "@vercel/postgres";
 import { sql } from "@vercel/postgres";
 import type { ChatToolActivity } from "@/lib/chat";
+import type { TurnCell } from "@/lib/chat-cells";
 import type {
   LiveTurn,
   SettledTurn,
@@ -156,6 +157,15 @@ export async function settleInTransaction(
     commentary: turn.commentary,
     ...(await ownerRecord(db, row, work)),
     ...(work.repairs ? { revised: true as const } : {}),
+    ...(turn.cells?.length
+      ? {
+          // One the end cut off may still be saved a moment later. The page asks for its row.
+          cells: turn.cells.map(({ output: _live, ...cell }): TurnCell =>
+            cell.status === "running" ? { ...cell, status: "interrupted" } : cell,
+          ),
+        }
+      : {}),
+    ...(turn.workspace?.state === "unavailable" ? { workspace: turn.workspace } : {}),
     ...(end.offer
       ? {
           continuation: {

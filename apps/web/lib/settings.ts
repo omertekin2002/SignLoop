@@ -11,7 +11,9 @@ export type SettingsResponse = {
   availableFallbackModels?: string[];
   availablePersonalities: string[];
   /** Present for accounts whose saved chats run as unified turns. */
-  chat?: { followUp: "steer" | "queue"; longWorkAsk: boolean; effortAuto: boolean };
+  chat?: { followUp: "steer" | "queue"; longWorkAsk: boolean; effortAuto: boolean;
+    /** Present where replies can run Python. */
+    codeExecution?: "auto" | "ask" | "off" };
 };
 
 export function getModelSelection(

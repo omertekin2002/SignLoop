@@ -153,6 +153,21 @@ export const TOOL_ACTIVITY_LABELS: Record<
     complete: "Changed the thinking level",
     error: "Thinking level not changed",
   },
+  python: {
+    running: "Running Python",
+    complete: "Ran Python",
+    error: "Python not run",
+  },
+  workspace_files: {
+    running: "Listing workspace files",
+    complete: "Listed workspace files",
+    error: "Workspace files unavailable",
+  },
+  view_image: {
+    running: "Looking at a picture",
+    complete: "Looked at a picture",
+    error: "Picture unavailable",
+  },
   update_plan: {
     running: "Updating the plan",
     complete: "Updated the plan",

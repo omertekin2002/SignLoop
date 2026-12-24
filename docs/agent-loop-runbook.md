@@ -155,3 +155,33 @@ A unified turn asks its owner before it changes a contract record, sends a reque
 **Reading a request.** `chat_run_actions` holds one row per request: `state` is `proposed`, then `pending` (approved, not yet done), `executing` (an outside request that is being sent), and `succeeded`, `failed`, `denied`, `obsolete` or `unknown`. `unknown` means that a request was sent and its host was lost before the result was saved. It is never sent again. Never change these rows by hand: a changed row no longer matches its signature and is refused.
 
 **Queued messages** are in `chat_thread_queue`, at most five a chat. The first one becomes a turn of its own after the reply before it is saved. If it cannot, `blocked_reason` says why and `next_wake_at` when it is tried again: `quota`, `capacity` and `closed` end by themselves, `stopped`, `invalid` and `handoff_off` wait for the owner (`infinity`). The sweeps send what is due, up to eight chats at a time. Closing turn starts keeps the queue. To see what waits: `SELECT blocked_reason, count(*), min(next_wake_at) FROM chat_thread_queue WHERE position = 0 GROUP BY 1;`.
+
+## 8. The Python workspace
+
+With `CHAT_TASK_TURN_PYTHON=1` a chat's replies can run Python in one Vercel Sandbox of its own, named `sl-w-…`. It has no network from its creation to its end. A machine lives five minutes after its last cell and never past 45 minutes. Every sweep of section 6 also removes machines that are due and deletes objects in R2 that nothing uses any more. It does so with the switch off too.
+
+**Settings.** `R2_ACCOUNT_ID`, `R2_WORKSPACE_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` name one private bucket and a key limited to it. Set all four or none. Without them Python runs, but its files end with the machine, and files over 4 MB cannot be attached.
+
+**Stop Python.**
+
+1. New cells: `CHAT_TASK_TURN_PYTHON=0` and a redeploy. Replies under way are told that Python is off. Machines end by themselves within five minutes.
+2. Every machine at once, for example when the image is found to be at fault: run this, then a sweep (`POST /api/internal/chat-run-dispatch`). Nothing a machine still does can be saved after the first statement. A chat that uses Python again gets a new machine with its saved files, so switch Python off first if that must not happen.
+
+<!-- stop-workspaces -->
+```sql
+UPDATE chat_sandbox_sessions SET state='stopping', lease_until=NULL, lease_generation=lease_generation+1, stop_reason='operator'
+  WHERE state NOT IN ('gone','lost');
+UPDATE chat_sandbox_cleanup SET due_at=clock_timestamp() WHERE name LIKE 'sl-w-%';
+```
+
+**Watch.**
+
+| What | Where | Means |
+| --- | --- | --- |
+| `sandbox_attestation_failed` | log | A machine did not prove to be the approved image. No file reached it. Stop Python and compare the image's digest with the release record |
+| `sandbox_monthly_allowance_low` | log | 80 % of a monthly allowance is reserved. At 95 % no new machine starts, and owners read "Python is resting until …" |
+| `chat_monthly_usage` | database | What is reserved this month. Compare it with Vercel's own usage page: the counters begin again on the first of a month, Vercel's 30 days after the first use |
+| `attempts` above 5 in `chat_sandbox_cleanup` for an `sl-w-` name | database | The service does not confirm that a machine is gone. Look for it in the Vercel dashboard |
+| Rows with `backend='r2'` and `attempts` above 5 in `storage_deletions` | database | Objects cannot be deleted. The key or the bucket is wrong |
+
+**Rolling back.** Cells raise a turn's required contract to 7, so an older deployment leaves such turns alone. They wait and go on after rolling forward.

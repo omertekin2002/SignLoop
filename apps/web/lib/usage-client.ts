@@ -87,12 +87,15 @@ export function parseUsageResponse(value: unknown): UsageResponse | null {
             : {}),
         }
       : undefined;
+  const said = isRecord(value.turns) ? value.turns.python : undefined;
+  const python = (["auto", "ask", "off", "unavailable"] as const).find((item) => item === said);
   const turns = isRecord(value.turns)
     ? {
         ...(value.turns.paused === "closed" ? { paused: "closed" as const } : {}),
         ...(value.turns.followUp === "queue"
           ? { followUp: "queue" as const }
           : {}),
+        ...(python ? { python } : {}),
       }
     : undefined;
   return account && service

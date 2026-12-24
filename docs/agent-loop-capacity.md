@@ -210,6 +210,54 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 | 270,000 | `TURN_FOLLOW.streamMs` | the longest viewer stream |
 | 500 | `TURN_FOLLOW.batch` | events per read |
 
+## 10. The Python workspace
+
+Limits of `CHAT_TASK_TURN_PYTHON`, all in [limits.ts](../apps/web/lib/python-workspace/limits.ts) and checked row by row by [limits.test.ts](../apps/web/lib/python-workspace/limits.test.ts). Times are in milliseconds and sizes in bytes unless the name says otherwise.
+
+A machine is counted before it is created: one creation, five minutes of 4 GB, and each cell's own time limit as processor time. The receipt of a cell gives back processor time it did not use, and removing a machine gives back the time it had left. Machines of saved tasks and browser pages use the same allowances and are counted from their daily budget. At 420 GB-hours, about 105 hours of one machine fit in a month. The count begins again on the first of a month (UTC). Vercel counts 30 days from the first use, so its own limit can come sooner.
+
+| Value | Constant | What it limits |
+| ---: | --- | --- |
+| 2 | `WORKSPACE.vcpus` | Processors of a machine |
+| 4,096 | `WORKSPACE.memoryMb` | Its memory, in MB |
+| 300,000 | `WORKSPACE.idleMs` | How long a machine stays after its last cell |
+| 2,400,000 | `WORKSPACE.recycleMs` | Age past which no further cell starts on it. The platform ends it at 45 minutes |
+| 25,000 | `WORKSPACE.setupMs` | Reserved to create, check and prepare a machine |
+| 15,000 | `WORKSPACE.finishMs` | Reserved to end a cell, read its receipt and save its files |
+| 180,000 | `WORKSPACE.launchGraceMs` | When clean-up of a launch that never confirmed is due |
+| 60,000 | `WORKSPACE.cleanupSlackMs` | When clean-up is due after a machine should have ended |
+| 60 | `CELLS.defaultSeconds` | Time limit of a cell |
+| 200 | `CELLS.maxSeconds` | The longest one it may ask for |
+| 65,536 | `CELLS.codeBytes` | Code of one cell |
+| 60 | `CELLS.perTurn` | Cells of one reply |
+| 2,700 | `CELLS.turnSeconds` | Machine time of one reply |
+| 3 | `CELLS.sameFailure` | Equal failures in a row before the same code is refused |
+| 2,000 | `CELLS.perOwnerDay` | Cells of one owner in a UTC day |
+| 12,288 | `CELLS.modelHeadBytes` | Output the model reads: from the start |
+| 4,096 | `CELLS.modelTailBytes` | … and from the end |
+| 4,096 | `CELLS.outputEventBytes` | One live output event |
+| 65,536 | `CELLS.outputBytes` | Live output of a cell in all |
+| 10 | `CELLS.viewedImages` | Pictures the model may look at in one reply |
+| 2,000 | `CELLS.imagePixels` | Longest side of a chart or a viewed picture |
+| 3,145,728 | `CELLS.imageBytes` | Size of a viewed picture |
+| 4 | `WORKSPACES.livePerOwner` | Machines of one owner at once |
+| 8 | `WORKSPACES.liveService` | Machines of the service at once |
+| 100 | `WORKSPACES.createdPerOwnerDay` | New machines of one owner in a UTC day |
+| 65,536 | `FILES.inlineBytes` | Kept in PostgreSQL. Larger files go to R2 |
+| 67,108,864 | `FILES.fileBytes` | One file |
+| 209,715,200 | `FILES.threadBytes` | All versions of all files of a chat |
+| 5,368,709,120 | `FILES.totalBytes` | Everything in R2, objects waiting to be deleted included |
+| 5,000 | `FILES.perThread` | Files of a chat |
+| 2,000 | `FILES.stagedPerCell` | Files brought to a machine before one cell |
+| 64 | `FILES.savedPerCell` | Files saved after one cell |
+| 33,554,432 | `FILES.uploadBytes` | One attachment for the workspace |
+| 4,194,304 | `FILES.uploadPartBytes` | One request of an attachment |
+| 1,548,288,000 | `MONTHLY.vm_mb_seconds` | Memory time a month: 420 GB-hours |
+| 18,000,000 | `MONTHLY.vm_cpu_ms` | Processor time a month: 5 hours |
+| 5,000 | `MONTHLY.vm_creations` | New machines a month |
+| 0.8 | `MONTHLY_WARN` | Share of any of the three at which owners are told |
+| 0.95 | `MONTHLY_STOP` | … and at which no new machine starts |
+
 ## Sources
 
 Fetched on 16 December 2026: [Workflow pricing and limits](https://vercel.com/docs/workflows/pricing) (updated 16 September 2026); [Hobby plan](https://vercel.com/docs/plans/hobby) (updated 12 November 2026); [Sandbox pricing and quotas](https://vercel.com/docs/sandbox/pricing) (updated 10 September 2026). Blob, Functions and Neon figures as recorded in [provider-data-and-plan.md](provider-data-and-plan.md) on the same day.

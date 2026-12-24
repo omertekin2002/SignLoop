@@ -38,6 +38,9 @@ export function setupTaskDatabase() {
     const client = await pool.current.connect();
     try {
       await runMigrations(client);
+      // The suites of one CI run share a database and, together, make more requests than the
+      // service allows in a day.
+      await client.query("DELETE FROM chat_request_budgets WHERE bucket='global'");
     } finally {
       client.release();
     }

@@ -123,7 +123,7 @@ export type Proposal = {
   call: Omit<PendingCall, "id">;
   input: Record<string, unknown>;
   effect: "local" | "external";
-  card: CardOf<"contract"> | CardOf<"outbound"> | CardOf<"plan">;
+  card: CardOf<"contract"> | CardOf<"outbound"> | CardOf<"plan"> | CardOf<"python">;
   target: ContractMutationTarget | null;
 };
 
@@ -303,7 +303,7 @@ export type Outcome = {
   result: Record<string, unknown>;
   effect: TurnEffect | null;
 };
-const DECLINED = {
+export const DECLINED = {
   declined: true,
   error:
     "The user declined this. It was not done. Do not ask for the same thing again; go on without it.",

@@ -18,6 +18,7 @@ export const newSession = (inbox: number) => ({
   sending: [],
   inFlight: null,
   declined: new Set<string>(),
+  redirected: new Set<string>(),
 });
 
 async function declinedOperations(runId: string): Promise<Set<string>> {

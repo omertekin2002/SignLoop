@@ -1681,6 +1681,7 @@ database("durable arms: one case set, every arm (design §5)", () => {
       "CHAT_TASK_ESCALATION",
       "CHAT_TASK_TURNS",
       "CHAT_TASK_TURN_HANDOFF",
+      "CHAT_TASK_TURN_PYTHON",
     ])
       vi.stubEnv(name, "0");
   });

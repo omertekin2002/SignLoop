@@ -630,6 +630,8 @@ export type UserSettingsRecord = {
   followUp: FollowUp;
   /** The owner starts long work, from its plan. */
   longWorkAsk: boolean;
+  /** Whether replies may run Python: by themselves, after asking, or not at all. */
+  codeExecution: "auto" | "ask" | "off";
   /** A reply on Auto may raise its thinking level by itself. */
   effortAuto: boolean;
   updatedAt: string;
@@ -3216,6 +3218,31 @@ const RUN_READ_CONTRACT = `(r.focus_json->>'contractId'=ANY($2::text[])
   OR (r.runtime_version>=4 AND r.work_json->'contracts' ?| $2::text[]))`;
 
 /**
+ * What a chat's Python workspace may have made of the contracts in $2, deleted with them. From the
+ * moment a contract first reached the chat, by an attachment, a reply that read it or its focus, any
+ * cell may have quoted it and any file may hold a copy, so all of those go. Uploads and public
+ * sources stay, and so do files from before. The machine is given up in the same transaction: nothing
+ * it still does can be saved, and the next cell starts on a new one.
+ */
+const PURGE_CONTRACT_WORKSPACE = `
+  WITH tainted AS MATERIALIZED (
+    SELECT t.id, least(
+      (SELECT min(f.created_at) FROM chat_workspace_files f WHERE f.thread_id=t.id AND f.source_contract_id::text=ANY($2::text[])),
+      (SELECT min(coalesce(r.started_at,r.created_at)) FROM chat_runs r WHERE r.thread_id=t.id AND ${RUN_READ_CONTRACT}),
+      (SELECT min(m.created_at) FROM chat_messages m WHERE m.thread_id=t.id AND EXISTS (
+        SELECT 1 FROM jsonb_path_query(m.metadata_json,'$.contractEvidence[*].id') AS ref(v) WHERE lower(ref.v #>> '{}')=ANY($2::text[])))
+    ) AS since
+    FROM chat_threads t WHERE t.user_id=$1 AND (EXISTS (SELECT 1 FROM chat_python_cells c WHERE c.thread_id=t.id)
+      OR EXISTS (SELECT 1 FROM chat_workspace_files f WHERE f.thread_id=t.id))),
+  ended AS (UPDATE chat_sandbox_sessions s SET state='stopping',lease_until=NULL,lease_generation=lease_generation+1,stop_reason='contract_deleted'
+    FROM tainted WHERE s.thread_id=tainted.id AND tainted.since IS NOT NULL AND s.state NOT IN ('gone','lost') RETURNING s.name),
+  due AS (UPDATE chat_sandbox_cleanup c SET due_at=clock_timestamp() FROM ended WHERE c.name=ended.name),
+  files AS (DELETE FROM chat_workspace_files f USING tainted WHERE f.thread_id=tainted.id
+    AND (f.source_contract_id::text=ANY($2::text[]) OR (f.origin IN ('sandbox','display','log') AND f.created_at>=tainted.since)))
+  DELETE FROM chat_python_cells c USING tainted WHERE c.thread_id=tainted.id AND tainted.since IS NOT NULL
+    AND coalesce(c.started_at,clock_timestamp())>=tainted.since`;
+
+/**
  * Run `deleteOwned` and scrub the owner's saved chat turns that read any contract it deleted, in
  * one transaction: a failed scrub keeps everything, including the deleted rows.
  */
@@ -3237,6 +3264,8 @@ async function deleteOwnedAndScrubChatReplay(
       return { deleted: false };
     }
     if (contractIds.length) {
+      // First, while the runs still say which contracts they read.
+      await client.query(PURGE_CONTRACT_WORKSPACE, [userId, contractIds]);
       // Drop private reads, approvals and unfinished drafts, including queued
       // work. Existing visible replies and their downloads follow the saved
       // chat policy. The file triggers reclaim unreferenced objects.
@@ -3752,7 +3781,7 @@ export async function deleteAccountForUser(
     }
     // Admission rows are keyed by the one-way hash of the owner ID.
     await client.query("DELETE FROM chat_admissions WHERE principal = $1", [principal]);
-    await client.query("DELETE FROM chat_request_budgets WHERE bucket IN ($1, 'tasks:' || $1, 'sandbox:' || $1, 'cells:' || $1)", [principal]);
+    await client.query("DELETE FROM chat_request_budgets WHERE bucket IN ($1, 'tasks:' || $1, 'sandbox:' || $1, 'cells:' || $1, 'workspaces:' || $1)", [principal]);
     if (!options.keepLogin) {
       await client.query(
         `INSERT INTO revoked_auth_identities(provider, subject_hash)
@@ -3831,7 +3860,40 @@ type QueuedExport = {
   createdAt: string;
 };
 
+/** One version of a file that a chat's Python workspace made or fetched. An upload is among the chat's
+ * files already, and a chart or a log says which cell made it. */
+export type AccountExportWorkspaceFile = {
+  threadId: string;
+  id: string;
+  path: string;
+  revision: number;
+  origin: string;
+  mediaType: string;
+  sizeBytes: number;
+  /** SHA-256 of the bytes, in hex. */
+  digest: string;
+  createdAt: string;
+  /** False when its bytes ended with the machine, so only its name is left. */
+  saved: boolean;
+};
+export type AccountExportCell = {
+  threadId: string;
+  cell: number;
+  description: string | null;
+  code: string;
+  status: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  elapsedMs: number | null;
+  stdout: string | null;
+  stderr: string | null;
+  result: string | null;
+  error: string | null;
+};
+
 export type AccountExportData = {
+  workspaceFiles?: AccountExportWorkspaceFile[];
+  pythonCells?: AccountExportCell[];
   chatTurns?: AccountExportTurn[];
   /** Messages still waiting to be sent, in order. */
   chatQueue?: QueuedExport[];
@@ -4239,6 +4301,16 @@ const ACCOUNT_EXPORT_QUERIES = {
   chatQueue: `SELECT q.thread_id AS "threadId", q.text, q.level, q.files_json AS files, q.created_at AS "createdAt"
     FROM chat_thread_queue q JOIN chat_threads t ON t.id = q.thread_id
     WHERE t.user_id = $1 ORDER BY q.thread_id, q.position`,
+  // Digests of receipts, sessions, machine names and object keys are working state and stay out.
+  workspaceFiles: `SELECT f.thread_id AS "threadId", f.id, f.path, f.revision, f.origin, f.media_type AS "mediaType",
+      f.size_bytes::float8 AS "sizeBytes", f.digest, f.created_at AS "createdAt", f.sync_state = 'stored' AS saved
+    FROM chat_workspace_files f JOIN chat_threads t ON t.id = f.thread_id
+    WHERE t.user_id = $1 AND NOT f.deleted AND f.origin <> 'upload' ORDER BY f.thread_id, f.path, f.revision`,
+  pythonCells: `SELECT c.thread_id AS "threadId", c.seq AS cell, c.description, c.code, c.status,
+      c.started_at AS "startedAt", c.finished_at AS "finishedAt", c.elapsed_ms AS "elapsedMs", c.stdout, c.stderr,
+      c.result_text AS result, c.error_json->>'detail' AS error
+    FROM chat_python_cells c JOIN chat_threads t ON t.id = c.thread_id
+    WHERE t.user_id = $1 ORDER BY c.thread_id, c.seq`,
   chatRunInstructions: `SELECT c.run_id AS "runId", c.body->>'type' AS kind,
       CASE WHEN jsonb_typeof(c.body->'text') = 'string' THEN c.body->>'text' END AS text,
       c.created_at AS "createdAt"
@@ -4287,7 +4359,7 @@ const ACCOUNT_EXPORT_QUERIES = {
     FROM chat_run_files f JOIN chat_runs r ON r.id = f.run_id JOIN chat_threads t ON t.id = r.thread_id
     WHERE t.user_id = $1 ORDER BY r.created_at, r.id, f.created_at, f.revision, f.id`,
   settings: `SELECT primary_model AS "primaryModel", personality, follow_up AS "followUp",
-      long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", updated_at AS "updatedAt"
+      long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", code_execution AS "codeExecution", updated_at AS "updatedAt"
     FROM user_settings WHERE user_id = $1`,
 } as const;
 
@@ -4338,7 +4410,11 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
     const queued = (
       await read<QueuedExport & { files: unknown }>(ACCOUNT_EXPORT_QUERIES.chatQueue)
     ).map((item): QueuedExport => ({ ...item, files: parseChatFileInfos(item.files) }));
+    const workspaceFiles = await read<AccountExportWorkspaceFile>(ACCOUNT_EXPORT_QUERIES.workspaceFiles);
+    const pythonCells = await read<AccountExportCell>(ACCOUNT_EXPORT_QUERIES.pythonCells);
     const data: AccountExportData = {
+      ...(workspaceFiles.length ? { workspaceFiles } : {}),
+      ...(pythonCells.length ? { pythonCells } : {}),
       ...(turns.length ? { chatTurns: turns } : {}),
       ...(queued.length ? { chatQueue: queued } : {}),
       ...(calendar ? {calendarConnection:calendar} : {}),
@@ -4515,6 +4591,7 @@ export async function getUserSettingsByUserId(
       personality as "personality",
       follow_up as "followUp",
       long_work_ask as "longWorkAsk",
+      code_execution as "codeExecution",
       effort_auto as "effortAuto",
       updated_at as "updatedAt"
     from user_settings
@@ -4531,23 +4608,25 @@ export async function upsertUserSettings(input: {
   personality?: PersonalityMode;
   followUp?: FollowUp;
   longWorkAsk?: boolean;
+  codeExecution?: UserSettingsRecord["codeExecution"];
   effortAuto?: boolean;
 }): Promise<UserSettingsRecord> {
   await ensureSchema();
   const { rows } = await sql<UserSettingsRecord>`
-    INSERT INTO user_settings(user_id, primary_model, personality, follow_up, long_work_ask, effort_auto, updated_at)
+    INSERT INTO user_settings(user_id, primary_model, personality, follow_up, long_work_ask, effort_auto, code_execution, updated_at)
     SELECT id, ${input.primaryModel ?? null}::text, ${input.personality ?? null}::text,
-      ${input.followUp ?? "steer"}::text, ${input.longWorkAsk ?? false}::boolean, ${input.effortAuto ?? true}::boolean, now()
+      ${input.followUp ?? "steer"}::text, ${input.longWorkAsk ?? false}::boolean, ${input.effortAuto ?? true}::boolean, ${input.codeExecution ?? "auto"}::text, now()
     FROM application_users WHERE id = ${input.userId} FOR SHARE
     ON CONFLICT (user_id) DO UPDATE SET
       primary_model = CASE WHEN ${input.primaryModel !== undefined} THEN excluded.primary_model ELSE user_settings.primary_model END,
       personality = CASE WHEN ${input.personality !== undefined} THEN excluded.personality ELSE user_settings.personality END,
       follow_up = CASE WHEN ${input.followUp !== undefined} THEN excluded.follow_up ELSE user_settings.follow_up END,
+      code_execution = CASE WHEN ${input.codeExecution !== undefined} THEN excluded.code_execution ELSE user_settings.code_execution END,
       long_work_ask = CASE WHEN ${input.longWorkAsk !== undefined} THEN excluded.long_work_ask ELSE user_settings.long_work_ask END,
       effort_auto = CASE WHEN ${input.effortAuto !== undefined} THEN excluded.effort_auto ELSE user_settings.effort_auto END,
       updated_at = now()
     RETURNING user_id AS "userId", primary_model AS "primaryModel", personality,
-      follow_up AS "followUp", long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", updated_at AS "updatedAt"
+      follow_up AS "followUp", long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", code_execution AS "codeExecution", updated_at AS "updatedAt"
   `;
   if (!rows[0]) throw new Error("Failed to save user settings");
   return rows[0];
@@ -5902,7 +5981,7 @@ export async function getChatFileForUser(userId: string, threadId: string, fileI
   await ensureSchema();
   const { rows } = await sql.query<FileBytes & { name: string; mediaType: string }>(
     `SELECT f.filename AS name, f.media_type AS "mediaType", f.file_data AS data, f.size_bytes AS size,
-            f.digest, o.storage_key AS "storageKey"
+            f.digest, o.storage_key AS "storageKey", o.backend
      FROM chat_files f JOIN chat_threads t ON t.id = f.thread_id
      LEFT JOIN chat_file_objects o ON o.version_id=f.id AND o.thread_id=t.id
      WHERE t.user_id = $1 AND t.id = $2 AND f.id = $3`, [userId, threadId, fileId]);

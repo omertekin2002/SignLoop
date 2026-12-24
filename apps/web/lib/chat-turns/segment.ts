@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ModelMessage } from "ai";
 import type { OutboundRequest } from "@repo/chat-engine";
+import type { ChatToolContext, ChatToolExtension } from "@repo/chat-engine/chat";
 import {
   describeToolInput,
   type ChatPauseReason,
@@ -9,6 +10,7 @@ import {
 import { mergeAgentMessages } from "@repo/chat-engine/chat-prompt";
 import {
   generateTurnSegmentStream,
+  takesPictures,
   type ChatMessage,
   type ChatSegmentChunk,
 } from "@/lib/chat";
@@ -45,15 +47,30 @@ import { addedMessage, readAdded } from "./inbox";
 import {
   planProposal,
   proposeCalls,
+  pythonProposal,
   resolveCalls,
   waitingCalls,
 } from "./propose";
 import { guardTools } from "@/lib/turn-tools/grants";
 import { deferrableTools } from "@/lib/turn-tools/deferrable";
+import type { CellAnswer } from "@/lib/python-workspace/cell";
+import { workspaceSeeds } from "@/lib/python-workspace/files";
+import { CELLS } from "@/lib/python-workspace/limits";
+import {
+  pythonConsent,
+  workspaceExtension,
+  type WorkspaceTurn,
+} from "@/lib/python-workspace/tools";
 import { effortExtension } from "@/lib/turn-tools/effort-tool";
-import { encodeStep, loadSteps, type StepBody } from "./bodies";
+import { encodeStep, loadSteps, withoutPictures, type StepBody } from "./bodies";
 import type { TurnContext } from "./context";
-import { deferrableExtension, inCallOrder, runDeferred, withResult } from "./deferred";
+import {
+  CANNOT_ASK_ERROR,
+  deferrableExtension,
+  inCallOrder,
+  runDeferred,
+  withResult,
+} from "./deferred";
 import { expectedLevel, type TurnEffort } from "./effort";
 import type { EventWriter } from "./event-log";
 import type { CheckpointWrite, Saved } from "./lease";
@@ -89,6 +106,10 @@ export type TurnSession = {
   inFlight: PendingBatch | null;
   /** Operations the owner declined in this turn, by digest. */
   declined: Set<string>;
+  /** Cells still being ended after their host gave up. It waits for them before it stops. */
+  cells?: Set<Promise<unknown>>;
+  /** Addresses it was told to search for first (egress.ts). A new host may say so once more. */
+  redirected: Set<string>;
 };
 
 export type SegmentClock = {
@@ -147,6 +168,18 @@ const MAX_ACTIVITY_QUERY = 500;
 const shownInput = (tool: OutboundRequest["tool"], text: string) =>
   describeToolInput(tool, { query: text, url: text, prompt: text });
 
+/** Hands the engine's tool context to the turn when the tools are built. */
+const withGuard = (
+  extension: ChatToolExtension,
+  onContext: (context: ChatToolContext) => void,
+): ChatToolExtension => ({
+  ...extension,
+  createTools: (context) => {
+    onContext(context);
+    return extension.createTools!(context);
+  },
+});
+
 const hasNote = (messages: readonly ModelMessage[], note: string) =>
   messages.some((message) => message.role === "user" && message.content === note);
 
@@ -196,13 +229,67 @@ export async function saveWork(
   });
 }
 
+/** The workspace as one step or one deferred call of the turn uses it. */
+function workspaceOf(
+  input: SegmentInput,
+  use: {
+    step: () => number;
+    claimed: () => Set<string>;
+    isPrivate: () => boolean;
+    onAnswer: (answer: CellAnswer) => void;
+  },
+): WorkspaceTurn | undefined {
+  const { session, context, emit } = input;
+  const python = context.setup.python;
+  if (!python) return undefined;
+  return {
+    lease: session.lease,
+    note: python.note,
+    emit,
+    consent: () => pythonConsent(session.lease.userId, session.work.python, python.mode),
+    ...use,
+    isPrivate: () => {
+      const state = session.work.checkpoint?.state;
+      return Boolean(
+        context.setup.privateThread ||
+          context.setup.focus ||
+          state?.hasPrivate ||
+          state?.contractEvidence.length ||
+          session.work.contracts.length ||
+          use.isPrivate(),
+      );
+    },
+  };
+}
+
+/** What changed in the turn's cells, apart from their numbers: a cell that only repeats is no progress. */
+const cellsKey = ({ cells = [] }: LiveTurn) =>
+  cells.map(({ status, error, lines, displays, files }) => [status, error, lines, displays.length, files]);
+
+const cellState = ({ cells, workspace }: LiveTurn) => ({
+  ...(cells?.length ? { cells } : {}),
+  ...(workspace ? { workspace } : {}),
+});
+
 /**
  * Run the calls the last step put off, one after another, and save each result in place of its
  * placeholder. False when one is left that needs a host of its own.
  */
 async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
   const { session, clock, signal } = input;
-  const tools = deferrableTools();
+  const ran: { answer?: CellAnswer } = {};
+  const claimed = new Set<string>();
+  const tools = deferrableTools(
+    workspaceOf(input, {
+      // The step that made them has been saved, and counted.
+      step: () => session.work.checkpoint!.step,
+      claimed: () => claimed,
+      isPrivate: () => false,
+      onAnswer: (answer) => {
+        ran.answer = answer;
+      },
+    }),
+  );
   let used = false;
   for (;;) {
     const { work, lease } = session;
@@ -212,12 +299,15 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
     const { callId } = call;
     // The owner has written since the call was made, so it no longer has their consent.
     const withdrawn = session.inbox > work.consumedInbox;
-    const done = withdrawn ? { result: REPLACED } : await runDeferred(tools, call, {
+    delete ran.answer;
+    const running = withdrawn ? { result: REPLACED } : runDeferred(tools, call, {
       signal,
       deadlineAt: clock.hardAt,
       used,
       mayDispatch: input.mayDispatch,
     });
+    const done = await track(session, running);
+    const answered = ran.answer as CellAnswer | undefined;
     if (done === "later") return false;
     used = true;
     signal.throwIfAborted();
@@ -245,8 +335,13 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
         ...checkpoint,
         steps: [...checkpoint.steps.slice(0, -1), bodies.map((part) => part.digest)],
         toolActivity: session.turn.toolActivity,
+        ...cellState(session.turn),
+        ...(answered ? { state: stateAfter(checkpoint.state, answered) } : {}),
         deferred,
       },
+      ...(answered?.contracts.length
+        ? { contracts: withContracts(work.contracts, answered) }
+        : {}),
     };
     await saveWork(input, nextWork, bodies);
     session.work = nextWork;
@@ -255,6 +350,34 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
       messages: withResult(session.saved.messages, callId, done.result),
     };
   }
+}
+
+const withContracts = (contracts: readonly string[], { contracts: read }: CellAnswer) => [
+  ...new Set([...contracts, ...read.map(({ id }) => id)]),
+];
+/** A cell saw contracts, or anything private: later requests to outside services must know. */
+function stateAfter(
+  state: NonNullable<TurnWork["checkpoint"]>["state"],
+  { privacy, contracts }: CellAnswer,
+) {
+  const known = new Map(
+    [...state.contractEvidence, ...contracts].map((ref) => [`${ref.id}:${ref.revision}`, ref]),
+  );
+  return {
+    ...state,
+    ...(privacy.private ? { hasPrivate: true } : {}),
+    contractEvidence: [...known.values()],
+  };
+}
+
+/** Waits for a call, and lets the host wait for it too when this step is given up first. */
+async function track<T>(session: TurnSession, call: T | Promise<T>): Promise<T> {
+  const running = Promise.resolve(call);
+  const cells = (session.cells ??= new Set());
+  const settled = running.catch(() => {});
+  cells.add(settled);
+  void settled.then(() => cells.delete(settled));
+  return running;
 }
 
 export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
@@ -274,7 +397,29 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   let images: { id: string; base64: string }[] = [];
   let imageLinks = "";
   let stepHasText = false;
-  const extraTools = deferrableTools();
+  let guard: ChatToolContext["egressGuard"] | undefined;
+  let onContractEvidence: ChatToolContext["onContractEvidence"] | undefined;
+  let claimed = new Set<string>();
+  const workspace = workspaceOf(input, {
+    step: () => step + 1,
+    claimed: () => claimed,
+    isPrivate: () => guard?.hasPrivate() === true,
+    onAnswer: ({ privacy, contracts }) => {
+      if (privacy.private)
+        // Its words, and at least the fact that there are some.
+        for (const text of ["a private workspace was used", ...privacy.texts])
+          guard?.addContractText(text);
+      for (const phrase of privacy.phrases) guard?.addPrivatePhrase(phrase);
+      for (const ref of contracts) onContractEvidence?.(ref);
+    },
+  });
+  const extraTools = deferrableTools(workspace).map((item) => ({
+    ...item,
+    run: ((value, call) => track(session, item.run(value, call))) as typeof item.run,
+  }));
+  const seeds = setup.python ? await workspaceSeeds(lease.threadId) : null;
+  /** Python calls that wait for their owner's word. */
+  let askingPython: DeferredCall[] = [];
   let deferred: DeferredCall[] = [];
   let questions: { callId: string; question: AskedQuestion }[] = [];
   const longWork = { ...session.work.longWork };
@@ -299,6 +444,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   /** The change the step in progress made. The next step is the first at that level. */
   let raised: { level: EffortLevel; reason: string } | null = null;
 
+  const canAsk = setup.approvals && !final && Boolean(chatToolApprovalSecret());
   const refused = new Map<string, RefusedRequest>();
   const refusalOf = ({ tool, query }: TurnToolActivity) => {
     const reason = refused.get(requestKey(tool ?? "", query));
@@ -382,6 +528,19 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       );
       const shown = session.turn.toolActivity.find(({ id }) => id === item.call.callId);
       if (shown) emit({ type: "tool", activity: { ...shown, status: "error" } });
+    }
+    for (const call of askingPython) {
+      const { code = "", description } = call.input as { code?: string; description?: string };
+      if (
+        !add(
+          newProposal(
+            run,
+            pythonProposal(call.callId, call.input as Record<string, unknown>, code, description),
+            { authority, batch, ordinal: actions.length },
+          ),
+        )
+      )
+        answers.set(call.callId, { error: CANNOT_ASK_ERROR });
     }
     const { plan } = session.turn;
     if (setup.longWorkAsk && shouldAskToStart(longWork, plan, planSaved))
@@ -476,7 +635,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       });
     const { figureEvidence, shownUrls = [], ...state } = done.state;
     const body: StepBody = {
-      messages: asked.messages,
+      messages: withoutPictures(asked.messages),
       evidence: figureEvidence.slice(read),
       shownUrls: shownUrls.slice(shown),
     };
@@ -491,6 +650,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       state.webSearch?.attemptedQueries ?? [],
       session.turn.files.map(({ id }) => id),
       session.turn.plan?.items ?? [],
+      ...(session.turn.cells?.length ? [cellsKey(session.turn)] : []),
     ]);
     const bodies = encodeStep(body);
     const next: TurnWork = {
@@ -531,6 +691,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         effortTrail: session.turn.effortTrail,
         files: session.turn.files,
         plan: session.turn.plan,
+        ...cellState(session.turn),
         state,
         model: done.model,
         provider: done.provider,
@@ -550,7 +711,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     });
     session.work = next;
     session.inFlight = null;
-    messages = mergeAgentMessages(messages, asked.messages);
+    messages = mergeAgentMessages(messages, body.messages);
     session.saved = {
       messages,
       evidence: figureEvidence,
@@ -564,6 +725,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     imageLinks = "";
     stepHasText = false;
     deferred = [];
+    askingPython = [];
+    claimed = new Set();
     questions = [];
     planSaved = false;
     raised = null;
@@ -695,7 +858,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         mayDispatch: () => !signal.aborted,
         onRefused: ({ tool, text }, reason) =>
           refused.set(requestKey(tool, shownInput(tool, text)), reason),
-        canAsk: setup.approvals && !final && Boolean(chatToolApprovalSecret()),
+        canAsk,
+        redirected: session.redirected,
         approved: new Set(sending.map(({ key }) => key)),
         ...(mayStart ? { mayStart } : {}),
       }),
@@ -730,9 +894,45 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         }),
         ...(extraTools.length
           ? [
-              deferrableExtension(extraTools, (call) => {
-                deferred.push(call);
-              }),
+              deferrableExtension(
+                extraTools,
+                (call) => {
+                  deferred.push(call);
+                },
+                canAsk
+                  ? (call) => {
+                      askingPython.push(call);
+                    }
+                  : undefined,
+              ),
+            ]
+          : []),
+        ...(setup.python
+          ? [
+              withGuard(
+                workspaceExtension({
+                  lease,
+                  images: takesPictures(setup.primaryModel, setup.imageInput),
+                  takeView: () => {
+                    const seen = usage.viewedImages ?? 0;
+                    if (seen >= CELLS.viewedImages) return false;
+                    usage.viewedImages = seen + 1;
+                    spend({
+                      usage: {
+                        ...session.work.usage,
+                        viewedImages: (session.work.usage.viewedImages ?? 0) + 1,
+                      },
+                    });
+                    return true;
+                  },
+                }),
+                (tools) => {
+                  guard = tools.egressGuard;
+                  ({ onContractEvidence } = tools);
+                  for (const text of seeds?.texts ?? []) guard.addContractText(text);
+                  for (const phrase of seeds?.phrases ?? []) guard.addPrivatePhrase(phrase);
+                },
+              ),
             ]
           : []),
       ],
@@ -762,7 +962,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
             ...(chunk.activity.status === "error" ? refusalOf(chunk.activity) : {}),
             query: clip(chunk.activity.query, MAX_ACTIVITY_QUERY),
             // It has not run yet, whatever its placeholder says.
-            ...([...deferred, ...questions.filter((item) => item.question.blocking)].some(
+            ...([...deferred, ...askingPython, ...questions.filter((item) => item.question.blocking)].some(
               ({ callId }) => callId === chunk.activity.id,
             )
               ? { status: "running" as const }

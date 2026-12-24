@@ -1,27 +1,24 @@
 import { z } from "zod";
+import { isWorkspacePath } from "./paths";
 
-// What the server and the workspace's root scripts say to each other. The scripts are in
+// What the server and the workspace's root programs say to each other. The programs are in
 // sandbox-image/jail and are baked into the image. Every command runs as root through the pinned
 // session, with `sudo: true, env: {}, cwd: "/"`. Server only: no browser code needs any of this.
 
-export const GUEST_COMMANDS = {
+export const GUEST = {
   /** No arguments. Mounts, cgroup, attestation, then Python. Prints one `InitLine`. */
   init: "/opt/sl/bin/sl-init",
   /** `<cellId> <wallMs>`. Relays output, then prints `SL-RECEIPT <sha256>` as its last line. */
   cell: "/opt/sl/bin/sl-cell",
   /** `<cellId> <epoch>`. Prints one `InterruptLine`. */
   interrupt: "/opt/sl/bin/sl-interrupt",
-  /** No arguments. Reads `STAGE_PATH` and prints one `StageLine`. */
+  /** No arguments. Reads `stage.json` in the inbox and prints one `StageLine`. */
   stage: "/opt/sl/bin/sl-stage",
+  /** Written by the server as the SDK's own user, which the jail cannot see. */
+  inbox: "/sl/inbox",
+  receipts: "/sl/ctl/receipts",
+  outbox: "/sl/outbox",
 } as const;
-
-/** Files the server writes here belong to the SDK's own user, which the jail cannot see. */
-export const INBOX = "/sl/inbox";
-export const STAGE_PATH = `${INBOX}/stage.json`;
-export const cellSourcePath = (cellId: string) =>
-  `${INBOX}/${cellIdSchema.parse(cellId)}.py`;
-export const receiptPath = (cellId: string) =>
-  `/sl/ctl/receipts/${cellIdSchema.parse(cellId)}.json`;
 
 /** The supervisor's own limits (sandbox-image/limits.json). A test compares the two. */
 export const GUEST_LIMITS = {
@@ -47,25 +44,10 @@ const bytes = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const utf8 = (limit: number) =>
   z.string().refine((s) => Buffer.byteLength(s, "utf8") <= limit, "Too long");
 
-/** The rules of migration 045's chat_workspace_path_ok. */
-export const workspacePathOk = (path: string) =>
-  !/\p{Surrogate}/u.test(path) &&
-  Buffer.byteLength(path, "utf8") <= 1024 &&
-  // eslint-disable-next-line no-control-regex -- control characters are what it refuses
-  !/[\x00-\x1f\x7f\\]/.test(path) &&
-  path.normalize("NFC") === path &&
-  path
-    .split("/")
-    .every(
-      (part) =>
-        part !== "" &&
-        part !== "." &&
-        part !== ".." &&
-        Buffer.byteLength(part, "utf8") <= 255,
-    );
-const workspacePath = z.string().refine(workspacePathOk, "Invalid path");
+const workspacePath = z.string().refine(isWorkspacePath, "Invalid path");
 
 export const cellIdSchema = z.string().regex(/^c[1-9][0-9]{0,8}$/);
+export const cellIdOf = (seq: number) => cellIdSchema.parse(`c${seq}`);
 /** Rises by one whenever the Python process is replaced, and its variables with it. */
 export const epochSchema = z.number().int().min(1).max(1_000_000);
 
@@ -142,6 +124,8 @@ export const stageRequestSchema = z.strictObject({
     )
     .max(GUEST_LIMITS.stagedFiles),
   remove: z.array(workspacePath).max(GUEST_LIMITS.stagedFiles),
+  /** Files the server could not keep although a receipt named them: the next cell names them again. */
+  resend: z.array(workspacePath).max(GUEST_LIMITS.stagedFiles),
 });
 export type StageRequest = z.output<typeof stageRequestSchema>;
 
@@ -226,6 +210,8 @@ export const receiptSchema = z.strictObject({
         }),
       )
       .max(GUEST_LIMITS.unsynced),
+    /** All of them, also those the list has no room for. */
+    unsyncedCount: bytes,
   }),
   /** Said by the jail. Model code can forge every word of it. */
   reported: z.strictObject({
@@ -249,11 +235,11 @@ export const receiptSchema = z.strictObject({
           }),
           z.strictObject({
             kind: z.literal("table"),
-            path: z
-              .string()
-              .regex(/^\.display\/c[0-9]{1,9}\/[0-9]{1,9}\.json$/),
+            path: z.string().regex(/^\.display\/c[0-9]{1,9}\/[0-9]{1,9}\.csv$/),
             columns: z.array(utf8(200)).max(30),
             rows: z.array(z.array(utf8(200)).max(30)).max(50),
+            /** Rows of the whole table. The file at `path` holds them all, up to 64 MiB. */
+            totalRows: bytes,
             truncated: z.boolean(),
           }),
         ]),

@@ -64,7 +64,12 @@ import {
   readChatApiResponse,
   type ChatApiStreamSnapshot,
 } from "@/lib/chat-api-response";
-import { chatAttachmentAdapter, uploadChatFile } from "@/lib/chat-files-client";
+import {
+  chatAttachmentAdapter,
+  needsWorkspaceUpload,
+  uploadChatFile,
+  uploadWorkspaceFile,
+} from "@/lib/chat-files-client";
 import { isContractWriteToolName } from "@/lib/chat-approval";
 import { isChatImage } from "@/lib/chat-files-constants";
 import {
@@ -84,6 +89,8 @@ import {
   type TurnCommandBody,
   type TurnReplyStream,
 } from "@/lib/chat-turn-client";
+import { ChatDisplaysContext, collectDisplays } from "@/components/chat-python-cell";
+import { parseTurnCells } from "@/lib/chat-cells";
 import {
   AUTO_WAIT_ANNOUNCEMENT,
   needsContinue,
@@ -260,7 +267,12 @@ export function ChatTurnPanel({
   const usage = useUsage(Boolean(user)).data;
   const privacyAcknowledged = usePrivacyAcknowledged();
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const [attachmentAdapter] = useState(() => chatAttachmentAdapter());
+  /** Replies can run Python, so files that only Python reads can be attached. */
+  const hasWorkspace = usage?.turns?.python === "auto" || usage?.turns?.python === "ask";
+  const attachmentAdapter = useMemo(
+    () => chatAttachmentAdapter(false, hasWorkspace),
+    [hasWorkspace],
+  );
   const [imageUrls] = useState(createChatImageUrls);
   useEffect(() => () => imageUrls.release(), [imageUrls]);
 
@@ -505,6 +517,14 @@ export function ChatTurnPanel({
       }),
     ];
   }, [pendingHere, replyHere, saved, savedMessages, shown, view]);
+  const displays = useMemo(
+    () =>
+      collectDisplays([
+        ...(savedMessages ?? []).flatMap(({ turn }) => parseTurnCells(turn?.cells)),
+        ...(shown?.turn.cells ?? []),
+      ]),
+    [savedMessages, shown?.turn.cells],
+  );
   const isRunning =
     Boolean(shown) || (Boolean(pendingHere || replyHere) && !replyDone);
 
@@ -646,7 +666,9 @@ export function ChatTurnPanel({
     mapWithConcurrency([...files], ATTACHMENT_UPLOAD_CONCURRENCY, async (file) => {
       const known = uploads.current.get(file);
       if (known?.threadId === id) return known.id;
-      const { id: fileId } = await uploadChatFile(file, id, signal);
+      const upload =
+        hasWorkspace && needsWorkspaceUpload(file) ? uploadWorkspaceFile : uploadChatFile;
+      const { id: fileId } = await upload(file, id, signal);
       uploads.current.set(file, { threadId: id, id: fileId });
       return fileId;
     });
@@ -1474,6 +1496,15 @@ export function ChatTurnPanel({
               : { type: "approval" as const, operationId, approved },
         })),
       ),
+    stopCell: (runId, callId) => {
+      // The cell's own end says that it worked. A cell that has just ended needs no word.
+      void sendTurnCommand(
+        runId,
+        { type: "interrupt_cell", callId },
+        crypto.randomUUID(),
+        AbortSignal.timeout(15_000),
+      ).catch(() => {});
+    },
     changePlan: () => {
       const plan = shown?.turn.approvals.find(({ kind }) => kind === "plan");
       if (!plan) return;
@@ -1497,6 +1528,7 @@ export function ChatTurnPanel({
         <AssistantRuntimeProvider runtime={runtime}>
           <ChatApprovalContext.Provider value={approvalContext}>
             <TurnActionsContext.Provider value={turnActions}>
+            <ChatDisplaysContext.Provider value={displays}>
               {detail?.hasMore && (
                 <Button
                   variant="ghost"
@@ -1646,6 +1678,7 @@ export function ChatTurnPanel({
                     />
                   )}
               </ThreadPrimitive.Root>
+            </ChatDisplaysContext.Provider>
             </TurnActionsContext.Provider>
           </ChatApprovalContext.Provider>
         </AssistantRuntimeProvider>
