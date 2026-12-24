@@ -268,8 +268,8 @@ export type TurnRecovery = {
 };
 
 /**
- * The sweep: starts a host for every due turn and prunes old event logs, until none is left or its
- * time is up. It answers by `returnMs` even while a start is still in flight, and starts nothing
+ * The sweep: starts a host for every due turn, prunes old event logs and removes workspaces nobody
+ * needs, until none is left or its time is up. It answers by `returnMs` even while a start is still in flight, and starts nothing
  * after that. A turn claimed but not started is due again soon. Never throws.
  */
 export async function recoverTurns(
@@ -284,11 +284,18 @@ export async function recoverTurns(
     failed: false,
   };
   let open = true;
+  const mayGoOn = () => open;
+  // Beside the turns, and neither stops the other. What cannot be removed now is tried again later.
+  const clean = async () => {
+    try {
+      const { cleanWorkspaces } = await import("@/lib/python-workspace/cleanup");
+      await cleanWorkspaces(mayGoOn);
+    } catch {
+      report("workspace clean-up");
+      counts.failed = true;
+    }
+  };
   const sweep = async () => {
-    // Beside the turns: a machine or an object that cannot be removed now is tried again later.
-    void import("@/lib/python-workspace/cleanup")
-      .then(({ cleanWorkspaces }) => cleanWorkspaces())
-      .catch(() => report("workspace clean-up"));
     while (
       counts.claimed < budget.maxRuns &&
       Date.now() - begun < budget.claimMs
@@ -308,7 +315,6 @@ export async function recoverTurns(
       if (!open) return;
       if (claims.length < limit) break;
     }
-    const mayGoOn = () => open;
     await endOwnerWaits(TURN_DISPATCH.batch, mayGoOn);
     if (!open) return;
     await promoteDueQueues(TURN_DISPATCH.batch, mayGoOn);
@@ -317,9 +323,8 @@ export async function recoverTurns(
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const failure = await Promise.race([
-    sweep().then(
-      () => null,
-      () => "recovery",
+    Promise.allSettled([sweep(), clean()]).then(([swept]) =>
+      swept.status === "rejected" ? "recovery" : null,
     ),
     new Promise<string>((resolve) => {
       timer = setTimeout(
