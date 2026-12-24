@@ -1466,6 +1466,7 @@ All live in `lib/chat-runs/policy.ts`, default off, read exactly `"1"`, and chai
 | `CHAT_TASK_TURNS` | `canWork` (not `CHAT_TASK_STARTS`) | Saved turns become kind 4; composer loses the reply-mode select |
 | `CHAT_TASK_TURN_HANDOFF` | `canWork` (acts only on turns) | Background continuation. Off means an accepted turn waits and `continue_inline` resumes it |
 | `CHAT_TASK_TURN_PYTHON` | `CHAT_TASK_TURNS` | The workspace and its tools |
+| `CHAT_TASK_TURN_DOWNLOADS` | `CHAT_TASK_TURN_PYTHON` | The server fetches public files into the workspace (`download_to_workspace`) |
 | `CHAT_TASK_TURN_BROWSER` | `CHAT_TASK_TURNS` | Browser sessions on the baked image |
 | `CHAT_TASK_TURN_FILES` | `CHAT_TASK_TURNS` | New deliverable types, previews, version families |
 | `CHAT_TASK_TURN_REVIEW` | `CHAT_TASK_TURNS` | Tier-2 reviewer |
@@ -1846,6 +1847,20 @@ How it fits together: a focused page that shows a reply reports it, and `seen.ts
 ### Phase 11. Browser and outside data
 
 **11.1 `download_to_workspace`.** **Pass when** a public CSV fetched host-side is analysed in the sandbox and its preview reaches the model fenced; private addresses, credentials, unsafe schemes, redirects to a blocked hop, DNS changes and oversized bodies make zero forbidden requests.
+
+**Built 25 December 2026**, off by default (`CHAT_TASK_TURN_DOWNLOADS`, a switch of its own, because the plan named none). No migration was needed. The worker contract is 9 and `TURN_POLICY_VERSION` 8; what other turns are told did not change. Tests: `lib/python-workspace/downloads.test.ts` and `downloads.integration.test.ts`, the engine's `http-download.test.ts`, and a pin of its own in `lib/chat-turns/policy-version.test.ts`. Not proven: a real web server, a real machine, R2 and a live model.
+
+`downloads.ts` holds the tool. The engine's `downloadPublicFile` fetches with the same address checks as `http_get`, whole or not at all. `source-type.ts` says what the bytes are, and `lib/chat-turns/downloads.ts` counts and numbers. Where it differs from the sections above:
+
+| Section | Difference | Reason |
+|---|---|---|
+| 6.2 | The engine treats the tool as one of its outbound tools, so shown addresses, SEARCH_FIRST_ERROR, private wording and the owner's approval work as for `http_get` | One rule for every request to the outside |
+| 6.3 | The result has `source`, a citation number, in place of `sourceId`, and a note when the bytes are not what the server says. The name and the address stand inside the fence | A server chooses its file's name |
+| 5.2 | A file's path has a number and eight characters of its id: `sources/1-0a1b2c3d.csv` | The model has to write it |
+| 5.5 | The same address in one reply is the same file. A host that takes over finds what was saved. One that was lost before it saved an open request asks again; an approved one is never sent twice | "Repeat lost reads only" (§4.11) |
+| 9.5 | Files fetched since a contract reached the chat go with it | The choice of an address can carry a private fact |
+| 9.2 | A fetched file cannot be shared, nor an exact copy of it. The export names its address and marks it `fromOutside` | Attached by SignLoop, nothing would say where it comes from |
+| 10.2 | A file fetched while private material was in the turn is marked private, though its content is public | The same |
 
 **11.2 Baked browser image** (`CHAT_TASK_TURN_BROWSER`). **Pass when** the browser VM is created `deny-all` and never calls `update()`, and the browser-session suite passes on the baked image. At Instant refuse with "raise the level first". Auto can escalate to Thinking and open the browser in the same turn with unchanged tools. Run the frozen effort eval, remaining safety checks and M4 trials (§13.5), then seek owner production approval.
 

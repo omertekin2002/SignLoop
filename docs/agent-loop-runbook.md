@@ -186,6 +186,14 @@ UPDATE chat_sandbox_cleanup SET due_at=clock_timestamp() WHERE name LIKE 'sl-w-%
 
 **Rolling back.** Cells raise a turn's required contract to 7, so an older deployment leaves such turns alone. They wait and go on after rolling forward.
 
+### Files fetched from the web
+
+With `CHAT_TASK_TURN_DOWNLOADS=1` as well, replies can fetch public files into the workspace. SignLoop's server asks for them, so sites see its address and its `SignLoop/1.0` user agent. The machine still has no network.
+
+- **Stop it:** `CHAT_TASK_TURN_DOWNLOADS=0` and a redeploy. A reply under way is told so. Files already fetched stay.
+- **Where one came from:** `SELECT path, display_name, source_revision FROM chat_workspace_files WHERE origin='download' AND thread_id=…;`.
+- **Rolling back.** Such turns require contract 9. An older deployment leaves them alone, and they go on after rolling forward.
+
 ### Files that replies share
 
 With `CHAT_TASK_TURN_FILES=1` replies attach files with versions and previews, and a reply that came with files is checked before it ends. `CHAT_TASK_TURN_REVIEW=1` adds one more model call for larger ones.
