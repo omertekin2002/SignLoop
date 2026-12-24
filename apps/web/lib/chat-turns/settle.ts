@@ -262,6 +262,7 @@ export async function settleInTransaction(
         ...work,
         contracts: [...new Set([...work.contracts, ...row.work.contracts])],
         review: undefined,
+        refusedFiles: undefined,
         checkpoint: null,
         setup: null,
         calls: {},

@@ -932,6 +932,13 @@ export async function POST(req: Request) {
         return started.response;
       }
     }
+    // Only a turn can hold on to the versions a message is about. Answered without them, it would be read
+    // against whichever version the chat holds now.
+    if (userId && isRecord(body) && Array.isArray(body.artifactRefs) && body.artifactRefs.length) {
+      const { turnFailure } = await import("@/lib/chat-turns/http");
+      const { TurnError } = await import("@/lib/chat-turns/types");
+      return turnFailure(new TurnError("files_off"));
+    }
     // The task option is also the client's declaration that it understands
     // the web-only acknowledgement event. Legacy requests stay request-scoped.
     const choice = isRecord(body) ? body.task : undefined;

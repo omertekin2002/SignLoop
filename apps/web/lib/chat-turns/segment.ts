@@ -278,6 +278,8 @@ function workspaceOf(
   };
 }
 
+const MAX_REFUSED = 40;
+
 /** Sharing files, in a turn that may: each shown at once. */
 export function sharingOf(
   { session, emit }: Pick<SegmentInput, "session" | "emit">,
@@ -295,7 +297,12 @@ export function sharingOf(
     },
     onShared: (file) => emit({ type: "file", file }),
     refusedContent: () => session.work.refusedContent ?? [],
-    onRefused: (content) => {
+    onRefused: (names) => {
+      const after = session.turn.files.length;
+      const known = session.work.refusedFiles ?? [];
+      session.work = { ...session.work, refusedFiles: [...known, ...names.map((name) => ({ name, after }))].slice(-MAX_REFUSED) };
+    },
+    onWrongBase: (content) => {
       const others = (session.work.refusedContent ?? []).filter(({ digest }) => digest !== content.digest);
       session.work = { ...session.work, refusedContent: [...others, { ...content, inbox: Math.max(session.heard, session.work.consumedInbox) }] };
     },
@@ -376,6 +383,7 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
     const nextWork: TurnWork = {
       ...work,
       ...(session.work.refusedContent ? { refusedContent: session.work.refusedContent } : {}),
+      ...(session.work.refusedFiles ? { refusedFiles: session.work.refusedFiles } : {}),
       faults: 0,
       checkpoint: {
         ...checkpoint,

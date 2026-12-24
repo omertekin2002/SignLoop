@@ -210,7 +210,10 @@ function slidesOutline(data: Buffer): FilePreview {
       },
       close(closed) {
         if (closed !== "p" || !text.trim()) return;
-        if (isTitle) title = [title, short(text, 300)].filter(Boolean).join(" ");
+        if (isTitle) {
+          // Built once for every paragraph, so it stops growing when nobody would read on.
+          if (title.length < 300) title = short(title ? `${title} ${text.slice(0, 300)}` : text, 300);
+        }
         else if (left-- > 0) lines.push({ text: short(text, 1_000) });
         text = "";
       },
