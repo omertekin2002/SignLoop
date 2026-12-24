@@ -89,6 +89,8 @@ export type TurnSession = {
   inFlight: PendingBatch | null;
   /** Operations the owner declined in this turn, by digest. */
   declined: Set<string>;
+  /** Addresses it was told to search for first (egress.ts). A new host may say so once more. */
+  redirected: Set<string>;
 };
 
 export type SegmentClock = {
@@ -696,6 +698,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         onRefused: ({ tool, text }, reason) =>
           refused.set(requestKey(tool, shownInput(tool, text)), reason),
         canAsk: setup.approvals && !final && Boolean(chatToolApprovalSecret()),
+        redirected: session.redirected,
         approved: new Set(sending.map(({ key }) => key)),
         ...(mayStart ? { mayStart } : {}),
       }),

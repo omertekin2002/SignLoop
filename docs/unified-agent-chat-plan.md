@@ -1589,7 +1589,7 @@ Build behind switches. At each §13.5 milestone, update the relevant documents, 
 | 4.11 | A write is fenced on generation, host, lease and end, not also on `state_version` | Every takeover raises the generation, and an end is an end |
 | 4.12 | `activeRun` stays beside `liveTurn`, and a turn still shows today's page the Parked card | The page changes in phase 4. `unread` and `/seen` are phase 10 |
 | 6.2, 7.2 | `ask_owner`, `set_effort` and contract writes are not on the menu | Their handlers are phases 6 and 7. The model is told that contract changes are made on the contract's page |
-| 10.4 | A chat is private once a file was uploaded, a contract read or a focus set, in any earlier message. A model-composed address counts as needing approval even in a public chat. Both are refused until phase 6 | §6.2 allows only shown links without approval |
+| 10.4 | A chat is private once a file was uploaded, a contract read or a focus set, in any earlier message. A model-composed address counts as needing approval even in a public chat. Both are refused until phase 6. Since the first trial (24 December 2026) the first try at an address of its own in a public chat tells the model to search for the page, and only a second one asks the owner | §6.2 allows only shown links without approval. Asking at once stopped nearly every research question |
 | 12.2 | Account concurrency is 4 for owners with `CHAT_TASK_TURNS` and stays 2 for everyone else | `INFERENCE_POLICY.account.concurrency` also governs legacy chat, analysis and tasks |
 
 ### Phase 4. Viewer and composer
