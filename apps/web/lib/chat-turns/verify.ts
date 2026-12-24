@@ -203,9 +203,13 @@ export async function checkReply(input: CheckInput): Promise<CheckedReply | null
   const refused = (work.refusedContent ?? []).filter(({ inbox }) => inbox === work.consumedInbox);
   const links = fileLinks(answer);
   const claimsRun = !cells.ran && !input.earlier.cells && CLAIMS_RUN.test(answer);
+  const charts = input.earlier.charts + (turn.cells ?? []).flatMap(({ displays }) => displays.filter(({ kind }) => kind === "image")).length +
+    (/!\[Generated image\]\(/.test(answer) ? 1 : 0);
+  /** What the owner has of this reply: a chart on the page is handed over too. */
+  const inHand = (files: readonly { name: string; family: string }[]) => [...namesOnce(files), ...Array<string>(charts).fill("")];
   if (!turn.files.length && !wanted.length && !figures.length && !refused.length && !links.length && !claimsRun) {
     // Only what the answer says of files is left. Mostly it says nothing, or what is so.
-    const delivered = namesOnce(input.earlier.files);
+    const delivered = inHand(input.earlier.files);
     if (!fileClaimGaps(answer, delivered, []).length) return null;
     if (!fileClaimGaps(answer, delivered, namesOf(await chatFiles(lease.threadId), input.earlier.files)).length) return null;
   }
@@ -241,8 +245,6 @@ export async function checkReply(input: CheckInput): Promise<CheckedReply | null
     ...before,
     ...shared.filter(({ file }) => passed.includes(file.id)).map(({ file, family }) => ({ name: file.name, family })),
   ];
-  const charts = input.earlier.charts + (turn.cells ?? []).flatMap(({ displays }) => displays.filter(({ kind }) => kind === "image")).length +
-    (/!\[Generated image\]\(/.test(answer) ? 1 : 0);
   const waits = !input.interim && (asksWhatToMake(answer) || turn.questions.some(({ answer: given, withdrawn }) => given === undefined && !withdrawn));
   const open = waits ? [] : unanswered(wanted, sound, charts);
   const missing = [...new Set(open)].map((kind): Gap => {
@@ -259,16 +261,16 @@ export async function checkReply(input: CheckInput): Promise<CheckedReply | null
     };
   });
   const chat = await chatFiles(lease.threadId);
-  const said = fileClaimGaps(answer, namesOnce(sound), namesOf(chat, sound)).map(({ count, name }): Gap =>
-    name
-      ? { model: "The answer says that a file is attached, and there is none of that name.", details: { file: name }, owner: `${name} is not attached` }
-      : count
-        ? {
-            model: `The answer says that ${count} files are attached, and there ${namesOnce(sound).length === 1 ? "is" : "are"} ${namesOnce(sound).length}.`,
-            owner: `it says that ${count} files are attached, and there ${namesOnce(sound).length === 1 ? "is" : "are"} ${namesOnce(sound).length}`,
-          }
-        : { model: "The answer says that a file is attached, and there is none.", owner: "it says that a file is attached, and there is none" },
-  );
+  // One that did not pass its check is there, and has a gap of its own.
+  const there = [...before, ...named(shared)];
+  const have = inHand(there).length;
+  const said = fileClaimGaps(answer, inHand(there), namesOf(chat, there)).flatMap(({ count, name }): Gap[] => {
+    if (name) return [{ model: "The answer says that a file is attached, and there is none of that name.", details: { file: name }, owner: `${name} is not attached` }];
+    // What was ordered and is missing says it already.
+    if (missing.length) return [];
+    const words = count ? `${count} files are attached, and there ${have === 1 ? "is" : "are"} ${have || "none"}` : "a file is attached, and there is none";
+    return [{ model: `The answer says that ${words}.`, owner: `it says that ${words}` }];
+  });
   const known = new Set(chat.map(({ id }) => id));
   const contents = links.length ? await currentFiles(lease.threadId) : [];
   const addressOf = (link: FileLink) => {
@@ -280,7 +282,7 @@ export async function checkReply(input: CheckInput): Promise<CheckedReply | null
   // Nothing at all came of it: a link that leads nowhere, or an edit that was refused for its base.
   const dead = links.find((link) => !addressOf(link));
   const nothing: Gap[] =
-    sound.length || missing.length || said.length
+    have || missing.length || said.length
       ? []
       : dead
         ? [{ model: "The answer links to a file that is not attached. Share it, or say that there is none.", details: { file: dead.path }, owner: "a file it links to is not attached" }]

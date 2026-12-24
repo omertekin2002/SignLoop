@@ -1129,6 +1129,18 @@ database("races of shared files", { timeout: 20_000 }, () => {
     expect((await last(o)).turn).toMatchObject({ status: "partial", checks: { open: ["it says that a file is attached, and there is none"] } });
   });
 
+  it("counts a chart on the page as handed over, and names one lack once", async () => {
+    const o = await owner();
+    inOrder([{ calls: [python('display(Image.new("RGB", (40, 30)))')] }, { text: "The chart is attached." }]);
+    await ask(o, "Go");
+    const reply = await last(o);
+    expect(reply.turn!.cells?.[0]?.displays).toHaveLength(1);
+    expect(reply.turn).toMatchObject(done);
+    inOrder([{ text: "Attached." }]);
+    await ask(o, "Make a PDF of the terms.");
+    expect((await last(o)).turn).toMatchObject({ status: "partial", checks: { open: ["a PDF was not made"] } });
+  });
+
   it("does not hold an edit against a reply once its owner no longer wants it", async () => {
     const o = await owner();
     const [v1, v2] = [await makeCsv(o, "amount\n10"), await makeCsv(o, "amount\n20")];
