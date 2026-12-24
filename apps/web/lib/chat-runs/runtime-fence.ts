@@ -14,7 +14,7 @@ export type { ClaimIdentity } from "./types";
  * runs that use that state, in the same transaction as the write. A trigger keeps the larger value,
  * so a run's required contract never falls.
  */
-export const TASK_WORKER_CONTRACT = 5;
+export const TASK_WORKER_CONTRACT = 6;
 
 /** Workers that probe and collect submitted long jobs (compute/collect.ts). beginJob raises a run's
  * required contract to this when it stores a long job's receipt; an older worker would deny the
@@ -37,6 +37,11 @@ export const TURN_CONTRACT = 4;
  * added message raises the run's required contract to this: an older worker would go on without the
  * answer, or never read the message. */
 export const OWNER_CONTRACT = 5;
+
+/** Workers that go on at the thinking level the model changed a turn to, and keep the higher one it
+ * offers (chat-turns/effort.ts). The checkpoint that saves either raises the run's required contract
+ * to this: an older worker would go on at the level the turn began with, and lose the offer. */
+export const EFFORT_CONTRACT = 6;
 
 /** A deployment identifier as migration 040 accepts it. */
 export const DEPLOYMENT_ID = /^[A-Za-z0-9_.:-]{1,128}$/;

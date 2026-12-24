@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/chat/route";
 import { deleteAccountForUser, getAccountExportForUser, upsertUserSettings } from "../server-db";
+import { EFFORT_CONTRACT, TURN_CONTRACT } from "../chat-runs/runtime-fence";
 import { EFFORT_NOTES } from "../turn-tools/effort-tool";
 import { INLINE_HOST } from "./limits";
 import { THINK_LONGER_TEXT } from "./note";
@@ -174,6 +175,8 @@ database("the thinking level of a turn", { timeout: 20_000 }, () => {
     const { id, lines } = await ask(o, "Compare the three texts");
     vi.useRealTimers();
     expect(lines.at(-1)).toMatchObject({ type: "handoff", status: "working" });
+    // An older worker would go on at Instant, so it may not take the turn.
+    expect((await turnRowOf(id)).required_contract).toBe(EFFORT_CONTRACT);
     // A reload between the two hosts already shows the new level.
     expect(await live(o, id)).toMatchObject({ level: "thinking", effortTrail: [{ step: 0 }, { step: 1, by: "model" }] });
     await afterwards();
@@ -284,6 +287,11 @@ database("the thinking level of a turn", { timeout: 20_000 }, () => {
     });
     expect((await reply(o)).turn!.effortTrail).toHaveLength(1);
     expect((await account(o)).charged).toBe(1);
+    // An older worker would lose the offer. A reply that never asked for more stays open to it.
+    expect((await turnRowOf(id)).required_contract).toBe(EFFORT_CONTRACT);
+    const plain = await owner();
+    inOrder([{ calls: [plan("Look")] }, { text: "Answer." }]);
+    expect((await turnRowOf((await ask(plain, "Hello")).id)).required_contract).toBe(TURN_CONTRACT);
     // It is on the reply, not in the event log.
     await db().query("DELETE FROM chat_turn_events WHERE run_id=$1", [id]);
     expect((await reply(o)).turn!.effortOffer).toEqual(offer);

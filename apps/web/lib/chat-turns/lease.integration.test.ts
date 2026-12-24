@@ -113,7 +113,7 @@ database("a turn's lease", () => {
       "SELECT worker_contract AS contract, worker_deployment AS deployment, outcome FROM chat_run_attempts WHERE run_id=$1",
       [lease.id],
     );
-    expect(attempt.rows).toEqual([{ contract: 5, deployment: "local", outcome: null }]);
+    expect(attempt.rows).toEqual([{ contract: 6, deployment: "local", outcome: null }]);
   });
 
   it("saves a step's events, results and checkpoint together, and stores each result once", async () => {
