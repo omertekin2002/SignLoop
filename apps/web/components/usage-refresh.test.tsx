@@ -24,7 +24,12 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
-it("looks once after everyone left, and again as soon as someone is back", async () => {
+// The allowance is renewed on the hour. When that comes while someone may still be there, it is not the last look.
+it.each([
+  ["10:10", 1],
+  ["10:45", 2],
+])("stops looking after everyone left at %s, and looks again as soon as someone is back", async (time, looks) => {
+  vi.setSystemTime(`2026-12-24T${time}:00.000Z`);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
   renderHook(() => useUsage(), { wrapper });
@@ -32,15 +37,15 @@ it("looks once after everyone left, and again as soon as someone is back", async
   expect(get).toHaveBeenCalledTimes(1);
   await wait(30 * 60_000);
   await wait(48 * HOUR);
-  expect(get).toHaveBeenCalledTimes(2);
+  expect(get).toHaveBeenCalledTimes(1 + looks);
   await act(async () => void window.dispatchEvent(new Event("keydown")));
   await act(async () => void window.dispatchEvent(new Event("keydown")));
   await wait(0);
-  expect(get).toHaveBeenCalledTimes(3);
+  expect(get).toHaveBeenCalledTimes(2 + looks);
   // Someone at the page sees every renewal.
   for (let passed = 0; passed < 2 * HOUR; passed += HOUR / 6) {
     await wait(HOUR / 6);
     await act(async () => void window.dispatchEvent(new Event("pointermove")));
   }
-  expect(get).toHaveBeenCalledTimes(5);
+  expect(get).toHaveBeenCalledTimes(4 + looks);
 });
