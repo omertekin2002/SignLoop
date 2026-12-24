@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { extname } from "node:path";
 import type { ModelMessage } from "ai";
 import type { OutboundRequest } from "@repo/chat-engine";
 import type { ChatToolContext, ChatToolExtension } from "@repo/chat-engine/chat";
@@ -14,7 +15,7 @@ import {
   type ChatMessage,
   type ChatSegmentChunk,
 } from "@/lib/chat";
-import { savedChatFile } from "@/lib/chat-files-constants";
+import { savedChatFile, type ChatFileInfo } from "@/lib/chat-files-constants";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
 import { chatGenerationOptions } from "@/lib/chat-generation-options";
 import { canonicalDigest, digest } from "@/lib/chat-runs/store";
@@ -61,6 +62,7 @@ import {
   workspaceExtension,
   type WorkspaceTurn,
 } from "@/lib/python-workspace/tools";
+import type { RefusedShare, SharingTurn } from "@/lib/turn-files/share";
 import { effortExtension } from "@/lib/turn-tools/effort-tool";
 import { encodeStep, loadSteps, withoutPictures, type StepBody } from "./bodies";
 import type { TurnContext } from "./context";
@@ -108,6 +110,8 @@ export type TurnSession = {
   declined: Set<string>;
   /** Cells still being ended after their host gave up. It waits for them before it stops. */
   cells?: Set<Promise<unknown>>;
+  /** Shared files this host has opened again, and what was wrong with each. */
+  checkedFiles?: Map<string, string | null>;
   /** Addresses it was told to search for first (egress.ts). A new host may say so once more. */
   redirected: Set<string>;
 };
@@ -212,9 +216,10 @@ export async function saveWork(
   work: TurnWork,
   bodies: CheckpointWrite["bodies"],
   extra: Partial<Omit<CheckpointWrite, "work" | "events" | "bodies">> = {},
-) {
+): Promise<ChatFileInfo[]> {
+  let made: ChatFileInfo[] = [];
   await input.writer.commit(async (events) => {
-    const { seq, inbox, planStarted } = await input.checkpoint({
+    const { seq, inbox, planStarted, files = [] } = await input.checkpoint({
       work,
       events,
       bodies,
@@ -225,8 +230,10 @@ export async function saveWork(
     work.checkpoint!.throughSeq = seq;
     if (extra.startPlan) work.longWork = { ...work.longWork, started: Boolean(planStarted) };
     input.session.inbox = inbox;
+    made = files;
     return seq;
   });
+  return made;
 }
 
 /** The workspace as one step or one deferred call of the turn uses it. */
@@ -262,6 +269,29 @@ function workspaceOf(
   };
 }
 
+/** Sharing files, in a turn that may: each shown at once, and each refused one kept as still owed. */
+export function sharingOf(
+  { session, emit }: Pick<SegmentInput, "session" | "emit">,
+  setup: TurnWork["setup"],
+): SharingTurn | undefined {
+  if (!setup?.files || !setup.python) return undefined;
+  const keep = (refusedShares: RefusedShare[]) => {
+    session.work = { ...session.work, refusedShares };
+  };
+  const owed = () => session.work.refusedShares ?? [];
+  return {
+    lease: session.lease,
+    onShared: (file, path) => {
+      emit({ type: "file", file });
+      // Another file of the same kind takes the place of one that was refused.
+      const kind = extname(file.name).toLowerCase();
+      keep(owed().filter((item) => item.path !== path && extname(item.path).toLowerCase() !== kind));
+    },
+    onRefused: (item) => keep([...owed().filter(({ path }) => path !== item.path), item].slice(-MAX_OWED)),
+  };
+}
+const MAX_OWED = 20;
+
 /** What changed in the turn's cells, apart from their numbers: a cell that only repeats is no progress. */
 const cellsKey = ({ cells = [] }: LiveTurn) =>
   cells.map(({ status, error, lines, displays, files }) => [status, error, lines, displays.length, files]);
@@ -289,6 +319,7 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
         ran.answer = answer;
       },
     }),
+    sharingOf(input, input.context.setup),
   );
   let used = false;
   for (;;) {
@@ -330,11 +361,13 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
       });
     const nextWork: TurnWork = {
       ...work,
+      ...(session.work.refusedShares ? { refusedShares: session.work.refusedShares } : {}),
       faults: 0,
       checkpoint: {
         ...checkpoint,
         steps: [...checkpoint.steps.slice(0, -1), bodies.map((part) => part.digest)],
         toolActivity: session.turn.toolActivity,
+        files: session.turn.files,
         ...cellState(session.turn),
         ...(answered ? { state: stateAfter(checkpoint.state, answered) } : {}),
         deferred,
@@ -413,7 +446,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       for (const ref of contracts) onContractEvidence?.(ref);
     },
   });
-  const extraTools = deferrableTools(workspace).map((item) => ({
+  const extraTools = deferrableTools(workspace, sharingOf(input, input.context.setup)).map((item) => ({
     ...item,
     run: ((value, call) => track(session, item.run(value, call))) as typeof item.run,
   }));
@@ -590,7 +623,10 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         emit({ type: "effort", step: step + 1, model: done.model, level: next, by: "model", reason: raised.reason });
     }
     for (const file of files)
-      emit({ type: "file", file: savedChatFile(file, lease.threadId) });
+      emit({
+        type: "file",
+        file: savedChatFile(setup.files ? { ...file, check: "draft" } : file, lease.threadId),
+      });
     if (imageLinks) emit({ type: "delta", step: step + 1, text: imageLinks });
     // A model can end without a word after narrating its last tool call. A note without a call is an
     // answer that a message or a check replaced, and must not come back.
@@ -703,12 +739,14 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         throughSeq: 0,
       },
     };
-    await saveWork(input, next, bodies, {
+    const versions = await saveWork(input, next, bodies, {
       files,
       images,
       actions: asked.actions,
       sent,
     });
+    // Only the save says which version each became.
+    for (const file of versions) emit({ type: "file", file });
     session.work = next;
     session.inFlight = null;
     messages = mergeAgentMessages(messages, body.messages);
@@ -738,10 +776,10 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       session.inbox > session.heard
         ? await readAdded(lease.id, session.heard)
         : [];
-    for (const { seq, text } of added) {
+    for (const { seq, text, refs } of added) {
       session.heard = seq;
       steerSteps[seq] = step;
-      emit({ type: "steer", id: String(seq), text, state: "applied", step });
+      emit({ type: "steer", id: String(seq), text, state: "applied", step, ...(refs.length ? { refs } : {}) });
     }
     const own = session.notes.splice(0);
     return [
@@ -797,7 +835,10 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       approvalSecret: setup.approvals ? chatToolApprovalSecret() : null,
       signal,
       onTiming: input.onTiming,
-      previousDownloadCount: session.turn.files.length,
+      // Two files a reply for create_file, whatever else was shared.
+      previousDownloadCount: setup.files
+        ? session.turn.toolActivity.filter(({ tool, status }) => tool === "create_file" && status === "complete").length
+        : session.turn.files.length,
       plan: {
         threadId: lease.threadId,
         plan: setup.plan,
@@ -869,6 +910,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         ...(mayStart
           ? {
               mayStart: (name: string) => {
+                // Handing over what was made is not more work.
+                if (name === "share_files") return null;
                 if (name !== "create_file" && !extraTools.some((item) => item.name === name))
                   return null;
                 return mayStart();

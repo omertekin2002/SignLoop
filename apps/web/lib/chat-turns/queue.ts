@@ -9,7 +9,7 @@ import {
   MAX_CHAT_FILES_PER_MESSAGE,
   type ChatFileInfo,
 } from "@/lib/chat-files-constants";
-import { turnHandoffEnabled, turnHandoffOwners } from "@/lib/chat-runs/policy";
+import { turnFilesEnabled, turnHandoffEnabled, turnHandoffOwners } from "@/lib/chat-runs/policy";
 import { lockThread, RunError, runTransaction } from "@/lib/chat-runs/store";
 import { storableText } from "@/lib/chat-runs/text";
 import { ensureSchema } from "@/lib/server-db";
@@ -20,7 +20,8 @@ import {
   type TurnSubmission,
 } from "./accept";
 import { armRecovery } from "./alarm";
-import { wakeIfAnswered } from "./commands";
+import { resolveRefs } from "@/lib/turn-files/versions";
+import { artifactRefsSchema, wakeIfAnswered } from "./commands";
 import { addMessage, MAX_ADDED_CHARACTERS } from "./inbox";
 import { appendLocked } from "./lease";
 import { QUEUE_RETRY_SECONDS } from "./limits";
@@ -57,6 +58,7 @@ export const queueCommandSchema = z.strictObject({
       files: z.array(id).max(MAX_CHAT_FILES_PER_MESSAGE).default([]),
       /** Absent from pages that offer no choice. */
       level: z.enum(["auto", ...EFFORT_LEVELS]).default("auto"),
+      artifactRefs: artifactRefsSchema.optional(),
     }),
     z.strictObject({ type: z.literal("queue_update"), itemId: id, text }),
     z.strictObject({ type: z.literal("queue_delete"), itemId: id }),
@@ -69,6 +71,7 @@ const submissionOf = (item: QueuedMessage): TurnSubmission => ({
   text: item.text,
   fileIds: item.files.map((file) => file.id),
   level: item.level ?? "auto",
+  ...(item.refs?.length ? { refs: item.refs } : {}),
 });
 
 async function lockQueue(db: VercelPoolClient, owner: TurnOwner) {
@@ -124,7 +127,10 @@ export async function changeQueue(
             idle: !live && before[0]?.blocked !== "stopped",
           };
         const files: ChatFileInfo[] = await readFiles(db, threadId, command.files);
-        if (!(await insertQueued(db, threadId, { id: commandId, text: command.text, files, ...queuedLevel(command.level) })))
+        const refs = turnFilesEnabled(owner.userId)
+          ? await resolveRefs(db, threadId, command.artifactRefs ?? [])
+          : [];
+        if (!(await insertQueued(db, threadId, { id: commandId, text: command.text, files, refs, ...queuedLevel(command.level) })))
           throw new TurnError("queue_full");
         break;
       }
@@ -169,7 +175,7 @@ export async function changeQueue(
         }
         await removeQueued(db, threadId, item.id);
         await markTaken(db, threadId, item.id);
-        await addMessage(db, row, item.text);
+        await addMessage(db, row, item.text, item.refs);
         await announce(db, live);
         const { resume } =
           row.status === "needs_input"

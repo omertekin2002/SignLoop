@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { requireUserId } from "@/lib/api-auth";
 import { getChatFileForUser } from "@/lib/server-db";
+import { inPieces } from "@/lib/turn-files/stream";
 import { isUuid } from "@/lib/utils";
+
+const OPAQUE = new Set(["text/javascript", "text/x-python", "text/html", "image/svg+xml"]);
+export const maxDuration = 60;
 
 /** Serve a thread owner's original file bytes as a private, non-cacheable download. */
 export async function GET(
@@ -19,11 +23,10 @@ export async function GET(
     /['()*]/g,
     (character) => `%${character.charCodeAt(0).toString(16)}`,
   );
-  return new Response(new Uint8Array(file.data), {
+  return new Response(inPieces(file.data), {
     headers: {
-      // Uploaded code is always an opaque attachment, even in a script request.
-      "Content-Type": file.mediaType === "text/javascript" || file.mediaType === "text/x-python"
-        ? "application/octet-stream" : file.mediaType,
+      // Code, and pages and pictures that can hold it, are always an opaque attachment.
+      "Content-Type": OPAQUE.has(file.mediaType) ? "application/octet-stream" : file.mediaType,
       "Content-Security-Policy": "default-src 'none'; sandbox",
       "Content-Disposition": `attachment; filename="document.${
         file.name

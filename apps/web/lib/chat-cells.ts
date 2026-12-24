@@ -172,7 +172,7 @@ export function parseTurnCells(value: unknown): TurnCell[] {
 export const FIGURE_ID = /^(?:fig|tbl):\d{1,9}-\d{1,3}$/;
 
 /** The rows of a CSV, up to `max`. For a preview: what is cut off is counted, not shown. */
-export function previewCsv(text: string, max = 50): { columns: string[]; rows: string[][]; total: number } {
+export function previewCsv(text: string, max = 50, separator = ","): { columns: string[]; rows: string[][]; total: number } {
   const lines: string[][] = [];
   let row: string[] = [];
   let cell = "";
@@ -197,7 +197,7 @@ export function previewCsv(text: string, max = 50): { columns: string[]; rows: s
         at += 1;
       } else quoted = false;
     } else if (character === '"') quoted = true;
-    else if (character === ",") {
+    else if (character === separator) {
       row.push(cell);
       cell = "";
     } else if (character === "\n") endRow();

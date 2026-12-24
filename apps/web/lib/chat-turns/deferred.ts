@@ -13,7 +13,8 @@ export type DeferrableTool = {
   name: string;
   description: string;
   inputSchema: z.ZodType;
-  /** One call at a time, in the order the model made them. Once one is put off, so are the rest. */
+  /** One call at a time, in the order the model made them, together with every other serial tool: a
+   * step can write a file and share it. Once one is put off, so are the rest. */
   serial?: boolean;
   /** As ChatToolExtension.privateResults. */
   privateResults?: ChatToolExtension["privateResults"];
@@ -52,29 +53,29 @@ export function deferrableExtension(
     toolNames: tools.map(({ name }) => name),
     ...(tools[0]?.privateResults ? { privateResults: tools[0].privateResults } : {}),
     describeInput: (name, input) => named.get(name)?.describe?.(input) ?? "",
-    createTools: ({ signal, deadlineAt = Infinity, requestPause }) =>
-      Object.fromEntries(
+    createTools: ({ signal, deadlineAt = Infinity, requestPause }) => {
+      let before: Promise<unknown> = Promise.resolve();
+      let putOff = false;
+      return Object.fromEntries(
         tools.map((item) => {
-          let before: Promise<unknown> = Promise.resolve();
-          let putOff = false;
           const execute = async (input: unknown, callId: string) => {
             const call = { callId, tool: item.name, input };
             const needsMs = item.needsMs(input);
             if (needsMs > MAX_DEFERRED_MS) return { error: TOO_LONG_ERROR };
             const later = () => {
               if (!requestPause?.("defer")) return { error: TOO_LONG_ERROR };
-              putOff = Boolean(item.serial);
+              putOff ||= Boolean(item.serial);
               onDefer(call);
               return DEFERRED_RESULT;
             };
-            if (putOff) return later();
+            if (item.serial && putOff) return later();
             const consent = (await item.consent?.()) ?? "run";
             if (typeof consent === "object") return consent;
             if (consent === "ask") {
               if (!onAsk || !requestPause?.("owner")) return { error: CANNOT_ASK_ERROR };
               onAsk(call);
               // The calls after it wait for the same answer.
-              putOff = Boolean(item.serial);
+              putOff ||= Boolean(item.serial);
               return DEFERRED_RESULT;
             }
             return fits(needsMs, deadlineAt)
@@ -98,7 +99,8 @@ export function deferrableExtension(
             }),
           ];
         }),
-      ) as ToolSet,
+      ) as ToolSet;
+    },
   };
 }
 

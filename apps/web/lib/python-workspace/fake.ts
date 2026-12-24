@@ -134,6 +134,16 @@ function noise(width: number, height: number): Buffer {
   return encodePng(width, height, () => [next(), next(), next()]);
 }
 
+/** As many pages as the PDF has, each with grey lines where its text might be. */
+async function fakePages(data: Buffer): Promise<{ total: number; pages: Buffer[] }> {
+  const { PDFDocument } = await import("pdf-lib");
+  const total = (await PDFDocument.load(data)).getPageCount();
+  const page = encodePng(600, 848, (x, y) =>
+    x > 60 && x < 540 && y > 70 && y < 780 && y % 28 < 9 && (x < 420 || y % 84 > 28) ? [120, 120, 120] : [255, 255, 255],
+  );
+  return { total, pages: Array.from({ length: Math.min(total, 20) }, () => page) };
+}
+
 async function runCell(
   machine: FakeMachine,
   cellId: string,
@@ -191,7 +201,13 @@ async function runCell(
     displays.push({ kind: "image", path: `${base}.png` });
   };
   try {
-    const lines = code.split("\n").map((line) => line.trim());
+    // The server's own code (turn-files/render.ts), in place of which this draws blank pages.
+    const drawn = code.startsWith("# SignLoop preview: pdf") ? await fakePages(machine.work.get("uploads/preview.pdf")!) : null;
+    if (drawn) {
+      drawn.pages.forEach((page, n) => machine.work.set(`pages/${n + 1}.png`, page));
+      show(`${drawn.total}\n`);
+    }
+    const lines = drawn ? [] : code.split("\n").map((line) => line.trim());
     for (const [index, line] of lines.entries()) {
       const [kind, match] =
         Object.entries(STATEMENTS)

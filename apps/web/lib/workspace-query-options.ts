@@ -85,6 +85,8 @@ export type ChatThreadMessage = {
   computation?: { id: string; threadId: string };
   taskDetails?: { id: string; threadId: string; kind: "browser" };
   files?: import("@/lib/chat-files-shared").ChatFileInfo[];
+  /** Versions of files from this chat that a question is about. */
+  refs?: import("@/lib/chat-files-shared").ChatFileInfo[];
   toolActivity?: ChatToolActivity[];
   id: string;
   position: number;

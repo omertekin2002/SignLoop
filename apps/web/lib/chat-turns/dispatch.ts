@@ -289,6 +289,9 @@ export async function recoverTurns(
     void import("@/lib/python-workspace/cleanup")
       .then(({ cleanWorkspaces }) => cleanWorkspaces())
       .catch(() => report("workspace clean-up"));
+    void import("@/lib/turn-files/previews")
+      .then(({ prunePreviews }) => prunePreviews())
+      .catch(() => report("preview clean-up"));
     while (
       counts.claimed < budget.maxRuns &&
       Date.now() - begun < budget.claimMs

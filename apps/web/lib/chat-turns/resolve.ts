@@ -198,7 +198,11 @@ export async function resolvePending(
  */
 export async function continueAfterAnswer(
   input: Pick<SegmentInput, "session" | "writer" | "emit" | "checkpoint">,
-  reason: { type: "added" } | { type: "repair"; note: string },
+  reason:
+    | { type: "added" }
+    | { type: "repair"; note: string }
+    /** The answer only said how things stand. It stays as a note, and the work goes on. */
+    | { type: "interim"; note: string },
 ): Promise<void> {
   const { session, emit } = input;
   const { work, lease } = session;
@@ -211,6 +215,9 @@ export async function continueAfterAnswer(
     // The claim must not stay on screen while it is corrected.
     emit({ type: "revision", text: "" });
     messages.push({ role: "user", content: reason.note });
+  } else if (reason.type === "interim") {
+    emit({ type: "step", step: step - 1, commentary: true });
+    messages.push({ role: "user", content: reason.note });
   } else {
     // The answer so far stays readable as a note above the next one.
     emit({ type: "step", step: step - 1, commentary: true });
@@ -218,7 +225,14 @@ export async function continueAfterAnswer(
       consumedInbox = added.seq;
       steerSteps[added.seq] = step;
       messages.push(addedMessage(added));
-      emit({ type: "steer", id: String(added.seq), text: added.text, state: "applied", step });
+      emit({
+        type: "steer",
+        id: String(added.seq),
+        text: added.text,
+        state: "applied",
+        step,
+        ...(added.refs.length ? { refs: added.refs } : {}),
+      });
     }
   }
   const bodies = encodeStep({ messages, evidence: [], shownUrls: [] });

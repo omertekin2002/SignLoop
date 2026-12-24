@@ -465,6 +465,7 @@ const SUMMARIES: Record<string, (n: number) => string> = {
   read_file: (n) => `read ${counted(n, "file", "files")}`,
   create_file: (n) => `created ${counted(n, "file", "files")}`,
   generate_image: (n) => `made ${counted(n, "image", "images")}`,
+  share_files: (n) => `shared files${n === 1 ? "" : ` ${n} times`}`,
   python: (n) => `ran ${counted(n, "Python cell", "Python cells")}`,
 };
 

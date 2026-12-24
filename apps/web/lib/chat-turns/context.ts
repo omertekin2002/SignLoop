@@ -18,10 +18,11 @@ import {
   getRecentChatMessagesForThreadForUser,
   type ChatMessageRecord,
 } from "@/lib/server-db";
-import { turnPythonEnabled } from "@/lib/chat-runs/policy";
+import { turnFilesEnabled, turnPythonEnabled } from "@/lib/chat-runs/policy";
 import { workspaceImage } from "@/lib/python-workspace/image";
 import { pythonNote } from "@/lib/python-workspace/note";
 import { workspaceStore } from "@/lib/python-workspace/store";
+import { OUTPUTS_NOTE, withRefs } from "@/lib/turn-files/note";
 import { addedPrompt } from "./inbox";
 import { TURN_NOTE } from "./note";
 import type { TurnInput, TurnOwner, TurnSetup } from "./types";
@@ -68,11 +69,18 @@ async function newSetup(
     getChatThreadPlanForUser(owner.userId, owner.threadId),
     isPrivateThread(owner),
   ]);
+  const files = turnFilesEnabled(owner.userId);
   return {
     ...settings,
     ...(turnPythonEnabled(owner.userId) && codeExecution !== "off"
-      ? { python: { mode: codeExecution, note: pythonNote(workspaceImage(), workspaceStore() !== null) } }
+      ? {
+          python: {
+            mode: codeExecution,
+            note: pythonNote(workspaceImage(), workspaceStore() !== null, files ? OUTPUTS_NOTE : undefined),
+          },
+        }
       : {}),
+    ...(files ? { files } : {}),
     focus: focus?.contract ?? null,
     plan: plan ?? null,
     privateThread,
@@ -118,7 +126,7 @@ export async function loadTurnContext(
   const earlier = saved.slice(0, at);
   const question: ChatMessage = {
     role: "user",
-    content: turn.input.text,
+    content: withRefs(turn.input.text, turn.input.refs),
     ...(turn.input.files.length
       ? { fileIds: turn.input.files.map((file) => file.id) }
       : {}),

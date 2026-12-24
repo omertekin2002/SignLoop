@@ -667,7 +667,8 @@ const turnRequestSchema = z.object({
   protocol: z.literal(2),
   stream: z.literal(true),
   level: z.enum(["auto", "instant", "thinking", "deep"]).optional(),
-  artifactRefs: z.array(z.never()).optional(),
+  /** Exact versions of files the message is about (artifactRefsSchema of lib/chat-turns/commands.ts). */
+  artifactRefs: z.array(z.strictObject({ id: z.uuid(), version: z.number().int().positive() })).max(4).optional(),
   task: z.undefined().optional(),
   taskCompute: z.undefined().optional(),
   taskCalendar: z.undefined().optional(),
@@ -920,6 +921,7 @@ export async function POST(req: Request) {
           fileIds: latestUserMessage.fileIds ?? [],
           ...(requestedFocusId ? { focusContractId: requestedFocusId } : {}),
           level: turn.data.level ?? "auto",
+          ...(turn.data.artifactRefs?.length ? { refs: turn.data.artifactRefs } : {}),
         },
         { startedAt, timings, settings: settingsRead, snapshot: modelSnapshotRead },
       );

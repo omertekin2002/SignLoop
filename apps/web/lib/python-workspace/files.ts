@@ -98,7 +98,8 @@ export async function readWorkspaceFile(id: string, signal?: AbortSignal): Promi
 export async function linkUploads(db: Db, threadId: string) {
   const { rows } = await db.query<{ id: string; name: string }>(
     `SELECT f.id, f.filename AS name FROM chat_files f WHERE f.thread_id=$1
-       AND NOT EXISTS (SELECT 1 FROM chat_workspace_files w WHERE w.chat_file_id=f.id)`,
+       -- A shared file has the id of the workspace version it was made from.
+       AND NOT EXISTS (SELECT 1 FROM chat_workspace_files w WHERE w.chat_file_id=f.id OR w.id=f.id)`,
     [threadId],
   );
   for (const { id, name } of rows)

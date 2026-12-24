@@ -300,7 +300,7 @@ export async function runTurnCommand(
       case "change_plan": {
         const receipt = await answerTurn(userId, id, commandId, command);
         if (receipt.ended && command.type === "steer") {
-          const next = await sendAfterEnd(userId, id, commandId, command.text);
+          const next = await sendAfterEnd(userId, id, commandId, command);
           if (next.kind === "accepted") {
             const settings = readSettings(userId);
             settings.catch(() => {});

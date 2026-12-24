@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
+import type { ChatFileInfo } from "@/lib/chat-files-constants";
 import type { TurnEventBody, WaitReason } from "@/lib/chat-turn-events";
 import {
   currentIdentity,
   enterWorkerScope,
   isWorkerFenced,
   EFFORT_CONTRACT,
+  FILES_CONTRACT,
   OWNER_CONTRACT,
   WORKSPACE_CONTRACT,
 } from "@/lib/chat-runs/runtime-fence";
@@ -17,6 +19,7 @@ import {
   type AdmissionRejection,
 } from "@/lib/inference-policy";
 import { ensureSchema } from "@/lib/server-db";
+import { insertHostFile } from "@/lib/turn-files/versions";
 import {
   cancelOpenActions,
   finishOutbound,
@@ -106,6 +109,8 @@ export type Saved = {
   inbox: number;
   /** False when a message withdrew the plan after its approval was read: it did not start. */
   planStarted?: boolean;
+  /** The step's own files with their versions, in a turn that has them. */
+  files?: ChatFileInfo[];
 };
 
 /** A contract this turn read was deleted while it worked. */
@@ -144,7 +149,9 @@ export async function checkpointTurn(
         JSON.stringify(events),
         JSON.stringify(work),
         JSON.stringify(bodies),
-        work.setup?.python
+        work.setup?.files
+          ? FILES_CONTRACT
+          : work.setup?.python
           ? WORKSPACE_CONTRACT
           : work.effort.changed.length || work.effort.offer
           ? EFFORT_CONTRACT
@@ -199,6 +206,13 @@ export async function checkpointTurn(
         "INSERT INTO chat_attachments(id,thread_id,image_data) VALUES ($1,$2,decode($3,'base64'))",
         [image.id, lease.threadId, image.base64],
       );
+    if (work.setup?.files) {
+      const { privateThread } = work.setup;
+      const isPrivate = privateThread || Boolean(work.checkpoint?.state.hasPrivate || work.contracts.length);
+      const versions: ChatFileInfo[] = [];
+      for (const file of files) versions.push(await insertHostFile(db, lease, file, isPrivate));
+      return { ...saved, planStarted, files: versions };
+    }
     for (const file of files)
       await db.query(
         "INSERT INTO chat_files(id,thread_id,filename,media_type,file_data,text_content) VALUES ($1,$2,$3,$4,decode($5,'base64'),$6)",

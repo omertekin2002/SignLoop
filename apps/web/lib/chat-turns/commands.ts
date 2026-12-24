@@ -2,6 +2,7 @@ import type { VercelPoolClient } from "@vercel/postgres";
 import { z } from "zod";
 import {
   canWork,
+  turnFilesEnabled,
   turnHandoffEnabled,
   turnsEnabled,
 } from "@/lib/chat-runs/policy";
@@ -10,6 +11,8 @@ import { storableText } from "@/lib/chat-runs/text";
 import { isFinished, type RunStatus } from "@/lib/chat-runs/types";
 import { isRecord } from "@/lib/utils";
 import { EFFORT_LEVELS } from "@/lib/chat-turn-events";
+import { SHARING } from "@/lib/turn-files/limits";
+import { resolveRefs } from "@/lib/turn-files/versions";
 import {
   acceptInTransaction,
   type AcceptedTurn,
@@ -44,6 +47,11 @@ const words = z
   .max(MAX_ADDED_CHARACTERS)
   .refine(storableText);
 
+/** Exact versions of files a message is about: the id of each, and its number as its owner saw it. */
+export const artifactRefsSchema = z
+  .array(z.strictObject({ id: z.uuid().toLowerCase(), version: z.number().int().positive() }))
+  .max(SHARING.refs);
+
 export const turnCommandSchema = z.strictObject({
   commandId: z.uuid().toLowerCase(),
   command: z.discriminatedUnion("type", [
@@ -57,7 +65,7 @@ export const turnCommandSchema = z.strictObject({
     }),
     /** Stops one Python cell. The reply goes on. */
     z.strictObject({ type: z.literal("interrupt_cell"), callId: z.string().min(1).max(200) }),
-    z.strictObject({ type: z.literal("steer"), text: words }),
+    z.strictObject({ type: z.literal("steer"), text: words, artifactRefs: artifactRefsSchema.optional() }),
     z.strictObject({
       type: z.literal("approval"),
       operationId: z.uuid().toLowerCase(),
@@ -230,7 +238,7 @@ export async function answerTurn(
     let added: string | undefined;
     switch (command.type) {
       case "steer":
-        await addMessage(db, row, command.text);
+        await addMessage(db, row, command.text, command.artifactRefs);
         added = String(row.inboxSeq + 1);
         break;
       case "approval":
@@ -315,7 +323,7 @@ export async function sendAfterEnd(
   userId: string,
   id: string,
   commandId: string,
-  text: string,
+  { text, artifactRefs = [] }: Pick<Extract<TurnCommand, { type: "steer" }>, "text" | "artifactRefs">,
 ): Promise<AcceptedTurn | { kind: "queued" }> {
   const target = await ref(userId, id);
   return runTransaction(async (db) => {
@@ -327,7 +335,8 @@ export async function sendAfterEnd(
     )
       return { kind: "queued" };
     if (queue.length) {
-      if (!(await insertQueued(db, row.threadId, { id: commandId, text, files: [], ...queuedLevel(row.input.level) })))
+      const refs = turnFilesEnabled(userId) ? await resolveRefs(db, row.threadId, artifactRefs, { lenient: true }) : [];
+      if (!(await insertQueued(db, row.threadId, { id: commandId, text, files: [], refs, ...queuedLevel(row.input.level) })))
         throw new TurnError("queue_full");
       return { kind: "queued" };
     }
@@ -335,6 +344,7 @@ export async function sendAfterEnd(
       text,
       fileIds: [],
       level: row.input.level,
+      ...(artifactRefs.length ? { refs: artifactRefs } : {}),
     });
     if (accepted.kind === "degraded") throw new TurnError("closed");
     return accepted;

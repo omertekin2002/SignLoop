@@ -4,11 +4,12 @@ import { chargeTaskRequest } from "@/lib/chat-runs/admission";
 import {
   currentIdentity,
   enterWorkerScope,
+  FILES_CONTRACT,
   isTurnStartsClosed,
   TURN_CONTRACT,
   turnStartsOpen,
 } from "@/lib/chat-runs/runtime-fence";
-import { turnsEnabled } from "@/lib/chat-runs/policy";
+import { turnFilesEnabled, turnsEnabled } from "@/lib/chat-runs/policy";
 import {
   canonicalDigest,
   digest,
@@ -33,6 +34,7 @@ import {
   appendChatTurnInTransaction,
   type ChatMessageRecord,
 } from "@/lib/server-db";
+import { resolveRefs } from "@/lib/turn-files/versions";
 import { appendLocked, claimTurnSlot, openAttempt } from "./lease";
 import { TURN_ADMISSION, TURN_LEASE, TURN_LIMITS } from "./limits";
 import {
@@ -52,6 +54,8 @@ export type TurnSubmission = {
   fileIds: string[];
   focusContractId?: string;
   level: EffortChoice;
+  /** Exact versions of files from this chat that the message is about. */
+  refs?: { id: string; version?: number }[];
   continues?: string;
   start?: EffortLevel;
 };
@@ -84,6 +88,7 @@ export function turnDigest(submission: TurnSubmission): string {
         level: submission.level,
         continues: submission.continues ?? null,
         ...(submission.start ? { start: submission.start } : {}),
+        ...(submission.refs?.length ? { refs: submission.refs.map(({ id }) => id.toLowerCase()).sort() } : {}),
       }),
   );
 }
@@ -209,6 +214,9 @@ export async function acceptInTransaction(
     return { kind: "degraded" };
 
   const files = await readFiles(db, owner.threadId, submission.fileIds);
+  const refs = turnFilesEnabled(owner.userId)
+    ? await resolveRefs(db, owner.threadId, submission.refs ?? [], { lenient: queued })
+    : [];
   // A deleted contract no longer shapes the chat, but a first message keeps naming it.
   const focus = focusId && facts.contract ? focusId : null;
   const level =
@@ -219,6 +227,7 @@ export async function acceptInTransaction(
     files,
     ...(focus ? { focusContractId: focus } : {}),
     level: submission.level,
+    ...(refs.length ? { refs } : {}),
     ...(submission.continues ? { continues: submission.continues } : {}),
     ...(submission.start ? { start: submission.start } : {}),
   };
@@ -236,6 +245,7 @@ export async function acceptInTransaction(
         content: input.text,
         metadata: {
           ...(files.length ? { files } : {}),
+          ...(refs.length ? { refs } : {}),
           ...(focusId ? { focusContractId: focusId } : {}),
           restricted: true,
         },
@@ -272,7 +282,7 @@ export async function acceptInTransaction(
         turnId,
         JSON.stringify(input),
         inputDigest,
-        TURN_CONTRACT,
+        refs.length ? FILES_CONTRACT : TURN_CONTRACT,
         TURN_LIMITS.activeMs,
         userMessage.id,
         level,

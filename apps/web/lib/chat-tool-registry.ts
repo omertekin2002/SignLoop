@@ -89,6 +89,8 @@ export const CHAT_TOOL_REGISTRY = {
   python: describe("chat", "Run Python", "output, charts and files", "local", "draft"),
   workspace_files: describe("chat", "List workspace files", "paths and names"),
   view_image: describe("chat", "Look at a workspace picture", "the picture"),
+  // And only when their files can be shared (lib/turn-files/share.ts).
+  share_files: describe("chat", "Attach workspace files", "download references", "local", "draft"),
   update_plan: describe(
     "chat",
     "Keep a checklist",

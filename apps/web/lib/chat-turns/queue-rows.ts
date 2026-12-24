@@ -19,7 +19,7 @@ type Db = Pick<VercelPoolClient, "query">;
 
 /** One chat's queue as JSON for parseQueue; `$thread` is an SQL expression. */
 export const queueSql = (thread: string) => `(SELECT coalesce(jsonb_agg(jsonb_build_object(
-    'id', q.id, 'text', q.text, 'files', q.files_json, 'level', q.level,
+    'id', q.id, 'text', q.text, 'files', q.files_json, 'refs', q.artifact_refs, 'level', q.level,
     'blocked', q.blocked_reason,
     'retryAt', CASE WHEN isfinite(q.next_wake_at) THEN q.next_wake_at END) ORDER BY q.position), '[]')
   FROM chat_thread_queue q WHERE q.thread_id=${thread})`;
@@ -29,6 +29,7 @@ export function parseQueue(value: unknown): QueuedMessage[] {
     id: String(item.id),
     text: String(item.text),
     files: parseChatFileInfos(item.files),
+    ...(item.refs?.length ? { refs: parseChatFileInfos(item.refs) } : {}),
     ...(EFFORT_LEVELS.includes(item.level) ? { level: item.level as EffortLevel } : {}),
     ...(item.blocked ? { blocked: item.blocked as QueueBlock } : {}),
     ...(item.retryAt ? { retryAt: new Date(item.retryAt).toISOString() } : {}),
@@ -54,7 +55,7 @@ export const queuedLevel = (level: EffortChoice) =>
 export async function insertQueued(
   db: Db,
   threadId: string,
-  message: Pick<QueuedMessage, "id" | "text" | "level"> & {
+  message: Pick<QueuedMessage, "id" | "text" | "level" | "refs"> & {
     files: readonly ChatFileInfo[];
   },
   place: "first" | "last" = "last",
@@ -72,7 +73,7 @@ export async function insertQueued(
       [threadId],
     );
   await db.query(
-    "INSERT INTO chat_thread_queue(id,thread_id,position,text,files_json,level) VALUES ($1,$2,$3,$4,$5,$6)",
+    "INSERT INTO chat_thread_queue(id,thread_id,position,text,files_json,level,artifact_refs) VALUES ($1,$2,$3,$4,$5,$6,$7)",
     [
       message.id,
       threadId,
@@ -80,6 +81,7 @@ export async function insertQueued(
       message.text,
       JSON.stringify(message.files),
       message.level ?? null,
+      JSON.stringify(message.refs ?? []),
     ],
   );
   return true;

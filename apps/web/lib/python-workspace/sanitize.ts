@@ -137,12 +137,14 @@ const PDF_FORBIDDEN = new Set([
 async function checkPdf(data: Buffer): Promise<string> {
   const { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFStream, PDFString } = await import("pdf-lib");
   let document: Awaited<ReturnType<typeof PDFDocument.load>>;
+  let pages: number;
   try {
     document = await PDFDocument.load(data, { updateMetadata: false, throwOnInvalidObject: true });
+    pages = document.getPageCount();
   } catch {
     throw new RefusedFile("The PDF is damaged or encrypted and cannot be opened.");
   }
-  must(document.getPageCount() > 0, "The PDF has no pages.");
+  must(pages > 0, "The PDF has no pages.");
   const refuse = (what: string) =>
     new RefusedFile(`The PDF contains ${what}, which can act when it is opened. Make it without that.`);
   const look = (value: unknown, depth: number) => {
