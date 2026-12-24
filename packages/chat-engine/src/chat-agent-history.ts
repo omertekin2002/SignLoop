@@ -149,7 +149,29 @@ function isClaudeThinking(part: {
   return part.type === "reasoning" && Boolean(part.providerOptions?.anthropic);
 }
 
-function isPairedGroup(group: readonly ModelMessage[]): boolean {
+/** Calls with a result. A tool the provider ran keeps its result inside the assistant message. */
+function answeredCalls(
+  group: readonly ModelMessage[],
+  providerResults: boolean,
+): Set<string> {
+  return new Set(
+    group.flatMap((message) =>
+      Array.isArray(message.content) &&
+      (message.role === "tool" ||
+        (providerResults && message.role === "assistant"))
+        ? message.content.flatMap((part) =>
+            part.type === "tool-result" ? [part.toolCallId] : [],
+          )
+        : [],
+    ),
+  );
+}
+
+function isPairedGroup(
+  group: readonly ModelMessage[],
+  /** Unset for the compacted replay, which leaves out steps with tools the provider ran. */
+  providerResults = false,
+): boolean {
   // A discarded tool-call must never leave its result behind in the replay, and a pending
   // tool-call is only kept when a matching tool-approval-request awaits user confirmation.
   const calls = new Set(
@@ -179,15 +201,7 @@ function isPairedGroup(group: readonly ModelMessage[]): boolean {
         : [],
     ),
   );
-  const results = new Set(
-    group.flatMap((m) =>
-      m.role === "tool"
-        ? m.content
-            .filter((p) => p.type === "tool-result")
-            .map((p) => p.toolCallId)
-        : [],
-    ),
-  );
+  const results = answeredCalls(group, providerResults);
   const approvalResponseIds = new Set(
     group.flatMap((m) =>
       m.role === "tool"
@@ -386,7 +400,7 @@ export function reduceAgentMessages(
     }
   }
   const kept = groups.filter(
-    (group) => !group.step || isPairedGroup(group.messages),
+    (group) => !group.step || isPairedGroup(group.messages, true),
   );
   // A trailing answer was never accepted, and a model cannot continue from its own answer.
   while (kept.length && !kept.at(-1)!.step) {
@@ -438,15 +452,7 @@ export function reduceAgentMessages(
     result.length <= limits.messages && size(result) <= limits.characters;
   for (const group of older) {
     if (fits()) return result;
-    const answered = new Set(
-      group.messages.flatMap((message) =>
-        message.role === "tool"
-          ? message.content.flatMap((part) =>
-              part.type === "tool-result" ? [part.toolCallId] : [],
-            )
-          : [],
-      ),
-    );
+    const answered = answeredCalls(group.messages, true);
     const keeps = group.messages.some(
       (message) =>
         Array.isArray(message.content) &&
