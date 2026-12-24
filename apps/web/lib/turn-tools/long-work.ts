@@ -26,16 +26,18 @@ export function countLongWork(state: LongWork): string | null {
   return PLAN_FIRST_ERROR;
 }
 
-/** Whether the plan saved by this reply should be put to its owner now. */
+/** Whether the plan saved by this reply should be put to its owner now. One they did not start is
+ * asked about again only when the model has saved it again. */
 export function shouldAskToStart(
   state: LongWork,
   plan: ChatPlan | null,
+  saved: boolean,
 ): plan is ChatPlan {
   return Boolean(
     plan &&
       !state.started &&
       isPlanOpen(plan) &&
       (state.refused || plan.items.length >= LONG_WORK.planItems) &&
-      planDigest(plan) !== state.declined,
+      (saved || planDigest(plan) !== state.declined),
   );
 }

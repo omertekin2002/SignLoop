@@ -1,3 +1,4 @@
+import { sql } from "@vercel/postgres";
 import { loadSteps } from "./bodies";
 import { loadTurnContext, type TurnSettings } from "./context";
 import { turnFromCheckpoint } from "./fold";
@@ -17,6 +18,14 @@ export const newSession = (inbox: number) => ({
   inFlight: null,
   declined: new Set<string>(),
 });
+
+async function declinedOperations(runId: string): Promise<Set<string>> {
+  const { rows } = await sql.query<{ digest: string }>(
+    "SELECT digest FROM chat_run_actions WHERE run_id=$1 AND state='denied'",
+    [runId],
+  );
+  return new Set(rows.map(({ digest }) => digest));
+}
 
 /** What a viewer sees of it from here on. */
 export async function claimedTurnView({
@@ -50,6 +59,7 @@ export async function claimedTurnWork(
       turn: await claimedTurnView(claimed),
       saved: await loadSteps(row.id, work.checkpoint?.steps ?? []),
       ...newSession(row.inboxSeq),
+      declined: await declinedOperations(row.id),
     },
     request: row.input,
     loadContext: async () =>

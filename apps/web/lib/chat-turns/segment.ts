@@ -31,11 +31,13 @@ import {
   type AskedQuestion,
 } from "@/lib/turn-tools/ask-owner";
 import { requestKey, turnOutboundPolicy } from "@/lib/turn-tools/egress";
+import { revealHidden } from "@/lib/turn-tools/hidden-text";
 import { countLongWork, shouldAskToStart } from "@/lib/turn-tools/long-work";
 import {
   actionDigest,
   effectOf,
   newProposal,
+  REPLACED,
   type NewAction,
 } from "./approvals";
 import { addedMessage, readAdded } from "./inbox";
@@ -200,7 +202,9 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
     const [call, ...deferred] = checkpoint?.deferred ?? [];
     if (!checkpoint || !call) return true;
     const { callId } = call;
-    const done = await runDeferred(tools, call, {
+    // The owner has written since the call was made, so it no longer has their consent.
+    const withdrawn = session.inbox > work.consumedInbox;
+    const done = withdrawn ? { result: REPLACED } : await runDeferred(tools, call, {
       signal,
       deadlineAt: clock.hardAt,
       used,
@@ -273,6 +277,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   let heard = session.work.consumedInbox;
   const steerSteps = { ...session.work.steerSteps };
   let answering = false;
+  let planSaved = false;
 
   const refused = new Map<string, RefusedRequest>();
   const refusalOf = ({ tool, query }: TurnToolActivity) => {
@@ -316,7 +321,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     };
     for (const { callId, question } of questions) {
       const id = randomUUID();
-      const { question: text, options = [], blocking } = question;
+      const { blocking } = question;
+      const { question: text, options = [] } = revealHidden(question);
       const input = { question: text, options, blocking };
       actions.push({
         id,
@@ -358,7 +364,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       if (shown) emit({ type: "tool", activity: { ...shown, status: "error" } });
     }
     const { plan } = session.turn;
-    if (setup.longWorkAsk && shouldAskToStart(longWork, plan))
+    if (setup.longWorkAsk && shouldAskToStart(longWork, plan, planSaved))
       add(newProposal(run, planProposal(plan), { authority, batch, ordinal: actions.length }));
     if (calls.length) emit({ type: "approval", pending: calls.length });
     return {
@@ -525,6 +531,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     stepHasText = false;
     deferred = [];
     questions = [];
+    planSaved = false;
   };
 
   /** What the prompt gains before a step: first the owner's words, then the application's notes. */
@@ -594,7 +601,10 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       plan: {
         threadId: lease.threadId,
         plan: setup.plan,
-        onPlan: (plan) => emit({ type: "plan", plan }),
+        onPlan: (plan) => {
+          planSaved = true;
+          emit({ type: "plan", plan });
+        },
       },
     }),
     {

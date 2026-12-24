@@ -69,17 +69,24 @@ async function newSetup(
   };
 }
 
-/** What the owner added or answered while an earlier reply was worked on, before that reply. */
+/** What the owner added or answered while an earlier reply was worked on, before that reply. A
+ * question is the assistant's: an address in it must not count as one the owner gave. */
 function ownerWords({ turn }: ChatMessageRecord): ChatMessage[] {
-  const said = [
-    ...(turn?.questions ?? []).flatMap(({ text, answer }) =>
-      answer ? [`You asked: ${text}\nMy answer: ${answer}`] : [],
+  return [
+    ...(turn?.questions ?? []).flatMap(({ text, answer }): ChatMessage[] =>
+      answer
+        ? [
+            { role: "assistant", content: text },
+            { role: "user", content: answer },
+          ]
+        : [],
     ),
-    ...(turn?.steers ?? []).flatMap((item) =>
-      item.state === "applied" ? [addedPrompt(item)] : [],
+    ...(turn?.steers ?? []).flatMap((item): ChatMessage[] =>
+      item.state === "applied"
+        ? [{ role: "user", content: addedPrompt(item) }]
+        : [],
     ),
   ];
-  return said.length ? [{ role: "user", content: said.join("\n\n") }] : [];
 }
 
 export async function loadTurnContext(

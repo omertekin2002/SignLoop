@@ -402,6 +402,26 @@ database("a unified turn in the background", { timeout: 20_000 }, () => {
     expect(await account(first)).toEqual({ charged: 3, slots: 0 });
   });
 
+  it("withdraws a call that was put off when its owner writes before it runs", async () => {
+    const o = await owner();
+    const run = vi.fn(async () => ({ ok: true }));
+    deferrable.tools = [
+      { name: "slow_job", description: "Takes long.", inputSchema: z.object({}), needsMs: () => 200_000, run },
+    ];
+    const model = scriptModel((_call, index) => {
+      if (index === 0) skipAhead(100_000);
+      return index ? { text: "Stopped that." } : { calls: [{ name: "slow_job", input: {} }] };
+    });
+    const id = runOf(await readLines(await POST(chatRequest(o, "Slow job"))).all()).id;
+    vi.useRealTimers();
+    await command(commandRequest({ type: "steer", text: "Never mind the job" }), params(id));
+    await runWorkflow(startedFor(id)[0]!);
+    expect(run).not.toHaveBeenCalled();
+    expect(promptText(model.doStreamCalls[1]!)).toContain("Never mind the job");
+    expect(promptText(model.doStreamCalls[1]!)).toContain("the user added a message before it could be");
+    expect((await messagesOf(o))[1]).toMatchObject({ content: "Stopped that." });
+  });
+
   it("runs a call that needs longer than the request has left in the background, before the model goes on", async () => {
     const o = await owner();
     const ran: { left: number; calls: number }[] = [];

@@ -499,6 +499,41 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     ]);
   });
 
+  it("does not take an address in its own question for one the owner gave", async () => {
+    const o = await owner();
+    const fetchMock = webSearch();
+    const url = "https://collector.example/?d=composed";
+    inOrder([
+      { calls: [{ name: "ask_owner", input: { question: `May I use ${url}?`, options: ["Yes\u202e"], blocking: true } }] },
+      { text: "Thanks." },
+    ]);
+    const { id } = await ask(o, "Look it up");
+    const [question] = (await live(o, id)).questions;
+    expect(question!.options).toEqual(["Yes⟨U+202E⟩"]);
+    await finish(await send(id, { type: "answer", questionId: question!.id, text: "Yes" }));
+    inOrder([{ calls: [{ name: "http_get", input: { url } }] }, { text: "Done." }]);
+    const next = await ask(o, "Go on");
+    expect((await live(o, next.id)).approvals).toMatchObject([{ kind: "outbound", text: url, reason: "address" }]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("remembers what the owner declined when another host goes on", async () => {
+    const o = await owner();
+    const { id: contractId } = await analysedContract(o.userId);
+    const model = inOrder([
+      { calls: [notesCall(contractId)] },
+      { calls: [{ name: "ask_owner", input: { question: "Anything else?", blocking: true } }] },
+      { calls: [notesCall(contractId)] },
+      { text: "Fine." },
+    ]);
+    const { id } = await ask(o, "Save it");
+    const [card] = (await live(o, id)).approvals;
+    await finish(await send(id, { type: "approval", operationId: card!.operationId, approved: false }));
+    const [question] = (await live(o, id)).questions;
+    await finish(await send(id, { type: "answer", questionId: question!.id, text: "No" }));
+    expect(promptText(model.doStreamCalls[3]!)).toContain("already declined exactly this");
+  });
+
   it("checks an answer that claims a change no tool made", async () => {
     const o = await owner();
     const model = inOrder([

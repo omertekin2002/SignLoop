@@ -83,7 +83,7 @@ export async function resolvePending(
       longWork =
         started || action?.state === "succeeded"
           ? { ...longWork, started: true }
-          : session.turn.plan
+          : action?.state === "denied" && session.turn.plan
             ? { ...longWork, declined: planDigest(session.turn.plan) }
             : longWork;
       continue;
@@ -242,7 +242,10 @@ export async function continueAfterAnswer(
 export async function recapNote(runId: string): Promise<string | null> {
   const lines = (await readActions(sql, runId)).flatMap((action) => {
     if (action.tool === "ask_owner" && isRecord(action.result))
-      return [`You asked: ${action.input.question}\nThe user answered: ${action.result.answer}`];
+      // Without its scheme an address the model wrote does not count as one the owner gave.
+      return [
+        `You asked: ${String(action.input.question).replace(/https?:\/\//gi, "")}\nThe user answered: ${action.result.answer}`,
+      ];
     const done = action.state === "succeeded" ? settledOutcome(action)?.effect : null;
     return done ? [`Already done, with the user's approval: ${done.summary}`] : [];
   });

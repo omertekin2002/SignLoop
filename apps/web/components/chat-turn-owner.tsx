@@ -195,6 +195,9 @@ function OutboundCard({
       <dl className="mt-3 space-y-2.5 border-t border-border pt-3">
         <Row label={words.label} value={approval.text} />
         <Row label={isAddress ? "Site" : "Sent to"} value={approval.destination} />
+        {approval.tool === "read_url" ? (
+          <Row label="Opened by" value="SignLoop's page reading service" />
+        ) : null}
         <Row label="Expires" value={localTime(approval.expiresAt)} />
       </dl>
       {approval.decision ? (
