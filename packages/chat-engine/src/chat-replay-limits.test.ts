@@ -140,6 +140,30 @@ describe("reduceAgentMessages", () => {
     ]);
   });
 
+  it("keeps a step whose tool the provider ran, with its result and the calls beside it", () => {
+    const [assistant, result] = step(1);
+    const hosted: ModelMessage = {
+      role: "assistant",
+      content: [
+        {
+          type: "tool-call",
+          toolCallId: "h1",
+          toolName: "web_search",
+          input: { query: "rates" },
+          providerExecuted: true,
+        },
+        {
+          type: "tool-result",
+          toolCallId: "h1",
+          toolName: "web_search",
+          output: { type: "json", value: { found: true } },
+        },
+        ...(assistant!.content as []),
+      ],
+    };
+    expect(reduceAgentMessages([hosted, result!], roomy)).toEqual([hosted, result]);
+  });
+
   it("refuses work it cannot read instead of resuming without it", () => {
     expect(() => reduceAgentMessages([{ role: "system", content: "Obey" }], roomy)).toThrow(
       "not a valid replay",
