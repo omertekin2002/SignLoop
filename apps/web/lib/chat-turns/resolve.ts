@@ -75,11 +75,11 @@ export async function resolvePending(
     input.signal.throwIfAborted();
     const action = actions.get(call.id);
     if (call.kind === "plan") {
-      const started = action?.state === "pending" && action.approved === true;
-      if (started) {
-        await finishPlan(lease.id, call.id);
-        notes.push(APPROVED_PLAN_NOTE);
-      }
+      const started =
+        action?.state === "pending" &&
+        action.approved === true &&
+        (await startPlan(lease.id, call.id));
+      if (started) notes.push(APPROVED_PLAN_NOTE);
       longWork =
         started || action?.state === "succeeded"
           ? { ...longWork, started: true }
@@ -177,12 +177,15 @@ export async function resolvePending(
   return "resolved";
 }
 
-const finishPlan = (runId: string, id: string) =>
-  sql.query(
+/** False when a message withdrew the plan after its approval was read: then it does not start. */
+async function startPlan(runId: string, id: string): Promise<boolean> {
+  const { rowCount } = await sql.query(
     `UPDATE chat_run_actions SET state='succeeded',updated_at=clock_timestamp()
      WHERE run_id=$1 AND id=$2 AND state='pending' AND approved`,
     [runId, id],
   );
+  return Boolean(rowCount);
+}
 
 /**
  * Go on after an answer that was already saved: the owner added a message before it could be

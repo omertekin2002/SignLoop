@@ -30,6 +30,22 @@ import {
 import { openQuestion } from "../chat-turn-events";
 import type { TurnOwner } from "./types";
 
+/** Runs once right after a host has read what its owner answered, and before it acts on it. */
+const afterRead = vi.hoisted(() => ({ run: null as null | (() => Promise<unknown>) }));
+vi.mock("./approvals", async (original) => {
+  const actual = await original<typeof import("./approvals")>();
+  return {
+    ...actual,
+    readActions: async (...args: Parameters<typeof actual.readActions>) => {
+      const actions = await actual.readActions(...args);
+      const run = afterRead.run;
+      afterRead.run = null;
+      await run?.();
+      return actions;
+    },
+  };
+});
+
 // What an owner says while a turn is at work: added messages, answers to its questions, and the plan
 // of long work.
 
@@ -351,6 +367,27 @@ database("what the owner says to a unified turn", { timeout: 20_000 }, () => {
     expect((await finish(await send(id, { type: "start_plan", operationId: card!.operationId }))).lines.at(-1)).toMatchObject({ status: "completed" });
     expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(promptText(model.doStreamCalls[1]!)).toContain("the user started this plan");
+  });
+
+  it("does not start a plan that a message withdrew at the last moment", async () => {
+    const { o, fetchMock } = await asksFirst();
+    const model = inOrder([
+      { calls: [plan("Search", "Read", "Write")] },
+      { calls: [1, 2, 3, 4, 5].map((n) => search(`topic ${n}`)) },
+      { text: "The report." },
+    ]);
+    const { id } = await ask(o, "Write a long report");
+    const [card] = (await live(o, id)).approvals;
+    afterRead.run = () => steer(id, "Wait, only the summary");
+    const { lines } = await finish(await send(id, { type: "start_plan", operationId: card!.operationId }));
+    expect(afterRead.run).toBeNull();
+    expect(promptText(model.doStreamCalls[1]!)).not.toContain("the user started this plan");
+    // The long work was not allowed, so the owner is asked again.
+    expect(fetchMock.mock.calls.length).toBeLessThan(5);
+    expect(lines.at(-1)).toMatchObject({ type: "handoff", status: "needs_input" });
+    expect((await live(o, id)).steers).toMatchObject([{ text: "Wait, only the summary", state: "applied" }]);
+    expect((await rowsOf(id))[0]).toMatchObject({ tool: "start_plan", state: "obsolete" });
+    await send(id, { type: "stop" });
   });
 
   it("changes the plan as its owner says, and asks again about the new one", async () => {
