@@ -594,3 +594,24 @@ The workspace run passed 5,796 web, 354 engine and 183 gateway tests. Lint, type
 - A rollback below a run's required contract parks that run until a newer deployment serves again. The drain report counts parked runs.
 - The request and coverage rules read English wording, as in earlier phases.
 - The CI job's 20-minute limit was not changed. Raising it to 30 minutes is an owner decision if measured CI time exceeds about 17 minutes.
+
+## Unified chat, phase 7 — thinking levels
+
+Recorded on 24 December 2026 from request-level tests with `@ai-sdk/anthropic` 4.0.127 and `@ai-sdk/openai` 4.0.62: the tests answer the HTTP requests themselves and read their bodies (`apps/web/lib/anthropic-provider.test.ts`, "sends a unified turn's … level"). No live model was called.
+
+| Level | Claude Opus 5.6 (`POST /v1/messages`) | Custom endpoint and OpenRouter (`POST …/responses`) | Shown when they answer |
+|---|---|---|---|
+| Instant | `output_config: {effort: "low"}` | `reasoning: {effort: "low"}` | Instant |
+| Thinking | `output_config: {effort: "medium"}` | `reasoning: {effort: "high"}` | Thinking |
+| Deep | `output_config: {effort: "high"}` | `reasoning: {effort: "high"}` | Deep on Claude, **Thinking** on the others |
+
+Everything else in the request is the same at every level: for Claude adaptive thinking with `block_binding`, `cache_control`, `fallbacks` and `max_tokens`; for the others `store: false`. The SDK passes any `effort` text on to a Responses endpoint, because the engine sets `forceReasoning`, so a value it does not know is refused by the endpoint, not by the SDK. OpenRouter was "observed" only as far as these requests: what its free models do with `effort` is up to each of them.
+
+**Prompt cache.** Within a turn the instructions, the menu and all earlier messages stay byte for byte the same when the level changes. `effort.integration.test.ts` checks that on what the engine sends, and the Claude test on the HTTP bodies.
+
+- **Claude.** A changed `output_config.effort` makes the cached messages unusable, so the next step reads the conversation at the full input price once. Anthropic's documentation says that whether the cached menu and instructions survive depends on the model. Its beta for changing the effort inside the conversation (`mid-conversation-output-config-2026-07-01`) would keep the messages too. It is not used: a turn usually changes its level once, before it has read much. Earlier thinking stays valid, because the binding covers the prompt and not the effort.
+- **Custom endpoint and OpenRouter.** The SDK documents that a changed request-level effort also changes the prefix that GPT-6 and later models cache. Its `reasoningEffortUpdate` avoids that, but only on those models, so it is not used either. Other models: unknown. Thinking and Deep send the same request, so a change between them costs nothing.
+
+**Still needs a live check** (M2): that the custom endpoint accepts `low` and `high` for the model in use, whether it accepts `xhigh`, what OpenRouter's fallbacks do, how many cached tokens Claude still reads after a change, whether Claude raises the level when it should and ignores a file that tells it to, and how much longer Thinking and Deep take.
+
+The development set in [`evals/turns`](../apps/web/evals/turns/README.md) runs with scripted models only. It is not held out and measures no model.

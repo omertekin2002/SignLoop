@@ -1692,6 +1692,33 @@ Two faults of earlier phases were fixed. The page followed a turn that waits for
 
 **7.2 `set_effort`, thread memory, the setting, the offer card.** Migration 047 is already applied. Until the Python and browser menus are frozen, this phase uses a development set and says so. The held-out effort set runs after phase 11. **Pass when** with the setting off no unprompted escalation occurs and the offer appears; **Think longer** starts a linked continuation, keeps one charge and leaves the earlier answer; reload after event pruning still shows the offer. Run M2 preview and owner rollout.
 
+**Built 24 December 2026**, off by default, except the M2 trial and rollout, which need the owner. No live model was called. What each provider is sent is in the [validation record](agent-loop-validation.md#unified-chat-phase-7--thinking-levels), and the [M2 additions](hosted-trials.md#m2-trial-additions) say what a trial must check. Tests: `lib/chat-turns/effort.{test,integration.test}.ts`, the request-level tests in `lib/anthropic-provider.test.ts`, `components/chat-turn-effort.test.tsx`, the signed-in `turn-effort`, and the development set `evals/turns/effort-dev`, which is not held out. `TURN_POLICY_VERSION` is 3.
+
+How it fits together: `effort.ts` holds the level a turn asks for (`work_json.effort`) and decides what becomes of the model's wish for another. `lib/turn-tools/effort-tool.ts` is `set_effort`. `segment.ts` asks for the level before every step. `settle.ts` stores the chat's level and the offer, and `commands.ts` takes an offer up or declines it. Where the code differs from the sections above:
+
+| Section | Difference | Reason |
+|---|---|---|
+| 7.1 | The custom endpoint and OpenRouter get `high` for Thinking and for Deep | Nothing has shown that either accepts more. `effortOptions` of the candidate is the one place to change |
+| 7.1, 7.5 | A reply shows the lowest level with the settings that were sent, so a Deep reply of those providers says **Thinking**. The turn and the chat still ask for Deep | "Show the level actually served". A step that falls back to another provider must not lower what the next one asks for |
+| 7.2 | A raise that changes nothing on the provider at work gets no divider | It would announce more thought that does not happen |
+| 7.2 | **Instant** reads "Fastest. Can still search the web." | Python is phase 8 |
+| 7.2 | The chat keeps the level a reply ended at (`chat_threads.effort_level`). Its choice, Auto or fixed, is read from its last turn | One column cannot say both "Auto" and where Auto goes on |
+| 7.2 | A choice made but not sent stays on its page. Once a message is sent with it, every page shows it | Two tabs can choose differently, and the chat follows the last message |
+| 4.9, 7.2 | New migration 048: `chat_thread_queue.level`. Null is Auto | Two queued messages can have different levels, and no existing column could hold one |
+| 4.9 | An added message (steer) carries no level | It joins a reply that has one |
+| 6.3 | `set_effort` also returns a `note` in words, and takes one change a step | The model has to know why nothing changed |
+| 7.3 | An accepted offer is **not charged**. The turn has a run and a slot of its own, and the reply's charge covers both | §7.3 says "with the same charge" and the pass criterion says "one charge". §4.9 only calls it a linked continuation. This reading never charges twice for one accepted offer. **Keep working** keeps its own charge |
+| 7.3 | An offer always leads above the level its reply began at | Accepted offers are free, so they have to run out: at most two after one charged message |
+| 7.3 | With the setting off the model may still go down, and back up to where it began | Neither is more than the owner's chat already had |
+| 7.3 | The continuation starts with the message "Think longer about this and answer again." Its own level stays Auto | It stands in the chat, so it has to make sense there. The owner did not fix a level |
+| 7.3 | New command `decline_effort {offerId}` for **Keep Instant** | Otherwise the card would come back after every reload |
+| 7.3 | No offer on a stopped or failed reply, nor on one that offers **Keep working** or **Retry** | One way on at a time |
+| 4.12 | No `offer` event | The offer belongs to the saved reply, and cannot be taken up before it is saved |
+| 7.5, 11.4 | `set_effort` is not listed as a step. Its divider is, also on a reply that used no other tool | The divider says the same with its reason |
+| 10.3 | Nothing in the server can tell why the model wants more thought. The instructions rule out text in pages, files and contracts, and the server bounds the effect: one change to each level a turn, none past a fixed level or the setting | It costs time and tokens only. Whether Claude resists is for the live check |
+
+One fault of phase 3 was fixed: a page that loaded a live reply after its level had changed showed the level it had begun with. And `rewind` now also takes back a level that a lost step had announced.
+
 ### Phase 8. The workspace (`CHAT_TASK_TURN_PYTHON`)
 
 Needs the completed 0.4 spike. Confirm R2 setup or explicitly exercise the reduced mode in §5.5.
