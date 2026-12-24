@@ -1,7 +1,6 @@
 import { database, db, setupTaskDatabase } from "../chat-runs/test-database";
-import { afterwards, signIn, useModel } from "./test-route";
+import { afterwards, signIn, useModel as scriptModel } from "./test-route";
 import { resetWorkflow, runWorkflow, startedFor } from "./test-background";
-import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -182,7 +181,7 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     const v1 = (await last(o)).files![0]!;
     let open = () => {};
     const hold = new Promise<void>((resolve) => (open = resolve));
-    const model = useModel((_call, index): Reply =>
+    const model = scriptModel((_call, index): Reply =>
       index === 0 ? { text: "Reading", hold, calls: [{ name: "list_contracts", input: {} }] } : { text: "Fine." },
     );
     const reader = readLines(await POST(chatRequest(o, "Look at my contracts")));
@@ -254,7 +253,7 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
   it("ends as partly done, with the gap named, when the PDF is still broken after two repairs", async () => {
     const o = await owner();
     plant({ "outputs/report.pdf": Buffer.from("%PDF-1.7 broken") });
-    const model = useModel((_call, index) =>
+    const model = scriptModel((_call, index) =>
       index % 2 ? { text: "The report is attached." } : { calls: [python(`x = ${index}`), share("outputs/report.pdf")] },
     );
     const { lines } = await ask(o, "Give me a one-page PDF report");
@@ -268,7 +267,7 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
 
   it("sends back a reply that made one of two files, or neither, and names what is still missing", async () => {
     const o = await owner();
-    const answers = (script: Reply[]) => useModel((_call, index) => script[Math.min(index, script.length - 1)]!);
+    const answers = (script: Reply[]) => scriptModel((_call, index) => script[Math.min(index, script.length - 1)]!);
     const request = "Compare the tools. Give me a spreadsheet and a 5-slide deck I can show my partner.";
     plant({ "outputs/tools.xlsx": workbook([{ name: "Tools", rows: [["A", 1]] }]) });
     const one = answers([{ calls: [python("x = 1"), share("outputs/tools.xlsx")] }, { text: "Both are attached." }]);
@@ -302,7 +301,7 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     const o = await owner();
     let open = () => {};
     const hold = new Promise<void>((resolve) => (open = resolve));
-    const model = useModel((_call, index): Reply =>
+    const model = scriptModel((_call, index): Reply =>
       [
         { text: "Looking", hold, calls: [{ name: "list_contracts", input: {} }] },
         { text: "About half done: the prices are in." },
@@ -364,7 +363,7 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     const o = await owner();
     let open = () => {};
     const hold = new Promise<void>((resolve) => (open = resolve));
-    useModel((_call, index): Reply =>
+    scriptModel((_call, index): Reply =>
       index ? { text: "Writing", hold } : { calls: [python(text("outputs/a.csv", "a,b\n1,2"), text("outputs/p.html", "<h1>Hi</h1>")), share("outputs/a.csv", "outputs/p.html")] },
     );
     const reader = readLines(await POST(chatRequest(o, "Go")));
@@ -432,7 +431,7 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     const o = await owner();
     const { loseHost } = await import("./test-background");
     let lost = "";
-    useModel(async (_call, index) => {
+    scriptModel(async (_call, index) => {
       if (index === 1 && !lost) {
         const { rows } = await db().query<{ id: string }>("SELECT id FROM chat_runs WHERE thread_id=$1", [o.threadId]);
         lost = rows[0]!.id;
@@ -571,7 +570,7 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     const run = async (words: string, verdicts: string[]) => {
       let index = 0;
       runs += 1;
-      const model = useModel((call) => {
+      const model = scriptModel((call) => {
         if (call.tools?.length) return script(index++);
         reviews.push(promptText(call));
         return { text: verdicts.shift()! };

@@ -145,7 +145,7 @@ database("previews of shared files", { timeout: 20_000 }, () => {
     expect(await shown(o, picture)).toEqual({ kind: "image" });
     expect((await open(o, picture, 1)).headers.get("content-type")).toBe("image/png");
     const damaged = encodePng(4, 4, () => [1, 2, 3]);
-    damaged[40] ^= 1;
+    damaged.writeUInt8(damaged.readUInt8(40) ^ 1, 40);
     expect((await open(o, await add(o, "b.png", damaged), 1)).status).toBe(404);
   });
 

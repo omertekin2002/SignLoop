@@ -360,6 +360,8 @@ for (const path of [
   "/api/usage", "/api/contracts", "/api/account/export", "/api/uploads", privateTask, privateTask + "/events?after=0",
   `${privateWorkspace}/cells/11e3e947-f71f-4ecd-a901-adbf24edbb8a`,
   `${privateWorkspace}/workspace/11e3e947-f71f-4ecd-a901-adbf24edbb8a`,
+  `${privateWorkspace}/files`,
+  `${privateWorkspace}/files/11e3e947-f71f-4ecd-a901-adbf24edbb8a/preview`,
 ]) {
   test(`unauthenticated GET ${path} returns a JSON 401`, async ({ request }) => {
     const response = await request.get(path, { maxRedirects: 0 });

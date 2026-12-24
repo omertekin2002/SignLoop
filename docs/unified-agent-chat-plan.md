@@ -1772,6 +1772,34 @@ How it fits together: `tools.ts` holds the three tools. `cell.ts` runs one cell:
 
 **9.3 Tier 1 and tier 2 completion** (`CHAT_TASK_TURN_REVIEW` for tier 2). Sharing is exposed only after these checks exist. **Pass when** tier 0 never calls a verifier; a request for two files that produces none, or one, is repaired or ends `partial` with the gap named; a status question mid-turn does not settle; a fabricated stdout total is labelled **In the output**, not **Checked**; a broken PDF refused at share is repaired once and ends `completed` only if a valid file exists; one still broken after two repairs ends `partial`; tier 2 runs only with the switch on. Test a steer during verification. Check preview deletion and version export. Repeat 9.1 with live sharing and 8.6 with a shared `q4.xlsx` retained after reload. Without R2, verify one Blob upload per shared file and the 1,000 monthly cap. Pass §15.5’s sandbox and legal cases and §15.7’s file cases. Run M3 trials.
 
+**Built 24 December 2026**, off by default (`CHAT_TASK_TURN_FILES`, and `CHAT_TASK_TURN_REVIEW` for the second reader), except everything that needs a live model or a real machine: the M3 trial, §15.5, and the first PDF drawn by the real image ([M3 steps](hosted-trials.md#m3-trial-additions)). Tests: `lib/chat-turns/{files,previews}.integration.test.ts`, `lib/turn-files/reading.test.ts`, `components/chat-artifacts.test.tsx` and the signed-in `turn-files`. `TURN_POLICY_VERSION` is 6 and the worker contract 8. Migration 050 adds one table.
+
+How it fits together, all in `lib/turn-files/` unless named: `share.ts` is `share_files`. It fetches a file whole (`fetch.ts`), checks it with the workspace's sanitizer, and `versions.ts` saves it as a version in `chat_files`, under the turn's lock. The version has the id of the workspace file it came from, so both name one stored object. `chat_shared_files` holds what that immutable row cannot: the base version, the source, and `draft`, `checked`, `unchecked` or `untrusted`. Before a reply ends, `chat-turns/verify.ts` opens its files again and compares them with `deliverables.ts`' reading of the request; `review.ts` is the second reader. `previews.ts` checks the owner, then the cache, then reads the file (`read-preview.ts`) or has a PDF drawn (`render.ts`). A message names exact versions with `artifactRefs`, which stand on the message, the queue and the inbox. Where the code differs from the sections above:
+
+| Section | Difference | Reason |
+|---|---|---|
+| 5.5, 9.5 | Deleting a contract also deletes every file replies made in a chat since the contract reached it, with previews and chips. The reply's words stay | §9.5 keeps published history, but also says that no later cell may read the deleted text, and a named version is put into the workspace. The rule is the workspace's own |
+| 5.5 | Without R2 a shared file is read from the copies its machine keeps of the last two cells' files | The guest has no other way out for a file. An older one must be written again |
+| 5.5 | Files up to 64 KiB stay in PostgreSQL also without R2 and cost no upload | The same limit as with R2 |
+| 5.5 | Blob takes no shared file once 700 MiB are known to be there | Blob cannot be asked, and contracts need the rest |
+| 5.5 | An answer that links to an unshared file under `outputs/` has it shared before the check | So it is checked like any other |
+| 6.3 | `share_files` takes `files: [{path, name?, basedOn?}]` | Two lists side by side are easily out of step, and an edit has to say what it started from |
+| 6.3 | It waits for the Python calls of its step, and is put off with them | Models write a file and share it in one step |
+| 8.3 | Previews are at `/api/chat/threads/[id]/files/[fileId]/preview` | The file's own address already names the owner's chat and the exact version |
+| 8.3 | A PDF shows its first 20 pages | They are kept in PostgreSQL, which has 1 GB in all |
+| 8.4 | A version belongs to the file `basedOn` names, else to one with the same path, else the same name and type. An owner's upload can be version 1 | The model need not know about families. §8.4 maps only the path |
+| 8.4 | A stale base is accepted when the owner named it or this reply made it | "Editing v1 after v2 exists" |
+| 8.6 | TSV is refused | `chat_files` has no such type |
+| 8.6 | An unsafe CSV is refused, never rewritten | The model corrects its own data better than a rule does |
+| 4.8 | What was asked is read from the owner's words, in English and Turkish, when the check runs. Nothing is stored at acceptance | The words are stored. A later message can take a request back |
+| 4.8 | `verifying` is an event only. The row stays `working` | Recovery and the drain report know that status |
+| 4.8 | A gap that the answer itself explains is not sent back. The reply is partly done | A repair would change nothing |
+| 4.8, 16 (19) | Nothing is labelled **Reconciled** | There is no independent check of a figure against a source yet |
+| 4.8 | The second reader counts as one model call. Its tokens are not counted | The call does not report them |
+| 4.9 | A question asked meanwhile, answered while a file is still missing, stays as a note, and the work goes on | It is not a repair, so it does not use one up |
+| 13.2 | Sharing needs `CHAT_TASK_TURN_PYTHON` too. Versions, previews and checks of `create_file` do not | There is nothing else to share |
+| 12.2 | The limit of 100 uploads in a chat no longer counts shared files, except for uploads to the workspace | That function was being changed for another fix |
+
 ### Phase 10. Long work polish
 
 **10.1 Thread list states, unread, tab title.** **Pass when** a background turn shows **Working**, then a **New reply** dot, in a second browser context.

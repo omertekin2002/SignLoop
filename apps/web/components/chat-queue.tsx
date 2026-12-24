@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, Pencil, SendHorizontal, Trash2 } from "lucide-react";
+import { RefWords } from "@/components/chat-artifacts";
 import { Button } from "@/components/ui/button";
 import type { QueueBlock, QueuedMessage } from "@/lib/chat-turn-events";
 import { LEVEL_LABELS } from "@/lib/chat-turn-view";
@@ -118,6 +119,7 @@ function Item({
             {item.files.map(({ name: file }) => file).join(", ")}
           </p>
         ) : null}
+        {item.refs?.length ? <RefWords refs={item.refs} /> : null}
         {item.level ? (
           <p className="text-xs text-muted-foreground">{LEVEL_LABELS[item.level]}</p>
         ) : null}

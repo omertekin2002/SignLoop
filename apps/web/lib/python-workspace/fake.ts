@@ -73,6 +73,8 @@ const STATEMENTS = {
   write: new RegExp(`^Path\\(${TEXT}\\)\\.write_text\\(${TEXT}(?:, encoding="utf-8")?\\)$`),
   append: new RegExp(`^with open\\(${TEXT}, "a"\\) as f: f\\.write\\(${TEXT}\\)$`),
   writeBytes: new RegExp(`^Path\\(${TEXT}\\)\\.write_bytes\\(b${TEXT} \\* (\\d+)\\)$`),
+  /** A whole file, which a test brings along. */
+  writeWhole: new RegExp(`^Path\\(${TEXT}\\)\\.write_bytes\\(base64\\.b64decode\\("([A-Za-z0-9+/=]+)"\\)\\)$`),
   writeMany: new RegExp(`^for i in range\\((\\d+)\\): Path\\(f"([^"{]*)\\{i\\}([^"{]*)"\\)\\.write_text\\(str\\(i\\)\\)$`),
   remove: new RegExp(`^Path\\(${TEXT}\\)\\.unlink\\(\\)$`),
   readCsv: new RegExp(`^(\\w+) = pd\\.read_csv\\(${TEXT}\\)$`),
@@ -239,6 +241,9 @@ async function runCell(
           break;
         case "writeBytes":
           save(a, Buffer.alloc(textOf(b).length * Number(c), textOf(b)));
+          break;
+        case "writeWhole":
+          save(a, Buffer.from(b, "base64"));
           break;
         case "writeMany":
           for (let i = 0; i < Number(a); i += 1) machine.work.set(`${b}${i}${c}`, Buffer.from(String(i)));

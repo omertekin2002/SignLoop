@@ -141,7 +141,8 @@ function FileDownload({ file }: { file: ChatDownloadFile }) {
 /** Validate assistant download metadata before exposing file links in the transcript. */
 export function MessageFileDownloads() {
   const value = useMessage((message) => message.metadata.custom?.files);
-  const files = useMemo(() => parseChatDownloads(value), [value]);
+  // Files with versions have their own place (chat-artifacts.tsx).
+  const files = useMemo(() => parseChatDownloads(value).filter(({ check }) => !check), [value]);
   if (!files.length) return null;
   return (
     <div className="my-2 flex max-w-lg flex-col gap-2">

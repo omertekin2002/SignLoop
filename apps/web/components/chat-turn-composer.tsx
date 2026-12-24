@@ -75,6 +75,8 @@ export function TurnComposer({
   review,
   queue,
   effort,
+  refs,
+  addSaved,
   stopping,
   onStop,
   problem,
@@ -98,6 +100,10 @@ export function TurnComposer({
   review: { text: string; open: () => void } | null;
   queue: ReactNode;
   effort: ReactNode;
+  /** Versions of files the message is about. */
+  refs: ReactNode;
+  /** Opens the files of this chat. Null where replies have none to choose from. */
+  addSaved: (() => void) | null;
   stopping: boolean;
   onStop: () => void;
   problem: ComposerProblem | null;
@@ -168,6 +174,7 @@ export function TurnComposer({
           <ComposerPrimitive.Attachments
             components={{ Attachment: ComposerFile }}
           />
+          {refs}
         </div>
         <ComposerPrimitive.Input
           ref={inputRef}
@@ -205,6 +212,7 @@ export function TurnComposer({
               disabled={disabled}
               className={COARSE}
               add={(file) => runtime.thread.composer.addAttachment(file)}
+              other={addSaved && { label: "Add from this chat", open: addSaved }}
             />
           ) : (
             <a

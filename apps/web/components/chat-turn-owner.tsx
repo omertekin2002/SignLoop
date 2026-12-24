@@ -1,5 +1,6 @@
 "use client";
 
+import { RefWords } from "@/components/chat-artifacts";
 import { useContext, useId, useState, type FormEvent } from "react";
 import { useMessage } from "@assistant-ui/react";
 import {
@@ -46,7 +47,7 @@ export function TurnExchange({ view }: { view: TurnView }) {
     (item) => !item.blocking || item.answer !== undefined,
   );
   if (!view.steers.length && !settled.length) return null;
-  const live = view.status === "working" || view.status === "waiting" || view.status === "needs_input";
+  const live = view.status === "working" || view.status === "verifying" || view.status === "waiting" || view.status === "needs_input";
   return (
     <ul
       aria-label="What was said while SignLoop worked"
@@ -69,6 +70,7 @@ export function TurnExchange({ view }: { view: TurnView }) {
             <span className="font-medium">You: </span>
             {steer.text}
           </p>
+          {steer.refs?.length ? <RefWords refs={steer.refs} /> : null}
           <p className="text-xs text-muted-foreground">
             {steer.state === "applied"
               ? "Read by SignLoop"
