@@ -975,6 +975,28 @@ describe("what its owner has seen", () => {
     expect(server.seen).toEqual([]);
   });
 
+  it("waits until the end of the reply is scrolled into view", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    let below = 400;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      // The list of messages goes on below the box that scrolls it.
+      const list = this.querySelector(":scope > [data-message-id]");
+      return new DOMRect(0, 0, 600, list ? 500 + below : 500);
+    });
+    ended(run(8));
+    open();
+    expect(await screen.findByText("Done.")).toBeInTheDocument();
+    await act(() => new Promise((done) => setTimeout(done, 400)));
+    expect(server.seen).toEqual([]);
+    const scroll = () => act(async () => void document.querySelector("[data-message-id]")!.parentElement!.parentElement!.dispatchEvent(new Event("scroll")));
+    below = 200;
+    await scroll();
+    expect(server.seen).toEqual([]);
+    below = 0;
+    await scroll();
+    expect(server.seen).toEqual([{ threadId: ids.thread, runId: run(8), showing: "reply" }]);
+  });
+
   it("reports each thing a live reply asks, but not its work", async () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     liveChat({ runId: run(3), answerText: "Half" });

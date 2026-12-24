@@ -37,7 +37,7 @@ import {
 import { anyShared, recordContracts } from "@/lib/python-workspace/contracts";
 import { resolveRefs } from "@/lib/turn-files/versions";
 import { appendLocked, claimTurnSlot, openAttempt } from "./lease";
-import { currentChoices, owedBy } from "./line";
+import { currentChoices, refusedBefore } from "./line";
 import { TURN_ADMISSION, TURN_LEASE, TURN_LIMITS } from "./limits";
 import {
   newTurnWork,
@@ -275,7 +275,7 @@ export async function acceptInTransaction(
   const work: TurnWork = {
     ...newTurnWork(level),
     contracts: focus ? [focus] : [],
-    ...(continues ? await owedBy(db, continues) : {}),
+    ...(continues ? await refusedBefore(db, continues) : {}),
   };
   const id = randomUUID();
   const slot = randomUUID();

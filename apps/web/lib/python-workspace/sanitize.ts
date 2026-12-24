@@ -1,5 +1,5 @@
 import { extname } from "node:path";
-import { attribute, must, openZip, readXml, RefusedFile, type Archive } from "./archive";
+import { ARCHIVE_LIMITS, attribute, must, openZip, readXml, RefusedFile, type Archive } from "./archive";
 import { mediaTypeOf, plainText, UNKNOWN_TYPE } from "./media";
 import { readImage } from "./png";
 import { readWorkbook } from "./workbook";
@@ -12,6 +12,7 @@ export type Checked =
   | { ok: true; mediaType: string; text: string; /** Opens as a page or picture with code of its own. */ active: boolean }
   | { ok: false; reason: string };
 
+type Room = { bytes: number };
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_TEXT = 200_000;
 const MAX_IMAGE_PIXELS = 4_096;
@@ -36,8 +37,8 @@ function checkRelations(archive: Archive, allowLinks: boolean) {
     });
 }
 
-function openOffice(data: Buffer, main: string, allowLinks: boolean): Archive {
-  const archive = openZip(data);
+function openOffice(data: Buffer, main: string, allowLinks: boolean, room: Room): Archive {
+  const archive = openZip(data, room);
   must(archive.has("[Content_Types].xml") && archive.has(main), "The file is not a complete Office document.");
   must(
     !archive.names.some((name) => /vbaProject\.bin$|\/externalLinks\/|\/embeddings\/|\/activeX\/|\.(?:bin|exe|dll|js|vbs|ocx)$/i.test(name) && !/printerSettings\d*\.bin$/i.test(name)),
@@ -55,26 +56,42 @@ function openOffice(data: Buffer, main: string, allowLinks: boolean): Archive {
   return archive;
 }
 
-function partText(archive: Archive, name: string, paragraph: string, strict = true): string {
+/** Lines of text, up to a little more than anyone keeps, whatever the file holds. */
+function lineList() {
   const lines: string[] = [];
+  let left = MAX_TEXT + 1;
+  return {
+    /** As much of a line as there is room for. */
+    grow: (line: string, value: string) => (line.length < left ? line + value.slice(0, left - line.length) : line),
+    add(line: string) {
+      if (left <= 0) return;
+      lines.push(line);
+      left -= line.length + 1;
+    },
+    text: () => lines.join("\n"),
+  };
+}
+
+const LOADS = /\b(?:DDE|DDEAUTO|INCLUDETEXT|INCLUDEPICTURE|IMPORT|LINK)\b/i;
+function partText(archive: Archive, name: string, paragraph: string, strict = true, lines = lineList()): string {
   let line = "";
+  const safe = (instruction: string) =>
+    must(!strict || !LOADS.test(instruction), "The document has a field that loads something from outside. Remove it.");
   readXml(archive.read(name), {
     text: (value, parents) => {
-      if (parents.at(-1) === "t") line += value;
-      if (strict && parents.at(-1) === "instrText")
-        must(!/\b(?:DDE|DDEAUTO|INCLUDETEXT|INCLUDEPICTURE|IMPORT|LINK)\b/i.test(value), "The document has a field that loads something from outside. Remove it.");
+      if (parents.at(-1) === "t") line = lines.grow(line, value);
+      if (parents.at(-1) === "instrText") safe(value);
     },
     open: (tag) => {
-      if (strict && tag.local === "fldSimple")
-        must(!/\b(?:DDE|DDEAUTO|INCLUDETEXT|INCLUDEPICTURE|IMPORT|LINK)\b/i.test(attribute(tag, "instr") ?? ""), "The document has a field that loads something from outside. Remove it.");
+      if (tag.local === "fldSimple") safe(attribute(tag, "instr") ?? "");
     },
     close: (closed) => {
       if (closed !== paragraph) return;
-      lines.push(line);
+      lines.add(line);
       line = "";
     },
   });
-  return lines.join("\n");
+  return lines.text();
 }
 
 /** The words of an uploaded document. Only its structure is checked: it is its owner's own file. */
@@ -83,26 +100,31 @@ export function officeText(data: Buffer, ending: ".docx" | ".pptx"): string {
   return ending === ".docx" ? partText(archive, "word/document.xml", "p", false) : slideText(archive, false);
 }
 
-function checkDocx(data: Buffer): string {
-  const archive = openOffice(data, "word/document.xml", true);
+function checkDocx(data: Buffer, room: Room): string {
+  const archive = openOffice(data, "word/document.xml", true, room);
   for (const name of archive.names.filter((item) => /^word\/(?:header|footer|footnotes|endnotes|comments)\d*\.xml$/.test(item)))
     partText(archive, name, "p");
   return partText(archive, "word/document.xml", "p");
 }
 
-const checkPptx = (data: Buffer): string =>
-  slideText(openOffice(data, "ppt/presentation.xml", false));
+const checkPptx = (data: Buffer, room: Room): string =>
+  slideText(openOffice(data, "ppt/presentation.xml", false, room));
 
 function slideText(archive: Archive, strict = true): string {
   const slides = archive.names
     .filter((name) => /^ppt\/slides\/slide\d+\.xml$/.test(name))
     .sort((a, b) => Number(/\d+/.exec(a)![0]) - Number(/\d+/.exec(b)![0]));
   must(slides.length, "The presentation has no slides.");
-  return slides.map((name) => partText(archive, name, "p", strict)).join("\n\n");
+  const lines = lineList();
+  for (const [n, name] of slides.entries()) {
+    if (n) lines.add("");
+    partText(archive, name, "p", strict, lines);
+  }
+  return lines.text();
 }
 
-function checkXlsx(data: Buffer): string {
-  openOffice(data, "xl/workbook.xml", true);
+function checkXlsx(data: Buffer, room: Room): string {
+  openOffice(data, "xl/workbook.xml", true, room);
   return readWorkbook(data)
     .map(({ name, rows }) => [name, ...rows.map((row) => row.join("\t"))].join("\n"))
     .join("\n\n");
@@ -188,7 +210,7 @@ function text(data: Buffer, what: string): string {
   return value;
 }
 
-async function check(name: string, data: Buffer, depth: number): Promise<{ mediaType: string; text: string; active: boolean }> {
+async function check(name: string, data: Buffer, depth: number, room: Room): Promise<{ mediaType: string; text: string; active: boolean }> {
   must(data.length > 0, "The file is empty.");
   must(data.length <= MAX_BYTES, "The file is larger than 64 MB.");
   must(!/[\u202a-\u202e\u2066-\u2069\u200e\u200f]/.test(name), "The file name contains invisible direction marks.");
@@ -197,9 +219,9 @@ async function check(name: string, data: Buffer, depth: number): Promise<{ media
   must(mediaType !== UNKNOWN_TYPE, `The file's content does not match a type that can be shared (${ending || "no ending"}).`);
   const done = (value: string, active = false) => ({ mediaType, text: value.slice(0, MAX_TEXT), active });
   switch (ending) {
-    case ".xlsx": return done(checkXlsx(data));
-    case ".docx": return done(checkDocx(data));
-    case ".pptx": return done(checkPptx(data));
+    case ".xlsx": return done(checkXlsx(data, room));
+    case ".docx": return done(checkDocx(data, room));
+    case ".pptx": return done(checkPptx(data, room));
     case ".csv":
     case ".tsv": return done(checkCsv(data));
     case ".pdf": return done(await checkPdf(data));
@@ -230,10 +252,10 @@ async function check(name: string, data: Buffer, depth: number): Promise<{ media
     }
     case ".zip": {
       must(depth < 2, "An archive inside an archive inside an archive is not allowed.");
-      const archive = openZip(data);
+      const archive = openZip(data, room);
       let active = false;
       for (const member of archive.names) {
-        const inner = await check(member.split("/").at(-1)!, archive.read(member), depth + 1).catch((error: unknown) => {
+        const inner = await check(member.split("/").at(-1)!, archive.read(member), depth + 1, room).catch((error: unknown) => {
           throw error instanceof RefusedFile ? new RefusedFile(`${member}: ${error.message}`) : error;
         });
         active ||= inner.active;
@@ -247,7 +269,7 @@ async function check(name: string, data: Buffer, depth: number): Promise<{ media
 
 export async function sanitizeFile(name: string, data: Buffer): Promise<Checked> {
   try {
-    return { ok: true, ...(await check(name, data, 0)) };
+    return { ok: true, ...(await check(name, data, 0, { bytes: ARCHIVE_LIMITS.bytes })) };
   } catch (error) {
     // A parser's own complaint is a refusal too, without its details.
     return { ok: false, reason: error instanceof RefusedFile ? error.message : "The file could not be checked." };

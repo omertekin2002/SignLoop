@@ -6,7 +6,7 @@ import type { PythonConsent } from "@/lib/python-workspace/tools";
 import type { ClaimIdentity, RunStatus } from "@/lib/chat-runs/types";
 import type { AdmissionRejection } from "@/lib/inference-policy";
 import type { ChatFocusContractRecord } from "@/lib/server-db";
-import type { RefusedContent, RefusedShare } from "@/lib/turn-files/share";
+import type { RefusedContent } from "@/lib/turn-files/share";
 import { newEffort, type TurnEffort } from "./effort";
 import type {
   EffortChoice,
@@ -171,10 +171,11 @@ export type TurnWork = {
   longWork: { calls: number; started: boolean; refused: boolean; declined?: string };
   /** What the owner answered about Python in this reply, for all of it. */
   python?: PythonConsent;
-  /** Files that could not be shared and have not been replaced since: this reply still owes them. */
-  refusedShares?: RefusedShare[];
   /** Files that were refused because of the version they were made from. */
-  refusedContent?: RefusedContent[];
+  refusedContent?: (RefusedContent & {
+    /** The last message its owner had added then. A later one may have made the file needless. */
+    inbox: number;
+  })[];
   review?: TurnReview;
   /** A ceiling was reached: the answer that follows is the turn's last, and it is partial. */
   limited?: true;

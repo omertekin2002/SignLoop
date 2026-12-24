@@ -5,6 +5,9 @@ import { attribute, must, openZip, readXml, type Archive } from "./archive";
 
 export type Sheet = { name: string; rows: string[][]; hidden: boolean; formulas: number; truncated: boolean };
 export const SHEET_LIMITS = { sheets: 256, rows: 1_048_576, columns: 16_384, cells: 3_000_000 } as const;
+/** Characters of a workbook that are kept as text, with one for every cell and row, empty ones included. A
+ * cell takes a few bytes to name a long text that many share, so a file's size says nothing about this. */
+const KEPT_CHARACTERS = 500_000;
 
 /** Functions that reach outside the workbook or run something. */
 const FORBIDDEN =
@@ -37,7 +40,7 @@ function formats(archive: Archive): Style[] {
   const fonts: boolean[] = [];
   readXml(archive.read("xl/styles.xml"), {
     open(tag, parents) {
-      if (tag.local === "numFmt") custom.set(Number(attribute(tag, "numFmtId")), attribute(tag, "formatCode") ?? "");
+      if (tag.local === "numFmt") custom.set(Number(attribute(tag, "numFmtId")), (attribute(tag, "formatCode") ?? "").slice(0, 255));
       if (tag.local === "font" && parents.at(-1) === "fonts") fonts.push(false);
       if (tag.local === "b" && parents.at(-1) === "font" && parents.at(-2) === "fonts")
         fonts[fonts.length - 1] = !/^(?:0|false)$/.test(attribute(tag, "val") ?? "");
@@ -91,7 +94,8 @@ const columnOf = (reference: string) =>
 /** One cell for a preview, as people see it. */
 export type SeenCell = { sheet: number; row: number; column: number; text: string; formula: string; bold: boolean };
 
-/** `rows` of each sheet up to `keep`; every cell and formula is read and checked in any case. */
+/** `rows` of each sheet up to `keep`, within KEPT_CHARACTERS for all of them; every cell and formula is
+ * read and checked in any case. */
 export function readWorkbook(data: Buffer, keep = 2_000, onCell?: (cell: SeenCell) => void): Sheet[] {
   const archive = openZip(data);
   const targets = new Map<string, string>();
@@ -126,6 +130,7 @@ export function readWorkbook(data: Buffer, keep = 2_000, onCell?: (cell: SeenCel
   const styles = formats(archive);
   const strings = shared(archive);
   let cells = 0;
+  let left = KEPT_CHARACTERS;
   return named.map(({ name, path, hidden }, sheet) => {
     const rows: string[][] = [];
     let row = -1;
@@ -179,14 +184,19 @@ export function readWorkbook(data: Buffer, keep = 2_000, onCell?: (cell: SeenCel
         cell = null;
         if (!text) return;
         onCell?.({ sheet, row, column, text, formula, bold: styles[style]?.bold === true });
-        if (row >= keep || column >= 256) {
+        // What this cell adds, the empty rows and cells before it included.
+        const gaps = Math.max(0, row + 1 - rows.length) + Math.max(1, column + 1 - (rows[row]?.length ?? 0));
+        if (row >= keep || column >= 256 || gaps >= left) {
           truncated = true;
           return;
         }
+        left -= gaps;
         while (rows.length <= row) rows.push([]);
         const line = rows[row]!;
         while (line.length < column) line.push("");
-        line[column] = text;
+        line[column] = text.length > left ? text.slice(0, left) : text;
+        if (text.length > left) truncated = true;
+        left = Math.max(0, left - text.length);
       },
     });
     return { name, rows, hidden, formulas, truncated };

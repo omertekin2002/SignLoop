@@ -37,25 +37,16 @@ export type SharingTurn = {
   lease: TurnLease;
   /** The contracts the workspace may hold, recorded on the turn before a file of it is looked at. */
   onContracts: (contracts: WorkspaceContract[]) => void;
-  /** `writtenAt` is when code last wrote it. Absent for one this reply had shared before. */
-  onShared: (file: ChatFileInfo, path: string, writtenAt?: Date) => void;
-  /** Digests of files refused for the version they were made from. */
+  onShared: (file: ChatFileInfo) => void;
+  /** Files refused for the version they were made from. Any other refusal only tells the model what to do. */
   refusedContent?: () => readonly RefusedContent[];
-  /** A refused file stays on the list of what this reply still owes. */
-  onRefused: (file: RefusedShare, content?: RefusedContent) => void;
+  onRefused: (content: RefusedContent) => void;
   /** Room in the chat's limit that calls of this step have taken and not used yet. */
   room?: { taken: number };
 };
-/** The bytes of a file refused for its base. Where its owner had chosen another version they stay
- * refused, whatever is said of them afterwards. Otherwise they need a base that is named. */
-export type RefusedContent = { digest: string; chosen: boolean };
-export type RefusedShare = {
-  path: string;
-  name: string;
-  reason: string;
-  /** When code had last written anything then. Only a file written later can be its replacement. */
-  at?: string;
-};
+/** The bytes of a file that was refused, and the version it was made from. They stay refused until its
+ * owner chooses that version. */
+export type RefusedContent = { digest: string; base: string };
 
 /** Types a chat's files may have (chat_files_media_type_check), less those only an upload has. */
 const SHAREABLE = new Set([
@@ -67,16 +58,6 @@ const NO_TEXT = "This file's text was not extracted. Open it with Python to read
 const OFF = "Sharing files is switched off now. Tell the user that the file was made but cannot be attached.";
 
 class Refused extends Error {}
-class RefusedForBase extends Refused {
-  constructor(
-    reason: string,
-    readonly content: RefusedContent,
-  ) {
-    super(reason);
-  }
-}
-const SAME_CONTENT =
-  "This is the content that was refused, because it was made from another version than it should be. Make the file again from the right version. Another name or basedOn does not change what it was made from.";
 const must: (condition: unknown, reason: string) => asserts condition = (condition, reason) => {
   if (!condition) throw new Refused(reason);
 };
@@ -102,7 +83,7 @@ async function shareOne(
   turn: SharingTurn,
   request: ShareRequest,
   signal: AbortSignal,
-): Promise<{ file: ChatFileInfo; private: boolean; writtenAt?: Date }> {
+): Promise<{ file: ChatFileInfo; private: boolean }> {
   const { lease } = turn;
   const path = modelPath(request.path);
   const files = await currentFiles(lease.threadId);
@@ -119,9 +100,7 @@ async function shareOne(
     must(known && again.runId === lease.id, "This exact file was already shared in an earlier reply. Change it first, or tell the user it is there.");
     return { file: known, private: file.private };
   }
-  // By whichever road it comes back: another call, another name or base, or a link in the answer.
-  const before = turn.refusedContent?.().find(({ digest }) => digest === file.digest);
-  if (before && (before.chosen || !request.basedOn)) throw new RefusedForBase(SAME_CONTENT, before);
+  const madeFrom = turn.refusedContent?.().find(({ digest }) => digest === file.digest)?.base;
   const name = displayName(file, request.name);
   must(file.size > 0, "The file is empty.");
   must(file.size <= FILES.fileBytes, "The file is larger than 64 MB.");
@@ -178,18 +157,21 @@ async function shareOne(
         private: file.private,
         active: checked.active,
         ...(request.basedOn ? { basedOn: request.basedOn } : {}),
+        ...(madeFrom ? { madeFrom } : {}),
         // In R2 the object is already saved under this id, with the workspace's version.
         content: inline ? { data } : { size: file.size, digest: file.digest },
       },
     );
   })
     .catch((error: unknown) => {
-      throw error instanceof BaseError ? new RefusedForBase(error.message, { digest: file.digest, chosen: error.chosen }) : error;
+      const base = madeFrom ?? request.basedOn;
+      if (error instanceof BaseError && base) turn.onRefused({ digest: file.digest, base });
+      throw error;
     })
     .finally(() => {
       room.taken -= 1;
     });
-  return { file: saved, private: file.private, writtenAt: file.createdAt };
+  return { file: saved, private: file.private };
 }
 
 /** Shares files one after another. What was refused says why. */
@@ -210,7 +192,7 @@ export async function shareFiles(
   for (const request of requests) {
     signal.throwIfAborted();
     try {
-      const { file, private: own, writtenAt } = await shareOne(turn, request, inTime);
+      const { file, private: own } = await shareOne(turn, request, inTime);
       isPrivate ||= own;
       shared.push({
         id: file.id,
@@ -220,7 +202,7 @@ export async function shareFiles(
         ...(file.basedOn ? { basedOn: file.basedOn } : {}),
         size: file.size,
       });
-      turn.onShared(file, request.path, writtenAt);
+      turn.onShared(file);
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof TurnFencedError) throw error;
@@ -232,16 +214,6 @@ export async function shareFiles(
           ? "There was not enough time left to share this file. Share it in another call."
           : "The file could not be shared just now. Try again.";
       refused.push({ path: request.path, reason });
-      const newest = Math.max(0, ...(await currentFiles(turn.lease.threadId)).map(({ createdAt }) => createdAt.getTime()));
-      turn.onRefused(
-        {
-          path: request.path.slice(0, 300),
-          name: clean(request.name ?? request.path.split("/").at(-1)!).slice(0, 180),
-          reason,
-          at: new Date(newest).toISOString(),
-        },
-        error instanceof RefusedForBase ? error.content : undefined,
-      );
     }
   }
   return { ...(isPrivate ? { private: true as const } : {}), shared, refused };

@@ -2,6 +2,7 @@ import { sql } from "@vercel/postgres";
 import type { FilePreview } from "@/lib/chat-previews";
 import { loadChatBytes, type FileBytes } from "@/lib/chat-file-storage";
 import { ensureSchema } from "@/lib/server-db";
+import { RefusedFile } from "@/lib/python-workspace/archive";
 import { sanitizeFile } from "@/lib/python-workspace/sanitize";
 import { workspaceImage } from "@/lib/python-workspace/image";
 import { PREVIEWS } from "./limits";
@@ -88,7 +89,13 @@ export async function previewOf(owner: Owner, id: string, signal: AbortSignal): 
     const parts = Object.fromEntries(drawn.pages.map((page, n) => [`page-${n + 1}`, page]));
     return (await keep(version, renderer, { ...parts, preview: Buffer.from(JSON.stringify(preview)) })) ? preview : null;
   }
-  const preview = reader.read(data, version.name);
+  let preview: FilePreview;
+  try {
+    preview = reader.read(data, version.name);
+  } catch (error) {
+    if (!(error instanceof RefusedFile)) throw error;
+    return none("This file cannot be shown here. Download it to read it.");
+  }
   const payload = Buffer.from(JSON.stringify(preview));
   if (payload.length > PREVIEWS.bytes) return none("This file is too large to show here. Download it to read it.");
   return (await keep(version, renderer, { preview: payload })) ? preview : null;

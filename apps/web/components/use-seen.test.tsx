@@ -42,6 +42,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+const messages = { current: document.createElement("div") };
+document.createElement("div").append(messages.current);
 function open(runId: string | null) {
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: 60_000, retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
@@ -49,7 +51,7 @@ function open(runId: string | null) {
     ({ run }: { run: string | null }) => {
       const list = useWorkspaceList<{ id: string; title: string; updatedAt: string }>("chat-threads", "/chat/threads", true);
       useThreadActivity(true, list.data);
-      useSeen({ threadId: "t", runId: run, requests: null, onScreen: true });
+      useSeen({ threadId: "t", runId: run, requests: null, onScreen: true, messages });
       return list;
     },
     { wrapper, initialProps: { run: runId } },
