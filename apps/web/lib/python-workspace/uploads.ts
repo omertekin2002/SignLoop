@@ -95,17 +95,30 @@ export async function putPart(owner: Owner, id: string, part: number, data: Buff
 /** What a reply can read of the file without Python, and a word about what it cannot. */
 export function uploadText(name: string, data: Buffer): { text: string; warning?: string } {
   const ending = extname(name).toLowerCase();
-  const limited = (text: string) => {
+  const PART = "Only the first part of this file is shown as text. Python reads all of it.";
+  const limited = (text: string, whole = true) => {
     const clean = text.replaceAll("\0", "").replace(/\p{Surrogate}/gu, "\ufffd");
     return clean.length > MAX_CHAT_FILE_TEXT
-      ? { text: clip(clean, MAX_CHAT_FILE_TEXT), warning: "Only the first part of this file is shown as text. Python reads all of it." }
-      : { text: clean };
+      ? { text: clip(clean, MAX_CHAT_FILE_TEXT), warning: PART }
+      : { text: clean, ...(whole ? {} : { warning: PART }) };
   };
   switch (ending) {
-    case ".xlsx":
+    case ".xlsx": {
+      const sheets = readWorkbook(data);
       return limited(
-        readWorkbook(data).map(({ name: sheet, rows }) => [sheet, ...rows.map((row) => row.join("\t"))].join("\n")).join("\n\n"),
+        sheets
+          .map(({ name: sheet, rows, truncated }) =>
+            [
+              sheet,
+              // First, so that it stays when the text itself is cut.
+              ...(truncated ? ["[This sheet has more than is shown here: only its first 2,000 rows and 256 columns.]"] : []),
+              ...rows.map((row) => row.join("\t")),
+            ].join("\n"),
+          )
+          .join("\n\n"),
+        !sheets.some(({ truncated }) => truncated),
       );
+    }
     case ".docx":
     case ".pptx":
       return limited(officeText(data, ending));

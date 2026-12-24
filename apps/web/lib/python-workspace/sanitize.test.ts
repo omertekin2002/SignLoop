@@ -4,6 +4,7 @@ import { PDFDocument, PDFName, PDFString } from "pdf-lib";
 import { expect, it } from "vitest";
 import { encodePng, readImage } from "./png";
 import { sanitizeFile } from "./sanitize";
+import { uploadText } from "./uploads";
 import { readWorkbook } from "./workbook";
 
 const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
@@ -67,6 +68,12 @@ it("reads a workbook of several sheets above 1 MiB, with dates and percentages a
   expect(second).toMatchObject({ formulas: 1, truncated: true });
   expect(second!.rows[0]).toEqual(["=SUM('Sayfa 1'!D1:D1)"]);
   expect(await sanitizeFile("a.xlsx", data)).toMatchObject({ ok: true, active: false });
+  // Whoever reads its text is told that rows are missing, however short the text is.
+  expect(uploadText("a.xlsx", data)).toMatchObject({
+    text: expect.stringContaining("[This sheet has more than is shown here"),
+    warning: expect.stringContaining("first part"),
+  });
+  expect(uploadText("a.xlsx", workbook([cell("SUM(1)")]))).not.toHaveProperty("warning");
 }, 30_000);
 
 it("refuses formulas that reach outside the workbook, however they are written", async () => {
