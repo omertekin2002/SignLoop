@@ -111,14 +111,14 @@ def value(code, wall=60000):
     return receipt["reported"]["value"]
 
 
-def stage(files=(), remove=()):
+def stage(files=(), remove=(), resend=()):
     request = []
     for i, (path, data, *more) in enumerate(files):
         upload(f"/sl/inbox/s{i}", data)
         data = data if isinstance(data, bytes) else data.encode()
         request.append({"path": path, "staged": f"/sl/inbox/s{i}", "sha256": hashlib.sha256(data).hexdigest(),
                         "readOnly": True, **(more[0] if more else {})})
-    upload("/sl/inbox/stage.json", json.dumps({"files": request, "remove": list(remove)}))
+    upload("/sl/inbox/stage.json", json.dumps({"files": request, "remove": list(remove), "resend": list(resend)}))
     run = command("sl-stage")
     assert run.returncode == 0, run.stderr
     return json.loads(run.stdout)
@@ -227,11 +227,13 @@ pd.DataFrame({'n': [1, 2]}, index=pd.Index(['ü', 'v'], name='Taraf'))
     said = receipt["reported"]
     assert said["status"] == "ok" and said["stderr"] == "", said
     kinds = [(d["kind"], d["path"].rsplit("/", 1)[1]) for d in said["displays"]]
-    assert kinds == [("table", "1.json"), ("image", "2.png"), ("table", "3.json"), ("image", "4.png")], kinds
+    assert kinds == [("table", "1.csv"), ("image", "2.png"), ("table", "3.csv"), ("image", "4.png")], kinds
     first, last = said["displays"][0], said["displays"][2]
     assert first["columns"] == ["Ücret", "b"] and len(first["rows"]) == 50 and first["truncated"] and first["rows"][0] == ["0", ""]
     assert len(first["rows"][1][1].encode()) <= 200
-    assert last == {"kind": "table", "path": last["path"], "columns": ["Taraf", "n"], "rows": [["ü", "1"], ["v", "2"]], "truncated": False}
+    assert last == {"kind": "table", "path": last["path"], "columns": ["Taraf", "n"], "rows": [["ü", "1"], ["v", "2"]],
+                    "totalRows": 2, "truncated": False}
+    assert first["totalRows"] == 80
     assert said["value"] == "DataFrame, 2 rows × 1 columns"
     changed, _, _ = changes(receipt)
     assert {d["path"] for d in said["displays"]} == set(changed)
@@ -244,6 +246,47 @@ pd.DataFrame({'n': [1, 2]}, index=pd.Index(['ü', 'v'], name='Taraf'))
     assert len(many["displays"]) == 8 and "4 more displays" in many["stderr"]
 
 
+def test_whole_tables_and_plotted_values_are_kept():
+    """Every row of a shown table, and the values behind a chart, as a CSV beside the display."""
+    import csv
+
+    receipt = cell("""
+import numpy as np, pandas as pd, matplotlib.pyplot as plt
+long = pd.DataFrame({'Ay': [f'Ocak {i}\\n"x", y' for i in range(1200)], 'n': np.arange(1200) / 4})
+display(long)
+plt.bar(['a', 'b'], [-1, 2]); display(plt.gcf(), data={'k': ['a', 'b'], 'v': [-1, 2.5]})
+odd = pd.DataFrame({'t': ['=1+1', '+cmd', '-x', '@a', '-5', '+90 532', 'plain', None, '\\x00z'], '=h': [-1, -2.5, 3, 4, 5, 6, 7, 8, float('nan')]})
+odd.groupby('=h', dropna=False).sum()
+""")
+    said = receipt["reported"]
+    assert said["status"] == "ok", said["error"]
+    assert [(d["kind"], d["path"].rsplit("/", 1)[1]) for d in said["displays"]] == [("table", "1.csv"), ("image", "2.png"), ("table", "3.csv")]
+    copies = {f["path"].rsplit("/", 1)[1]: open(f["outbox"], "rb").read().decode() for f in receipt["observed"]["files"] if f["path"].endswith(".csv")}
+    assert set(copies) == {"1.csv", "2.csv", "3.csv"}
+    whole = list(csv.reader(copies["1.csv"].splitlines(keepends=True)))
+    assert len(whole) == 1201 and whole[0] == ["Ay", "n"] and whole[-1] == ['Ocak 1199\n"x", y', "299.75"]
+    assert said["displays"][0]["totalRows"] == 1200 and len(said["displays"][0]["rows"]) == 50 and said["displays"][0]["truncated"]
+    assert copies["2.csv"] == "k,v\na,-1.0\nb,2.5\n", copies["2.csv"]
+    by_label = dict(csv.reader(copies["3.csv"].splitlines()))
+    assert by_label == {"'=h": "t", "-2.5": "'+cmd", "-1.0": "'=1+1", "3.0": "'-x", "4.0": "'@a", "5.0": "-5", "6.0": "+90 532", "7.0": "plain",
+                        "8.0": "", "": "\ufffdz"}, by_label
+    # More than a file may hold: cut after a whole row, and said so.
+    cut = cell("display(pd.DataFrame({'a': ['x' * 1000] * 70000}))\nplt.close('all')", 120000)
+    [table] = cut["reported"]["displays"]
+    [copy] = cut["observed"]["files"]
+    assert table["truncated"] and table["totalRows"] == 70000 and LIMITS["fileBytes"] - 1002 < copy["size"] <= LIMITS["fileBytes"]
+    assert open(copy["outbox"], "rb").read()[-3:] == b"xx\n"
+    small = cell("display(pd.DataFrame({'a': range(3)}))")["reported"]["displays"][0]
+    assert (small["truncated"], small["totalRows"]) == (False, 3)
+
+
+def test_a_file_the_server_could_not_keep_is_named_again():
+    cell("open('/work/outputs/again.txt', 'w').write('x')")
+    assert changes(cell("pass"))[0] == {}
+    assert stage(resend=["outputs/again.txt", "never"]) == {"ok": True}
+    assert changes(cell("pass"))[0] == {"outputs/again.txt": "added"}
+
+
 def test_forged_reports_keep_their_shape():
     """Model code owns the kernel, so it can send anything. The receipt stays well formed, and what
     root observed is untouched."""
@@ -254,7 +297,7 @@ for s in [o for o in gc.get_objects() if isinstance(o, socket.socket)]:
         s.setblocking(True)
         s.sendall(json.dumps({'status': 'ok', 'value': 'v' * 9000, 'stdout': 'forged', 'observed': {'outcome': 'exited'}, 'files': ['/etc/shadow'],
           'error': {'name': 5}, 'displays': [{'kind': 'image', 'path': '../../etc/shadow'}, {'kind': 'image', 'path': '.display/c1/../../x.png'},
-          {'kind': 'table', 'path': 7}, 3] + [{'kind': 'table', 'path': '.display/%s/1.json' % 'x', 'columns': 1, 'rows': 2}] * 500}).encode() + b'\\n')
+          {'kind': 'table', 'path': 7}, 3] + [{'kind': 'table', 'path': '.display/%s/1.csv' % 'x', 'columns': 1, 'rows': 2}] * 500}).encode() + b'\\n')
     except OSError:
         pass
 """)
@@ -268,9 +311,14 @@ def test_python_cannot_withhold_a_receipt():
     find = "import gc, socket, threading\nservers = [o for o in gc.get_objects() if isinstance(o, socket.socket) and o.fileno() > 0 and o.getsockopt(1, 30)]\n"
     for code in ("import time\nsocket.socket.accept = lambda s: time.sleep(9999)\nservers[0].shutdown(socket.SHUT_RDWR)", "for s in servers: s.close()", "def take():\n  while True: held.append(servers[0].accept())\nheld = []\nthreading.Thread(target=take, daemon=True).start()"):
         assert cell(find + code)["reported"]["status"] == "ok"
+        # cell() itself requires a receipt. Whether Python or the thread takes a cell is left to chance,
+        # so only the socket that was shut down has to cost one.
         results = [cell("1 + 1", 1500) for _ in range(2)]
         lost = [r for r in results if r["observed"]["kernelReplaced"]]
-        assert lost and lost[0]["observed"]["outcome"] in ("killed", "timeout"), results
+        assert all(r["observed"]["outcome"] in ("killed", "timeout") for r in lost), results
+        assert lost or "shutdown" not in code, results
+        while not cell("import os\nos.kill(os.getpid(), 9)", 1500)["observed"]["kernelReplaced"]:
+            pass
         assert value("1 + 1") == "2"
 
 
@@ -290,6 +338,14 @@ def test_stop_keeps_state():
         assert receipt["reported"]["error"]["name"] == "KeyboardInterrupt"
         assert receipt["observed"]["wallMs"] < 2500
         assert value("kept + 1") == "42"
+    # A caller that has not heard of a new Python yet still reaches the cell. One that names a later
+    # Python than the cell's does not.
+    retire()
+    cell_id, child = start_cell("import time\nwhile True: time.sleep(0.01)")
+    time.sleep(0.8)
+    assert json.loads(command("sl-interrupt", cell_id, epoch).stdout)["ok"]
+    out, _ = child.communicate(timeout=30)
+    assert receipt_of(cell_id, out)["observed"]["outcome"] == "interrupted"
     # The digest of a finished cell, and a cell nobody knows.
     assert json.loads(command("sl-interrupt", cell_id, 1).stdout)["ok"]
     assert json.loads(command("sl-interrupt", "c999", 1).stdout) == {"ok": False, "reason": "not_running"}
@@ -327,6 +383,7 @@ def test_out_of_memory():
 
 
 def test_process_limit():
+    threads = int(cgroup("pids.current"))
     text = value("""
 import subprocess
 held, stopped = [], None
@@ -338,7 +395,7 @@ for p in held: p.kill()
 for p in held: p.wait()
 (n, stopped)""")
     count, stopped = ast.literal_eval(text)
-    assert 240 <= count < 256 and stopped == "BlockingIOError", text
+    assert 0 <= 256 - threads - count <= 3 and stopped == "BlockingIOError", (threads, text)
     assert int(cgroup("pids.max")) == 256 and value("1 + 1") == "2"
     # Orphans are collected, so they cannot use up the limit.
     before = int(cgroup("pids.current"))
@@ -376,7 +433,7 @@ def test_file_changes():
     assert open(copy["outbox"]).read() == "2" and (info.st_uid, info.st_mode & 0o777) == (0, 0o440)
     assert changes(cell("pass"))[0] == {}
     many = cell("for i in range(100): open(f'/work/f{i:03}', 'w').write(str(i))")
-    assert len(many["observed"]["files"]) == 64 and [u["reason"] for u in many["observed"]["unsynced"]] == ["too_many"] * 36
+    assert len(many["observed"]["files"]) == 64 and many["observed"]["unsyncedCount"] == 36 and [u["reason"] for u in many["observed"]["unsynced"]] == ["too_many"] * 36
     assert len(cell("pass")["observed"]["files"]) == 36, "what did not fit must come with the next cell"
     cell("for i in range(100): os.remove(f'/work/f{i:03}')")
 
@@ -487,6 +544,19 @@ def test_a_stopped_cell_stops_its_conversion():
     assert not running()
     small = value("d = docx.Document(); d.add_paragraph('x'); d.save('/tmp/s.docx')\nsubprocess.run(['soffice', '--convert-to', 'pdf', '--outdir', '/tmp', '/tmp/s.docx']).returncode")
     assert small == "0", "the converter must be ready for the next file"
+
+
+def test_a_shutdown_does_not_wait_for_the_frozen_jail():
+    value("kept = 1")
+    assert frozen()
+    [helper] = [pid for pid in os.listdir("/proc") if pid.isdecimal() and b"sl-end" in open(f"/proc/{pid}/cmdline", "rb").read()]
+    os.kill(int(helper), signal.SIGTERM)
+    until = time.monotonic() + 1
+    while "populated 1" in cgroup("cgroup.events"):
+        assert time.monotonic() < until, "the jail is still there"
+        time.sleep(0.01)
+    after = cell("'kept' in globals()")  # a machine that lives on gets a new Python
+    assert (after["reported"]["value"], after["observed"]["outcome"]) == ("False", "exited")
 
 
 def test_macro_policy():

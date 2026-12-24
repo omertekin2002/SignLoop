@@ -52,6 +52,7 @@ class Stream:
         self.head_limit, self.tail_limit = limit * 3 // 4, limit // 4
         self.head, self.tail, self.total, self.relayed = b"", b"", 0, 0
         self.limit, self.relay, self.spool = limit, relay, spool
+        self.open_line = False
 
     def feed(self, data):
         self.total += len(data)
@@ -60,6 +61,7 @@ class Stream:
         shown = data[:self.limit - self.relayed]
         if shown:
             self.relayed += len(shown)
+            self.open_line = not shown.endswith(b"\n")
             try:
                 self.relay.write(shown)
                 self.relay.flush()
@@ -88,6 +90,10 @@ def text(value, limit):
     return data.decode() if len(data) <= limit else data[:limit - 3].decode("utf-8", "ignore") + "…"
 
 
+def number(value):
+    return min(value, 10**9) if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
 def displays(value, cell_id):
     out, images, tables, room = [], 0, 0, 262144
     for item in value if isinstance(value, list) else []:
@@ -100,7 +106,7 @@ def displays(value, cell_id):
         if kind == "image" and path.endswith(".png") and sl.path_ok(path) and images < 8:
             images += 1
             out.append({"kind": "image", "path": path})
-        elif kind == "table" and path.endswith(".json") and sl.path_ok(path) and tables < 4:
+        elif kind == "table" and path.endswith(".csv") and sl.path_ok(path) and tables < 4:
             columns, rows = item.get("columns"), item.get("rows")
             if not isinstance(columns, list) or not isinstance(rows, list):
                 continue
@@ -116,6 +122,7 @@ def displays(value, cell_id):
                     break
                 kept.append(row + [""] * (len(columns) - len(row)))
             out.append({"kind": "table", "path": path, "columns": columns, "rows": kept,
+                        "totalRows": number(item.get("totalRows")),
                         "truncated": bool(item.get("truncated")) or len(kept) < len(rows)})
     return out
 
@@ -338,7 +345,7 @@ def main(args):
         digest, stdout = run(cell_id, wall_ms, code)
         os.unlink(path)
     # Always on a line of its own, and always the last: nothing is relayed after it.
-    lead = "\n" if stdout is not None and stdout.relayed else ""
+    lead = "\n" if stdout is not None and stdout.open_line else ""
     try:
         print(f"{lead}SL-RECEIPT {digest}", flush=True)
     except OSError:

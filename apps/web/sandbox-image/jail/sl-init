@@ -128,6 +128,14 @@ def attest():
     return {**json.loads(out), "limits": fixed, "machine": {"memoryMaxBytes": memory}}
 
 
+def end_quickly():
+    """Leaves a helper that ends the jail when the machine is told to shut down. Frozen processes
+    cannot answer that signal, and the shutdown would wait 20 seconds for them."""
+    subprocess.Popen(["/bin/sh", "-c", f"trap 'echo 1 > {sl.CGROUP}/cgroup.kill; exit' TERM; while :; do /usr/bin/sleep 3600 & wait; done", "sl-end"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={}, cwd="/",
+                     start_new_session=True)
+
+
 def main():
     try:
         with open(LINE) as f:
@@ -147,6 +155,7 @@ def main():
         sl.start_kernel(1)
         if not sl.freeze():
             raise RuntimeError("the jail did not freeze")
+        end_quickly()
         line = json.dumps({"ok": True, "attestation": attestation})
         sl.save(LINE, line.encode())
         print(line, flush=True)

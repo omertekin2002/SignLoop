@@ -222,18 +222,18 @@
     "fonts.conf": "8387350e631fcca86a3dea079e0324e48796e6eabcbcc34bb75ba03fb521cb30",
     "jail/assemble.py": "451942f89ce71758d4292898cbfd923a94245bf8960b7891b1de11c109aea10c",
     "jail/attest.py": "be8305eb3a2d6e9cd13e042b4cbfed8250aef3062b0e732a2b3961a5a6fad545",
-    "jail/cell.py": "d93923523f8c49a9f4983881881c5221fdf9cdf710ef1d505c85540d8c373972",
-    "jail/common.py": "cbb1a3c3a7a1ac24816d72573c86b908f8602dde13544e08f68d6a7fbaa8a13b",
+    "jail/cell.py": "4e5268faf60c7f2d2deb539d9c3f0b4f4a84bdf6760ae5ddbe7aef688c3c2e7e",
+    "jail/common.py": "984bc3a2338cef96962c3186395de8ca056159f41b8b6364b0e8cbce780f4d11",
     "jail/inventory.py": "d16a052939376a1b82cb5652bcde302ec843ab99d30bae7bbfd7d43ed107d425",
-    "jail/kernel.py": "301231cb7fea9a3933af924036868b801a85166843e03f0240a1f90af64dca7f",
+    "jail/kernel.py": "aa3b683f2ffdeca816e2980f56bbe36fd85e30f8d55ef0347cb1a81a6391c63a",
     "jail/launch.sh": "d59ca1a444078bf9fb8baaf619868dece045a533152e5ba1ebe41485679bb785",
     "jail/office.py": "6fafb55221ea0b0624101447c362d8df3e97932e4ce170d2f9754d2181e72024",
     "jail/seccomp.py": "a7d1cb0861306c1d1e3702068ff5ffabc16e2553ebe94ebb8d68ac525fdc5fcb",
     "jail/sitecustomize.py": "a28ba29f36a4f088e7ffd7fc65e0069336fc165780e11200251ca44f02aafc84",
     "jail/sl-cell": "379499af78b1e01246ddf8f21b556fdada203ea760706e5138402de6f8990472",
-    "jail/sl-init": "8772c89dcc62861329b66dbec145e49ad0dd545cca4c5b63dc9f0f701dce19a3",
-    "jail/sl-interrupt": "d2df24c57dee1c8fde1a2094263b98de8b70572fea19a40f3b3025f4f17c1bb3",
-    "jail/sl-stage": "63305644c5aef2ea7be4a2770f8bc8d278febbc6ef4e3e0a5de6dfe8ae9c634e",
+    "jail/sl-init": "56a51a94d191c83e13405a0c16080f7cd7e426850dc3d37b98e704675ae1813e",
+    "jail/sl-interrupt": "45b6b93eabe3a77636d0e6f1ef1a58ce710ad160adf0e87c8b11527a97c55db9",
+    "jail/sl-stage": "f0fc454d2df9e0c6d436448d69ec4e4e342d4c21a983954d0b8383de97aab94d",
     "jail/soffice": "123dc433eff430c32376e10f45301c45acace46c201d3cfd3d95b13e45547816",
     "libreoffice.xcd": "aac9581cf361ecd46a092a623785cdee91f197bfba0498d1d2c6b0b3ad79836f",
     "limits.json": "0711ef8a726851a27ce541c2eb2a7922c2e321e8393eb243c7ef3a07c09a6c4d",
@@ -244,7 +244,7 @@
   },
   "image": {
     "executables": 419,
-    "executablesSha256": "60470fb3a021f85474e554018ee3c0c7306ea86d87491362c3c3f35c0373ea53",
+    "executablesSha256": "a53f2190cb52206afb395803260d3a0ad70bd6c40d1506862ba353c5d228212a",
     "packagesSha256": "8b2cf0c37e21783e80d61d605f7201e53bbb20ffe4d6b96fad3235e5714027fd"
   },
   "limits": {
@@ -316,5 +316,5 @@
       "workBytes": 4294967296
     }
   },
-  "manifestSha256": "5672a7e0c2d42c72af9958817e1dfd7280afd12a46012770ef4439eea3bc9c0e"
+  "manifestSha256": "ad0f6434f7802657d9918d3145f98b92ffd2f1b09e7661cdc495ed7f6b8ad6b6"
 }

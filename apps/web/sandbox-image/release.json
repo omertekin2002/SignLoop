@@ -1,6 +1,5 @@
 {
-  "image": "signloop-python@sha256:adb8718dcdfb6aad757e97251aa08cace58aaeac899955006c72d111c5f03a3c",
-  "manifestSha256": "5672a7e0c2d42c72af9958817e1dfd7280afd12a46012770ef4439eea3bc9c0e",
-  "retiring": [],
-  "retired": []
+  "image": "signloop-python@sha256:92d558ca0b8a52d5184fb0644a362c8eb5a156df80fefd7e04f49c7112594f91",
+  "manifestSha256": "ad0f6434f7802657d9918d3145f98b92ffd2f1b09e7661cdc495ed7f6b8ad6b6",
+  "retiring": []
 }

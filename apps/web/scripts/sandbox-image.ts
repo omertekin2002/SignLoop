@@ -407,21 +407,24 @@ function push() {
       cwd: process.env.SANDBOX_IMAGE_PROJECT ?? process.cwd(),
     },
   );
-  const digest = pushedDigest(tag);
+  const image = `${NAME}@${pushedDigest(tag)}`;
+  const { image: previous } = JSON.parse(text("release.json")) as {
+    image: string;
+  };
   writeFileSync(
     file("release.json"),
     JSON.stringify(
       {
-        image: `${NAME}@${digest}`,
+        image,
         manifestSha256: manifest.manifestSha256,
-        retiring: [],
-        retired: [],
+        // Live machines of the last image may finish their cells. Remove it a day after the deployment.
+        retiring: previous && previous !== image ? [previous] : [],
       },
       null,
       2,
     ) + "\n",
   );
-  console.log(`Pushed ${NAME}@${digest}`);
+  console.log(`Pushed ${image}`);
 }
 
 type Listed = { manifestDigest: string; status: string | null; tag?: string };

@@ -6,10 +6,14 @@ socket it was handed open. There is no shell syntax, no magic and no HTML.
 """
 import ast
 import builtins
+import csv
 import io
+import itertools
 import json
 import linecache
+import numbers
 import os
+import re
 import shutil
 import signal
 import socket
@@ -18,7 +22,7 @@ import traceback
 import types
 import warnings
 
-IMAGES, TABLES, ROWS, COLUMNS, CELL, VALUE = 8, 4, 50, 30, 200, 4096
+IMAGES, TABLES, ROWS, COLUMNS, CELL, VALUE, FILE = 8, 4, 50, 30, 200, 4096, 64 * 1024 * 1024
 DPI, LONGEST = 144, 2000
 # The cells' own __main__, so pickle and dataclasses find what a cell defined. This file's is kept
 # alive by the second name.
@@ -33,68 +37,62 @@ def short(value, limit):
 
 
 class Displays:
-    """What one cell shows: charts, pictures and tables, in the order they were made."""
+    """What one cell shows: charts, pictures and tables, numbered together in the order they were made.
+    The files of display n are n.png and n.csv."""
 
     def __init__(self, cell):
         self.folder, self.items, self.dropped = f".display/{cell}", [], 0
 
-    def path(self, kind, limit, extension):
+    def base(self, kind, limit):
         if sum(item["kind"] == kind for item in self.items) >= limit:
             self.dropped += 1
             return None
         os.makedirs(f"/work/{self.folder}", exist_ok=True)
-        return f"{self.folder}/{len(self.items) + 1}.{extension}"
+        return f"{self.folder}/{len(self.items) + 1}"
 
-    def figure(self, figure):
-        path = self.path("image", IMAGES, "png")
-        if path:
+    def figure(self, figure, data=None):
+        base = self.base("image", IMAGES)
+        if base:
             dpi = min(DPI, LONGEST / max(*figure.get_size_inches(), 0.01))
-            figure.savefig(f"/work/{path}", dpi=dpi, format="png")
-            self.items.append({"kind": "image", "path": path})
+            figure.savefig(f"/work/{base}.png", dpi=dpi, format="png")
+            if data is not None:
+                save_table(as_frame(data), f"/work/{base}.csv")
+            self.items.append({"kind": "image", "path": f"{base}.png"})
 
     def picture(self, image):
-        path = self.path("image", IMAGES, "png")
-        if path:
+        base = self.base("image", IMAGES)
+        if base:
             image = image.copy() if image.mode in ("RGB", "RGBA", "L", "1", "P") else image.convert("RGB")
             image.thumbnail((LONGEST, LONGEST))
-            image.save(f"/work/{path}", format="PNG")
-            self.items.append({"kind": "image", "path": path})
+            image.save(f"/work/{base}.png", format="PNG")
+            self.items.append({"kind": "image", "path": f"{base}.png"})
 
-    def table(self, frame):
-        path = self.path("table", TABLES, "json")
-        if not path:
+    def table(self, value):
+        base = self.base("table", TABLES)
+        if not base:
             return
-        import pandas
-
-        if isinstance(frame, pandas.Series):
-            frame = frame.to_frame("" if frame.name is None else frame.name)
-        plain = isinstance(frame.index, pandas.RangeIndex) and frame.index.name is None
+        frame = as_frame(value)
+        whole = save_table(frame, f"/work/{base}.csv")
+        plain = default_index(frame)
         part = frame.iloc[:ROWS, :COLUMNS if plain else COLUMNS - 1]  # the labels take a column
-        head = [] if plain else [" / ".join("" if n is None else str(n) for n in frame.index.names)]
-        columns = [short(str(c), CELL) for c in [*head, *part.columns]]
-        rows = [[*([] if plain else [short(str(label), CELL)]),
-                 *("" if missing(v) else short(str(v), CELL) for v in row)]
-                for label, row in zip(part.index, part.itertuples(index=False, name=None), strict=True)]
-        item = {"kind": "table", "path": path, "columns": columns, "rows": rows,
-                "truncated": part.shape != frame.shape}
-        with open(f"/work/{path}", "w", encoding="utf-8") as f:
-            json.dump({k: item[k] for k in ("columns", "rows", "truncated")} | {"shape": list(frame.shape)}, f,
-                      ensure_ascii=False)
-        self.items.append(item)
+        rows = [[short(cell_text(v), CELL) for v in ([*row] if plain else [label, *row])]
+                for label, row in zip(labels(part), part.itertuples(index=False, name=None), strict=True)]
+        columns = [short(str(c), CELL) for c in (list(part.columns) if plain else [index_name(frame), *part.columns])]
+        self.items.append({"kind": "table", "path": f"{base}.csv", "columns": columns, "rows": rows,
+                           "totalRows": len(frame), "truncated": part.shape != frame.shape or not whole})
 
-    def show(self, value):
+    def show(self, value, data=None):
         """True if the value has a display of its own, so its text is not needed as well."""
-        for module, names, act in (("pandas", ("DataFrame", "Series"), self.table),
-                                   ("matplotlib.figure", ("Figure",), self.open_figure),
-                                   ("PIL.Image", ("Image",), self.picture)):
+        for module, names, act in (("matplotlib.figure", ("Figure",), lambda v: self.open_figure(v, data)),
+                                   ("pandas", ("DataFrame", "Series"), self.table), ("PIL.Image", ("Image",), self.picture)):
             loaded = sys.modules.get(module)
             if loaded and isinstance(value, tuple(getattr(loaded, name) for name in names)):
                 act(value)
                 return True
         return False
 
-    def open_figure(self, figure):
-        self.figure(figure)
+    def open_figure(self, figure, data=None):
+        self.figure(figure, data)
         if plot := sys.modules.get("matplotlib.pyplot"):
             plot.close(figure)
 
@@ -107,8 +105,69 @@ class Displays:
                 plot.close("all")
 
 
+def as_frame(value):
+    import pandas
+
+    if isinstance(value, pandas.Series):
+        return value.to_frame("" if value.name is None else value.name)
+    return value if isinstance(value, pandas.DataFrame) else pandas.DataFrame(value)
+
+
+def default_index(frame):
+    import pandas
+
+    index = frame.index
+    return isinstance(index, pandas.RangeIndex) and index.name is None and (index.start, index.step) == (0, 1)
+
+
+def index_name(frame):
+    return " / ".join("" if name is None else str(name) for name in frame.index.names)
+
+
+def labels(frame):
+    return (" / ".join(map(str, label)) if isinstance(label, tuple) else label for label in frame.index)
+
+
+def cell_text(value):
+    return "" if missing(value) else str(value)
+
+
+NUMBER = re.compile(r"[+-]?[0-9][0-9., ]*%?|[+-]?[0-9]*[.]?[0-9]+(?:[eE][+-]?[0-9]+)?")
+
+
+def csv_cell(value):
+    """The owner may open the file in a spreadsheet, which would run text such as =HYPERLINK(...).
+    Such text gets an apostrophe in front. Numbers never do, also not those written as text."""
+    text = cell_text(value).encode("utf-8", "replace").decode()
+    text = "".join("\ufffd" if (c < " " and c not in "\t\n\r") or c == "\x7f" else c for c in text) if not text.isprintable() else text
+    if text[:1] in ("=", "+", "-", "@") and not isinstance(value, numbers.Number) and not NUMBER.fullmatch(text):
+        return "'" + text
+    return text
+
+
+def save_table(frame, path):
+    """The whole table as CSV with a header row; its labels too, unless they only count the rows.
+    False if it was cut, after a whole row, at the size of the largest file that is kept."""
+    plain, size, line = default_index(frame), 0, io.StringIO()
+    writer = csv.writer(line, lineterminator="\n")
+    header = list(frame.columns) if plain else [index_name(frame), *frame.columns]
+    values = frame.itertuples(index=False, name=None)
+    rows = values if plain else ((label, *row) for label, row in zip(labels(frame), values, strict=True))
+    with open(path, "wb") as f:
+        for row in itertools.chain([[str(c) for c in header]], rows):
+            writer.writerow([csv_cell(v) for v in row])
+            data = line.getvalue().encode()
+            line.seek(0)
+            line.truncate()
+            size += len(data)
+            if size > FILE:
+                return False
+            f.write(data)
+    return True
+
+
 def missing(value):
-    return value is None or (isinstance(value, float) and value != value) or type(value).__name__ in ("NaTType", "NAType")
+    return value is None or (isinstance(value, numbers.Real) and value != value) or type(value).__name__ in ("NaTType", "NAType")
 
 
 def describe(value):
@@ -139,9 +198,10 @@ def execute(cell, code):
     name, shown = f"<cell {cell}>", Displays(cell)
     result = {"status": "ok", "value": None, "error": None}
 
-    def display(*values):
+    def display(*values, data=None):
+        """Shows charts, pictures and tables. display(figure, data=table) also keeps the plotted values."""
         for value in values:
-            if not shown.show(value):
+            if not shown.show(value, data):
                 print(value if isinstance(value, str) else repr(value))
 
     builtins.display = display

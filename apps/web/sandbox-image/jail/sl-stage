@@ -1,7 +1,8 @@
 #!/usr/bin/python3 -IBS
 """sl-stage, as root: moves files the host uploaded to /sl/inbox into /work, and removes others.
 
-Reads /sl/inbox/stage.json. Every target is opened folder by folder without following links, and
+Reads /sl/inbox/stage.json. A path under "resend" is forgotten, so the next cell names it as new.
+Every target is opened folder by folder without following links, and
 appears whole or not at all. Prints {"ok":true} or {"ok":false,"failed":[{"path","reason"}]}; the
 files not named there were placed. Exits 0 whenever it printed a result.
 """
@@ -91,11 +92,13 @@ def main():
         cell.settle_lost()
     if not sl.freeze():
         raise RuntimeError("the jail did not freeze")
-    request = json.loads(sl.inbox_bytes(f"{sl.INBOX}/stage.json", 4 * sl.MiB))
+    request = json.loads(sl.inbox_bytes(f"{sl.INBOX}/stage.json", 8 * sl.MiB))
     files, gone = request.get("files", []), request.get("remove", [])
     if len(files) > MAX_FILES or len(gone) > MAX_FILES:
         raise RuntimeError("too many files")
     index, failed = sl.load_json("index.json", {}), []
+    for path in request.get("resend", []):
+        index.pop(path, None)
     for path, act in [*((p, lambda p=p: remove(p, index)) for p in gone),
                       *((f["path"], lambda f=f: place(f, index)) for f in files)]:
         try:

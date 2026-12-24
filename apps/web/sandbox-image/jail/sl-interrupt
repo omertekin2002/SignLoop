@@ -2,7 +2,8 @@
 """sl-interrupt <cellId> <epoch>, as root: asks the running cell to stop, keeping its variables.
 
 The cell's own supervisor sends the signal, and ends Python if that does not help. If the supervisor
-is gone, this command ends Python and writes the receipt itself. Prints {"ok":true,"receipt":"..."}
+is gone, this command ends Python and writes the receipt itself. <epoch> is the last one the caller
+knows. The cell's own may be higher, if Python had to be started again for it. Prints {"ok":true,"receipt":"..."}
 with the receipt's digest, or {"ok":false,"reason":"not_running"|"no_receipt"}.
 """
 import json
@@ -24,12 +25,12 @@ def main(cell_id, epoch):
         if digest:
             return {"ok": True, "receipt": digest}
         running = sl.load_json("running.json")
-        if not running or running["cellId"] != cell_id or running["epoch"] != int(epoch):
+        if not running or running["cellId"] != cell_id or running["epoch"] < int(epoch):
             # Between the receipt and the end of the running mark there is no gap: look once more.
             digest = cell.existing(cell_id)
             return {"ok": True, "receipt": digest} if digest else {"ok": False, "reason": "not_running"}
         if not asked:
-            sl.save_json("interrupt.json", {"cellId": cell_id, "epoch": int(epoch)})
+            sl.save_json("interrupt.json", {"cellId": cell_id, "epoch": running["epoch"]})
             asked = True
         held = sl.lock(wait=False)
         if held is not None:

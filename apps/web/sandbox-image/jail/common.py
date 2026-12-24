@@ -403,7 +403,8 @@ class Snapshot:
             del self.index[path]
         self.index.update((f["path"], f["sha256"]) for f in self.changed)
         save_json("index.json", self.index)
-        return {"files": self.changed, "removed": removed, "unsynced": self.unsynced[:64]}
+        return {"files": self.changed, "removed": removed,
+                "unsynced": self.unsynced[:64], "unsyncedCount": len(self.unsynced)}
 
 
 def open_parent(path, create):
