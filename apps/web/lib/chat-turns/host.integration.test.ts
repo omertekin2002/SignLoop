@@ -63,9 +63,15 @@ database("a unified turn in its request", () => {
   });
   afterEach(async () => {
     vi.useRealTimers();
-    for (const { userId } of owners.splice(0))
+    const left = owners.splice(0);
+    for (const { userId } of left)
       await db().query("DELETE FROM chat_threads WHERE user_id=$1", [userId]);
     await afterwards();
+    // A slot left by a failed test would count against every later suite's limits.
+    for (const { userId } of left)
+      await db().query("DELETE FROM chat_admissions WHERE principal=$1", [
+        admissionLimits(userId).principal,
+      ]);
     vi.restoreAllMocks();
   });
 
@@ -439,6 +445,9 @@ database("a unified turn in its request", () => {
     expect(await repeat.json()).toMatchObject({ ok: true, status: "partial" });
     expect((await account(o)).charged).toBe(2);
     expect(await messagesOf(o)).toHaveLength(4);
+    // Used stays used, even if the reply becomes the chat's last message again.
+    await db().query("DELETE FROM chat_messages WHERE thread_id=$1 AND position>2", [o.threadId]);
+    expect((await send(id, "keep_working")).status).toBe(409);
   });
 
   it("tells a model that goes in circles, refuses its repeated call, then makes it answer", async () => {

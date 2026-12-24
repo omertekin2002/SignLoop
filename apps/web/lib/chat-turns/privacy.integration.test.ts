@@ -68,6 +68,9 @@ database("a unified turn's private data", { timeout: 20_000 }, () => {
     for (const { userId } of owners.splice(0)) {
       await db().query("DELETE FROM chat_threads WHERE user_id=$1", [userId]);
       await db().query("DELETE FROM contracts WHERE user_id=$1", [userId]);
+      await db().query("DELETE FROM chat_admissions WHERE principal=$1", [
+        admissionLimits(userId).principal,
+      ]);
     }
     await afterwards();
     vi.unstubAllGlobals();
