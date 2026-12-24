@@ -108,6 +108,8 @@ export type TurnSession = {
   declined: Set<string>;
   /** Cells still being ended after their host gave up. It waits for them before it stops. */
   cells?: Set<Promise<unknown>>;
+  /** Addresses it was told to search for first (egress.ts). A new host may say so once more. */
+  redirected: Set<string>;
 };
 
 export type SegmentClock = {
@@ -857,6 +859,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         onRefused: ({ tool, text }, reason) =>
           refused.set(requestKey(tool, shownInput(tool, text)), reason),
         canAsk,
+        redirected: session.redirected,
         approved: new Set(sending.map(({ key }) => key)),
         ...(mayStart ? { mayStart } : {}),
       }),

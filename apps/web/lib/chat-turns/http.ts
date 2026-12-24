@@ -19,7 +19,7 @@ const REFUSALS: Record<
   },
   too_many: {
     status: 409,
-    error: "Too many replies are in progress. Wait for one to finish, or stop it.",
+    error: "Three of your replies are unfinished, counting any that wait for you. Answer or stop one first.",
   },
   invalid: { status: 400, error: "Check the message and its attached files." },
   stale: {

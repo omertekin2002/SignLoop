@@ -73,6 +73,11 @@ export function decideOutbound(
   return isAddress && !shown ? "approve" : "allow";
 }
 
+/** Said once for each address the model wrote itself in a chat without private material. Search leads
+ * to nearly every public page, so its owner is only interrupted for one that it does not find. */
+export const SEARCH_FIRST_ERROR =
+  "This address was not opened, because you wrote it yourself. Search for the page and open an address the search returns: that needs no approval. Only if searching does not lead to it and the user needs it, call this again with the same address, and the user is asked.";
+
 export const requestKey = (tool: string, text: string) => `${tool} ${text.trim()}`;
 
 /**
@@ -88,6 +93,8 @@ export function turnOutboundPolicy(input: {
   mayDispatch: () => boolean;
   /** The owner can be asked. */
   canAsk?: boolean;
+  /** Addresses of the model's own that were answered with SEARCH_FIRST_ERROR. Added to here. */
+  redirected?: Set<string>;
   /** What claimOutbound allowed this host to send, by requestKey. */
   approved?: Set<string>;
   /** Refuses a call that is long work its owner has not started. */
@@ -110,6 +117,14 @@ export function turnOutboundPolicy(input: {
     if (decision === "deny" || (decision === "approve" && !input.canAsk)) {
       input.onRefused?.(request, decision === "deny" ? "unsafe" : reason);
       return "deny";
+    }
+    if (decision === "approve" && reason === "address" && input.redirected) {
+      const key = requestKey(request.tool, request.text);
+      if (!input.redirected.has(key)) {
+        input.redirected.add(key);
+        input.onRefused?.(request, reason);
+        return { deny: SEARCH_FIRST_ERROR };
+      }
     }
     const early = input.mayStart?.();
     if (early) {

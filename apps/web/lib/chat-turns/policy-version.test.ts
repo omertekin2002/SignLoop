@@ -21,17 +21,18 @@ import { PYTHON_DENIED, PYTHON_OFF, pythonTool, workspaceExtension } from "../py
 import { deferrableExtension, TOO_LONG_ERROR } from "./deferred";
 import { askOwnerExtension } from "../turn-tools/ask-owner";
 import { EFFORT_NOTES, effortExtension } from "../turn-tools/effort-tool";
+import { SEARCH_FIRST_ERROR } from "../turn-tools/egress";
 import { PLAN_FIRST_ERROR } from "../turn-tools/long-work";
 import { addedPrompt } from "./inbox";
 import { LONG_WORK, TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import * as note from "./note";
 import { TURN_POLICY_VERSION } from "./policy-version";
 
-/** For TURN_POLICY_VERSION 4, in a turn without a Python workspace, where it is also what version 3
+/** For TURN_POLICY_VERSION 5, in a turn without a Python workspace, where it is also what version 4
  * told. After an intended change to these inputs, raise the version and update
  * this together. Saved tasks have their own pin (chat-runs/policy-version.test.ts). */
 const PINNED_TURN_POLICY_DIGEST =
-  "2434671eb6cd87d859382b4e63d976196a5cfb8dee5a6ffb6987546219356997";
+  "86eafd73e2f0eb9e2cc6a06bc0f15cd88308bd6d3b0c3d00ab95cd8881469dd6";
 /** What a workspace adds: its three tools, their words and its limits, with the test image's packages. */
 const PINNED_WORKSPACE_DIGEST =
   "128f0a4e362627771a97799023a9c32fb583f807a138220ff374af2b68cb6d1a";
@@ -80,7 +81,7 @@ async function sent(workspace: ChatToolExtension[] = []) {
 }
 
 it("pins what a unified turn tells the model, its menu and its limits", async () => {
-  expect(TURN_POLICY_VERSION).toBe(4);
+  expect(TURN_POLICY_VERSION).toBe(5);
   const { instructions, tools } = await sent();
   // Contract changes are always offered, and only ever proposed. Nothing finds more tools.
   expect(tools.map(({ name }) => name)).toEqual([
@@ -91,7 +92,7 @@ it("pins what a unified turn tells the model, its menu and its limits", async ()
   expect(
     canonicalDigest({
       instructions, tools, notes: { ...note, claimNote: note.claimNote(["gap"]), recap: note.recap("done") },
-      added: addedPrompt({ text: "words" }), planFirst: PLAN_FIRST_ERROR, effort: EFFORT_NOTES, longWork: LONG_WORK,
+      added: addedPrompt({ text: "words" }), planFirst: PLAN_FIRST_ERROR, searchFirst: SEARCH_FIRST_ERROR, effort: EFFORT_NOTES, longWork: LONG_WORK,
       limits: TURN_LIMITS, replay: TURN_REPLAY, wrapUp: WRAP_UP_AT,
     }),
   ).toBe(PINNED_TURN_POLICY_DIGEST);

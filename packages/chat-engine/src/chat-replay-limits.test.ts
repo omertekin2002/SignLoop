@@ -69,19 +69,41 @@ describe("reduceAgentMessages", () => {
     expect(reduceAgentMessages(reduced, { ...roomy, messages: 24 })).toEqual(reduced);
   });
 
-  it("never touches protected results or the last eight steps, and names the limit it cannot meet", () => {
+  it("never touches protected results, keeps the last eight steps while they fit, and names the limit it cannot meet", () => {
     const contract = step(1, 5_000, "read_contract");
     const work = [...contract, ...steps(12, 3_000).slice(2)];
     const limits = { ...roomy, characters: 36_000, protectedTools: ["read_contract"] };
     const reduced = reduceAgentMessages(work, limits);
     expect(reduced.slice(0, 2)).toEqual(contract);
     expect(reduced.slice(-16)).toEqual(work.slice(-16));
-    expect(() => reduceAgentMessages(work, { ...limits, characters: 20_000 })).toThrow(
+    expect(() => reduceAgentMessages(work, { ...limits, characters: 5_000 })).toThrow(
       expect.objectContaining({ name: "ReplayLimitError", limit: "characters" }),
     );
     expect(() => reduceAgentMessages(work, { ...limits, messages: 10 })).toThrow(
       ReplayLimitError,
     );
+  });
+
+  it("shortens recent results, the newest least, when a few steps read more than fits", () => {
+    // What a real research turn did: ten long pages in each step.
+    const wide = (id: number): ModelMessage[] => {
+      const pages = Array.from({ length: 10 }, (_, page) => step(id * 100 + page, 40_000));
+      return [
+        { role: "assistant", content: pages.flatMap(([call]) => call!.content as []) },
+        { role: "tool", content: pages.flatMap(([, result]) => result!.content as []) },
+      ];
+    };
+    const work = [...Array.from({ length: 7 }, (_, index) => wide(index + 1)).flat(), user("Also Spain.")];
+    const reduced = reduceAgentMessages(work, roomy);
+    expect(size(reduced)).toBeLessThanOrEqual(roomy.characters);
+    // Every step, call and message of the user is still there.
+    expect(reduced).toHaveLength(work.length);
+    expect(reduced.filter(({ role }) => role !== "tool")).toEqual(work.filter(({ role }) => role !== "tool"));
+    const sizes = reduced.flatMap((message) => (message.role === "tool" ? [size([message])] : []));
+    expect(sizes).toEqual([...sizes].sort((a, b) => a - b));
+    expect(sizes.at(-1)!).toBeGreaterThan(50_000);
+    expect(JSON.stringify(reduced.at(-2))).toContain("again for the rest.");
+    expect(reduceAgentMessages(reduced, roomy)).toEqual(reduced);
   });
 
   it("removes an approved step once its call has a result, and keeps one still waiting", () => {
