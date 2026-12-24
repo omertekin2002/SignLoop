@@ -89,6 +89,10 @@ function clipText(text: string, max: number): string {
 }
 
 /** Apply one event's effect. Pure; the caller checks its sequence number (applyTurnEvent). */
+/** How an image the turn made is written into its text (lib/chat-turns/segment.ts). */
+const TURN_IMAGE =
+  /!\[Generated image\]\(\/api\/chat\/threads\/[0-9a-f-]+\/images\/[0-9a-f-]+\)\s*/g;
+
 export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
   switch (event.type) {
     case "status": {
@@ -115,10 +119,15 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
       return { ...turn, answerText: turn.answerText + event.text };
     case "step": {
       if (!event.commentary) return turn;
-      const text = clipText(turn.answerText.trim(), MAX_COMMENTARY_CHARACTERS);
+      // Images belong to the answer, however many steps later it is written.
+      const images = turn.answerText.match(TURN_IMAGE) ?? [];
+      const text = clipText(
+        turn.answerText.replace(TURN_IMAGE, "").trim(),
+        MAX_COMMENTARY_CHARACTERS,
+      );
       return {
         ...turn,
-        answerText: "",
+        answerText: images.map((image) => `${image.trim()}\n\n`).join(""),
         commentary: text
           ? [...turn.commentary, { step: event.step, text }].slice(-MAX_COMMENTARY)
           : turn.commentary,

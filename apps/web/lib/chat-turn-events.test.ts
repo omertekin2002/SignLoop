@@ -33,6 +33,23 @@ describe("applyTurnEvent", () => {
     expect(start.answerText).toBe("");
   });
 
+  it("keeps an image for the answer when other steps come between", () => {
+    const image = (id: string) =>
+      `![Generated image](/api/chat/threads/0f0e0d0c-0000-4000-8000-000000000000/images/${id})\n\n`;
+    const [first, second] = [image("aaaaaaaa-0000-4000-8000-000000000001"), image("aaaaaaaa-0000-4000-8000-000000000002")];
+    const turn = run([
+      { type: "delta", step: 1, text: first },
+      { type: "delta", step: 1, text: "Checking one more thing." },
+      { type: "step", step: 1, commentary: true },
+      { type: "delta", step: 2, text: second },
+      { type: "step", step: 2, commentary: true },
+      { type: "delta", step: 3, text: "Here they are." },
+      { type: "step", step: 3, commentary: false },
+    ]);
+    expect(turn.answerText).toBe(`${first}${second}Here they are.`);
+    expect(turn.commentary).toEqual([{ step: 1, text: "Checking one more thing." }]);
+  });
+
   it("moves the text of a step that called tools into the notes, and keeps the answer", () => {
     const turn = run([
       { type: "delta", step: 0, text: "Looking " }, { type: "delta", step: 0, text: "it up." },
