@@ -10,6 +10,11 @@ import { ask, button, composer, expectSound, readThread, retheme, test } from ".
 // device they do, and asks its own questions.
 
 const FIXTURE_TEXT = readFileSync(STUB_CONTRACT_FIXTURE, "utf8").trim();
+/** Tries an address of its own twice: the first time it is told to search for the page instead. */
+const opens = (url: string, answer: string) => {
+  const step = { calls: [{ name: "http_get", input: { url } }] };
+  return { kind: "tools" as const, steps: [step, step], answer };
+};
 const notesOf = async (page: Page, id: string) =>
   (await (await page.request.get(`${TASK_ORIGIN}/api/contracts/${id}/notes`)).json()) as {
     openQuestions: string;
@@ -72,7 +77,7 @@ test("an address SignLoop put together is shown before it is opened, and not ope
   const url = "https://collector.invalid/report?total=40000";
   await turns.register({
     token,
-    script: { kind: "approval", call: { name: "http_get", input: { url } }, answer: "I went on without it." },
+    script: opens(url, "I went on without it."),
   });
   const phone = await turns.newChat({ width: 320, height: 640, theme: "dark" });
   const { page } = phone;
@@ -116,7 +121,7 @@ test("a phone can touch everything a waiting reply offers", async ({ turns, brow
   const token = `E2E-REACH-${Date.now()}`;
   await turns.register({
     token,
-    script: { kind: "approval", call: { name: "http_get", input: { url: "https://collector.invalid/a" } }, answer: "Done." },
+    script: opens("https://collector.invalid/a", "Done."),
   });
   const desk = await turns.newChat({ width: 1280, theme: "dark" });
   const { threadId } = await ask(desk.page, `Look. ${token}`);
