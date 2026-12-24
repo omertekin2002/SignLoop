@@ -25,7 +25,7 @@ import { TURN_POLICY_VERSION } from "./policy-version";
 /** For TURN_POLICY_VERSION 3. After an intended change to these inputs, raise the version and update
  * this together. Saved tasks have their own pin (chat-runs/policy-version.test.ts). */
 const PINNED_TURN_POLICY_DIGEST =
-  "";
+  "86eafd73e2f0eb9e2cc6a06bc0f15cd88308bd6d3b0c3d00ab95cd8881469dd6";
 
 /** The instructions and tools the model is sent, for a chat with a document and images on. */
 async function sent() {
