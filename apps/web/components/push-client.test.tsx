@@ -17,6 +17,8 @@ let kept: Map<string, string>;
 const pushManager = {
   getSubscription: async () => subscription,
   subscribe: vi.fn(async ({ applicationServerKey }: { applicationServerKey: string }) => {
+    // As browsers do: there is one subscription, until it is ended.
+    if (subscription) return subscription;
     const mine: Sub = {
       endpoint: "https://fcm.googleapis.com/x" + Math.random(),
       options: { applicationServerKey: bufferOf(applicationServerKey) },
