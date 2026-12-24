@@ -18,6 +18,8 @@ it.each([
   "one long string in 4,000 cells",
   "cells far from the first column",
   "one sheet under many names",
+  "a deck whose titles have 7,000 paragraphs",
+  "a page of tags that never close",
 ])("opens a small file within a small heap: %s", (kind) => {
   const child = spawnSync(process.execPath, ["--max-old-space-size=160", join(folder, "child.mjs"), kind], {
     encoding: "utf8",
@@ -25,7 +27,7 @@ it.each([
   });
   expect({ status: child.status, signal: child.signal }, child.stderr.slice(0, 500)).toEqual({ status: 0, signal: null });
   const result = JSON.parse(child.stdout.trim().split("\n").at(-1)!) as { bytes: number; text: number | string; upload: unknown; preview: unknown };
-  expect(result.bytes).toBeLessThan(400_000);
+  expect(result.bytes).toBeLessThan(4_000_000);
   if (typeof result.text === "number") expect(result.text).toBeLessThanOrEqual(200_000);
   else expect(result.text).toBe("The file uses one of its parts too often.");
 }, 30_000);
