@@ -1,3 +1,4 @@
+import { newTurnWork } from "@/lib/chat-turns/types";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
@@ -492,7 +493,7 @@ describe.each([false, true])("automatic chat titles (stream=%s)", (stream) => {
       input: { text: submission.text, files: [], level: "auto" },
       level: "instant", startedAt: new Date(), provisionalTitle: null, quota: quota(1),
       userMessage: { id: "question", threadId, role: "user", content: submission.text, position: 1, createdAt: "", model: null, provider: null },
-      contracts: [],
+      work: newTurnWork("instant"),
     }));
     generateTurnSegmentStream.mockImplementation(async function* (_messages, _options, segment) {
       yield { type: "delta", text: reply.message };
