@@ -341,7 +341,7 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     const [card] = (await live(o, id)).approvals;
     await db().query("UPDATE chat_runs SET next_wake_at=clock_timestamp() WHERE id=$1", [id]);
     const late = await finish(await send(id, { type: "approval", operationId: card!.operationId, approved: true }));
-    expect(late.body).toMatchObject({ status: "partial" });
+    expect(late.status).toBe(409);
     expect(await notesOf(contractId)).toEqual([]);
     expect((await threadOf(o)).messages[1]).toMatchObject({
       content: expect.stringContaining("waited a day"),
@@ -379,7 +379,7 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     const waiting = await ask(o, "And this");
     const [open] = (await live(o, waiting.id)).approvals;
     expect(await (await send(waiting.id, { type: "stop" })).json()).toMatchObject({ status: "cancelled" });
-    expect((await finish(await send(waiting.id, { type: "approval", operationId: open!.operationId, approved: true }))).body).toMatchObject({ status: "cancelled" });
+    expect((await finish(await send(waiting.id, { type: "approval", operationId: open!.operationId, approved: true }))).status).toBe(409);
     expect((await notesOf(contractId))[0]!.open_questions).toBe("Who pays?");
     expect(await rowsOf(waiting.id)).toMatchObject([{ state: "obsolete" }]);
   });
