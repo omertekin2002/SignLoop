@@ -423,6 +423,10 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     await ask(o, "Go");
     const { content, files } = await last(o);
     expect(files).toMatchObject([{ name: "a.csv", check: "checked" }, { name: "b.csv", check: "checked" }]);
+    inOrder([{ calls: [python(text("outputs/p.html", "<h1>Hi</h1>")), share("outputs/p.html")] }, { text: "Attached." }]);
+    await ask(o, "Go");
+    // One that could hold code is not counted among those that passed.
+    expect(await last(o)).toMatchObject({ files: [{ check: "untrusted" }], turn: { status: "completed", checks: { files: 0 } } });
     expect(content).toBe(`[First](${files![0]!.url}), [second](${files![1]!.url}) and third (not shared). \`[x](sandbox:/mnt/data/a.csv)\``);
   });
 
@@ -573,6 +577,32 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     inOrder([{ calls: [python(text("outputs/a.txt", "x")), share("outputs/a.txt")] }, { text: "Attached." }]);
     await ask(o, "Go").catch(() => {});
     expect((await db().query("SELECT 1 FROM chat_files WHERE thread_id=$1", [o.threadId])).rowCount).toBe(0);
+  });
+
+  it("leaves a second reader to a background host when the request has no time for one", async () => {
+    vi.stubEnv("CHAT_TASK_TURN_HANDOFF", "1");
+    vi.stubEnv("CHAT_TASK_TURN_REVIEW", "1");
+    const o = await owner();
+    let reviews = 0;
+    const model = scriptModel((call, index): Reply => {
+      if (!call.tools?.length) {
+        reviews += 1;
+        return { text: '{"problems":[]}' };
+      }
+      if (index === 0)
+        return { calls: [{ name: "update_plan", input: { items: ["One", "Two", "Three"].map((item) => ({ text: item, status: "done" })) } }, python(text("outputs/a.csv", "a,b\n1,2")), share("outputs/a.csv")] };
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 200_000 });
+      return { text: "Attached." };
+    });
+    const { lines, id } = await ask(o, "Compare them in a CSV");
+    expect(lines.at(-1)).toMatchObject({ type: "handoff" });
+    expect(reviews).toBe(0);
+    await afterwards();
+    vi.useRealTimers();
+    await runWorkflow(startedFor(id)[0]!);
+    // The answer was saved, so it is not written again.
+    expect(model.doStreamCalls.filter(({ tools }) => tools?.length)).toHaveLength(2);
+    expect(await last(o)).toMatchObject({ content: "Attached.", turn: { status: "completed", checks: { review: "passed" } } });
   });
 
   it("exports every version by name, and deletes one of two owners without a trace", async () => {

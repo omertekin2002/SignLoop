@@ -39,9 +39,10 @@ test("files are shared, previewed and changed from an older version, here and on
   const { threadId } = await ask(page, `Give me a spreadsheet of the prices, a PDF summary and a Word brief. E2E-MAKE-${stamp}`);
   await expect(page.getByText("The total is")).toBeVisible();
   await expect(files(page)).toHaveCount(4);
-  await expect(files(page).filter({ hasText: "pricing.xlsx" })).toContainText(/Spreadsheet · \d+ (?:KB|B) · Checked/);
+  await expect(files(page).filter({ hasText: "pricing.xlsx" })).toContainText(/Spreadsheet · \d+ (?:KB|B)\s*·\s*Checked/);
   await expect(files(page).filter({ hasText: "site.html" })).toContainText("Untrusted file");
   await expect(page.getByRole("region", { name: "What was checked" })).toContainText("In the output: 1,234.50");
+  await expect(page.getByRole("region", { name: "What was checked" })).toContainText("3 files were opened again");
   // The model's own kind of link leads to the file now.
   await expect(page.getByRole("link", { name: "price list" })).toHaveAttribute("href", /^\/api\/chat\/threads\/[\w-]+\/files\/[\w-]+$/);
 
@@ -66,7 +67,7 @@ test("files are shared, previewed and changed from an older version, here and on
     script: { kind: "tools", steps: [{ calls: [cell(put("outputs/pricing.xlsx", prices(1300, false))), share({ path: "outputs/pricing.xlsx" })] }], answer: "The new prices are in." },
   });
   await ask(page, `Update the prices. E2E-NEXT-${stamp}`);
-  await expect(files(page)).toContainText([/v2 · changed from v1 · Checked/]);
+  await expect(files(page)).toContainText([/v2 · changed from v1\s*·\s*Checked/]);
 
   // On a phone: the first version, though a second exists.
   const phone = await turns.device({ width: 320, height: 640, theme: "light", from: desk.context });
@@ -88,25 +89,25 @@ test("files are shared, previewed and changed from an older version, here and on
   });
   const { body } = await ask(small, `Bold the totals row. E2E-BOLD-${stamp}`);
   expect(body.artifactRefs).toEqual([{ id: expect.any(String), version: 1 }]);
-  await expect(files(small)).toContainText([/v3 · changed from v1 · Checked/]);
+  await expect(files(small)).toContainText([/v3 · changed from v1\s*·\s*Checked/]);
   await expect(small.getByText("About pricing.xlsx v1")).toBeVisible();
 
-  // Everything is there after a reload, and opens over the chat.
+  // Everything is there after a reload, which brings back the theme of the device, and opens over the chat.
   await small.reload();
   const dialog = (name: string) => small.getByRole("dialog", { name });
   await button(small, "Preview summary.pdf").click();
   await expect(dialog("summary.pdf").getByText("Page 1 of 1")).toBeVisible({ timeout: 20_000 });
   await expect(dialog("summary.pdf").getByRole("img", { name: /^Page 1 of summary\.pdf/ })).toHaveJSProperty("naturalWidth", 600);
-  await expectSound(phone, "dark", "a PDF at 320 px");
+  await expectSound(phone, "light", "a PDF at 320 px");
   await small.keyboard.press("Escape");
   await expect(button(small, "Preview summary.pdf")).toBeFocused();
   await button(small, "Preview brief.docx").click();
   await expect(dialog("brief.docx").getByRole("heading", { name: "Brief" })).toHaveCount(1);
   await expect(dialog("brief.docx").getByText(/This is an outline of the words/)).toBeVisible();
-  await retheme(small, "light");
-  await expectSound(phone, "light", "an outline at 320 px");
+  await retheme(small, "dark");
+  await expectSound(phone, "dark", "an outline at 320 px");
   await small.keyboard.press("Escape");
-  await expectSound(phone, "light", "the files of a reply at 320 px");
+  await expectSound(phone, "dark", "the files of a reply at 320 px");
 
   const site = small.getByRole("listitem").filter({ hasText: "site.html" });
   const saved = small.waitForEvent("download");

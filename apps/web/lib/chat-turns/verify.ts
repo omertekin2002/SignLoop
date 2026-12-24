@@ -50,14 +50,19 @@ const EXPLAINS = /\b(?:not|never|unable|cannot|could|declined|without)\b|n['’]
 const CLAIMS_RUN = /\bI (?:have |['’]ve )?(?:ran|run|executed|tested|calculated)\b[^.\n]{0,80}\b(?:python|code|script|cells?|program)\b/iu;
 const ASKS_TO_CHECK = /\b(?:double[- ]?check|check (?:it|this|that|them|your|the)|verify|proof ?read|review (?:it|your|the (?:file|result|work)))\b|kontrol et|doğrula/iu;
 
-type Shared = { file: ChatFileInfo; path: string | null };
+type Shared = {
+  file: ChatFileInfo;
+  path: string | null;
+  /** It could hold code, so it is never said to have passed. */
+  active: boolean;
+};
 
-async function pathsOf(runId: string): Promise<Map<string, string | null>> {
-  const { rows } = await sql.query<{ id: string; path: string | null }>(
-    "SELECT id, path FROM chat_shared_files WHERE run_id=$1",
+async function sourcesOf(runId: string) {
+  const { rows } = await sql.query<{ id: string; path: string | null; active: boolean }>(
+    "SELECT id, path, active FROM chat_shared_files WHERE run_id=$1",
     [runId],
   );
-  return new Map(rows.map(({ id, path }) => [id, path]));
+  return new Map(rows.map(({ id, ...source }) => [id, source]));
 }
 const knownFiles = async (threadId: string) =>
   new Set((await sql.query<{ id: string }>("SELECT id FROM chat_files WHERE thread_id=$1", [threadId])).rows.map(({ id }) => id));
@@ -136,8 +141,8 @@ export async function checkReply(input: {
   input.onStart();
 
   const list = async (): Promise<Shared[]> => {
-    const paths = await pathsOf(lease.id);
-    return (await filesOfRun(lease.threadId, lease.id)).map((file) => ({ file, path: paths.get(file.id) ?? null }));
+    const sources = await sourcesOf(lease.id);
+    return (await filesOfRun(lease.threadId, lease.id)).map((file) => ({ file, path: null, active: true, ...sources.get(file.id) }));
   };
   if (sharing) await shareLinked(answer, await list(), sharing, signal);
   const shared = await list();
@@ -180,7 +185,7 @@ export async function checkReply(input: {
   ];
 
   const record: ReplyChecks = {
-    files: passed.length,
+    files: shared.filter(({ file, active }) => !active && passed.includes(file.id)).length,
     ...(figures.length ? { figures: figures.slice(0, CHECKS.figures) } : {}),
     ...(figures.length > CHECKS.figures ? { moreFigures: figures.length - CHECKS.figures } : {}),
   };

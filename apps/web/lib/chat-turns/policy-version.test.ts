@@ -133,7 +133,7 @@ it("pins what sharing files adds, and that it changes nothing else", async () =>
       ],
       () => {},
     ),
-    workspaceExtension({ lease, images: true, takeView: () => true }),
+    workspaceExtension({ lease, recordForTurn: async () => {}, images: true, takeView: () => true }),
   ];
   const [without, withFiles] = [await sent(tools(false)), await sent(tools(true))];
   expect(withFiles.instructions).toBe(without.instructions);
