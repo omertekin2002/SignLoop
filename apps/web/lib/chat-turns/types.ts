@@ -4,6 +4,7 @@ import type { ChatPlan } from "@/lib/chat-plan";
 import type { ClaimIdentity, RunStatus } from "@/lib/chat-runs/types";
 import type { AdmissionRejection } from "@/lib/inference-policy";
 import type { ChatFocusContractRecord } from "@/lib/server-db";
+import { newEffort, type TurnEffort } from "./effort";
 import type {
   EffortChoice,
   EffortEntry,
@@ -21,8 +22,10 @@ export type TurnInput = {
   files: ChatFileInfo[];
   focusContractId?: string;
   level: EffortChoice;
-  /** The run whose "Keep working" started this turn. */
+  /** The run whose "Keep working" or offer to think longer started this turn. */
   continues?: string;
+  /** With an accepted offer: the level it starts at, though the message's own level is Auto. */
+  start?: EffortLevel;
 };
 
 /**
@@ -42,6 +45,8 @@ export type TurnSetup = {
   approvals: boolean;
   /** The owner starts long work (user_settings.long_work_ask). */
   longWorkAsk: boolean;
+  /** The model may raise the level by itself (user_settings.effort_auto). */
+  effortAuto: boolean;
 };
 
 export type TurnUsage = {
@@ -118,6 +123,7 @@ export type TurnWork = {
   consumedInbox: number;
   steerSteps: Record<string, number>;
   usage: TurnUsage;
+  effort: TurnEffort;
   progress: { lastDigest: string; flatSteps: number };
   /** How often each of SignLoop's own tools was called with the same input, by digest. */
   calls: Record<string, number>;
@@ -137,7 +143,7 @@ export type TurnWork = {
   settled?: { workedMs: number; effortTrail: EffortEntry[] };
 };
 
-export const newTurnWork = (): TurnWork => ({
+export const newTurnWork = (level: EffortLevel = "instant"): TurnWork => ({
   kind: "turn-v1",
   next: "segment",
   checkpoint: null,
@@ -149,6 +155,7 @@ export const newTurnWork = (): TurnWork => ({
   longWork: { calls: 0, started: false, refused: false },
   // The first model call is counted before it is made, as every later one is.
   usage: { ...NO_USAGE, modelCalls: 1 },
+  effort: newEffort(level),
   progress: { lastDigest: "", flatSteps: 0 },
   calls: {},
   faults: 0,

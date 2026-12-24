@@ -402,7 +402,10 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     const o = await owner();
     const model = inOrder([{ text: "Hello." }]);
     await ask(o, "Hi");
-    expect(model.doStreamCalls[0]!.tools!.map(({ name }) => name).filter((name) => /^(record|save|set)_/.test(name))).toEqual([]);
+    expect(model.doStreamCalls[0]!.tools!.map(({ name }) => name).filter((name) => /^(record|save|set)_/.test(name))).toEqual([
+      // The thinking level, which is no contract change.
+      "set_effort",
+    ]);
   });
 
   const webSearch = () => {

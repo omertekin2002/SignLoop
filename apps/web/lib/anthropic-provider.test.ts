@@ -1,3 +1,4 @@
+import type { EffortLevel } from "@repo/chat-engine/reasoning-policy";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const KEY = "test-anthropic-key";
@@ -81,6 +82,43 @@ afterEach(() => {
 
 const label = (candidates: readonly { provider: string; model: string }[]) =>
   candidates.map(({ provider, model }) => `${provider}:${model}`);
+
+/** A step that calls one tool. */
+function claudeCall(name: string, input: object): Response {
+  const events = [
+    { type: "message_start", message: {
+      id: "msg_0", type: "message", role: "assistant", model: "claude-opus-5-6", content: [],
+      stop_reason: null, stop_sequence: null, usage: { input_tokens: 12, output_tokens: 1 },
+    } },
+    { type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "", signature: "" } },
+    { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "c2ln" } },
+    { type: "content_block_stop", index: 0 },
+    { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "toolu_1", name, input: {} } },
+    { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify(input) } },
+    { type: "content_block_stop", index: 1 },
+    { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 7 } },
+    { type: "message_stop" },
+  ];
+  return new Response(
+    events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+}
+
+/** An answer of an OpenAI-compatible Responses endpoint. */
+function openAiStream(text: string): Response {
+  const item = { type: "message", id: "m", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] };
+  const events = [
+    { type: "response.created", response: { id: "r", created_at: 1, model: "m", status: "in_progress" } },
+    { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", content: [] } },
+    { type: "response.output_text.delta", item_id: "m", output_index: 0, content_index: 0, delta: text },
+    { type: "response.output_item.done", output_index: 0, item },
+    { type: "response.completed", response: { id: "r", created_at: 1, model: "m", status: "completed", output: [item], usage: { input_tokens: 1, output_tokens: 1 } } },
+  ];
+  return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
 
 describe("provider order with an Anthropic key", () => {
   it("tries Claude, then the custom endpoint's own model, then OpenRouter", async () => {
@@ -166,30 +204,65 @@ describe("chat through the Anthropic API", () => {
       expect(sent[0]!.body).not.toHaveProperty(field);
   });
 
+  /** One engine call of a unified turn; `levels` by step, the last one repeating. */
+  async function runTurn(levels: EffortLevel[], options = {}, messages = [{ role: "user" as const, content: "Hi" }]) {
+    const { generateTurnSegmentStream } = await import("./chat");
+    const { effortExtension } = await import("./turn-tools/effort-tool");
+    const { newEffort } = await import("./chat-turns/effort");
+    let reply;
+    for await (const chunk of generateTurnSegmentStream(messages, options, {
+      reasoningEffort: (step) => levels[Math.min(step, levels.length - 1)]!,
+      now: () => new Date("2026-12-24T00:00:00.000Z"),
+      guardExtension: (extension) => extension,
+      extensions: [effortExtension({ effort: () => newEffort("instant"), fixed: false, auto: true, onChange: () => {} })],
+      onFile: () => {},
+      savePlan: async () => ({ status: "not_found" }),
+      privatePlan: false,
+    }))
+      if (chunk.type === "done") ({ reply } = chunk);
+    return reply!;
+  }
+
+  // docs/agent-loop-validation.md records this table. The last column is the level a reply shows.
   it.each([
-    ["instant", "low"],
-    ["thinking", "medium"],
-    ["deep", "high"],
-  ] as const)("runs a unified turn's %s level at %s effort and keeps every other setting", async (level, effort) => {
+    ["instant", "low", "low", "instant"],
+    ["thinking", "medium", "high", "thinking"],
+    ["deep", "high", "high", "thinking"],
+  ] as const)("sends a unified turn's %s level as %s to Claude and as %s to the other providers", async (level, claude, others, served) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
     const sent = await load(() => claudeStream("Hello there."));
-    const { generateChatReply, generateTurnSegmentStream } = await import("./chat");
+    const { generateChatReply } = await import("./chat");
     await generateChatReply([{ role: "user", content: "Hi" }]);
-    for await (const chunk of generateTurnSegmentStream(
-      [{ role: "user", content: "Hi" }],
-      {},
-      {
-        reasoningEffort: level,
-        guardExtension: (extension) => extension,
-        onFile: () => {},
-        savePlan: async () => ({ status: "not_found" }),
-        privatePlan: false,
-      },
-    ))
-      void chunk;
+    expect((await runTurn([level])).effort).toMatchObject([{ provider: "anthropic", level }]);
     const [plain, turn] = sent.map(({ body }) => body);
-    expect(turn).toMatchObject({ output_config: { effort } });
+    expect(turn).toMatchObject({ output_config: { effort: claude } });
     for (const field of ["model", "thinking", "cache_control", "fallbacks", "max_tokens"])
       expect(turn![field]).toEqual(plain![field]);
+
+    const down = await load(({ url }) =>
+      /anthropic|endpoint/.test(url) ? overloaded() : openAiStream("Hello there."));
+    expect((await runTurn([level])).effort).toMatchObject([{ provider: "openrouter", level: served }]);
+    expect(down.map(({ url }) => new URL(url).host)).toEqual(["api.anthropic.com", "endpoint.test", "openrouter.test"]);
+    for (const { body } of down.slice(1))
+      expect(body).toMatchObject({ store: false, reasoning: { effort: others } });
+    // What the page shows before the provider has answered.
+    const { expectedLevel } = await import("./chat-turns/effort");
+    const setup = { primaryModel: "claude-opus-5-6", imageInput: false };
+    expect(expectedLevel(setup, level)).toBe(level);
+    expect(expectedLevel(setup, level, { provider: "primary-openai-compatible", model: "endpoint-model" })).toBe(served);
+  });
+
+  it("changes nothing but the effort of a Claude request when the level changes between two steps", async () => {
+    let step = 0;
+    const sent = await load(() => step++ ? claudeStream("Done.") : claudeCall("set_effort", { level: "deep", reason: "Long" }));
+    await runTurn(["instant", "deep"]);
+    const [first, second] = sent.map(({ body }) => body) as { [key: string]: unknown; messages: unknown[] }[];
+    expect([first, second].map((body) => body!.output_config)).toEqual([{ effort: "low" }, { effort: "high" }]);
+    // Claude keeps the cached menu and instructions, and its earlier thinking stays valid.
+    for (const field of ["model", "tools", "system", "thinking", "cache_control", "fallbacks"])
+      expect(JSON.stringify(second![field])).toBe(JSON.stringify(first![field]));
+    expect(second!.messages.length).toBeGreaterThan(first!.messages.length);
+    expect(JSON.stringify(second!.messages.slice(0, first!.messages.length))).toBe(JSON.stringify(first!.messages));
   });
 
   it("moves to the custom endpoint when Anthropic refuses the request", async () => {

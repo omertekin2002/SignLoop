@@ -59,7 +59,7 @@ export type ChatMessage = Omit<EngineChatMessage, "images"> & {
   documents?: ChatDocument[];
 };
 export type ChatToolName =
-  CoreChatToolName | ContractToolName | DocumentToolName | PlanToolName | "find_tools" | "ask_owner";
+  CoreChatToolName | ContractToolName | DocumentToolName | PlanToolName | "find_tools" | "ask_owner" | "set_effort";
 export type ChatToolActivity = EngineChatToolActivity<ChatToolName>;
 export type ChatReply = EngineChatReply<ChatToolName> & {
   files?: GeneratedChatFile[];

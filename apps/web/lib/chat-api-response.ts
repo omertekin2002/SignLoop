@@ -148,6 +148,11 @@ export const TOOL_ACTIVITY_LABELS: Record<
     complete: "Asked you",
     error: "Question not answered",
   },
+  set_effort: {
+    running: "Changing the thinking level",
+    complete: "Changed the thinking level",
+    error: "Thinking level not changed",
+  },
   update_plan: {
     running: "Updating the plan",
     complete: "Updated the plan",

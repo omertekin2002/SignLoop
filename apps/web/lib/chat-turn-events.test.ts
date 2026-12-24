@@ -93,6 +93,19 @@ describe("applyTurnEvent", () => {
     ]);
   });
 
+  it("keeps why the level changed, and takes a change back with the step that made it", () => {
+    const base = { type: "effort", model: "m" } as const;
+    const turn = run([
+      { ...base, step: 0, level: "instant", by: "thread" },
+      { ...base, step: 1, level: "thinking", by: "model", reason: "Three texts" },
+      { ...base, step: 2, level: "deep", by: "model", reason: "Many more" },
+    ]);
+    expect(turn.effortTrail[1]).toEqual({ step: 1, model: "m", level: "thinking", by: "model", reason: "Three texts" });
+    const back = foldTurnEvent(turn, { type: "rewind", step: 1, answerText: "", activityIds: [] });
+    // Step 0 announced the level of step 1, and it is saved.
+    expect(back).toMatchObject({ level: "thinking", effortTrail: [{ step: 0 }, { step: 1, reason: "Three texts" }] });
+  });
+
   it("shows a wait, ends it, and skips an event it does not know", () => {
     const waiting = run([{ type: "status", status: "waiting", label: "Waiting" }]);
     expect(waiting).toMatchObject({ status: "waiting", waitReason: "handoff_off" });

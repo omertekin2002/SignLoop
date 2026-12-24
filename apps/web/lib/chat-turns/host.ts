@@ -21,6 +21,7 @@ import type { GenerationMilestone } from "@/lib/generation-timings";
 import { resolvePrimaryModel } from "@/lib/llm-client";
 import { readActions } from "./approvals";
 import { commitmentGaps } from "./commitments";
+import { expectedLevel } from "./effort";
 import type { TurnContext } from "./context";
 import { EventWriter } from "./event-log";
 import { rewindTo } from "./fold";
@@ -447,8 +448,8 @@ export async function runTurnHost(input: {
             type: "effort",
             step: 0,
             model: resolvePrimaryModel(context.setup.primaryModel) ?? "",
-            level: session.turn.level,
-            by: request.level === "auto" ? "thread" : "owner",
+            level: expectedLevel(context.setup, session.work.effort.level),
+            by: request.level === "auto" && !request.start ? "thread" : "owner",
           });
         const result = await runSegment({
           ...parts,
@@ -456,6 +457,7 @@ export async function runTurnHost(input: {
           clock,
           signal: AbortSignal.any([lost.signal, step.signal]),
           final: Boolean(session.work.limited),
+          levelFixed: request.level !== "auto",
           onSteerable: (now) => {
             steerable = now;
           },

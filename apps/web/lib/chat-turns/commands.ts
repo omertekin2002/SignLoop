@@ -9,7 +9,12 @@ import { canonicalDigest, runTransaction } from "@/lib/chat-runs/store";
 import { storableText } from "@/lib/chat-runs/text";
 import { isFinished, type RunStatus } from "@/lib/chat-runs/types";
 import { isRecord } from "@/lib/utils";
-import { acceptInTransaction, type AcceptedTurn } from "./accept";
+import { EFFORT_LEVELS } from "@/lib/chat-turn-events";
+import {
+  acceptInTransaction,
+  type AcceptedTurn,
+  type TurnSubmission,
+} from "./accept";
 import {
   isAuthentic,
   TURN_ACTION_COLUMNS,
@@ -17,8 +22,8 @@ import {
 } from "./approvals";
 import { addMessage, MAX_ADDED_CHARACTERS } from "./inbox";
 import { appendLocked, claimTurn, waitLocked, wakeForOwner } from "./lease";
-import { KEEP_WORKING_TEXT } from "./note";
-import { insertQueued, readQueue } from "./queue-rows";
+import { KEEP_WORKING_TEXT, THINK_LONGER_TEXT } from "./note";
+import { insertQueued, queuedLevel, readQueue } from "./queue-rows";
 import { workToResume } from "./resume";
 import { endOwnerWait, settleInTransaction } from "./settle";
 import { findRun, lockTurn, readLocked } from "./store";
@@ -45,6 +50,11 @@ export const turnCommandSchema = z.strictObject({
     z.strictObject({ type: z.literal("stop") }),
     z.strictObject({ type: z.literal("continue_inline") }),
     z.strictObject({ type: z.literal("keep_working") }),
+    /** "Think longer" and "Keep …" on a reply that offered a higher level. */
+    z.strictObject({
+      type: z.enum(["accept_effort", "decline_effort"]),
+      offerId: z.uuid().toLowerCase(),
+    }),
     z.strictObject({ type: z.literal("steer"), text: words }),
     z.strictObject({
       type: z.literal("approval"),
@@ -302,7 +312,7 @@ export async function sendAfterEnd(
     const queue = await readQueue(db, row.threadId);
     if (queue.some((item) => item.id === commandId)) return { kind: "queued" };
     if (queue.length) {
-      if (!(await insertQueued(db, row.threadId, { id: commandId, text, files: [] })))
+      if (!(await insertQueued(db, row.threadId, { id: commandId, text, files: [], ...queuedLevel(row.input.level) })))
         throw new TurnError("queue_full");
       return { kind: "queued" };
     }
@@ -380,50 +390,117 @@ export async function continueTurn(
   });
 }
 
+/** The offer a saved reply makes under `metadata.turn.<name>`, and whether it can be taken up. The
+ * caller holds the chat's lock, so one of two devices is first. */
+async function replyOffer(
+  db: VercelPoolClient,
+  row: TurnRow,
+  name: "continuation" | "effortOffer",
+  commandId: string,
+) {
+  const { rows } = await db.query<{ messageId: string; offer: unknown; last: boolean }>(
+    `SELECT m.id AS "messageId", m.metadata_json#>ARRAY['turn',$3] AS offer,
+      m.position=(SELECT max(position) FROM chat_messages WHERE thread_id=m.thread_id) AS last
+     FROM chat_messages m JOIN chat_runs r ON r.assistant_message_id=m.id
+     WHERE r.id=$1 AND m.thread_id=$2`,
+    [row.id, row.threadId, name],
+  );
+  const reply = rows[0];
+  const offer = reply && isRecord(reply.offer) ? reply.offer : null;
+  if (!offer) throw new TurnError("stale");
+  const repeated = offer.usedBy === commandId;
+  const open =
+    !offer.usedBy &&
+    !offer.declined &&
+    reply!.last &&
+    Date.parse(String(offer.expiresAt)) > Date.now();
+  if (!repeated && !open) throw new TurnError("stale");
+  return { offer, repeated, messageId: reply!.messageId };
+}
+
 /**
- * Accept "Keep working" on a reply that stopped at a limit: a new turn, with its own limits and
- * charge, that follows from the reply. The offer works once, until it expires, and only while the
- * reply is the chat's last message. The command's id is the new turn's id, so a repeated request
- * finds the same turn.
+ * Take up a reply's offer: a new turn that follows from the reply, which stays as it is. An offer
+ * works once, until it expires, and only while the reply is the chat's last message. The command's id
+ * is the new turn's id, so a repeated request finds the same turn.
  */
-export async function keepWorking(
+async function takeUpOffer(
   userId: string,
   id: string,
   commandId: string,
+  name: "continuation" | "effortOffer",
+  next: (
+    row: TurnRow,
+    offer: Record<string, unknown>,
+  ) => { submission: TurnSubmission; paid?: boolean },
 ): Promise<AcceptedTurn & { turnId: string }> {
   const target = await ref(userId, id);
   return runTransaction(async (db) => {
     const row = await lockTurn(db, target);
-    const { rows } = await db.query<{ messageId: string; offer: unknown; last: boolean }>(
-      `SELECT m.id AS "messageId", m.metadata_json#>'{turn,continuation}' AS offer,
-        m.position=(SELECT max(position) FROM chat_messages WHERE thread_id=m.thread_id) AS last
-       FROM chat_messages m JOIN chat_runs r ON r.assistant_message_id=m.id
-       WHERE r.id=$1 AND m.thread_id=$2`,
-      [row.id, row.threadId],
-    );
-    const reply = rows[0];
-    const offer = reply && isRecord(reply.offer) ? reply.offer : null;
-    const repeated = offer?.usedBy === commandId;
-    if (
-      !offer ||
-      (offer.usedBy && !repeated) ||
-      (!repeated &&
-        (!reply!.last || !(Date.parse(String(offer.expiresAt)) > Date.now())))
-    )
-      throw new TurnError("stale");
+    const { offer, repeated, messageId } = await replyOffer(db, row, name, commandId);
     if (!repeated && !turnsEnabled(userId)) throw new TurnError("closed");
     await db.query(
-      `UPDATE chat_messages SET metadata_json=jsonb_set(metadata_json,'{turn,continuation,usedBy}',to_jsonb($2::text)) WHERE id=$1`,
-      [reply!.messageId, commandId],
+      `UPDATE chat_messages SET metadata_json=jsonb_set(metadata_json,ARRAY['turn',$3,'usedBy'],to_jsonb($2::text)) WHERE id=$1`,
+      [messageId, commandId, name],
     );
-    const accepted = await acceptInTransaction(db, target, commandId, {
-      text: KEEP_WORKING_TEXT,
-      fileIds: [],
-      level: row.input.level,
-      continues: row.id,
+    const { submission, paid } = next(row, offer);
+    const accepted = await acceptInTransaction(db, target, commandId, submission, {
+      paid,
     });
     // Without a turn there is nothing to answer in this request, so the offer stays unused.
     if (accepted.kind === "degraded") throw new TurnError("closed");
     return { ...accepted, turnId: commandId };
+  });
+}
+
+/** "Keep working" on a reply that stopped at a limit: new limits, and a charge of its own. */
+export const keepWorking = (userId: string, id: string, commandId: string) =>
+  takeUpOffer(userId, id, commandId, "continuation", (row) => ({
+    submission: {
+      text: KEEP_WORKING_TEXT,
+      fileIds: [],
+      level: row.input.level,
+      continues: row.id,
+    },
+  }));
+
+/** "Think longer" on a reply that offered a higher level. The reply's own charge covers it. */
+export const acceptEffort = (
+  userId: string,
+  id: string,
+  commandId: string,
+  offerId: string,
+) =>
+  takeUpOffer(userId, id, commandId, "effortOffer", (row, offer) => {
+    const start = EFFORT_LEVELS.find((level) => level === offer.to);
+    if (offer.id !== offerId || !start) throw new TurnError("stale");
+    return {
+      paid: true,
+      submission: {
+        text: THINK_LONGER_TEXT,
+        fileIds: [],
+        // The chat stays on Auto; only this reply was asked to begin higher.
+        level: row.input.level,
+        continues: row.id,
+        start,
+      },
+    };
+  });
+
+/** "Keep Instant": the offer is gone on every device. Repeating it changes nothing. */
+export async function declineEffort(
+  userId: string,
+  id: string,
+  offerId: string,
+): Promise<StopReceipt> {
+  const target = await ref(userId, id);
+  return runTransaction(async (db) => {
+    const row = await lockTurn(db, target);
+    await db.query(
+      `UPDATE chat_messages m SET metadata_json=jsonb_set(m.metadata_json,'{turn,effortOffer,declined}','true')
+       FROM chat_runs r WHERE r.id=$1 AND m.id=r.assistant_message_id AND m.thread_id=$2
+         AND m.metadata_json#>>'{turn,effortOffer,id}'=$3 AND m.metadata_json#>'{turn,effortOffer,usedBy}' IS NULL`,
+      [row.id, row.threadId, offerId],
+    );
+    return { seq: row.lastSeq, status: row.status };
   });
 }

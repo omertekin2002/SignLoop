@@ -79,6 +79,12 @@ export const CHAT_TOOL_REGISTRY = {
     "Ask the user a question",
     "the user's answer",
   ),
+  // Only unified turns offer it (lib/turn-tools/effort-tool.ts).
+  set_effort: describe(
+    "chat",
+    "Change how hard the reply thinks",
+    "the level from the next step",
+  ),
   update_plan: describe(
     "chat",
     "Keep a checklist",

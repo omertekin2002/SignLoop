@@ -52,6 +52,7 @@ export type TurnSubmission = {
   focusContractId?: string;
   level: EffortChoice;
   continues?: string;
+  start?: EffortLevel;
 };
 
 export type AcceptedTurn =
@@ -62,7 +63,8 @@ export type AcceptedTurn =
       startedAt: Date;
       level: EffortLevel;
       userMessage: ChatMessageRecord;
-      quota: AccountQuota;
+      /** Absent for a turn that is not charged. */
+      quota?: AccountQuota;
       /** The title this first message gave the chat until a better one is written. */
       provisionalTitle: string | null;
     }
@@ -80,6 +82,7 @@ export function turnDigest(submission: TurnSubmission): string {
         focusContractId: submission.focusContractId?.toLowerCase() ?? null,
         level: submission.level,
         continues: submission.continues ?? null,
+        ...(submission.start ? { start: submission.start } : {}),
       }),
   );
 }
@@ -160,9 +163,14 @@ export async function acceptInTransaction(
   owner: TurnOwner,
   rawTurnId: string,
   submission: TurnSubmission,
-  origin: { queued?: boolean; host?: TurnHost } = {},
+  origin: {
+    queued?: boolean;
+    host?: TurnHost;
+    /** The reply whose offer this accepts was charged for both (plan section 7.3). */
+    paid?: boolean;
+  } = {},
 ): Promise<AcceptedTurn> {
-  const { queued = false, host = "request" } = origin;
+  const { queued = false, host = "request", paid = false } = origin;
   const inline = host === "request";
   const turnId = rawTurnId.toLowerCase();
   const thread = await lockThread(db, owner).catch((error: unknown) => {
@@ -200,13 +208,16 @@ export async function acceptInTransaction(
   const files = await readFiles(db, owner.threadId, submission.fileIds);
   // A deleted contract no longer shapes the chat, but a first message keeps naming it.
   const focus = focusId && facts.contract ? focusId : null;
-  const level = resolveLevel(submission.level, facts.effort, Boolean(focus));
+  const level =
+    submission.start ??
+    resolveLevel(submission.level, facts.effort, Boolean(focus));
   const input: TurnInput = {
     text: submission.text.trim(),
     files,
     ...(focus ? { focusContractId: focus } : {}),
     level: submission.level,
     ...(submission.continues ? { continues: submission.continues } : {}),
+    ...(submission.start ? { start: submission.start } : {}),
   };
   const provisionalTitle =
     facts.empty && facts.title === "New chat"
@@ -263,7 +274,7 @@ export async function acceptInTransaction(
         userMessage.id,
         level,
         focus ? JSON.stringify({ contractId: focus }) : null,
-        JSON.stringify({ ...newTurnWork(), contracts: focus ? [focus] : [] }),
+        JSON.stringify({ ...newTurnWork(level), contracts: focus ? [focus] : [] }),
         slot,
         // For a background host the lease is over at once, as after a handover.
         inline ? TURN_LEASE.seconds : 0,
@@ -289,8 +300,8 @@ export async function acceptInTransaction(
   if (!active[0]!.admitted) throw new TurnError("too_many");
   const busy = inline ? await claimTurnSlot(db, owner.userId, slot) : null;
   if (busy) throw new TurnError("busy", busy);
-  const charged = await chargeTaskRequest(db, owner.userId);
-  if ("reason" in charged) throw new TurnError("quota", charged);
+  const charged = paid ? null : await chargeTaskRequest(db, owner.userId);
+  if (charged && "reason" in charged) throw new TurnError("quota", charged);
   return {
     kind: "accepted",
     lease: { ...owner, id, turnId, generation: 1, segment: 1, slot, host, identity },
@@ -298,7 +309,7 @@ export async function acceptInTransaction(
     level,
     startedAt: started[0]!.at,
     userMessage,
-    quota: charged.quota,
+    ...(charged ? { quota: charged.quota } : {}),
     provisionalTitle,
   };
 }

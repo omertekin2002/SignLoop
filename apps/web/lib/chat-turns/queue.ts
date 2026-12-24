@@ -1,6 +1,10 @@
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import { z } from "zod";
-import type { QueueBlock, QueuedMessage } from "@/lib/chat-turn-events";
+import {
+  EFFORT_LEVELS,
+  type QueueBlock,
+  type QueuedMessage,
+} from "@/lib/chat-turn-events";
 import {
   MAX_CHAT_FILES_PER_MESSAGE,
   type ChatFileInfo,
@@ -22,6 +26,7 @@ import { QUEUE_RETRY_SECONDS } from "./limits";
 import {
   blockHead,
   insertQueued,
+  queuedLevel,
   readQueue,
   removeQueued,
 } from "./queue-rows";
@@ -46,6 +51,8 @@ export const queueCommandSchema = z.strictObject({
       type: z.literal("queue"),
       text,
       files: z.array(id).max(MAX_CHAT_FILES_PER_MESSAGE).default([]),
+      /** Absent from pages that offer no choice. */
+      level: z.enum(["auto", ...EFFORT_LEVELS]).default("auto"),
     }),
     z.strictObject({ type: z.literal("queue_update"), itemId: id, text }),
     z.strictObject({ type: z.literal("queue_delete"), itemId: id }),
@@ -57,7 +64,7 @@ export type QueueCommand = z.output<typeof queueCommandSchema>["command"];
 const submissionOf = (item: QueuedMessage): TurnSubmission => ({
   text: item.text,
   fileIds: item.files.map((file) => file.id),
-  level: "auto",
+  level: item.level ?? "auto",
 });
 
 async function lockQueue(db: VercelPoolClient, owner: TurnOwner) {
@@ -99,7 +106,7 @@ export async function changeQueue(
         );
         if (sent || before.some((item) => item.id === commandId)) break;
         const files: ChatFileInfo[] = await readFiles(db, threadId, command.files);
-        if (!(await insertQueued(db, threadId, { id: commandId, text: command.text, files })))
+        if (!(await insertQueued(db, threadId, { id: commandId, text: command.text, files, ...queuedLevel(command.level) })))
           throw new TurnError("queue_full");
         break;
       }

@@ -14,16 +14,17 @@ import { chatSystemPrompt } from "../chat-context";
 import { chatGenerationOptions } from "../chat-generation-options";
 import { canonicalDigest } from "../chat-runs/store";
 import { askOwnerExtension } from "../turn-tools/ask-owner";
+import { EFFORT_NOTES, effortExtension } from "../turn-tools/effort-tool";
 import { PLAN_FIRST_ERROR } from "../turn-tools/long-work";
 import { addedPrompt } from "./inbox";
 import { LONG_WORK, TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import * as note from "./note";
 import { TURN_POLICY_VERSION } from "./policy-version";
 
-/** For TURN_POLICY_VERSION 2. After an intended change to these inputs, raise the version and update
+/** For TURN_POLICY_VERSION 3. After an intended change to these inputs, raise the version and update
  * this together. Saved tasks have their own pin (chat-runs/policy-version.test.ts). */
 const PINNED_TURN_POLICY_DIGEST =
-  "48beccc2503ee6d053f52e414f4c9f49a967c4d7f8c4508a5d26d2729a993298";
+  "2434671eb6cd87d859382b4e63d976196a5cfb8dee5a6ffb6987546219356997";
 
 /** The instructions and tools the model is sent, for a chat with a document and images on. */
 async function sent() {
@@ -50,7 +51,10 @@ async function sent() {
       {
         now: () => new Date("2026-12-24T00:00:00.000Z"),
         guardExtension: (extension) => extension,
-        extensions: [askOwnerExtension({ onQuestion: () => {} })],
+        extensions: [
+          askOwnerExtension({ onQuestion: () => {} }),
+          effortExtension({ effort: () => null, fixed: false, auto: true, onChange: () => {} }),
+        ],
         onFile: () => {},
         savePlan: async () => ({ status: "not_found" }),
         privatePlan: false,
@@ -65,18 +69,18 @@ async function sent() {
 }
 
 it("pins what a unified turn tells the model, its menu and its limits", async () => {
-  expect(TURN_POLICY_VERSION).toBe(2);
+  expect(TURN_POLICY_VERSION).toBe(3);
   const { instructions, tools } = await sent();
   // Contract changes are always offered, and only ever proposed. Nothing finds more tools.
   expect(tools.map(({ name }) => name)).toEqual([
     "search_web", "read_url", "http_get", "list_contracts", "read_contract", "get_analysis",
     "list_decisions", "get_notes", "compare_drafts", "record_decision", "save_notes", "set_party",
-    "set_jurisdiction", "read_file", "create_file", "update_plan", "ask_owner", "generate_image",
+    "set_jurisdiction", "read_file", "create_file", "update_plan", "ask_owner", "set_effort", "generate_image",
   ]);
   expect(
     canonicalDigest({
       instructions, tools, notes: { ...note, claimNote: note.claimNote(["gap"]), recap: note.recap("done") },
-      added: addedPrompt({ text: "words" }), planFirst: PLAN_FIRST_ERROR, longWork: LONG_WORK,
+      added: addedPrompt({ text: "words" }), planFirst: PLAN_FIRST_ERROR, effort: EFFORT_NOTES, longWork: LONG_WORK,
       limits: TURN_LIMITS, replay: TURN_REPLAY, wrapUp: WRAP_UP_AT,
     }),
   ).toBe(PINNED_TURN_POLICY_DIGEST);

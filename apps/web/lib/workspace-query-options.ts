@@ -122,6 +122,8 @@ export type ChatThreadDetail = {
   activeRun?: { id: string; turnId: string };
   /** The unified turn that works on this chat or waits, as saved when this was read. */
   liveTurn?: import("@/lib/chat-turn-events").LiveTurn;
+  /** How hard the chat's next reply thinks; absent before its first unified turn. */
+  effort?: import("@/lib/chat-turn-events").ThreadEffort;
   savedFiles?: { id: string; name: string; revision: number; mediaType: string }[];
   id: string;
   title: string;

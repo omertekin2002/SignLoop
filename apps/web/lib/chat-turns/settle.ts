@@ -29,7 +29,7 @@ import { storableJson } from "./event-log";
 import { readAdded } from "./inbox";
 import { appendLocked, closeAttempt, lockHeldTurn } from "./lease";
 import { TURN_LIMITS } from "./limits";
-import { blockHead, insertQueued } from "./queue-rows";
+import { blockHead, insertQueued, queuedLevel } from "./queue-rows";
 import { readLocked } from "./store";
 import type { TurnLease, TurnRow, TurnWork } from "./types";
 
@@ -47,6 +47,9 @@ export type TurnReply = {
   webSources?: unknown;
   quoteChecks?: ChatQuoteChecks | null;
 };
+
+const offerExpiry = () =>
+  new Date(Date.now() + TURN_LIMITS.continuationMs).toISOString();
 
 const EMPTY_REPLY: Record<EndStatus, string> = {
   completed: "Done.",
@@ -141,6 +144,10 @@ export async function settleInTransaction(
       : status === "failed" || end.cut
         ? "error"
         : null;
+  const { effort } = work;
+  // One way on at a time: a reply at its limit offers to keep working, one that broke off a retry.
+  const canOffer =
+    (status === "completed" || status === "partial") && !end.offer && !end.cut;
   const record: SettledTurn = {
     runId: row.id,
     status,
@@ -152,9 +159,17 @@ export async function settleInTransaction(
     ...(end.offer
       ? {
           continuation: {
-            expiresAt: new Date(
-              Date.now() + TURN_LIMITS.continuationMs,
-            ).toISOString(),
+            expiresAt: offerExpiry(),
+          },
+        }
+      : {}),
+    ...(effort.offer && canOffer
+      ? {
+          effortOffer: {
+            id: randomUUID(),
+            from: effort.level,
+            ...effort.offer,
+            expiresAt: offerExpiry(),
           },
         }
       : {}),
@@ -195,6 +210,11 @@ export async function settleInTransaction(
       },
     ],
   });
+  // The chat goes on at the level this reply ended with.
+  await db.query("UPDATE chat_threads SET effort_level=$2 WHERE id=$1", [
+    row.threadId,
+    effort.level,
+  ]);
   await closeAttempt(
     db,
     row,
@@ -233,7 +253,7 @@ export async function settleInTransaction(
     const unread = (record.steers ?? []).filter(({ state }) => state === "received");
     // Too late for this reply, so they come next. A full queue leaves them on the reply only.
     for (const { text } of unread.reverse())
-      await insertQueued(db, row.threadId, { id: randomUUID(), text, files: [] }, "first");
+      await insertQueued(db, row.threadId, { id: randomUUID(), text, files: [], ...queuedLevel(row.input.level) }, "first");
   }
   const seq = await appendLocked(db, row.id, [
     ...(end.events ?? []),

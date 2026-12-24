@@ -3,7 +3,13 @@ import {
   parseChatFileInfos,
   type ChatFileInfo,
 } from "@/lib/chat-files-constants";
-import type { QueueBlock, QueuedMessage } from "@/lib/chat-turn-events";
+import {
+  EFFORT_LEVELS,
+  type EffortChoice,
+  type EffortLevel,
+  type QueueBlock,
+  type QueuedMessage,
+} from "@/lib/chat-turn-events";
 import { MAX_QUEUED } from "./limits";
 
 // The messages that wait in a chat for a turn of their own, in order. They belong to the chat, not to
@@ -13,7 +19,8 @@ type Db = Pick<VercelPoolClient, "query">;
 
 /** One chat's queue as JSON for parseQueue; `$thread` is an SQL expression. */
 export const queueSql = (thread: string) => `(SELECT coalesce(jsonb_agg(jsonb_build_object(
-    'id', q.id, 'text', q.text, 'files', q.files_json, 'blocked', q.blocked_reason,
+    'id', q.id, 'text', q.text, 'files', q.files_json, 'level', q.level,
+    'blocked', q.blocked_reason,
     'retryAt', CASE WHEN isfinite(q.next_wake_at) THEN q.next_wake_at END) ORDER BY q.position), '[]')
   FROM chat_thread_queue q WHERE q.thread_id=${thread})`;
 
@@ -22,6 +29,7 @@ export function parseQueue(value: unknown): QueuedMessage[] {
     id: String(item.id),
     text: String(item.text),
     files: parseChatFileInfos(item.files),
+    ...(EFFORT_LEVELS.includes(item.level) ? { level: item.level as EffortLevel } : {}),
     ...(item.blocked ? { blocked: item.blocked as QueueBlock } : {}),
     ...(item.retryAt ? { retryAt: new Date(item.retryAt).toISOString() } : {}),
   }));
@@ -38,11 +46,17 @@ export async function readQueue(
   return parseQueue(rows[0]!.queue);
 }
 
+/** A queued message without a level of its own is on Auto. */
+export const queuedLevel = (level: EffortChoice) =>
+  level === "auto" ? {} : { level };
+
 /** Adds a message, first or last in line. False when the queue is full. */
 export async function insertQueued(
   db: Db,
   threadId: string,
-  message: { id: string; text: string; files: readonly ChatFileInfo[] },
+  message: Pick<QueuedMessage, "id" | "text" | "level"> & {
+    files: readonly ChatFileInfo[];
+  },
   place: "first" | "last" = "last",
 ): Promise<boolean> {
   const { rows } = await db.query<{ n: number }>(
@@ -58,13 +72,14 @@ export async function insertQueued(
       [threadId],
     );
   await db.query(
-    "INSERT INTO chat_thread_queue(id,thread_id,position,text,files_json) VALUES ($1,$2,$3,$4,$5)",
+    "INSERT INTO chat_thread_queue(id,thread_id,position,text,files_json,level) VALUES ($1,$2,$3,$4,$5,$6)",
     [
       message.id,
       threadId,
       place === "first" ? 0 : n,
       message.text,
       JSON.stringify(message.files),
+      message.level ?? null,
     ],
   );
   return true;
