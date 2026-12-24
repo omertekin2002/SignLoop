@@ -218,6 +218,15 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 | 270,000 | `TURN_FOLLOW.streamMs` | the longest viewer stream |
 | 500 | `TURN_FOLLOW.batch` | events per read |
 
+**Pages left open.** Each read wakes Neon, which then stays awake for about five minutes, so a page's repeated reads decide how much of the 100 compute hours a month they use (about 400 hours awake at 0.25 CU). The chat list asks every 10 seconds while a turn is being worked on, when the database is awake anyway. Otherwise it asks 1, 3, 7 and 15 minutes after the last news and then every 15 minutes, but only while there was input, focus or news in the last 20 minutes (`AWAY_MS` in [presence.ts](../apps/web/lib/presence.ts)). A hidden tab does not ask.
+
+| A visible page that nobody is at | Database awake because of it |
+| --- | --- |
+| Until phase 10's review: every 15 minutes, for ever | about 20 minutes an hour, 240 hours a month for one window |
+| Now: 5 reads in the first 15 minutes, then none | about 17 minutes once |
+
+A page that shows a waiting reply keeps to the same rule, with one more read at the time the reply said it goes on. The hourly allowance (`/api/usage`) is read once more after everyone left. The first input, focus or return to the tab asks at once. A page someone uses all day still asks every 15 minutes.
+
 ## 10. The Python workspace
 
 Limits of `CHAT_TASK_TURN_PYTHON`, all in [limits.ts](../apps/web/lib/python-workspace/limits.ts) and checked row by row by [limits.test.ts](../apps/web/lib/python-workspace/limits.test.ts). Times are in milliseconds and sizes in bytes unless the name says otherwise.

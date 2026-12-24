@@ -200,6 +200,6 @@ With `CHAT_TASK_TURN_FILES=1` replies attach files with versions and previews, a
 
 With `CHAT_TASK_TURN_PUSH=1`, `WEB_PUSH_VAPID_PRIVATE_KEY` and `WEB_PUSH_SUBJECT`, owners can turn on Web Push in Settings. Without the key or the subject the setting is not offered and nothing is sent.
 
-- **Stop all of them:** `CHAT_TASK_TURN_PUSH=0` and a redeploy. Browsers stay subscribed and get them again when it is back on. `DELETE FROM push_subscriptions; UPDATE user_settings SET notify='off' WHERE notify='push';` ends them for good.
+- **Stop all of them:** `CHAT_TASK_TURN_PUSH=0` and a redeploy. Browsers stay subscribed and get them again when it is back on. `DELETE FROM push_subscriptions;` ends them for good (`user_settings.notify` is not used).
 - **The key** is production's own and stays the same: with another one, push services refuse every message (403 in the log as `Push message refused`), and each owner has to turn notifications on again. If it leaks, change it at once. Whoever has it still needs a browser's address and keys, which are in the database.
-- **None arrives:** `SELECT work_json->>'notice' FROM chat_runs WHERE id=…` says what was sent last (`end`, or `ask:` and a number). Null means nothing was due: the chat was seen, the setting is off, or there is no browser older than the news.
+- **None arrives:** `SELECT work_json->>'notice' FROM chat_runs WHERE id=…` says what was sent last (`end`, or `ask:` and a number). Null means nothing was due: the chat was seen, or there is no browser older than the news.

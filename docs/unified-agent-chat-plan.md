@@ -1830,15 +1830,15 @@ How it fits together: a focused page that shows a reply reports it, and `seen.ts
 
 | Section | Difference | Reason |
 |---|---|---|
-| 4.6 | The list's states also come from a route of their own, `GET /api/chat/threads/activity`, which the page asks again and again: every 10 seconds while something is worked on, else after 1, 2, 4, 8 and then every 15 minutes. A hidden tab does not ask | The list itself counts messages and reloads every page of it. This reads one small row for each chat that is not at rest |
-| 4.6 | `POST …/seen` names the reply it is about | A reply can end while the page still shows the one before |
+| 4.6 | The list's states also come from a route of their own, `GET /api/chat/threads/activity`, which the page asks again and again: every 10 seconds while something is worked on, else after 1, 2, 4, 8 and then every 15 minutes, until there was neither news nor anyone at the page for 20 minutes. A hidden tab does not ask | The list itself counts messages and reloads every page of it. This reads one small row for each chat that is not at rest |
+| 4.6 | `POST …/seen` names the reply and what was on screen: its end, or the requests that were open | A reply can end, or ask something else, while the page still shows what came before |
 | 4.6 | `failed` is shown until it was seen. A reply its owner stopped is never new | Otherwise an old failure would stay in the list for ever |
 | 11.3 | The count in the tab's title is of the last look, so it stands still in a hidden tab, except when another tab of the same browser starts or ends a reply | Hidden tabs do not ask. Notifications are for that |
 | 2.5 | "Not for a chat visible in a focused tab" is decided by the report of what was seen, on any device, within five seconds | The server cannot see tabs. A page that needs longer than that gets a notification as well |
 | 2.5 | At most once: if the process dies between recording and sending, that notification is lost. A host lost before that is made up for by the sweep, for up to two hours | Of two bad ends, silence is better than a phone that rings twice |
-| 9.4 | `notify` is on while the account has at least one browser. There is no separate account switch | One choice in Settings, made in the browser it is about |
+| 9.4 | `user_settings.notify` is not used. Notifications are on while the account has at least one browser, and the export says so from the subscriptions | Browsers also go by themselves: when their push service ends them, another account takes one over, or there are more than ten |
 | 11.2 | The worker is `public/push/sw.js` with the scope `/push/`, where there is no page | It then controls nothing. A press opens a new tab, because a worker can only navigate pages it controls |
-| 11.3 | Signing out ends the subscription in the browser and on the server. The next account in the same browser ends it too, if someone's session only ran out | An endpoint must not go on for the next person |
+| 11.3 | Signing out ends the subscription in the browser and on the server. The next account in the same browser ends it too, if someone's session only ran out, on whichever page it arrives. The server says whose a subscription is, never the browser's storage. Until someone else signs in, it stays | An endpoint must not go on for the next person |
 
 ### Phase 11. Browser and outside data
 

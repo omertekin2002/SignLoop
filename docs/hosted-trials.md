@@ -465,7 +465,7 @@ Milestone M4 adds the chat list's states and notifications (plan phase 10). Run 
 3. The same with a question and with an approval. Answer on one device, then press the notification on the other: it must show the settled card.
 4. Keep the chat open in a focused tab while a reply ends. Expect none. Do it three times, once over a slow connection: a page that needs more than five seconds to report gets one anyway.
 5. Turn on **Name the chat in notifications** and repeat step 2.
-6. Sign out in one browser and end another reply. Only the others may get a notification. `SELECT count(*) FROM push_subscriptions;` is one lower.
-7. Leave the dashboard open and idle for an hour and note Neon's active time before and after. Expect about eight requests to `/api/chat/threads/activity`.
+6. Sign out in one browser and end another reply. Only the others may get a notification. `SELECT count(*) FROM push_subscriptions;` is one lower. Then let a session run out instead (delete the site's cookies), sign another trial account in on that browser and open any page: the first account's notifications must stop there.
+7. Leave the dashboard open and idle for an hour and note Neon's active time before and after. Expect five requests to `/api/chat/threads/activity` in the first 15 minutes and none after that. Move the mouse and expect one at once.
 
 **Stop at once** if a notification arrives twice, names a chat without being allowed to, or reaches a browser that was signed out.
