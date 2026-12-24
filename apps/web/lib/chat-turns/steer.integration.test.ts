@@ -27,6 +27,7 @@ import {
   send,
   threadOf,
 } from "./test-owner";
+import { openQuestion } from "../chat-turn-events";
 import type { TurnOwner } from "./types";
 
 // What an owner says while a turn is at work: added messages, answers to its questions, and the plan
@@ -288,6 +289,25 @@ database("what the owner says to a unified turn", { timeout: 20_000 }, () => {
     expect((await threadOf(o)).messages[1]!.turn!.questions).toMatchObject([
       { text: "Assuming monthly billing unless you say otherwise", blocking: false },
     ]);
+  });
+
+  it("can ask again after a message took the first question's place", async () => {
+    const o = await owner();
+    inOrder([
+      { calls: [{ name: "ask_owner", input: { question: "Which firm?", blocking: true } }] },
+      { calls: [{ name: "ask_owner", input: { question: "Which year?", blocking: true } }] },
+      { text: "2026 it is." },
+    ]);
+    const { id } = await ask(o, "Compare them");
+    await finish(await steer(id, "All firms"));
+    const waiting = await live(o, id);
+    expect(waiting.questions).toMatchObject([{ text: "Which firm?", withdrawn: true }, { text: "Which year?" }]);
+    const open = openQuestion(waiting)!;
+    expect(open.text).toBe("Which year?");
+    expect((await send(id, { type: "answer", questionId: waiting.questions[0]!.id, text: "x" })).status).toBe(409);
+    expect((await finish(await send(id, { type: "answer", questionId: open.id, text: "2026" }))).lines.at(-1)).toMatchObject({
+      type: "done", status: "completed",
+    });
   });
 
   it("takes a message in place of an answer", async () => {

@@ -93,7 +93,11 @@ import {
   turnPhase,
   type TurnView,
 } from "@/lib/chat-turn-view";
-import { openRequest, type QueuedMessage } from "@/lib/chat-turn-events";
+import {
+  openQuestion,
+  openRequest,
+  type QueuedMessage,
+} from "@/lib/chat-turn-events";
 import { contractChatDraft } from "@/lib/clarify-ask";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
 import { composerUsageNote, syncUsage, useUsage } from "@/lib/usage-client";
@@ -1006,10 +1010,9 @@ export function ChatTurnPanel({
     adding.current = true;
     setProblem(null);
     composer.setText("");
-    void composer.clearAttachments();
-    const question = turn.questions.find(
-      (item) => item.blocking && item.answer === undefined,
-    );
+    // Only a message of its own can take files, so they stay for the next one.
+    if (mode === "queue") void composer.clearAttachments();
+    const question = openQuestion(turn);
     try {
       if (mode === "queue") {
         const uploaded = await uploadAll(id, files, new AbortController().signal);
@@ -1027,7 +1030,7 @@ export function ChatTurnPanel({
       setPlanChange(null);
     } catch (error) {
       returnDraft(
-        { from: id, threadId: id, text, files },
+        { from: id, threadId: id, text, files: mode === "queue" ? files : [] },
         error instanceof TurnRequestError
           ? error.failure
           : {

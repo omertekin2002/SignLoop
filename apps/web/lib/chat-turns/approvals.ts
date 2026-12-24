@@ -239,7 +239,7 @@ export function cardOf(
 
 /** A question row as its owner sees it. */
 export function ownerQuestion(
-  action: Pick<TurnAction, "id" | "tool" | "input" | "result">,
+  action: Pick<TurnAction, "id" | "tool" | "input" | "result" | "state">,
 ): OwnerQuestion[] {
   if (action.tool !== "ask_owner") return [];
   const { question, options, blocking } = action.input;
@@ -250,6 +250,7 @@ export function ownerQuestion(
       options: Array.isArray(options) ? options.map(String) : [],
       blocking: blocking === true,
       ...(isRecord(action.result) ? { answer: String(action.result.answer) } : {}),
+      ...(action.state === "obsolete" ? { withdrawn: true as const } : {}),
     },
   ];
 }

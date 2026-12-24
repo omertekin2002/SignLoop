@@ -295,6 +295,38 @@ describe("a reply that waits for its owner", () => {
     await waitFor(() => expect(server.commands.at(-1)!.body).toMatchObject({ type: "answer", text: "Neither" }));
   });
 
+  it("asks the new question, not one its owner answered with a message instead", async () => {
+    waiting({
+      questions: [
+        { id: op(1), text: "Which firm?", options: [], blocking: true, withdrawn: true },
+        { id: op(2), text: "Which year?", options: [], blocking: true },
+      ],
+    });
+    server.onCommand = () => receipt();
+    open();
+    expect(await screen.findByRole("region", { name: "Which year?" })).toBeVisible();
+    expect(screen.queryByText("Which firm?")).toBeNull();
+    await userEvent.type(box(), "2026{Enter}");
+    await waitFor(() => expect(server.commands.at(-1)!.body).toEqual({ type: "answer", questionId: op(2), text: "2026" }));
+  });
+
+  it("keeps an attached file for the next message when the text is an answer", async () => {
+    waiting({ questions: [{ id: op(1), text: "Which year?", options: [], blocking: true }] });
+    server.onCommand = () => receipt();
+    open();
+    await screen.findByRole("region", { name: "Which year?" });
+    await userEvent.upload(
+      document.querySelector<HTMLInputElement>('input[type="file"]')!,
+      new File(["hello"], "terms.txt", { type: "text/plain" }),
+    );
+    expect(await screen.findByText("terms.txt")).toBeVisible();
+    expect(screen.getByText(/Your files stay here for your next message/)).toBeVisible();
+    await userEvent.type(box(), "2026{Enter}");
+    await waitFor(() => expect(server.commands.at(-1)!.body).toMatchObject({ type: "answer", text: "2026" }));
+    expect(box()).toHaveValue("");
+    expect(screen.getByText("terms.txt")).toBeVisible();
+  });
+
   it("starts a plan, or sends what to change with the next message", async () => {
     waiting({ approvals: [{ ...base, operationId: op(1), kind: "plan", tool: "start_plan", items: ["Search", "Write"] }] });
     server.onCommand = () => receipt();

@@ -22,6 +22,7 @@ import {
   type TurnEffect,
 } from "@/lib/chat-approval";
 import type { TurnView } from "@/lib/chat-turn-view";
+import { openQuestion } from "@/lib/chat-turn-events";
 import { cn } from "@/lib/utils";
 
 // What a reply and its owner say to each other, inside the reply: messages added while it worked,
@@ -321,9 +322,7 @@ export function TurnRequests({ view }: { view: TurnView }) {
   const isLast = useMessage((state) => state.isLast);
   if (!actions?.answer || !isLast || view.status !== "needs_input") return null;
   const { request, answer, decide, changePlan } = actions;
-  const question = view.questions.find(
-    (item) => item.blocking && item.answer === undefined,
-  );
+  const question = openQuestion(view);
   const { approvals } = view;
   if (!question && !approvals.length) return null;
   const open = approvals.filter((item) => !item.decision);

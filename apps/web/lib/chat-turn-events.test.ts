@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyTurnEvent,
   foldTurnEvent,
+  openQuestion,
   MAX_COMMENTARY,
   MAX_COMMENTARY_CHARACTERS,
   type LiveTurn,
@@ -31,6 +32,24 @@ describe("applyTurnEvent", () => {
     expect(applyTurnEvent(one, repeat)).toBe(one);
     expect(applyTurnEvent(one, { ...repeat, seq: 3 })).toBe("resync");
     expect(start.answerText).toBe("");
+  });
+
+  it("withdraws what was open when the owner adds a message, and not what is asked later", () => {
+    const ask = (id: string): TurnEventBody => ({
+      type: "question",
+      question: { id, text: id, options: [], blocking: true },
+    });
+    const turn = run([
+      ask("one"),
+      { type: "steer", id: "1", text: "Do both", state: "received" },
+      { type: "steer", id: "1", text: "Do both", state: "applied", step: 1 },
+      ask("two"),
+    ]);
+    expect(turn.questions).toMatchObject([{ id: "one", withdrawn: true }, { id: "two" }]);
+    expect(openQuestion(turn)?.id).toBe("two");
+    // The same message seen again, or read by the reply, takes back nothing new.
+    const again = run([{ type: "steer", id: "1", text: "Do both", state: "received" }], turn);
+    expect(openQuestion(again)?.id).toBe("two");
   });
 
   it("keeps an image for the answer when other steps come between", () => {
