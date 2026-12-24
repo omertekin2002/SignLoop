@@ -55,6 +55,7 @@ export {
   DEFAULT_FIRST_CHUNK_TIMEOUT_MS,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   FirstChunkTimeoutError,
+  servedEffortLevel,
   StreamStallTimeoutError,
   type ChatLanguageModel,
   type ChatProviderCandidate,
@@ -140,6 +141,7 @@ export {
 } from "./research-policy";
 export {
   DEFAULT_OPENAI_EFFORTS,
+  EFFORT_LEVELS,
   TEXT_REASONING_EFFORT,
   type EffortLevel,
 } from "./reasoning-policy";

@@ -1,7 +1,11 @@
 import type { LanguageModel } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 import { withAbort } from "./bounded-response";
-import { DEFAULT_OPENAI_EFFORTS, type EffortLevel } from "./reasoning-policy";
+import {
+  DEFAULT_OPENAI_EFFORTS,
+  EFFORT_LEVELS,
+  type EffortLevel,
+} from "./reasoning-policy";
 import {
   safeProviderFailureMetadata,
   type SafeProviderFailure,
@@ -255,6 +259,22 @@ function effortOptionsFor(
   );
 }
 
+/**
+ * What a level really is on this candidate: the lowest level with the same settings, so that a
+ * candidate without a stronger setting for "deep" does not claim it. Null when it has no setting.
+ */
+export function servedEffortLevel(
+  candidate: ChatProviderCandidate,
+  level: EffortLevel,
+): EffortLevel | null {
+  const settings = effortOptionsFor(candidate, level);
+  if (!settings) return null;
+  const same = JSON.stringify(settings);
+  return EFFORT_LEVELS.find(
+    (item) => JSON.stringify(effortOptionsFor(candidate, item)) === same,
+  )!;
+}
+
 function withCandidateOptions<T extends { providerOptions?: ChatProviderOptions }>(
   options: T,
   candidate: ChatProviderCandidate,
@@ -357,7 +377,7 @@ export function createRoutedModel(
     },
     /** The level the serving candidate applied, or null when it has no setting for it. */
     servedEffort: (): EffortLevel | null =>
-      effort && effortOptionsFor(candidates[index]!, effort) ? effort : null,
+      effort ? servedEffortLevel(candidates[index]!, effort) : null,
     model: {
       specificationVersion: base.specificationVersion,
       provider: base.provider,
