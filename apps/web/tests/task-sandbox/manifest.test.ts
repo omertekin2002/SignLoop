@@ -14,16 +14,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { APIError, Sandbox, type Session } from "@vercel/sandbox";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import {
-  cellSourcePath,
-  GUEST_COMMANDS,
-  INBOX,
+  GUEST,
   initLineSchema,
   interruptLineSchema,
   RECEIPT_MAX_BYTES,
   receiptDigest,
-  receiptPath,
   receiptSchema,
-  STAGE_PATH,
   stageLineSchema,
   type Receipt,
   type StageRequest,
@@ -31,11 +27,13 @@ import {
 import {
   attestationProblems,
   SANDBOX_IMAGE,
-  WORKSPACE_TAGS,
-  workspacePolicyHolds,
 } from "@/lib/python-workspace/manifest";
+import { WORKSPACE } from "@/lib/python-workspace/limits";
+import {
+  WORKSPACE_REGION,
+  workspacePolicyHolds,
+} from "@/lib/python-workspace/machine";
 
-const EXPECTED = { timeoutMs: 5 * 60_000, vcpus: 2, region: "fra1" };
 // eslint-disable-next-line turbo/no-undeclared-env-vars -- CLI opt-in only, never part of a Turbo task.
 const COLD_STARTS = Number(process.env.SANDBOX_IMAGE_COLD_STARTS ?? 0);
 const WARM_CELLS = 60;
@@ -69,13 +67,13 @@ async function create(name = `sl-w-${randomUUID()}`) {
     image: SANDBOX_IMAGE.ref,
     architecture: "amd64",
     persistent: false,
-    timeout: EXPECTED.timeoutMs,
-    resources: { vcpus: EXPECTED.vcpus },
+    timeout: WORKSPACE.idleMs,
+    resources: { vcpus: WORKSPACE.vcpus },
     ports: [],
     env: {},
     networkPolicy: "deny-all",
-    region: EXPECTED.region as "fra1",
-    tags: WORKSPACE_TAGS,
+    region: WORKSPACE_REGION,
+    tags: { k: "w", v: "1" },
   });
   return entry.machine;
 }
@@ -171,7 +169,7 @@ async function readBytes(session: Session, path: string, limit: number) {
 }
 
 async function init(session: Session) {
-  const { out, err, ms } = await run(session, GUEST_COMMANDS.init);
+  const { out, err, ms } = await run(session, GUEST.init);
   const line = initLineSchema.parse(JSON.parse(out));
   if (!line.ok) throw Error(`${line.reason} ${err}`);
   return { attestation: line.attestation, ms };
@@ -181,11 +179,11 @@ let cells = 0;
 async function cell(session: Session, code: string, wallMs = 60_000) {
   const cellId = `c${++cells}`;
   await session.writeFiles([
-    { path: cellSourcePath(cellId), content: Buffer.from(code) },
+    { path: `${GUEST.inbox}/${cellId}.py`, content: Buffer.from(code) },
   ]);
   const result = await run(
     session,
-    GUEST_COMMANDS.cell,
+    GUEST.cell,
     [cellId, String(wallMs)],
     wallMs + 30_000,
   );
@@ -202,7 +200,11 @@ async function receiptOf(
   out: string,
 ): Promise<Receipt> {
   const digest = receiptDigest(out);
-  const data = await readBytes(session, receiptPath(cellId), RECEIPT_MAX_BYTES);
+  const data = await readBytes(
+    session,
+    `${GUEST.receipts}/${cellId}.json`,
+    RECEIPT_MAX_BYTES,
+  );
   expect(sha256(data)).toBe(digest);
   const receipt = receiptSchema.parse(JSON.parse(data.toString()));
   expect(receipt.cellId).toBe(cellId);
@@ -215,25 +217,23 @@ it(
   async () => {
     const machine = await create();
     const session = machine.currentSession();
-    expect(
-      workspacePolicyHolds(machine, { name: machine.name, ...EXPECTED }),
-    ).toBe(true);
-    expect(
-      workspacePolicyHolds(machine, {
-        name: machine.name,
-        ...EXPECTED,
-        vcpus: 4,
-      }),
-    ).toBe(false);
+    const holds = (known: readonly string[]) =>
+      workspacePolicyHolds(machine, session, machine.name, known);
+    // The service names the image with the registry's full path in front.
+    expect(machine.image).toMatch(/^[^/]+\/[^/]+\/signloop-python@sha256:/);
+    expect(holds(SANDBOX_IMAGE.known)).toBe(true);
+    expect(holds([SANDBOX_IMAGE.ref.replace(/.$/, "x")])).toBe(false);
 
     // Beside an upload, because the server may send the first cell's code while the machine starts.
     const [{ attestation, ms }] = await Promise.all([
       init(session),
       session.writeFiles([
-        { path: `${INBOX}/early`, content: Buffer.from("x") },
+        { path: `${GUEST.inbox}/early`, content: Buffer.from("x") },
       ]),
     ]);
-    expect(attestationProblems(attestation)).toEqual([]);
+    expect(attestationProblems(SANDBOX_IMAGE.attestation, attestation)).toEqual(
+      [],
+    );
     expect(attestation.probes).toMatchObject({
       dns: "EAI",
       tcp: "ENETUNREACH",
@@ -264,18 +264,22 @@ it(
       files: [
         {
           path: "uploads/u1.csv",
-          staged: `${INBOX}/f0`,
+          staged: `${GUEST.inbox}/f0`,
           sha256: sha256(upload),
           readOnly: true,
         },
       ],
       remove: [],
+      resend: [],
     };
     await session.writeFiles([
-      { path: `${INBOX}/f0`, content: upload },
-      { path: STAGE_PATH, content: Buffer.from(JSON.stringify(request)) },
+      { path: `${GUEST.inbox}/f0`, content: upload },
+      {
+        path: `${GUEST.inbox}/stage.json`,
+        content: Buffer.from(JSON.stringify(request)),
+      },
     ]);
-    const staged = await run(session, GUEST_COMMANDS.stage);
+    const staged = await run(session, GUEST.stage);
     expect(stageLineSchema.parse(JSON.parse(staged.out))).toEqual({ ok: true });
 
     // State over three cells, a file and a chart out through the outbox.
@@ -320,18 +324,13 @@ it(
     const cellId = `c${++cells}`;
     await session.writeFiles([
       {
-        path: cellSourcePath(cellId),
+        path: `${GUEST.inbox}/${cellId}.py`,
         content: Buffer.from("while True: pass"),
       },
     ]);
-    const running = run(
-      session,
-      GUEST_COMMANDS.cell,
-      [cellId, "60000"],
-      90_000,
-    );
+    const running = run(session, GUEST.cell, [cellId, "60000"], 90_000);
     await sleep(2_500);
-    const stopped = await run(session, GUEST_COMMANDS.interrupt, [cellId, "1"]);
+    const stopped = await run(session, GUEST.interrupt, [cellId, "1"]);
     const { out } = await running;
     expect(interruptLineSchema.parse(JSON.parse(stopped.out))).toEqual({
       ok: true,
@@ -342,9 +341,9 @@ it(
       outcome: "interrupted",
       kernelReplaced: false,
     });
-    expect(
-      (await run(session, GUEST_COMMANDS.cell, [cellId, "60000"])).out,
-    ).toBe(`SL-RECEIPT ${receiptDigest(out)}\n`);
+    expect((await run(session, GUEST.cell, [cellId, "60000"])).out).toBe(
+      `SL-RECEIPT ${receiptDigest(out)}\n`,
+    );
     expect((await cell(session, "float(total)")).receipt.reported.value).toBe(
       "1350.0",
     );
@@ -354,9 +353,9 @@ it(
     for (let i = 0; i < WARM_CELLS; i++) {
       const id = `c${++cells}`;
       await session.writeFiles([
-        { path: cellSourcePath(id), content: Buffer.from("None") },
+        { path: `${GUEST.inbox}/${id}.py`, content: Buffer.from("None") },
       ]);
-      warm.push((await run(session, GUEST_COMMANDS.cell, [id, "60000"])).ms);
+      warm.push((await run(session, GUEST.cell, [id, "60000"])).ms);
     }
     report.warmCellMs = percentiles(warm);
     const inside = await run(session, "/usr/bin/python3", [
@@ -366,7 +365,7 @@ it(
         "import json, subprocess, time",
         "times = []",
         `for i in range(${WARM_CELLS}):`,
-        `    open(f'${INBOX}/c{i + 1000}.py', 'w').write('None')`,
+        `    open(f'${GUEST.inbox}/c{i + 1000}.py', 'w').write('None')`,
         "    t = time.monotonic()",
         "    subprocess.run(['/opt/sl/bin/sl-cell', f'c{i + 1000}', '60000'], stdout=subprocess.DEVNULL, check=True)",
         "    times.append(round((time.monotonic() - t) * 1000))",
@@ -456,13 +455,18 @@ it.runIf(COLD_STARTS > 0)(
       const cellId = `c${++cells}`;
       const writing = session
         .writeFiles([
-          { path: cellSourcePath(cellId), content: Buffer.from("1 + 1") },
+          {
+            path: `${GUEST.inbox}/${cellId}.py`,
+            content: Buffer.from("1 + 1"),
+          },
         ])
         .then(() => Date.now() - created);
       const { attestation, ms } = await init(session);
-      expect(attestationProblems(attestation)).toEqual([]);
+      expect(
+        attestationProblems(SANDBOX_IMAGE.attestation, attestation),
+      ).toEqual([]);
       const write = await writing;
-      const { out, ms: cellMs } = await run(session, GUEST_COMMANDS.cell, [
+      const { out, ms: cellMs } = await run(session, GUEST.cell, [
         cellId,
         "60000",
       ]);

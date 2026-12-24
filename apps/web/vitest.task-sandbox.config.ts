@@ -18,6 +18,8 @@ const suites = new Map([
   ["browser-web", "tests/task-sandbox/browser-web.test.ts"],
   // One workspace machine from the pushed Python image. It needs no database.
   ["manifest", "tests/task-sandbox/manifest.test.ts"],
+  // Up to eighteen workspace machines, one or two at a time, through the server's own code.
+  ["workspace", "tests/task-sandbox/workspace.test.ts"],
 ]);
 // eslint-disable-next-line turbo/no-undeclared-env-vars -- CLI opt-in only, never part of a Turbo task.
 const mode = process.env.SIGNLOOP_LIVE_SANDBOX_TRIAL ?? "";
