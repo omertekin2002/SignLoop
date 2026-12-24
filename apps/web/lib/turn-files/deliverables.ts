@@ -97,7 +97,9 @@ const AS_FILE =
   "summary|summaries|copy|copies|report|reports|version|versions|letter|letters|invoice|invoices|export|draft|brief|memo|overview|handout|checklist|contract|agreement|quote|proposal|table|statement|form|template|one-pager|extract|tracker|certificate|receipt|list";
 const DETERMINED = `(?:(an?|one|some|another|both|single|${NUMBERS.slice(1).join("|")}|\\d{1,2})(?: (?:separate|different|more|new|short|simple))*)`;
 /** The end of the object: nothing more, or words that say what it holds or what it is for. */
-const END = "(?=$|[,.;:!?)]|\\s+(?:and|or|plus|as well|of|for|from|with|to|in|on|by|over|under|listing|showing|containing|covering|using|based|i|we|you|he|she|they|so|too|please|this|next|today|tomorrow|comparing|tracking|summari[sz]ing|there|here|it)\\b)";
+const END = "(?=$|[,.;:!?)]|\\s+(?:and|or|plus|as well|of|for|from|with|to|in|on|by|over|under|listing|showing|containing|covering|using|based|(?:i|we|you|he|she|they)(?:['’](?:ll|d))? (?:can|could|will|would|may|might|need|want|have to)|so|too|please|this|next|today|tomorrow|comparing|tracking|summari[sz]ing|there|here|it)\\b)";
+/** After "in a PDF". There "from", "with" or "I uploaded" tells of a file that is read, not made. */
+const END_IN = "(?=$|[,.;:!?)]|\\s+(?:and|or|so|for|please|then|next|today|tomorrow|(?:that )?(?:i|we) can (?:send|share|sign|print|forward|give|show|use|download|edit))\\b)";
 
 /** "In a word" asks for brevity: the program's name alone is a file only without an article. */
 const articled = (kind: Deliverable) => (kind === "word" ? "(?:word (?:documents?|files?|docs?|versions?)|docx(?: files?)?)" : nounOf(kind));
@@ -108,10 +110,13 @@ const OBJECT = NAMES.map((kind) => ({
   counted: new RegExp(`^${DETERMINED}(?: (?!(?:of|for|from|in|on|about|with|to|and|or|plus|an?|one|two|three)(?= ))[^\\s,.;:!?]+){0,4}? ${articled(kind)}(?: (?:${AS_FILE}))?${END}`, "iu"),
   bare: kind === "presentation" ? new RegExp(`^(?:\\d+ |a few |some )?slides${END}`, "iu") : null,
   known: new RegExp(`^the ${nounOf(kind)} (?:we|i|you)\\b`, "iu"),
-  as: new RegExp(`\\b(?:as|in) (?:(?:an? |one )(?:[a-z-]+ )?${articled(kind)}|(?:(?!an?\\b|one\\b|the\\b)[a-z-]+ )?${nounOf(kind)})(?: format)?${END}`, "iu"),
+  in: new RegExp(`\\bin (?:(?:an? |one )(?:[a-z-]+ )?${articled(kind)}|(?:(?!an?\\b|one\\b|the\\b)[a-z-]+ )?${nounOf(kind)})(?: format)?${END_IN}`, "iu"),
   asOnly: new RegExp(`\\bas (?:(?:an? |one )(?:(?!single\\b)[a-z-]+ )?${articled(kind)}|(?:(?!an?\\b|one\\b|the\\b|single\\b)[a-z-]+ )?${nounOf(kind)})(?: format)?${END}`, "iu"),
   into: new RegExp(`\\b(?:into|to) (?:(?:an? |one )(?:[a-z-]+ )?${articled(kind)}|(?:(?!an?\\b|one\\b|the\\b)[a-z-]+ )?${nounOf(kind)})(?: format)?${END}`, "iu"),
 }));
+
+const FURTHER = /^(?:another|one more|an? (?:second|third|further|separate|additional))\b/iu;
+const REPLACES = /\b(?:instead|rather|again|wrong|correct(?:ed)?|fix(?:ed)?|better|new version|replac\w+)\b/iu;
 
 const starts = (verbs: string, verb: string) => new RegExp(`^(?:${verbs})$`, "iu").test(verb);
 
@@ -126,7 +131,7 @@ function readOrder(verb: string, rest: string, wanted: Counts) {
     // A list of objects ends with the first that is not one: what follows belongs to that.
     let left = own;
     for (;;) {
-      left = left.replace(/^(?:[,&] *|and |plus |or |also |then )+/iu, "");
+      left = left.replace(/^(?:[,&] *|and |plus |or |also |then |both )+/iu, "");
       const item = OBJECT.map(({ kind, counted, bare, known }) => {
         if (/^show$/iu.test(verb) && kind !== "chart") return null;
         const match = counted.exec(left) ?? bare?.exec(left) ?? (hands || verb === "want" ? null : known.exec(made));
@@ -142,15 +147,18 @@ function readOrder(verb: string, rest: string, wanted: Counts) {
     }
   }
   if (!found.size)
-    for (const { kind, as, asOnly, into } of OBJECT) {
+    for (const { kind, in: inside, asOnly, into } of OBJECT) {
       const formed =
-        (starts(SHAPE, verb) || verb === "want" ? (starts(PUT_IN, verb) ? as : asOnly).test(own) : starts(PUT_IN, verb) && as.test(own)) ||
+        ((starts(`${SHAPE}|${PUT_IN}`, verb) || verb === "want") && asOnly.test(own)) ||
+        (starts(PUT_IN, verb) && inside.test(own)) ||
         (starts(PUT, verb) && into.test(own)) ||
         // "I need the signed agreement converted to PDF"
         (verb === "want" && new RegExp(`\\bconverted (?:in)?to (?:an? )?${nounOf(kind)}${END}`, "iu").test(own));
       if (formed) add(found, kind);
     }
-  for (const [kind, n] of found) wanted.set(kind, Math.max(n, wanted.get(kind) ?? 0));
+  // "Another PDF" comes on top of those asked for before, unless it is to replace one.
+  const more = FURTHER.test(own) && !REPLACES.test(rest);
+  for (const [kind, n] of found) wanted.set(kind, more ? Math.min(10, n + (wanted.get(kind) ?? 0)) : Math.max(n, wanted.get(kind) ?? 0));
 }
 
 const DROP = new RegExp(
@@ -194,12 +202,12 @@ function readEnglish(sentence: string, wanted: Counts) {
 
 const stems = {
   make: ["hazırla", "oluştur", "yap", "üret", "ver", "çiz", "çıkar", "yaz", "düzenle", "tasarla"],
-  hand: ["gönder", "yolla", "kaydet", "ilet", "at", "indir", "dışa aktar"],
+  hand: ["gönder", "yolla", "kaydet", "ilet", "at", "paylaş", "indir", "dışa aktar"],
   shape: ["dönüştür", "çevir", "aktar", "dök", "koy", "geçir"],
 };
 const AORIST: Record<string, string> = {
   hazırla: "hazırlar", oluştur: "oluşturur", yap: "yapar", üret: "üretir", ver: "verir", çiz: "çizer", çıkar: "çıkarır", yaz: "yazar",
-  düzenle: "düzenler", tasarla: "tasarlar", gönder: "gönderir", yolla: "yollar", kaydet: "kaydeder", ilet: "iletir", at: "atar",
+  düzenle: "düzenler", tasarla: "tasarlar", gönder: "gönderir", yolla: "yollar", kaydet: "kaydeder", ilet: "iletir", at: "atar", paylaş: "paylaşır",
   indir: "indirir", "dışa aktar": "dışa aktarır", dönüştür: "dönüştürür", çevir: "çevirir", aktar: "aktarır", dök: "döker", koy: "koyar", geçir: "geçirir",
 };
 /** Orders and polite questions: "hazırla", "hazırlayın", "hazırlar mısın", "hazırlamanı istiyorum". */
@@ -218,15 +226,18 @@ const TURKISH = NAMES.map((kind) => {
     kind,
     // "PDF olarak kaydet", "Word dosyası olarak bana ver", "PDF formatında istiyorum"
     as: new RegExp(`${name}(?: (?:dosyası|belgesi|tablosu|dökümanı|dokümanı))? (?:olarak|formatında|halinde)(?: (?:bana|bize|lütfen|müşteriye))? (?:${ANY}|istiyorum|isterim|rica ediyorum)`, "u"),
+    // "hem Word hem de PDF olarak gönder", "Word ve PDF olarak kaydet"
+    both: new RegExp(`${name} (?:ve|hem(?: de)?) (?:${NAMES.map((other) => KINDS[other].turkish).join("|")}) olarak (?:(?:bana|bize|lütfen) )?${ANY}`, "u"),
     // "PDF'ye dönüştür", "bir Excel tablosuna dök", "CSV dosyasına aktar"
     into: new RegExp(`${name}(?:['’]?y?[ea]| (?:dosyasına|belgesine|tablosuna|formatına|haline)) ${SHAPES}`, "u"),
     // "bir sunum hazırla", "iki ayrı PDF hazırla", "tek sayfalık bir PDF özet hazırla", "grafik çiz"
     made: new RegExp(
-      `(?<!${START}(?:bu|şu|o|ekteki|gönderdiğim|yüklediğim) )(?:${START}(${TURKISH_NUMBERS.join("|")}|\\d{1,2}) (?:ayrı |farklı |adet |tane |tek )?(?:[\\p{L}-]+ ){0,2}?)?${name}(?: (?:dosyası|belgesi|tablosu|özet|özeti|rapor|raporu|kopya|kopyası|sürümü))? ${MAKES}`,
+      `(?<!${START}(?:bu|şu|o|ekteki|gönderdiğim|yüklediğim) )(?:${START}(?:ikinci |üçüncü |başka )?(${TURKISH_NUMBERS.join("|")}|\\d{1,2}) (?:ayrı |farklı |adet |tane |tek )?(?:[\\p{L}-]+ ){0,2}?)?${name}(?: (?:dosyası|belgesi|tablosu|özet|özeti|rapor|raporu|kopya|kopyası|sürümü))?(?: daha)? ${MAKES}`,
       "u",
     ),
   };
 });
+const FURTHER_TURKISH = /(?:^|\s)(?:ikinci|üçüncü|başka|daha)(?=\s)/u;
 const TURKISH_DROP = /(?:gerek yok|boş ?ver|vazgeç|istemiyorum|iptal et|hazırlama|yapma)(?=\s*(?:$|[,.;!?]))/u;
 
 function readTurkish(sentence: string, wanted: Counts) {
@@ -236,12 +247,14 @@ function readTurkish(sentence: string, wanted: Counts) {
     for (const { kind } of TURKISH) if (new RegExp(`${START}(?:${KINDS[kind].turkish})`, "u").test(text)) wanted.delete(kind);
     return;
   }
-  for (const { kind, as, into, made } of TURKISH) {
+  for (const { kind, as, both, into, made } of TURKISH) {
     const object = made.exec(text);
-    if (!object && !as.test(text) && !into.test(text)) continue;
+    if (!object && !as.test(text) && !both.test(text) && !into.test(text)) continue;
     const said = object?.[1];
     const n = !said || kind === "presentation" ? 1 : /^\d/.test(said) ? countOf(said) : TURKISH_NUMBERS.indexOf(said) + 1;
-    wanted.set(kind, Math.max(Math.max(1, n), wanted.get(kind) ?? 0));
+    const before = wanted.get(kind) ?? 0;
+    // "Bir PDF daha", "ikinci bir PDF": on top of those before.
+    wanted.set(kind, object && FURTHER_TURKISH.test(object[0]) ? Math.min(10, before + 1) : Math.max(1, n, before));
   }
 }
 
