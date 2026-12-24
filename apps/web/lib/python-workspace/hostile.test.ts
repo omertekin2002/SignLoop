@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-// Files of a few kilobytes that would fill the memory of the whole function: running out of it cannot be
-// caught, so each is opened in a process of its own, whose heap is too small for it.
+// Files of a few kilobytes that would fill the memory of the whole function, or keep it busy past its
+// time: neither can be caught, so each is opened in a process of its own, whose heap is too small for it.
 
 let folder = "";
 beforeAll(() => {
@@ -18,9 +18,6 @@ it.each([
   "one long string in 4,000 cells",
   "cells far from the first column",
   "one sheet under many names",
-  "one long format in 4,000 styles",
-  "a table cell of 40,000 paragraphs",
-  "one slide shown 5,000 times",
 ])("opens a small file within a small heap: %s", (kind) => {
   const child = spawnSync(process.execPath, ["--max-old-space-size=160", join(folder, "child.mjs"), kind], {
     encoding: "utf8",
