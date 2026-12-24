@@ -81,6 +81,11 @@ export function turnsEnabled(userId: string) {
   return process.env.CHAT_TASK_TURNS === "1" && canWork(userId);
 }
 
+/** The Python workspace of unified turns (lib/python-workspace/). */
+export function turnPythonEnabled(userId: string) {
+  return process.env.CHAT_TASK_TURN_PYTHON === "1" && turnsEnabled(userId);
+}
+
 /** A unified turn may go on in the background (workflows/chat-turn.ts). It works only on turns, which
  * need CHAT_TASK_TURNS to start, but it is not tied to that switch: turning new turns off must not
  * strand the ones already accepted. */

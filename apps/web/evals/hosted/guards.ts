@@ -72,6 +72,7 @@ const FORBIDDEN_ENV: readonly RegExp[] = [
   /^BRAVE_SEARCH_API_KEY$/,
   /^GOOGLE_CALENDAR_/,
   /^LANGFUSE_/,
+  /^R2_/,
 ];
 
 /** The names of forbidden variables present in `env`, sorted (values are never read). */
