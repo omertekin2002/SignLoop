@@ -42,6 +42,8 @@ export function toPublicChatMessage(message: ChatMessageRecord) {
     ...(message.pendingApprovals?.length
       ? { pendingApprovals: message.pendingApprovals }
       : {}),
+    // How a unified turn ended, its progress notes, and "Keep working" when it may be used.
+    ...(message.turn ? { turn: message.turn } : {}),
     // A reply that ran out of time, so Continue survives a reload.
     ...(message.paused ? { paused: message.paused } : {}),
     // A reply continued as a background task, so "Continue in background" is not offered again

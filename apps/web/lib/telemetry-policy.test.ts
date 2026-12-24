@@ -133,12 +133,18 @@ describe("model call sites", () => {
     "@repo/chat-engine": ["generateChatReply", "generateChatReplyStream"],
     "@repo/chat-engine/chat": ["generateChatReply", "generateChatReplyStream"],
     "@repo/chat-engine/chat-decision": ["generateChatDecision"],
-    "lib/chat": ["generateChatReply", "generateChatReplyStream"],
+    "lib/chat": [
+      "generateChatReply",
+      "generateChatReplyStream",
+      "generateTurnSegmentStream",
+    ],
     "lib/chat-title": ["generateChatTitle"],
   };
   const POLICIES: Record<string, readonly (string | RegExp)[]> = {
     "lib/chat.ts": [
       "telemetry: chatTelemetryOptions(options?.recordTelemetry !== false)",
+      // A unified turn's segment always replaces it.
+      /segmentEngineOptions[\s\S]*\.\.\.engine,\s*telemetry: taskTelemetryOptions\(\),/,
     ],
     "lib/chat-runs/model.ts": ["telemetry: taskTelemetryOptions()"],
     // A temporary chat's turns pass false, and only a saved chat's first turn is named.
@@ -146,7 +152,11 @@ describe("model call sites", () => {
       "temporary: isTemporaryChat",
       /\bnamesThread =\s*!isTemporaryChat &&/,
     ],
-    "lib/chat-generation-options.ts": ["recordTelemetry: !temporary"],
+    // Neither is a later reply in a chat that holds a unified turn, or that chat's title.
+    "lib/chat-generation-options.ts": [
+      "recordTelemetry: !temporary && !turn.restricted",
+    ],
+    "lib/chat-turns/request.ts": ["recordTelemetry: false"],
   };
 
   function sources(dir: string): string[] {
@@ -254,6 +264,9 @@ describe("model call sites", () => {
       // Names a saved chat under lib/chat.ts's saved-chat policy (it passes no recordTelemetry).
       "lib/chat-title.ts": ["generateChatReply"],
       "lib/chat-runs/model.ts": ["generateChatDecision"],
+      // A unified turn's model calls, and its chat's title.
+      "lib/chat-turns/segment.ts": ["generateTurnSegmentStream"],
+      "lib/chat-turns/request.ts": ["generateChatTitle"],
     });
     for (const [file, policies] of Object.entries(POLICIES)) {
       const source = readFileSync(join(WEB, file), "utf8");

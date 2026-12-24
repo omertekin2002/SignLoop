@@ -24,7 +24,10 @@ import {
   toEarlierHistoryMessage,
 } from "@/lib/chat-context";
 import { chatGenerationOptions } from "@/lib/chat-generation-options";
-import { finishReplyContent } from "@/lib/chat-reply-content";
+import {
+  finishReplyContent,
+  withQuoteCheckEvidence,
+} from "@/lib/chat-reply-content";
 import {
   MAX_APPROVAL_REASON_CHARACTERS,
   MAX_PENDING_APPROVALS,
@@ -88,7 +91,11 @@ import {
 } from "@/lib/inference-policy";
 import { generateChatTitle } from "@/lib/chat-title";
 import { suggestedBudget, validChoice } from "@/lib/chat-runs/choice";
-import { taskAccess, taskContractsEnabled } from "@/lib/chat-runs/policy";
+import {
+  taskAccess,
+  taskContractsEnabled,
+  turnsEnabled,
+} from "@/lib/chat-runs/policy";
 import { GenerationTimings } from "@/lib/generation-timings";
 
 const DEFAULT_CHAT_ERROR_MESSAGE = "Chat request failed. Please try again.";
@@ -441,34 +448,6 @@ async function persistChatMessages(input: {
 }
 
 /**
- * Record the checked contract revision in `contractEvidence` whenever a quotation matched it, so
- * replay invalidation and contract-deletion scrubbing catch focused replies even when the model
- * echoed contract text without calling `read_contract`.
- */
-function withQuoteCheckEvidence(
-  evidence: ChatReply["contractEvidence"],
-  quoteChecks: ChatQuoteChecks | null,
-): ChatReply["contractEvidence"] {
-  if (!quoteChecks?.checks.some((check) => check.status === "found")) {
-    return evidence;
-  }
-  const existing = evidence ?? [];
-  if (
-    existing.some(
-      (item) =>
-        item.id === quoteChecks.contractId &&
-        item.revision === quoteChecks.revision,
-    )
-  ) {
-    return existing;
-  }
-  return [
-    ...existing,
-    { id: quoteChecks.contractId, revision: quoteChecks.revision },
-  ];
-}
-
-/**
  * Save the question, and whatever reply text had streamed, of a saved-chat turn that ended without
  * its done event (Stop, a closed tab, a dropped connection, or a failure after admission). The record
  * that ends the turn is marked interrupted, so the thread can offer Retry and a retry with the same
@@ -682,9 +661,22 @@ function withoutInterruptedTurn(
   ];
 }
 
+/** What a client sends for a unified turn besides the message. A client that still sends task fields,
+ * or does not know the turn's events, must be reloaded first. */
+const turnRequestSchema = z.object({
+  protocol: z.literal(2),
+  stream: z.literal(true),
+  level: z.enum(["auto", "instant", "thinking", "deep"]).optional(),
+  artifactRefs: z.array(z.never()).optional(),
+  task: z.undefined().optional(),
+  taskCompute: z.undefined().optional(),
+  taskCalendar: z.undefined().optional(),
+});
+
 /** Authenticate before bounded parsing, then run a temporary or owner-scoped saved chat turn. */
 export async function POST(req: Request) {
   const timings = new GenerationTimings("chat");
+  const startedAt = Date.now();
   let release: (() => Promise<void>) | null = null;
   let releaseAdmission: (() => Promise<void>) | null = null;
   let streaming = false;
@@ -910,6 +902,33 @@ export async function POST(req: Request) {
           { status: 401 },
         );
     }
+    // An enrolled owner's new saved message runs as a unified turn. Continue and approvals of older
+    // replies, and any message when turns are closed, go on below as they do for everyone.
+    if (userId && !isTemporaryChat && !isResume && latestUserMessage && turnsEnabled(userId)) {
+      const turn = turnRequestSchema.safeParse(body);
+      if (!turnId || !turn.success)
+        return NextResponse.json(
+          { error: "Update the page to send this message.", code: "update" },
+          { status: 400 },
+        );
+      const { startTurn } = await import("@/lib/chat-turns/request");
+      const started = await startTurn(
+        { userId, threadId },
+        turnId,
+        {
+          text: latestUserMessage.content,
+          fileIds: latestUserMessage.fileIds ?? [],
+          ...(requestedFocusId ? { focusContractId: requestedFocusId } : {}),
+          level: turn.data.level ?? "auto",
+        },
+        { startedAt, timings, settings: settingsRead, snapshot: modelSnapshotRead },
+      );
+      if (started) {
+        // A host at work reports the timings itself, once the turn ends or waits.
+        streaming = started.hosted;
+        return started.response;
+      }
+    }
     // The task option is also the client's declaration that it understands
     // the web-only acknowledgement event. Legacy requests stay request-scoped.
     const choice = isRecord(body) ? body.task : undefined;
@@ -995,6 +1014,8 @@ export async function POST(req: Request) {
     let focusContract: ChatFocusContractRecord | null = null;
     // The saved chat's plan as earlier turns left it (update_plan); null for none or temporary chat.
     let threadPlan: ChatPlan | null = null;
+    // The chat holds a unified turn, so nothing in it is traced (lib/telemetry-policy.ts).
+    let restrictedThread = false;
     // The focus contract id already recorded on the thread (kept even once the contract is deleted).
     let storedFocusContractId: string | null = null;
 
@@ -1074,6 +1095,7 @@ export async function POST(req: Request) {
           { status: 404 },
         );
       threadPlan = savedPlan ?? null;
+      restrictedThread = recentMessages.some((message) => message.restricted);
       if (threadFocus) {
         if (requestedFocusId && requestedFocusId !== threadFocus.contractId)
           return NextResponse.json({ error: FOCUS_CONFLICT }, { status: 409 });
@@ -1362,6 +1384,7 @@ export async function POST(req: Request) {
     const generatedTitle = namesThread
       ? generateChatTitle(latestUserMessage!.content, {
           primaryModel: selectedPrimaryModel,
+          ...(restrictedThread ? { recordTelemetry: false } : {}),
           signal: titleController.signal,
         }).catch((error) => {
           if (!titleController.signal.aborted)
@@ -1535,6 +1558,7 @@ export async function POST(req: Request) {
         documents,
         userId,
         temporary: isTemporaryChat,
+        restricted: restrictedThread,
         focusContract,
         approvalSecret,
         resumingApprovals: isApprovalResume
