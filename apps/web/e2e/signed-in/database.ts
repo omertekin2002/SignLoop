@@ -144,3 +144,38 @@ export async function setTurnStartsOpen(open: boolean): Promise<void> {
     if (rows[0]?.open !== open) throw new Error("The turn controls did not change");
   });
 }
+
+/** The turn's host is gone, as after a crash, and recovery is due without waiting for its lease. */
+export async function loseTurnHost(runId: string): Promise<void> {
+  await withE2EDatabase((client) =>
+    client.query(
+      `UPDATE chat_runs SET lease_until = clock_timestamp(), recover_at = clock_timestamp()
+       WHERE id = $1 AND completed_at IS NULL AND lease_until > clock_timestamp()`,
+      [runId],
+    ),
+  );
+}
+
+/** A working turn as the daily allowance leaves it: waiting until `resumeAt`. Workflow units are only
+ * counted on Vercel, so this server never gets there by itself. */
+export async function seedAllowanceWait(runId: string, resumeAt: Date): Promise<void> {
+  await withE2EDatabase(async (client) => {
+    await client.query("BEGIN");
+    await client.query("UPDATE chat_run_attempts SET outcome = 'uncertain' WHERE run_id = $1 AND outcome IS NULL", [runId]);
+    await client.query("DELETE FROM chat_admissions WHERE token = (SELECT slot_token FROM chat_runs WHERE id = $1)", [runId]);
+    await client.query(
+      `UPDATE chat_runs SET status = 'waiting', wait_reason = 'allowance', frozen_at = clock_timestamp(),
+         next_wake_at = $2, recover_at = $2, lease_until = NULL, slot_token = NULL WHERE id = $1`,
+      [runId, resumeAt.toISOString()],
+    );
+    await client.query("COMMIT");
+  });
+}
+export async function endAllowanceWait(runId: string): Promise<void> {
+  await withE2EDatabase((client) =>
+    client.query(
+      "UPDATE chat_runs SET next_wake_at = clock_timestamp(), recover_at = clock_timestamp() WHERE id = $1 AND status = 'waiting'",
+      [runId],
+    ),
+  );
+}
