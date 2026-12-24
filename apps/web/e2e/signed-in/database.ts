@@ -133,3 +133,14 @@ export async function setStartsOpen(open: boolean): Promise<void> {
     if (rows[0]?.open !== open) throw new Error("The task controls did not change");
   });
 }
+
+/** The same for unified turns, whose starts have their own switch: closed, a chat answers in its request. */
+export async function setTurnStartsOpen(open: boolean): Promise<void> {
+  await withE2EDatabase(async (client) => {
+    const { rows } = await client.query<{ open: boolean }>(
+      `SELECT turn_starts_open AS open FROM set_chat_turn_controls($1, NULL)`,
+      [open],
+    );
+    if (rows[0]?.open !== open) throw new Error("The turn controls did not change");
+  });
+}
