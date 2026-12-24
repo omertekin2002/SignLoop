@@ -185,6 +185,23 @@ database("notifications", { timeout: 20_000 }, () => {
     expect(service).not.toHaveBeenCalled();
   });
 
+  it("is quiet when a reply is stopped while its host still works on it", async () => {
+    const o = await owner();
+    await subscribed();
+    let open = () => {};
+    const hold = new Promise<void>((resolve) => (open = resolve));
+    scriptModel(() => ({ text: "Half of it", hold }));
+    const reader = readLines(await POST(chatRequest(o, "Go")));
+    const { id } = runOf([await reader.until((line) => line.type === "turn")]);
+    await send(id, { type: "stop" });
+    // The host notices, and reports that the turn has ended.
+    await reader.all();
+    open();
+    await afterwards();
+    expect((await threadOf(o)).messages[1]!.turn!.status).toBe("cancelled");
+    expect(service).not.toHaveBeenCalled();
+  });
+
   it("tells about a reply that ended in the background, and sends the next message without waiting for that", async () => {
     const o = await owner();
     const [phone] = await subscribed();
@@ -241,6 +258,14 @@ database("notifications", { timeout: 20_000 }, () => {
     await new Promise((resolve) => setTimeout(resolve, NOTICE.graceMs * 2));
     await recoverTurns();
     expect(received(phone!).map(({ body }) => body)).toEqual(["A reply is partly done"]);
+
+    // Of two browsers, only the one that was there when it happened.
+    inOrder([{ text: "Done." }]);
+    await ask(o, "Again");
+    const [late] = await subscribed();
+    await afterwards();
+    expect(received(phone!)).toHaveLength(2);
+    expect(received(late!)).toEqual([]);
   });
 
   it("forgets a browser whose push service says it is gone, and keeps one that only failed", async () => {

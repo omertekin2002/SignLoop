@@ -68,9 +68,9 @@ function Host({ start, ...props }: { start: string | null } & Partial<Parameters
 }
 function open(start: string | null = ids.thread, props: Partial<Parameters<typeof ChatPanel>[0]> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const tree = () => <QueryClientProvider client={client}><Host start={start} {...props} /></QueryClientProvider>;
+  const tree = (more: typeof props = {}) => <QueryClientProvider client={client}><Host start={start} {...props} {...more} /></QueryClientProvider>;
   const view = render(tree());
-  return { ...view, client, again: () => view.rerender(tree()) };
+  return { ...view, client, again: (more?: typeof props) => view.rerender(tree(more)) };
 }
 const box = () => screen.getByRole("textbox", { name: "Chat message" });
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
@@ -773,7 +773,8 @@ describe("moving between the two saved-chat panels", () => {
       await waitFor(() => expect(server.sent).toHaveLength(1));
       await userEvent.type(box(), "And one more thing");
       state.usage = withTurns();
-      page.again();
+      // Any change of its props lets the panel read the new answer.
+      page.again({ onScreen: false });
       await act(async () => refuse());
       expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
       expect(server.sent).toHaveLength(2);
