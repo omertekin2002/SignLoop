@@ -1,4 +1,4 @@
-import type { VercelPoolClient } from "@vercel/postgres";
+import { sql, type VercelPoolClient } from "@vercel/postgres";
 import { lockHeldTurn } from "@/lib/chat-turns/lease";
 import type { TurnLease, TurnRow } from "@/lib/chat-turns/types";
 import { runTransaction } from "@/lib/chat-runs/store";
@@ -52,9 +52,8 @@ export async function linkContracts(db: Db, threadId: string, contracts: readonl
     );
 }
 
-/** Records every contract the workspace may hold on the turn's run, and returns them. The caller
- * holds the turn. */
-export async function recordContracts(db: Db, run: TurnRow): Promise<WorkspaceContract[]> {
+/** Every contract that has reached the chat, and still exists. */
+async function reachedContracts(db: Db, { userId, threadId }: Owner) {
   const { rows } = await db.query<{ id: string; revision: string; title: string; party: string | null; place: string | null }>(
     `SELECT id::text AS id, ${CONTRACT_TEXT_REVISION} AS revision, title, confirmed_party AS party, confirmed_jurisdiction AS place
      FROM contracts WHERE user_id=$2 AND id::text IN (
@@ -64,8 +63,15 @@ export async function recordContracts(db: Db, run: TurnRow): Promise<WorkspaceCo
          WHERE r.thread_id=$1 AND r.runtime_version>=4
        UNION SELECT lower(ref.v #>> '{}') FROM chat_messages m, jsonb_path_query(m.metadata_json,'$.contractEvidence[*].id') AS ref(v)
          WHERE m.thread_id=$1) ORDER BY id`,
-    [run.threadId, run.userId],
+    [threadId, userId],
   );
+  return rows;
+}
+
+/** Records every contract the workspace may hold on the turn's run, and returns them. The caller
+ * holds the turn. */
+export async function recordContracts(db: Db, run: Pick<TurnRow, "id" | "userId" | "threadId">): Promise<WorkspaceContract[]> {
+  const rows = await reachedContracts(db, run);
   if (rows.length)
     await db.query(
       `UPDATE chat_runs SET work_json=jsonb_set(work_json,'{contracts}',(SELECT jsonb_agg(DISTINCT id) FROM (
@@ -77,6 +83,30 @@ export async function recordContracts(db: Db, run: TurnRow): Promise<WorkspaceCo
     revision,
     phrases: [title, party ?? "", place ?? ""].filter(Boolean),
   }));
+}
+
+/** Whether a reply made any of these files. Its text may quote whatever that reply had read. */
+export async function anyShared(db: Db, threadId: string, ids: readonly string[]): Promise<boolean> {
+  if (!ids.length) return false;
+  const { rowCount } = await db.query("SELECT 1 FROM chat_shared_files WHERE thread_id=$1 AND id=ANY($2::uuid[]) LIMIT 1", [threadId, ids]);
+  return Boolean(rowCount);
+}
+
+/**
+ * Before the text of any of these files is loaded: when a reply made one of them, the turn depends on
+ * every contract that has reached the chat. It is recorded under the locks that contract deletion takes,
+ * so that deletion either finds the turn and ends it, or has already removed the file.
+ */
+export async function recordForFiles(lease: TurnLease, ids: readonly string[]): Promise<WorkspaceContract[]> {
+  // A file is marked as a reply's when it is made and never later, so this needs no lock.
+  return (await anyShared(sql, lease.threadId, ids)) ? recordForTurn(lease) : [];
+}
+
+/** For a reply without a turn, before it loads the text of these files: what its saved copy has to name,
+ * so that deleting a contract also takes back what the reply had read of a file made from it. */
+export async function contractsBehind(owner: Owner, ids: readonly string[]): Promise<ContractEvidence[]> {
+  if (!(await anyShared(sql, owner.threadId, ids))) return [];
+  return (await reachedContracts(sql, owner)).map(({ id, revision }) => ({ id, revision }));
 }
 
 /** The same, for a tool that only looks at saved files. */

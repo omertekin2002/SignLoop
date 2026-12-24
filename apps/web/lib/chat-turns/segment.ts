@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { extname } from "node:path";
+import { getChatDocumentsForUser } from "@/lib/server-db";
 import type { ModelMessage } from "ai";
 import type { OutboundRequest } from "@repo/chat-engine";
 import type { ChatToolContext, ChatToolExtension } from "@repo/chat-engine/chat";
@@ -16,7 +17,9 @@ import {
   type ChatSegmentChunk,
 } from "@/lib/chat";
 import { savedChatFile, type ChatFileInfo } from "@/lib/chat-files-constants";
+import type { DocumentAccess } from "@/lib/chat-document-tools";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
+import type { ChatDocument } from "@/lib/chat-files-shared";
 import { chatGenerationOptions } from "@/lib/chat-generation-options";
 import { canonicalDigest, digest } from "@/lib/chat-runs/store";
 import { clip } from "@/lib/chat-runs/text";
@@ -55,7 +58,7 @@ import {
 import { guardTools } from "@/lib/turn-tools/grants";
 import { deferrableTools } from "@/lib/turn-tools/deferrable";
 import type { CellAnswer } from "@/lib/python-workspace/cell";
-import { recordForTurn } from "@/lib/python-workspace/contracts";
+import { recordForTurn, type WorkspaceContract } from "@/lib/python-workspace/contracts";
 import { workspaceSeeds } from "@/lib/python-workspace/files";
 import { CELLS } from "@/lib/python-workspace/limits";
 import {
@@ -64,7 +67,8 @@ import {
   type WorkspaceTurn,
 } from "@/lib/python-workspace/tools";
 import type { RefusedShare, SharingTurn } from "@/lib/turn-files/share";
-import { includesShared } from "@/lib/turn-files/versions";
+import { SHARING } from "@/lib/turn-files/limits";
+import { countShared, FULL } from "@/lib/turn-files/versions";
 import { effortExtension } from "@/lib/turn-tools/effort-tool";
 import { encodeStep, loadSteps, withoutPictures, type StepBody } from "./bodies";
 import type { TurnContext } from "./context";
@@ -77,15 +81,16 @@ import {
 } from "./deferred";
 import { expectedLevel, type TurnEffort } from "./effort";
 import type { EventWriter } from "./event-log";
-import type { CheckpointWrite, Saved } from "./lease";
+import { isLeaseCurrent, type CheckpointWrite, type Saved } from "./lease";
 import { TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import { FINAL_ANSWER_NOTE, FLAT_PROGRESS_NOTE, WRAP_UP_NOTE } from "./note";
-import type {
-  DeferredCall,
-  PendingBatch,
-  PendingCall,
-  TurnLease,
-  TurnWork,
+import {
+  TurnFencedError,
+  type DeferredCall,
+  type PendingBatch,
+  type PendingCall,
+  type TurnLease,
+  type TurnWork,
 } from "./types";
 
 // One engine call of a turn, from its checkpoint to an answer or a pause. Every finished step is
@@ -114,6 +119,8 @@ export type TurnSession = {
   cells?: Set<Promise<unknown>>;
   /** Shared files this host has opened again, and what was wrong with each. */
   checkedFiles?: Map<string, string | null>;
+  /** Contracts that reached it with a file: no later request to an outside service may repeat them. */
+  protected: Map<string, WorkspaceContract>;
   /** Addresses it was told to search for first (egress.ts). A new host may say so once more. */
   redirected: Set<string>;
 };
@@ -277,6 +284,7 @@ export function sharingOf(
   { session, emit }: Pick<SegmentInput, "session" | "emit">,
   setup: TurnWork["setup"],
   onContracts: (contracts: readonly { id: string; revision: string; phrases: string[] }[]) => void = () => {},
+  room?: SharingTurn["room"],
 ): SharingTurn | undefined {
   if (!setup?.files || !setup.python) return undefined;
   const keep = (refusedShares: RefusedShare[]) => {
@@ -285,15 +293,19 @@ export function sharingOf(
   const owed = () => session.work.refusedShares ?? [];
   return {
     lease: session.lease,
+    ...(room ? { room } : {}),
     onContracts: (contracts) => {
       rememberContracts(session, contracts);
       onContracts(contracts);
     },
     onShared: (file, path) => {
       emit({ type: "file", file });
-      // Another file of the same kind takes the place of one that was refused.
+      // It takes the place of one that was refused: the same file, or else one of its kind.
       const kind = extname(file.name).toLowerCase();
-      keep(owed().filter((item) => item.path !== path && extname(item.path).toLowerCase() !== kind));
+      const list = owed();
+      const same = list.findIndex((item) => item.path === path || item.name === file.name);
+      const at = same >= 0 ? same : list.findIndex((item) => extname(item.path).toLowerCase() === kind);
+      if (at >= 0) keep(list.filter((_, index) => index !== at));
     },
     onRefused: (item) => keep([...owed().filter(({ path }) => path !== item.path), item].slice(-MAX_OWED)),
   };
@@ -411,6 +423,12 @@ function rememberContracts(session: TurnSession, contracts: readonly { id: strin
   };
 }
 
+/** Contracts that a file brings with it: the turn depends on them, and keeps their names to itself. */
+export function adoptContracts(session: TurnSession, contracts: readonly WorkspaceContract[]) {
+  rememberContracts(session, contracts);
+  for (const contract of contracts) session.protected.set(contract.id, contract);
+}
+
 /** A cell saw contracts, or anything private: later requests to outside services must know. */
 function stateAfter(
   state: NonNullable<TurnWork["checkpoint"]>["state"],
@@ -477,9 +495,40 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     }
   };
   // The text of a file an earlier reply made may quote any contract that reply had seen.
-  if (setup.files && (await includesShared(lease.threadId, context.documents.map(({ id }) => id))))
-    rememberContracts(session, await recordForTurn(lease));
-  const extraTools = deferrableTools(workspace, sharingOf(input, setup, protect)).map((item) => ({
+  adoptContracts(session, context.contracts);
+  const adopt = (contracts: readonly WorkspaceContract[]) => {
+    adoptContracts(session, contracts);
+    protect(contracts);
+  };
+  /** Room in the chat's limit of files: of calls under way, and of files this step still has to save. */
+  const room = { taken: 0 };
+  let unsavedFiles = 0;
+  const loaded = new Map<string, Promise<ChatDocument | null>>();
+  const documentAccess: DocumentAccess | undefined = setup.files && {
+    named: () => [...context.refs, ...session.turn.steers.flatMap(({ refs = [] }) => refs)],
+    load: (id) => {
+      const loading = loaded.get(id) ?? loadNamed(id);
+      loaded.set(id, loading);
+      return loading;
+    },
+    mayCreate: async () => {
+      room.taken += 1;
+      if ((await countShared(lease.threadId)) + room.taken <= SHARING.perThread) {
+        unsavedFiles += 1;
+        return null;
+      }
+      room.taken -= 1;
+      return FULL;
+    },
+  };
+  /** The text of a version its owner chose, once the turn depends on what it may quote. */
+  const loadNamed = async (id: string): Promise<ChatDocument | null> => {
+    adopt(await recordForTurn(lease));
+    const [file] = await getChatDocumentsForUser(lease.userId, lease.threadId, [id]);
+    if (!(await isLeaseCurrent(lease))) throw new TurnFencedError();
+    return file && "text" in file && file.text.trim() ? file : null;
+  };
+  const extraTools = deferrableTools(workspace, sharingOf(input, setup, protect, room)).map((item) => ({
     ...item,
     run: ((value, call) => track(session, item.run(value, call))) as typeof item.run,
   }));
@@ -792,6 +841,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     shown = shownUrls.length;
     step += 1;
     files = [];
+    room.taken -= unsavedFiles;
+    unsavedFiles = 0;
     images = [];
     imageLinks = "";
     stepHasText = false;
@@ -814,9 +865,10 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       steerSteps[seq] = step;
       emit({ type: "steer", id: String(seq), text, state: "applied", step, ...(refs.length ? { refs } : {}) });
     }
+    if (added.some(({ refs }) => refs.length)) adopt(await recordForTurn(lease));
     const own = session.notes.splice(0);
     return [
-      ...added.map(addedMessage),
+      ...added.map((item) => addedMessage(item, { python: Boolean(setup.python) })),
       ...own.map((content): ModelMessage => ({ role: "user", content })),
       ...notes(),
     ];
@@ -872,6 +924,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       previousDownloadCount: setup.files
         ? session.turn.toolActivity.filter(({ tool, status }) => tool === "create_file" && status === "complete").length
         : session.turn.files.length,
+      ...(documentAccess ? { documentAccess } : {}),
       plan: {
         threadId: lease.threadId,
         plan: setup.plan,
@@ -954,11 +1007,18 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       }),
       onFile: (file) => files.push(file),
       extensions: [
-        askOwnerExtension({
-          onQuestion: (callId, question) => {
-            questions.push({ callId, question });
+        withGuard(
+          askOwnerExtension({
+            onQuestion: (callId, question) => {
+              questions.push({ callId, question });
+            },
+          }),
+          (tools) => {
+            guard = tools.egressGuard;
+            ({ onContractEvidence } = tools);
+            protect([...session.protected.values()]);
           },
-        }),
+        ),
         effortExtension({
           effort: () => (raised ? null : effort),
           fixed: input.levelFixed,
@@ -1009,10 +1069,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
                   },
                 }),
                 (tools) => {
-                  guard = tools.egressGuard;
-                  ({ onContractEvidence } = tools);
-                  for (const text of seeds?.texts ?? []) guard.addContractText(text);
-                  for (const phrase of seeds?.phrases ?? []) guard.addPrivatePhrase(phrase);
+                  for (const text of seeds?.texts ?? []) tools.egressGuard.addContractText(text);
+                  for (const phrase of seeds?.phrases ?? []) tools.egressGuard.addPrivatePhrase(phrase);
                 },
               ),
             ]

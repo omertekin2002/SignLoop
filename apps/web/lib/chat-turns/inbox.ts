@@ -3,7 +3,8 @@ import type { ModelMessage } from "ai";
 import type { ChatFileInfo } from "@/lib/chat-files-constants";
 import { turnFilesEnabled } from "@/lib/chat-runs/policy";
 import { FILES_CONTRACT, OWNER_CONTRACT } from "@/lib/chat-runs/runtime-fence";
-import { withRefs } from "@/lib/turn-files/note";
+import { recordContracts } from "@/lib/python-workspace/contracts";
+import { withRefs, type RefReading } from "@/lib/turn-files/note";
 import { resolveRefs } from "@/lib/turn-files/versions";
 import { cancelOpenActions } from "./approvals";
 import { appendLocked } from "./lease";
@@ -45,6 +46,8 @@ export async function addMessage(
        required_contract=greatest(required_contract,$3::integer) WHERE id=$1`,
     [row.id, seq, refs.length ? FILES_CONTRACT : OWNER_CONTRACT],
   );
+  // The files it is about may quote contracts: their deletion then ends this turn too.
+  if (refs.length) await recordContracts(db, row);
   await cancelOpenActions(db, row.id);
   return appendLocked(db, row.id, [
     { type: "steer", id: String(seq), text, state: "received", ...(refs.length ? { refs } : {}) },
@@ -64,10 +67,9 @@ export async function readAdded(
 }
 
 /** The owner's own words, unlike the application's notes, so nothing marks them as data. */
-export const addedPrompt = ({ text, refs }: Pick<AddedMessage, "text"> & { refs?: readonly ChatFileInfo[] }): string =>
-  withRefs(`The owner added while you were working:\n\n${text}`, refs);
+export const addedPrompt = (text: string): string => `The owner added while you were working:\n\n${text}`;
 
-export const addedMessage = (added: AddedMessage): ModelMessage => ({
+export const addedMessage = ({ text, refs }: AddedMessage, reading: RefReading): ModelMessage => ({
   role: "user",
-  content: addedPrompt(added),
+  content: withRefs(addedPrompt(text), refs, reading),
 });

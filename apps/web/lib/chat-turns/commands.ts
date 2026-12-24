@@ -335,7 +335,7 @@ export async function sendAfterEnd(
     )
       return { kind: "queued" };
     if (queue.length) {
-      const refs = turnFilesEnabled(userId) ? await resolveRefs(db, row.threadId, artifactRefs, { lenient: true }) : [];
+      const refs = turnFilesEnabled(userId) ? await resolveRefs(db, row.threadId, artifactRefs) : [];
       if (!(await insertQueued(db, row.threadId, { id: commandId, text, files: [], refs, ...queuedLevel(row.input.level) })))
         throw new TurnError("queue_full");
       return { kind: "queued" };

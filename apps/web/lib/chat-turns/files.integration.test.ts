@@ -518,14 +518,14 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     const after = await make(o, "after", { attach: [`contract:${contractId}`] });
     const theirs = await make(other, "after");
     await db().query(
-      "INSERT INTO chat_artifact_previews(thread_id,file_id,revision,renderer_version,kind,payload) VALUES ($1,$2,1,'t','grid','x')",
-      [o.threadId, after.id],
+      "INSERT INTO chat_artifact_previews(version_id,renderer_version,kind,payload) VALUES ($1,'t','grid','x')",
+      [after.id],
     );
     signIn(o.userId);
     await deleteContractForUser({ userId: o.userId, contractId });
     expect((await get(o, after.id)).status).toBe(404);
     expect((await get(o, before.id)).status).toBe(200);
-    expect((await db().query("SELECT 1 FROM chat_artifact_previews WHERE thread_id=$1", [o.threadId])).rowCount).toBe(0);
+    expect((await db().query("SELECT 1 FROM chat_artifact_previews WHERE version_id=$1", [after.id])).rowCount).toBe(0);
     const messages = (await threadOf(o)).messages.filter(({ role }) => role === "assistant");
     expect(messages.map(({ files }) => files?.map(({ name }) => name) ?? [])).toEqual([["before.csv"], []]);
     expect((await filesOf(o.threadId)).map(({ path }) => path)).toEqual(["outputs/before.csv"]);
@@ -620,10 +620,10 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
         inOrder([{ calls: [python(text("outputs/a.csv", `a,b\n${n},2`)), share("outputs/a.csv")] }, { text: "Attached." }]);
         await ask(who, "Go");
       }
-      const { rows } = await db().query<{ id: string; file_id: string }>("SELECT id, file_id FROM chat_files WHERE thread_id=$1 AND revision=1", [who.threadId]);
+      const { rows } = await db().query<{ id: string }>("SELECT id FROM chat_files WHERE thread_id=$1 AND revision=1", [who.threadId]);
       await db().query(
-        "INSERT INTO chat_artifact_previews(thread_id,file_id,revision,renderer_version,kind,payload) VALUES ($1,$2,1,'t','grid','preview-canary')",
-        [who.threadId, rows[0]!.file_id],
+        "INSERT INTO chat_artifact_previews(version_id,renderer_version,kind,payload) VALUES ($1,'t','grid','preview-canary')",
+        [rows[0]!.id],
       );
     }
     const data = await getAccountExportForUser(o.userId);
@@ -637,9 +637,11 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     const [foreign] = await versionsForOwner(other.userId, other.threadId);
     expect((await get({ ...o, threadId: other.threadId }, foreign!.id)).status).toBe(404);
     await deleteAccountForUser(o.userId);
-    for (const table of ["chat_files", "chat_shared_files", "chat_artifact_previews"]) {
-      expect((await db().query(`SELECT 1 FROM ${table} WHERE thread_id=$1`, [o.threadId])).rowCount, table).toBe(0);
-      expect((await db().query(`SELECT 1 FROM ${table} WHERE thread_id=$1`, [other.threadId])).rowCount, table).toBeGreaterThan(0);
+    const all = "chat_files f JOIN chat_shared_files s ON s.id=f.id LEFT JOIN chat_artifact_previews p ON p.version_id=f.id";
+    for (const table of ["f.id", "s.id", "p.version_id"]) {
+      const left = async (who: TurnOwner) => (await db().query(`SELECT 1 FROM ${all} WHERE f.thread_id=$1 AND ${table} IS NOT NULL`, [who.threadId])).rowCount;
+      expect(await left(o), table).toBe(0);
+      expect(await left(other), table).toBeGreaterThan(0);
     }
   });
 
@@ -676,7 +678,7 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     expect(reviews[0]).toContain("Compare five tools");
     expect(reviews[0]).toContain("a,b");
     const repaired = model.doStreamCalls.filter(({ tools }) => tools?.length).at(-1)!;
-    expect(promptText(repaired)).toContain("A second reader found: Only one tool is listed");
+    expect(promptText(repaired)).toContain('\\"found\\":\\"Only one tool is listed');
     expect(await last(o)).toMatchObject({ turn: { status: "completed", revised: true, checks: { review: "passed" } } });
     // One that cannot answer changes nothing.
     await run("Compare them again", ["no idea"]);

@@ -7,6 +7,7 @@ import { NextResponse, after } from "next/server";
 import { z } from "zod";
 import { flushTelemetry, isTelemetryEnabled } from "@/lib/telemetry";
 import { auth } from "@/lib/auth";
+import { contractsBehind } from "@/lib/python-workspace/contracts";
 import {
   generateChatReply,
   generateChatReplyStream,
@@ -1010,6 +1011,8 @@ export async function POST(req: Request) {
     let currentDocuments: ChatUpload[] = [];
     // Files from earlier saved turns that this turn's context reads.
     let earlierDocuments: ChatUpload[] = [];
+    /** Contracts that the files read for this reply may quote. */
+    let fileEvidence: ChatReply["contractEvidence"];
     let persistedMessages: ChatMessageRecord[] = [];
     let pendingAssistantMessage: ChatMessageRecord | null = null;
     // The contract this turn is about, owned by the user as of this request; null when unfocused.
@@ -1288,6 +1291,10 @@ export async function POST(req: Request) {
         conversationMessages,
         savedMessages: persistedMessages,
         currentFileIds: latestUserMessage?.fileIds ?? [],
+        // A file an earlier turn made may quote contracts, whether or not turns are on now.
+        beforeLoad: async (ids) => {
+          fileEvidence = mergeContractEvidence(fileEvidence, await contractsBehind({ userId, threadId }, ids));
+        },
       });
       if (!loaded)
         return NextResponse.json(
@@ -1467,13 +1474,14 @@ export async function POST(req: Request) {
             input.reply.toolActivity,
           )
         : input.reply.toolActivity;
+      const readEvidence = mergeContractEvidence(input.reply.contractEvidence, fileEvidence);
       const mergedEvidence = withQuoteCheckEvidence(
         pendingAssistantMessage
           ? mergeContractEvidence(
               pendingAssistantMessage.contractEvidence,
-              input.reply.contractEvidence,
+              readEvidence,
             )
-          : input.reply.contractEvidence,
+          : readEvidence,
         input.quoteChecks,
       );
       // A resumed reply (an answered approval, or Continue) replaces the paused one in place.

@@ -36,6 +36,7 @@ import {
   parkTurn,
   releaseTurn,
   renewTurn,
+  saveReview,
   TurnContractError,
 } from "./lease";
 import { TURN_LEASE, TURN_LIMITS } from "./limits";
@@ -50,7 +51,7 @@ import {
 } from "./segment";
 import { CHECKS } from "@/lib/turn-files/limits";
 import { interimNote } from "@/lib/turn-files/note";
-import { checkReply, isInterim, openNote, type CheckedReply } from "./verify";
+import { checkNote, checkReply, isInterim, openNote, type CheckedReply } from "./verify";
 import { settleTurn, TurnUnreadError, type TurnReply } from "./settle";
 import { loadEnd, loadLiveTurn } from "./store";
 import { TurnFencedError, type TurnInput } from "./types";
@@ -209,27 +210,35 @@ export async function runTurnHost(input: {
       actions: work.batch ? await readActions(sql, lease.id) : [],
       // A missing file is said once, by the check that knows which.
       files: checked?.missing ? 1 : session.turn.files.length,
+      filesChecked: Boolean(work.setup?.files),
       canWrite: Boolean(work.setup?.approvals),
       first: work.repairs === 0,
     });
   };
   /** Opens the reply's files again and compares them with what was asked. Null for a plain answer. */
-  const check = async (added: readonly { text: string }[]): Promise<CheckedReply | null> => {
+  const check = async (added: Awaited<ReturnType<typeof readAdded>>): Promise<CheckedReply | null> => {
     const { setup } = session.work;
     if (!setup?.files) return null;
     const checked = await checkReply({
       session,
       requests: [request.text, ...added.map(({ text }) => text)],
       sharing: sharingOf({ session, emit }, setup),
+      interim: isInterim(session, added),
       signal: AbortSignal.any([lost.signal, AbortSignal.timeout(Math.max(1, clock.hardAt - Date.now()))]),
       onStart: () => emit({ type: "status", status: "verifying", label: "Checking the result" }),
       mayReview: () =>
         !session.work.limited &&
         session.work.usage.modelCalls < TURN_LIMITS.modelCalls &&
         clock.hardAt - Date.now() > CHECKS.reviewMs,
-      onReview: () => {
+      saveReview: async (review) => {
         const { work } = session;
-        session.work = { ...work, usage: { ...work.usage, modelCalls: work.usage.modelCalls + 1 } };
+        const asked = !("problems" in review);
+        session.work = {
+          ...work,
+          review,
+          usage: { ...work.usage, modelCalls: work.usage.modelCalls + (asked ? 1 : 0) },
+        };
+        await saveReview(lease, session.work);
       },
     });
     return checked;
@@ -267,9 +276,9 @@ export async function runTurnHost(input: {
     const open = checked?.gaps ?? [];
     const canGoOn = !work.limited && !ceilingReached(work, clock.activeEndsAt);
     if (checked?.missing && canGoOn && isInterim(session, added))
-      return goOn({ type: "interim", note: interimNote(open.map(({ model }) => model)) });
+      return goOn({ type: "interim", note: checkNote(interimNote, [], open) });
     if ((claims.length || open.some(({ explained }) => !explained)) && canGoOn && work.repairs < TURN_LIMITS.repairs)
-      return goOn({ type: "repair", note: claimNote([...claims, ...open.map(({ model }) => model)]) });
+      return goOn({ type: "repair", note: checkNote(claimNote, claims, open) });
     const unmet = claims.length + open.length > 0;
     const state = work.checkpoint!.state;
     const text = [turn.answerText.trim(), claims.length ? UNMET : "", open.length ? openNote(open) : ""]

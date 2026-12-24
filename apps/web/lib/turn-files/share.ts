@@ -1,6 +1,7 @@
 import { extname } from "node:path";
 import { sql } from "@vercel/postgres";
 import { z } from "zod";
+import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
 import { chatFileName } from "@/lib/chat-files-shared";
 import type { ChatFileInfo } from "@/lib/chat-files-constants";
 import { turnFilesEnabled } from "@/lib/chat-runs/policy";
@@ -18,7 +19,7 @@ import { bindBlob, storeInBlob, type BlobObject } from "./blob";
 import { fetchWorkspaceFile } from "./fetch";
 import { SHARING } from "./limits";
 import { SHARE_NOTE } from "./note";
-import { filesOfRun, insertVersion, VersionError } from "./versions";
+import { filesOfRun, FULL, insertVersion, VersionError } from "./versions";
 
 // share_files: a file of the workspace becomes one its owner can download. Its bytes are fetched whole,
 // compared with their digest and checked again now, whatever was known before. Until the reply ends it
@@ -39,6 +40,8 @@ export type SharingTurn = {
   onShared: (file: ChatFileInfo, path: string) => void;
   /** A refused file stays on the list of what this reply still owes. */
   onRefused: (file: RefusedShare) => void;
+  /** Room in the chat's limit that calls of this step have taken and not used yet. */
+  room?: { taken: number };
 };
 export type RefusedShare = { path: string; name: string; reason: string };
 
@@ -48,6 +51,8 @@ const SHAREABLE = new Set([
   ".webp", ".html", ".svg", ".zip", ".py",
 ]);
 const NO_TEXT = "This file's text was not extracted. Open it with Python to read it.";
+
+const OFF = "Sharing files is switched off now. Tell the user that the file was made but cannot be attached.";
 
 class Refused extends Error {}
 const must: (condition: unknown, reason: string) => asserts condition = (condition, reason) => {
@@ -105,11 +110,15 @@ async function shareOne(
   const inline = data.length <= FILES.inlineBytes;
   let blob: BlobObject | null = null;
   if (!inline && !file.stored) {
-    blob = await storeInBlob(data, checked.mediaType, signal);
+    blob = await storeInBlob({ id: file.id, size: file.size, digest: file.digest }, data, checked.mediaType, signal);
     must(blob, "There is no room for another large file this month. Make it smaller than 64 KB, or give the content in the answer.");
   }
   const text = checked.text.replaceAll("\0", "").replace(/\p{Surrogate}/gu, "\ufffd");
+  const { room = { taken: 0 } } = turn;
+  room.taken += 1;
   const saved = await runTransaction(async (db) => {
+    // The switch may have been turned off while the file was fetched.
+    must(turnFilesEnabled(lease.userId), OFF);
     const run = await lockHeldTurn(db, lease);
     // Its contract may have been deleted meanwhile, and the file with it.
     const still = await db.query(
@@ -124,7 +133,7 @@ async function shareOne(
       [run.threadId, run.id],
     );
     must(rows[0]!.reply < SHARING.perReply, `This reply has shared its ${SHARING.perReply} files.`);
-    must(rows[0]!.thread < SHARING.perThread, `This chat has reached its limit of ${SHARING.perThread} shared files. The user can start a new chat.`);
+    must(rows[0]!.thread + room.taken <= SHARING.perThread, FULL);
     if (blob)
       await bindBlob(db, { id: file.id, threadId: run.threadId, size: file.size, digest: file.digest }, blob);
     return insertVersion(
@@ -144,6 +153,8 @@ async function shareOne(
         content: inline ? { data } : { size: file.size, digest: file.digest },
       },
     );
+  }).finally(() => {
+    room.taken -= 1;
   });
   return { file: saved, private: file.private };
 }
@@ -159,6 +170,9 @@ export async function shareFiles(
   const shared: { id: string; path: string; name: string; version: number; basedOn?: number; size: number }[] = [];
   const refused: { path: string; reason: string }[] = [];
   let isPrivate = false;
+  // Whoever shares, the model or the check of its answer.
+  if (!turnFilesEnabled(turn.lease.userId))
+    return { shared, refused: requests.map(({ path }) => ({ path, reason: OFF })) };
   turn.onContracts(await recordForTurn(turn.lease));
   for (const request of requests) {
     signal.throwIfAborted();
@@ -211,8 +225,11 @@ export const shareTool = (turn: SharingTurn): DeferrableTool => ({
   consent: async () =>
     turnFilesEnabled(turn.lease.userId)
       ? "run"
-      : { error: "Sharing files is switched off now. Tell the user that the file was made but cannot be attached." },
+      : { error: OFF },
   needsMs: () => SHARING.callMs + WORKSPACE.finishMs,
-  run: async (input, { signal, deadlineAt }) =>
-    shareFiles(turn, shareInput.parse(input).files, signal, Math.min(SHARING.callMs, deadlineAt - Date.now())),
+  run: async (input, { signal, deadlineAt }) => {
+    const { refused, ...result } = await shareFiles(turn, shareInput.parse(input).files, signal, Math.min(SHARING.callMs, deadlineAt - Date.now()));
+    // A reason can quote the file, or the name of another.
+    return { ...result, refused: refused.map(({ path, reason }) => ({ path, reason: fenceUntrusted(reason) })) };
+  },
 });

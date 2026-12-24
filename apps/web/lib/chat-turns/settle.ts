@@ -152,9 +152,11 @@ export async function settleInTransaction(
         : null;
   const { effort } = work;
   // The rows say what the reply made, whatever its last host still knew.
-  const files = work.setup?.files || turn.files.some(({ version }) => version)
-    ? await settleFiles(db, row, end.checks?.passed ?? [])
-    : turn.files;
+  const settled = await settleFiles(db, row, end.checks?.passed ?? []);
+  // Without the switch a reply's files have no such rows, only their place on it.
+  const files = work.setup?.files
+    ? settled
+    : [...settled, ...turn.files.filter(({ id, version }) => !version && settled.every((file) => file.id !== id))];
   // One way on at a time: a reply at its limit offers to keep working, one that broke off a retry.
   const canOffer =
     (status === "completed" || status === "partial") && !end.offer && !end.cut;
@@ -258,6 +260,8 @@ export async function settleInTransaction(
       message!.id,
       JSON.stringify({
         ...work,
+        contracts: [...new Set([...work.contracts, ...row.work.contracts])],
+        review: undefined,
         checkpoint: null,
         setup: null,
         calls: {},

@@ -138,6 +138,10 @@ export type DeferredCall = {
   occurrence?: number;
 };
 
+/** The second reader's part in the answer `key` stands for. Without `problems` it was asked, and its
+ * host has not said what came of it. */
+export type TurnReview = { key: string; problems?: string[] | null };
+
 /** chat_runs.work_json of a unified turn. */
 export type TurnWork = {
   kind: "turn-v1";
@@ -165,6 +169,7 @@ export type TurnWork = {
   python?: PythonConsent;
   /** Files that could not be shared and have not been replaced since: this reply still owes them. */
   refusedShares?: RefusedShare[];
+  review?: TurnReview;
   /** A ceiling was reached: the answer that follows is the turn's last, and it is partial. */
   limited?: true;
   /** Lowercase ids of the contracts this turn read. Kept after it ends, for deletion. */
@@ -246,6 +251,8 @@ export type TurnErrorCode =
   | "busy"
   | "quota"
   | "invalid"
+  /** A version its owner chose was deleted, with a contract it may have quoted. */
+  | "version_gone"
   /** The chat is about another contract, or was not started about one. */
   | "focus"
   | "contract"

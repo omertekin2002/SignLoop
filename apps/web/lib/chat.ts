@@ -31,6 +31,7 @@ import {
 } from "@/lib/contract-tools";
 import {
   chatDocumentExtension,
+  type DocumentAccess,
   type DocumentToolName,
 } from "@/lib/chat-document-tools";
 import { chatPlanExtension, type PlanToolName } from "@/lib/chat-plan-tools";
@@ -78,6 +79,7 @@ export type ChatGenerationOptions = {
   primaryImageInputSupported?: boolean;
   enableDocuments?: boolean;
   previousDownloadCount?: number;
+  documentAccess?: DocumentAccess;
   documents?: ChatDocument[];
   primaryModel?: string | null;
   signal?: AbortSignal;
@@ -289,7 +291,7 @@ async function* bindChatEngine(
             { enableWrites, beforeWrite: options?.beforeContractWrite },
           ),
           ...(options?.enableDocuments
-            ? [chatDocumentExtension(documents, onFile, options.previousDownloadCount)]
+            ? [chatDocumentExtension(documents, onFile, options.previousDownloadCount, options.documentAccess)]
             : []),
           ...(planTools ? [planTools.extension] : []),
           ...(segment?.extensions ?? []),

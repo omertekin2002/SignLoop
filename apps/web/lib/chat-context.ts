@@ -120,6 +120,8 @@ export async function loadContextFiles(input: {
   conversationMessages: readonly ChatMessage[];
   savedMessages: readonly ChatMessageRecord[];
   currentFileIds: readonly string[];
+  /** Awaited with the ids of files before anything of them is loaded. */
+  beforeLoad?: (ids: readonly string[]) => Promise<void>;
 }): Promise<{ current: ChatUpload[]; earlier: ChatUpload[] } | null> {
   const { userId, threadId, conversationMessages, currentFileIds } = input;
   const earlierFiles = new Map(
@@ -135,6 +137,7 @@ export async function loadContextFiles(input: {
     loadingIds,
     (id) => loadingIds.has(id) || isEarlierImage(id),
   );
+  await input.beforeLoad?.([...currentFileIds, ...earlierIds]);
   const [current, earlier] = await Promise.all([
     currentFileIds.length
       ? getChatDocumentsForUser(userId, threadId, currentFileIds)
@@ -154,6 +157,7 @@ export async function loadContextFiles(input: {
         ? isChatImage(currentFiles.get(id)!.mediaType)
         : isEarlierImage(id),
   ).filter((id) => !loadedIds.has(id));
+  if (missingIds.length) await input.beforeLoad?.(missingIds);
   return {
     current,
     earlier: missingIds.length
