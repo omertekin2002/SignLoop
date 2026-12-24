@@ -84,6 +84,40 @@ describe("reduceAgentMessages", () => {
     );
   });
 
+  it("removes an approved step once its call has a result, and keeps one still waiting", () => {
+    const withApproval = (id: number, resolved: boolean): ModelMessage[] => {
+      const [assistant, result] = step(id, 10, "search_web");
+      return [
+        {
+          role: "assistant",
+          content: [
+            ...(assistant!.content as []),
+            { type: "tool-approval-request", approvalId: `a${id}`, toolCallId: `c${id}` },
+          ],
+        },
+        ...(resolved
+          ? [
+              {
+                role: "tool" as const,
+                content: [
+                  { type: "tool-approval-response" as const, approvalId: `a${id}`, approved: true },
+                  ...(result!.content as []),
+                ],
+              },
+            ]
+          : []),
+      ];
+    };
+    const approved = Array.from({ length: 12 }, (_, index) => withApproval(index + 1, true)).flat();
+    const reduced = reduceAgentMessages(approved, { ...roomy, messages: 18 });
+    expect(reduced).toHaveLength(17);
+    expect(reduced.slice(1)).toEqual(approved.slice(-16));
+
+    const open = withApproval(1, false);
+    const waiting = [...open, ...steps(12).slice(2)];
+    expect(reduceAgentMessages(waiting, { ...roomy, messages: 18 })[0]).toEqual(open[0]);
+  });
+
   it("drops a call with no result, an answer that was never accepted and Claude's thinking", () => {
     const [assistant, result] = step(1);
     const thinking: ModelMessage = {

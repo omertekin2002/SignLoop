@@ -438,12 +438,22 @@ export function reduceAgentMessages(
     result.length <= limits.messages && size(result) <= limits.characters;
   for (const group of older) {
     if (fits()) return result;
+    const answered = new Set(
+      group.messages.flatMap((message) =>
+        message.role === "tool"
+          ? message.content.flatMap((part) =>
+              part.type === "tool-result" ? [part.toolCallId] : [],
+            )
+          : [],
+      ),
+    );
     const keeps = group.messages.some(
       (message) =>
         Array.isArray(message.content) &&
         message.content.some(
           (part) =>
-            part.type === "tool-approval-request" ||
+            (part.type === "tool-approval-request" &&
+              !answered.has(part.toolCallId)) ||
             (part.type === "tool-call" && protectedTools.has(part.toolName)),
         ),
     );
