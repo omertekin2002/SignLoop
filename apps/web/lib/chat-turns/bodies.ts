@@ -16,6 +16,30 @@ export type StepBody = {
 };
 export type StoredBody = { digest: string; body: string };
 
+/**
+ * Messages without the bytes of pictures the model looked at. A later segment is told that it saw one
+ * and can look again: replayed, a few pictures would take the whole room of the turn's own work.
+ */
+export const withoutPictures = (messages: readonly ModelMessage[]): ModelMessage[] =>
+  messages.map((message) =>
+    message.role !== "tool"
+      ? message
+      : {
+          ...message,
+          content: message.content.map((part) =>
+            part.type === "tool-result" && part.output.type === "content"
+              ? {
+                  ...part,
+                  output: {
+                    type: "text" as const,
+                    value: `${part.output.value.map((item) => (item.type === "text" ? item.text : "")).join("")} You looked at it in an earlier step. Call view_image again to see it.`,
+                  },
+                }
+              : part,
+          ),
+        },
+  );
+
 // A row holds at most 2 MiB. JSON escapes lone surrogates, so any other UTF-16 unit is at most
 // three UTF-8 bytes.
 const MAX_PART_UNITS = 600_000;

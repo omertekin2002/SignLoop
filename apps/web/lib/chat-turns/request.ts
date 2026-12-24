@@ -5,6 +5,7 @@ import { privateHeaders } from "@/lib/chat-runs/http";
 import { generateChatTitle } from "@/lib/chat-title";
 import type { GenerationTimings } from "@/lib/generation-timings";
 import { turnHandoffEnabled } from "@/lib/chat-runs/policy";
+import { interruptCell } from "@/lib/python-workspace/interrupt";
 import {
   updateChatThreadTitleForUser,
   type UserSettingsRecord,
@@ -17,6 +18,7 @@ import {
   continueTurn,
   declineEffort,
   keepWorking,
+  ref,
   resumeAnswered,
   sendAfterEnd,
   stopTurn,
@@ -278,6 +280,11 @@ export async function runTurnCommand(
         const receipt = await stopTurn(userId, id, commandId);
         if (turnHandoffEnabled(userId)) after(() => wakeWaitingTurn(userId));
         return Response.json({ ok: true, ...receipt }, { headers: privateHeaders });
+      }
+      case "interrupt_cell": {
+        const target = await ref(userId, id);
+        if (!(await interruptCell(target, id, command.callId))) throw new TurnError("stale");
+        return Response.json({ ok: true, status: "working" }, { headers: privateHeaders });
       }
       case "continue_inline":
         return await hostClaimed(

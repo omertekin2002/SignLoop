@@ -14,6 +14,7 @@ import type { TurnRow, TurnWork } from "./types";
 const isLongWork = (tool: string) =>
   isOutboundTool(tool) ||
   tool === "create_file" ||
+  tool === "python" ||
   deferrableTools().some(({ name }) => name === tool);
 
 /** Whether every contract the saved work quotes still has the text it was read from. */
@@ -61,6 +62,9 @@ export async function chargeLoss(
       pageReads: usage.pageReads + call("read_url"),
       httpFetches: usage.httpFetches + call("http_get"),
       images: usage.images + call("generate_image"),
+      ...(usage.viewedImages || call("view_image")
+        ? { viewedImages: (usage.viewedImages ?? 0) + call("view_image") }
+        : {}),
     },
   };
 }

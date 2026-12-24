@@ -70,6 +70,8 @@ export type HostOutcome =
 class TurnSteered extends Error {}
 
 const MAX_RETRY_WAIT_MS = 10_000;
+/** How long a host that has stopped waits for a cell it cut off. */
+const CELL_END_MS = 15_000;
 const UNMET =
   "*SignLoop checked this reply: a change or file it mentions was not made. What was done is listed below it.*";
 const CUT_OFF =
@@ -495,5 +497,11 @@ export async function runTurnHost(input: {
     throw error;
   } finally {
     clearInterval(watcher);
+    // A cell that was cut off is being ended: its files are saved, or its machine given up.
+    if (session.cells?.size)
+      await Promise.race([
+        Promise.all(session.cells),
+        new Promise((resolve) => setTimeout(resolve, CELL_END_MS)),
+      ]);
   }
 }

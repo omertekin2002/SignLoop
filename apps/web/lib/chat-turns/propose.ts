@@ -242,6 +242,25 @@ export const planProposal = (plan: ChatPlan): Proposal => ({
   target: null,
 });
 
+/** The first cell of a reply whose owner wants to be asked. Their answer counts for all of the reply. */
+export const pythonProposal = (
+  callId: string,
+  input: Record<string, unknown>,
+  code: string,
+  description: string | undefined,
+): Proposal => ({
+  call: { kind: "python", tool: "python", callId },
+  input,
+  effect: "local",
+  card: {
+    kind: "python",
+    tool: "python",
+    code: revealHidden(code),
+    ...(description ? { description: revealHidden(description) } : {}),
+  },
+  target: null,
+});
+
 /** `messages` with a result for each of these calls, whose approval requests are then over. */
 export function resolveCalls(
   messages: readonly ModelMessage[],

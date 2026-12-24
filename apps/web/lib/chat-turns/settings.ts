@@ -34,6 +34,7 @@ export function turnSettings(
     images: snapshot.imageGenerationAvailable,
     longWorkAsk: settings?.longWorkAsk === true,
     effortAuto: settings?.effortAuto !== false,
+    codeExecution: settings?.codeExecution ?? "auto",
   };
 }
 

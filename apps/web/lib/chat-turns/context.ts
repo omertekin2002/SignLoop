@@ -18,6 +18,10 @@ import {
   getRecentChatMessagesForThreadForUser,
   type ChatMessageRecord,
 } from "@/lib/server-db";
+import { turnPythonEnabled } from "@/lib/chat-runs/policy";
+import { workspaceImage } from "@/lib/python-workspace/image";
+import { pythonNote } from "@/lib/python-workspace/note";
+import { workspaceStore } from "@/lib/python-workspace/store";
 import { addedPrompt } from "./inbox";
 import { TURN_NOTE } from "./note";
 import type { TurnInput, TurnOwner, TurnSetup } from "./types";
@@ -35,7 +39,7 @@ export type TurnContext = {
 export type TurnSettings = Pick<
   TurnSetup,
   "personality" | "primaryModel" | "imageInput" | "images" | "longWorkAsk" | "effortAuto"
->;
+> & { codeExecution?: "auto" | "ask" | "off" };
 
 /** Whether an uploaded file or a contract has reached this chat, the question included. */
 async function isPrivateThread(owner: TurnOwner): Promise<boolean> {
@@ -45,6 +49,10 @@ async function isPrivateThread(owner: TurnOwner): Promise<boolean> {
        m.metadata_json->>'contractEvidenceInvalid'='true' OR m.metadata_json ? 'focusContractId'
        OR coalesce(m.metadata_json->'contractEvidence','[]'::jsonb) NOT IN ('[]'::jsonb,'null'::jsonb)
        OR (m.role='user' AND coalesce(m.metadata_json->'files','[]'::jsonb) NOT IN ('[]'::jsonb,'null'::jsonb)))
+     UNION ALL SELECT 1 FROM chat_workspace_files f JOIN chat_threads t ON t.id=f.thread_id
+       WHERE t.id=$1 AND t.user_id=$2 AND f.private
+     UNION ALL SELECT 1 FROM chat_sandbox_sessions s JOIN chat_threads t ON t.id=s.thread_id
+       WHERE t.id=$1 AND t.user_id=$2 AND s.private
      LIMIT 1`,
     [owner.threadId, owner.userId],
   );
@@ -53,15 +61,19 @@ async function isPrivateThread(owner: TurnOwner): Promise<boolean> {
 
 async function newSetup(
   owner: TurnOwner,
-  settings: TurnSettings,
+  { codeExecution = "auto", ...settings }: TurnSettings,
 ): Promise<TurnSetup> {
   const [focus, plan, privateThread] = await Promise.all([
     getChatThreadFocusForUser(owner.userId, owner.threadId),
     getChatThreadPlanForUser(owner.userId, owner.threadId),
     isPrivateThread(owner),
   ]);
+  const image = turnPythonEnabled(owner.userId) ? workspaceImage() : null;
   return {
     ...settings,
+    ...(image && codeExecution !== "off"
+      ? { python: { mode: codeExecution, note: pythonNote(image, workspaceStore() !== null) } }
+      : {}),
     focus: focus?.contract ?? null,
     plan: plan ?? null,
     privateThread,

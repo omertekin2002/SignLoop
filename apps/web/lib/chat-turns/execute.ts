@@ -117,6 +117,29 @@ export async function executeWrite(
 }
 
 /**
+ * The owner allowed Python for this reply. Null means that its cells may run now: each has its own
+ * journal (python-workspace/cell.ts), so this may be asked again after a loss.
+ */
+export async function allowPython(
+  lease: TurnLease,
+  call: ApprovedCall,
+): Promise<Outcome | null> {
+  return runTransaction(async (db) => {
+    const row = await lockHeldTurn(db, lease);
+    const action = await lockApproved(db, row, call);
+    if (!action || action.tool !== "python") return { result: UNVERIFIED, effect: null };
+    if (action.state === "succeeded" && action.approved === true) return null;
+    if (action.state !== "pending") return settledOutcome(action) ?? { result: UNVERIFIED, effect: null };
+    await db.query(
+      `UPDATE chat_run_actions SET state='succeeded',receipt_json='{"kind":"turn-python-v1"}',updated_at=clock_timestamp()
+       WHERE run_id=$1 AND id=$2`,
+      [row.id, action.id],
+    );
+    return null;
+  });
+}
+
+/**
  * Take the right to send one approved outside request, saved before it leaves: a request whose host
  * is lost afterwards is never sent again. Null means that it may be sent now, once.
  */
