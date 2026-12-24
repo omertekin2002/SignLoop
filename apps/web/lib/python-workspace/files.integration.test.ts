@@ -327,6 +327,8 @@ database("workspace files", () => {
     const next = hostOf(await suite.turn(turn.owner));
     const { result } = await next.run('print(Path("before.txt").read_text())');
     expect(result.stdout).toContain("mine");
+    // Number 2 went with the contract. An older answer may still name its chart, so it is not given again.
+    expect((await cellsOf(turn.owner.threadId)).map(({ seq }) => seq)).toEqual([1, 3]);
     const live = (await sessionsOf(turn.owner.threadId)).find(({ state }) => state === "ready")!;
     expect(live.name).not.toBe(warm!.name);
     expect([...fakeControl.machines.get(live.name)!.work.keys()].filter((path) => !path.startsWith("."))).toEqual(["before.txt"]);

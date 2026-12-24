@@ -10,7 +10,7 @@ import {
 } from "../../db/migrations.js";
 import { insertRow } from "./test-turns";
 
-// Migrations 044-048 applied to a database that stopped at 043 and holds rows of every kind, then
+// Migrations 044-049 applied to a database that stopped at 043 and holds rows of every kind, then
 // used by the statements the build before them sends: the deploy, and a code rollback after it.
 // Works in a database of its own beside the disposable one, because it needs an old schema.
 
@@ -25,6 +25,7 @@ const NEW = [
   "046_chat_deliverables.sql",
   "047_chat_preferences.sql",
   "048_chat_queue_level.sql",
+  "049_chat_cell_numbers.sql",
 ];
 const name = "signloop_upgrade_" + randomBytes(6).toString("hex");
 const tables = [

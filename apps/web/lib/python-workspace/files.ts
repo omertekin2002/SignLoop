@@ -184,11 +184,13 @@ export const NO_SPACE = "no_space";
 /**
  * Decides which files there is room for, and reserves an object key for each large one with a
  * clean-up intent. The intent counts against the total from this moment, so two chats cannot both
- * take the last of it. Whatever is not saved afterwards is deleted by that intent.
+ * take the last of it. Whatever is not saved afterwards is deleted by that intent. `staged`: the
+ * file is stored a second time until it is whole, so there must be room for both.
  */
 export async function reserveSpace<T extends Candidate>(
   threadId: string,
   files: readonly T[],
+  staged?: (object: { key: string; intent: string }, size: number) => string[],
 ): Promise<{ taken: (T & { object: { key: string; intent: string } | null })[]; refused: T[] }> {
   return runTransaction(async (db) => {
     await lockWorkspaceAdmission(db);
@@ -204,7 +206,7 @@ export async function reserveSpace<T extends Candidate>(
       const large = file.size > FILES.inlineBytes;
       if (
         file.size > left.thread ||
-        (large && file.size > left.total) ||
+        (large && file.size * (staged ? 2 : 1) > left.total) ||
         (!known.has(file.path) && left.files < 1)
       ) {
         refused.push(file);
@@ -212,8 +214,14 @@ export async function reserveSpace<T extends Candidate>(
       }
       left.thread -= file.size;
       if (!known.has(file.path)) left.files -= 1;
-      if (large) left.total -= file.size;
-      taken.push({ ...file, object: large ? await reserveObject(db, file.size) : null });
+      if (large) left.total -= file.size * (staged ? 2 : 1);
+      const object = large ? await reserveObject(db, file.size) : null;
+      if (object && staged)
+        await db.query(
+          "INSERT INTO storage_deletions(storage_key,backend,available_at) SELECT key,'r2',now()+interval '1 hour' FROM unnest($1::text[]) AS key",
+          [staged(object, file.size)],
+        );
+      taken.push({ ...file, object });
     }
     return { taken, refused };
   });

@@ -29,7 +29,11 @@ const GONE = "This upload is no longer open. Attach the file again.";
 
 /** Types whose text a reply can also read without Python. */
 const ENDINGS = new Set([".csv", ".xlsx", ".json", ".xml", ".pptx", ".zip", ".txt", ".md", ".pdf", ".docx", ".py"]);
-const partKey = (id: string, part: number) => `up/${id}/${part}`;
+const sizeOf = (key: string) => Number(key.split(".").at(-1));
+/** The bytes of one part of a file of this size. */
+const partSize = (size: number, part: number) => Math.min(FILES.uploadPartBytes, size - part * FILES.uploadPartBytes);
+/** Ends with the size it was reserved for, as every object's key does, so it counts against the total. */
+const partKey = (id: string, part: number, reserved: number) => `up/${id}/${part}.${partSize(reserved, part)}`;
 
 function requireStore(userId: string) {
   // BLOB_KEY_PREFIX marks a hosted trial, whose objects must all sit in one folder of another store.
@@ -52,7 +56,7 @@ export async function beginUpload(owner: Owner, name: string, size: number) {
   const { taken } = await reserveSpace(owner.threadId, [
     // Small ones are kept inline, but their upload is staged like any other.
     { path: `uploads/${randomUUID()}`, size: Math.max(size, FILES.inlineBytes + 1) },
-  ]);
+  ], ({ intent }, reserved) => Array.from({ length: parts(reserved) }, (_, part) => partKey(intent, part, reserved)));
   const object = taken[0]?.object;
   if (!object) throw new UploadError("There is no room left for this file. Delete a chat with large files first.", 507);
   await runTransaction(async (db) => {
@@ -77,17 +81,11 @@ async function openUpload({ userId, threadId }: Owner, id: string): Promise<{ ke
 
 export async function putPart(owner: Owner, id: string, part: number, data: Buffer, signal?: AbortSignal) {
   const store = requireStore(owner.userId);
-  await openUpload(owner, id);
-  if (!Number.isSafeInteger(part) || part < 0 || part >= parts(FILES.uploadBytes) || !data.length || data.length > FILES.uploadPartBytes)
+  const reserved = sizeOf((await openUpload(owner, id)).key);
+  // Room for each part, and the intent that deletes it, was saved when the upload began.
+  if (!Number.isSafeInteger(part) || part < 0 || part >= parts(reserved) || !data.length || data.length > partSize(reserved, part))
     throw new UploadError("This part of the file is not valid.");
-  const key = partKey(id, part);
-  // Saved before the bytes, so an upload that is given up leaves nothing behind.
-  await sql.query(
-    `INSERT INTO storage_deletions(storage_key,backend,available_at) SELECT $1,'r2',now()+interval '1 hour'
-     WHERE NOT EXISTS (SELECT 1 FROM storage_deletions WHERE storage_key=$1)`,
-    [key],
-  );
-  await store.put(key, data, signal);
+  await store.put(partKey(id, part, reserved), data, signal);
 }
 
 /** What a reply can read of the file without Python, and a word about what it cannot. */
@@ -132,9 +130,11 @@ export async function finishUpload(
   const { size } = about;
   const name = chatFileName(about.name);
   if (!Number.isSafeInteger(size) || size < 1 || size > FILES.uploadBytes) throw new UploadError("Attach a non-empty file up to 32 MB.", 413);
+  const reserved = sizeOf(key);
+  if (size > reserved) throw new UploadError(GONE, 409);
   const pieces: Buffer[] = [];
   for (let part = 0; part < parts(size); part += 1) {
-    const piece = await store.get(partKey(id, part), signal);
+    const piece = await store.get(partKey(id, part, reserved), signal);
     if (!piece) throw new UploadError("A part of the file is missing. Attach it again.", 409);
     pieces.push(piece);
   }
@@ -149,8 +149,6 @@ export async function finishUpload(
     throw new UploadError(error instanceof RefusedFile ? error.message : "This file cannot be opened.", 422);
   }
   const inline = size <= FILES.inlineBytes;
-  // The key names the size it was reserved for, so a file may be smaller than it said, never larger.
-  if (!inline && size > Number(key.split(".").at(-1))) throw new UploadError(GONE, 409);
   if (!inline) await store.put(key, data, signal);
   const fileId = randomUUID();
   const digest = digestOf(data);

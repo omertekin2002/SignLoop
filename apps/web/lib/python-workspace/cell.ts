@@ -167,9 +167,10 @@ async function journal(request: CellRequest, context: CellContext): Promise<Jour
     )
       return { kind: "refused", error: "This exact code has failed the same way several times. Change the approach." };
     const inserted = await db.query<CellRow>(
-      `INSERT INTO chat_python_cells(thread_id,run_id,turn_id,tool_call_id,logical_step,cell_index,input_digest,base_revision,seq,code,description,status,elapsed_ms)
+      `WITH next AS (UPDATE chat_threads SET python_cell_seq=python_cell_seq+1 WHERE id=$1 RETURNING python_cell_seq AS seq)
+       INSERT INTO chat_python_cells(thread_id,run_id,turn_id,tool_call_id,logical_step,cell_index,input_digest,base_revision,seq,code,description,status,elapsed_ms)
        SELECT $1,$2,$3,left($4,200),$5,$6,$7,(SELECT count(*) FROM chat_workspace_files WHERE thread_id=$1)::integer,
-         coalesce(max(seq),0)+1,$8,$9,'pending',$10::integer*1000 FROM chat_python_cells WHERE thread_id=$1
+         next.seq,$8,$9,'pending',$10::integer*1000 FROM next
        RETURNING id, seq, status, session_id AS "sessionId", input_digest AS digest`,
       [
         run.threadId,
