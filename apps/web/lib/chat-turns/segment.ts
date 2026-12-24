@@ -176,7 +176,7 @@ export async function saveWork(
   extra: Partial<Omit<CheckpointWrite, "work" | "events" | "bodies">> = {},
 ) {
   await input.writer.commit(async (events) => {
-    const { seq, inbox } = await input.checkpoint({
+    const { seq, inbox, planStarted } = await input.checkpoint({
       work,
       events,
       bodies,
@@ -185,6 +185,7 @@ export async function saveWork(
       ...extra,
     });
     work.checkpoint!.throughSeq = seq;
+    if (extra.startPlan) work.longWork = { ...work.longWork, started: Boolean(planStarted) };
     input.session.inbox = inbox;
     return seq;
   });
@@ -272,7 +273,17 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   let deferred: DeferredCall[] = [];
   let questions: { callId: string; question: AskedQuestion }[] = [];
   const longWork = { ...session.work.longWork };
-  const mayStart = setup.longWorkAsk ? () => countLongWork(longWork) : undefined;
+  /** Kept outside the step as well: a step that is given up and runs again gets nothing back. */
+  const spend = (change: Partial<Pick<TurnWork, "usage" | "longWork">>) => {
+    session.work = { ...session.work, ...change };
+  };
+  const mayStart = setup.longWorkAsk
+    ? () => {
+        const refusal = countLongWork(longWork);
+        spend({ longWork: { ...longWork } });
+        return refusal;
+      }
+    : undefined;
   const { sending } = session;
   session.sending = [];
   session.heard = session.work.consumedInbox;
@@ -406,8 +417,13 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     for (const file of files)
       emit({ type: "file", file: savedChatFile(file, lease.threadId) });
     if (imageLinks) emit({ type: "delta", step: step + 1, text: imageLinks });
-    // A model can end without a word after narrating its last tool call.
-    const narration = session.turn.commentary.at(-1)?.text;
+    // A model can end without a word after narrating its last tool call. A note without a call is an
+    // answer that a message or a check replaced, and must not come back.
+    const last = session.turn.commentary.at(-1);
+    const narration =
+      last && session.turn.toolActivity.some((item) => item.step === last.step)
+        ? last.text
+        : undefined;
     if (!toolStep && !session.turn.answerText.trim() && narration)
       emit({ type: "revision", text: narration });
 
@@ -633,16 +649,17 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         httpFetches: TURN_LIMITS.httpFetches - usage.httpFetches,
         images: TURN_LIMITS.images - usage.images,
         onUse: (call) => {
-          usage[
-            (
-              {
-                search: "searches",
-                url_read: "pageReads",
-                http_fetch: "httpFetches",
-                image: "images",
-              } as const
-            )[call]
-          ] += 1;
+          const kind = (
+            {
+              search: "searches",
+              url_read: "pageReads",
+              http_fetch: "httpFetches",
+              image: "images",
+            } as const
+          )[call];
+          usage[kind] += 1;
+          const used = session.work.usage;
+          spend({ usage: { ...used, [kind]: used[kind] + 1 } });
         },
       },
       injectMessages: inject,

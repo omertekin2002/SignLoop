@@ -69,19 +69,15 @@ export async function resolvePending(
   const results = new Map<string, unknown>();
   const effects: TurnEffect[] = [];
   const sending: TurnSession["sending"] = [];
-  const notes: string[] = [];
+  let startPlan: string | undefined;
   let { longWork } = work;
   for (const call of pending.calls) {
     input.signal.throwIfAborted();
     const action = actions.get(call.id);
     if (call.kind === "plan") {
-      const started =
-        action?.state === "pending" &&
-        action.approved === true &&
-        (await startPlan(lease.id, call.id));
-      if (started) notes.push(APPROVED_PLAN_NOTE);
+      if (action?.state === "pending" && action.approved === true) startPlan = call.id;
       longWork =
-        started || action?.state === "succeeded"
+        startPlan || action?.state === "succeeded"
           ? { ...longWork, started: true }
           : action?.state === "denied" && session.turn.plan
             ? { ...longWork, declined: planDigest(session.turn.plan) }
@@ -164,7 +160,7 @@ export async function resolvePending(
         : {}),
     },
   };
-  await saveWork(input, next, bodies);
+  await saveWork(input, next, bodies, { startPlan });
   const { pending: open, ...rest } = next.checkpoint!;
   session.work = { ...next, checkpoint: rest };
   session.inFlight = open ?? null;
@@ -173,18 +169,8 @@ export async function resolvePending(
     messages: resolveCalls(session.saved.messages, results),
   };
   session.sending = sending;
-  session.notes.push(...notes);
+  if (startPlan && next.longWork.started) session.notes.push(APPROVED_PLAN_NOTE);
   return "resolved";
-}
-
-/** False when a message withdrew the plan after its approval was read: then it does not start. */
-async function startPlan(runId: string, id: string): Promise<boolean> {
-  const { rowCount } = await sql.query(
-    `UPDATE chat_run_actions SET state='succeeded',updated_at=clock_timestamp()
-     WHERE run_id=$1 AND id=$2 AND state='pending' AND approved`,
-    [runId, id],
-  );
-  return Boolean(rowCount);
 }
 
 /**

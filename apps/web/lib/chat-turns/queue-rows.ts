@@ -88,6 +88,29 @@ export async function removeQueued(
   return true;
 }
 
+/** Remembers, with the chat's newest turn, that its owner took a message out of the line, so that a
+ * late repeat of the request that added it does not add it again. */
+export async function markTaken(db: Db, threadId: string, id: string) {
+  await db.query(
+    `WITH counted AS (UPDATE chat_runs SET command_seq=command_seq+1 WHERE id=(
+         SELECT id FROM chat_runs WHERE thread_id=$1 AND runtime_version>=4 ORDER BY created_at DESC, id LIMIT 1)
+       AND NOT EXISTS (SELECT 1 FROM chat_run_commands c WHERE c.run_id=chat_runs.id AND c.command_id=$2)
+       RETURNING id, command_seq, state_version)
+     INSERT INTO chat_run_commands(run_id,command_id,seq,digest,body,applied_version)
+     SELECT id,$2,command_seq,'taken','{"type":"queue_taken"}',state_version FROM counted`,
+    [threadId, id],
+  );
+}
+
+export async function wasTaken(db: Db, threadId: string, id: string): Promise<boolean> {
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM chat_run_commands c JOIN chat_runs r ON r.id=c.run_id
+     WHERE r.thread_id=$1 AND c.command_id=$2 AND c.body->>'type'='queue_taken'`,
+    [threadId, id],
+  );
+  return Boolean(rowCount);
+}
+
 /** Says why the first message waits, and when to try again. Without a time only its owner sends it. */
 export async function blockHead(
   db: Db,

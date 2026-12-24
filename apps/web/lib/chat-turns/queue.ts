@@ -23,8 +23,10 @@ import { QUEUE_RETRY_SECONDS } from "./limits";
 import {
   blockHead,
   insertQueued,
+  markTaken,
   readQueue,
   removeQueued,
+  wasTaken,
 } from "./queue-rows";
 import { endOwnerWait } from "./settle";
 import { lockTurn } from "./store";
@@ -79,6 +81,7 @@ const announce = (db: VercelPoolClient, live: { id: string; turn: boolean } | nu
   live?.turn ? appendLocked(db, live.id, [{ type: "queue" }]) : undefined;
 
 export type QueueResult =
+  /** `idle`: nothing is worked on, so the first message may be sent now. */
   | { kind: "saved"; queue: QueuedMessage[]; idle: boolean }
   /** The message now belongs to the reply being worked on. */
   | {
@@ -105,7 +108,14 @@ export async function changeQueue(
           "SELECT 1 FROM chat_runs WHERE thread_id=$1 AND turn_id=$2",
           [threadId, commandId],
         );
-        if (sent || before.some((item) => item.id === commandId)) break;
+        const waits = before.some((item) => item.id === commandId);
+        if (sent || waits || (await wasTaken(db, threadId, commandId)))
+          // A repeat is not a new wish to send: it leaves a stopped line stopped.
+          return {
+            kind: "saved",
+            queue: before,
+            idle: !live && before[0]?.blocked !== "stopped",
+          };
         const files: ChatFileInfo[] = await readFiles(db, threadId, command.files);
         if (!(await insertQueued(db, threadId, { id: commandId, text: command.text, files })))
           throw new TurnError("queue_full");
@@ -125,7 +135,12 @@ export async function changeQueue(
       }
       case "queue_delete":
         // Deleted before, or sent meanwhile: either way it no longer waits.
-        await removeQueued(db, threadId, command.itemId);
+        if (await removeQueued(db, threadId, command.itemId)) {
+          await markTaken(db, threadId, command.itemId);
+          // The stop was meant for the whole line, not for its first message.
+          if (before[0]?.id === command.itemId && before[0].blocked === "stopped")
+            await blockHead(db, threadId, "stopped");
+        }
         break;
       case "queue_send_now": {
         const item = before.find((queued) => queued.id === command.itemId);
@@ -146,6 +161,7 @@ export async function changeQueue(
           return { kind: "saved", queue: await readQueue(db, threadId), idle: true };
         }
         await removeQueued(db, threadId, item.id);
+        await markTaken(db, threadId, item.id);
         await addMessage(db, row, item.text);
         await announce(db, live);
         const { resume } =
@@ -196,7 +212,8 @@ export async function promoteHead(
     return await runTransaction(async (db) => {
       if (await lockQueue(db, owner)) return null;
       const item = (await readQueue(db, owner.threadId))[0];
-      if (!item) return null;
+      // Read under the lock: another promotion may have sent one, and its owner stopped that.
+      if (!item || (host === "background" && item.blocked === "stopped")) return null;
       head = item.id;
       const accepted = await acceptInTransaction(db, owner, item.id, submissionOf(item), {
         queued: true,
@@ -213,7 +230,7 @@ export async function promoteHead(
       await runTransaction(async (db) => {
         await lockQueue(db, owner);
         const first = (await readQueue(db, owner.threadId))[0];
-        if (first?.id === head)
+        if (first?.id === head && (host === "request" || first.blocked !== "stopped"))
           await blockHead(db, owner.threadId, block.reason, block.retryAt);
       });
     throw error;
@@ -221,8 +238,11 @@ export async function promoteHead(
 }
 
 /** After a reply ended: send the next message in the background, or leave it to the open page when
- * there is no background work. Never throws. */
-export async function promoteNext(owner: TurnOwner): Promise<void> {
+ * there is no background work. `mayGoOn` turns false when a sweep's time is up. Never throws. */
+export async function promoteNext(
+  owner: TurnOwner,
+  mayGoOn: () => boolean = () => true,
+): Promise<void> {
   try {
     await ensureSchema();
     const { rows } = await sql.query<{ stopped: boolean }>(
@@ -230,16 +250,19 @@ export async function promoteNext(owner: TurnOwner): Promise<void> {
        WHERE thread_id=$1 AND position=0`,
       [owner.threadId],
     );
-    if (!rows[0] || rows[0].stopped) return;
+    if (!rows[0] || rows[0].stopped || !mayGoOn()) return;
     if (!turnHandoffEnabled(owner.userId)) {
       await runTransaction(async (db) => {
-        if (!(await lockQueue(db, owner)))
+        if (await lockQueue(db, owner)) return;
+        const [first] = await readQueue(db, owner.threadId);
+        if (first && first.blocked !== "stopped")
           await blockHead(db, owner.threadId, "handoff_off");
       });
       return;
     }
     const accepted = await promoteHead(owner, "background");
-    if (!accepted) return;
+    // Without a host the turn is due, so the next sweep starts one.
+    if (!accepted || !mayGoOn()) return;
     const { dispatchTurn } = await import("./dispatch");
     await Promise.all([armRecovery(accepted.lease), dispatchTurn(accepted.lease.id)]);
   } catch (error) {
@@ -256,7 +279,10 @@ export async function afterTurn(owner: TurnOwner): Promise<void> {
 }
 
 /** Send the messages whose time has come in chats where nothing runs, with no page open. */
-export async function promoteDueQueues(limit: number): Promise<void> {
+export async function promoteDueQueues(
+  limit: number,
+  mayGoOn: () => boolean,
+): Promise<void> {
   const owners = turnHandoffOwners();
   if (!owners.length) return;
   const { rows } = await sql.query<TurnOwner>(
@@ -267,5 +293,8 @@ export async function promoteDueQueues(limit: number): Promise<void> {
      ORDER BY q.next_wake_at NULLS FIRST, q.created_at LIMIT $2`,
     [owners, limit],
   );
-  for (const owner of rows) await promoteNext(owner);
+  for (const owner of rows) {
+    if (!mayGoOn()) return;
+    await promoteNext(owner, mayGoOn);
+  }
 }

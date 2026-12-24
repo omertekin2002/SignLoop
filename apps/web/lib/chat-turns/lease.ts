@@ -95,9 +95,16 @@ export type CheckpointWrite = {
   actions?: readonly NewAction[];
   /** Approved requests whose results are in this step. */
   sent?: readonly { id: string; ok: boolean }[];
+  /** The approved plan that starts with this checkpoint, whose work already says so. */
+  startPlan?: string;
 };
 /** What the turn's log and inbox had reached when the checkpoint was saved. */
-export type Saved = { seq: number; inbox: number };
+export type Saved = {
+  seq: number;
+  inbox: number;
+  /** False when a message withdrew the plan after its approval was read: it did not start. */
+  planStarted?: boolean;
+};
 
 /** A contract this turn read was deleted while it worked. */
 export class TurnContractError extends Error {
@@ -115,8 +122,9 @@ export async function checkpointTurn(
   lease: TurnLease,
   write: CheckpointWrite,
 ): Promise<Saved> {
-  const { work, events, bodies, files, images, actions = [], sent = [] } = write;
-  const save = async (db: Pick<VercelPoolClient, "query">) => {
+  const { events, bodies, files, images, actions = [], sent = [], startPlan } = write;
+  let { work } = write;
+  const save = async (db: Pick<VercelPoolClient, "query">): Promise<Saved> => {
     const { rows } = await db.query<Saved>(
       `WITH saved AS (UPDATE chat_runs r SET previous_work=work_json, event_seq=event_seq+$3::integer,
            work_json=jsonb_set($5::jsonb,'{checkpoint,throughSeq}',to_jsonb(event_seq+$3::integer)),
@@ -145,7 +153,8 @@ export async function checkpointTurn(
     !files.length &&
     !images.length &&
     !actions.length &&
-    !sent.length
+    !sent.length &&
+    !startPlan
   )
     return save(sql);
   return runTransaction(async (db) => {
@@ -161,6 +170,19 @@ export async function checkpointTurn(
       );
       if (rows[0]!.n !== work.contracts.length) throw new TurnContractError();
     }
+    let planStarted: boolean | undefined;
+    if (startPlan) {
+      // Together with the checkpoint: until a host has saved that it started, a message can still
+      // withdraw it.
+      await lockHeldTurn(db, lease);
+      const { rowCount } = await db.query(
+        `UPDATE chat_run_actions SET state='succeeded',updated_at=clock_timestamp()
+         WHERE run_id=$1 AND id=$2 AND state='pending' AND approved`,
+        [lease.id, startPlan],
+      );
+      planStarted = Boolean(rowCount);
+      if (!planStarted) work = { ...work, longWork: { ...work.longWork, started: false } };
+    }
     const saved = await save(db);
     await insertActions(db, lease.id, actions);
     await finishOutbound(db, lease.id, sent);
@@ -174,7 +196,7 @@ export async function checkpointTurn(
         "INSERT INTO chat_files(id,thread_id,filename,media_type,file_data,text_content) VALUES ($1,$2,$3,$4,decode($5,'base64'),$6)",
         [file.id, lease.threadId, file.name, file.mediaType, file.data, file.text],
       );
-    return saved;
+    return { ...saved, planStarted };
   });
 }
 

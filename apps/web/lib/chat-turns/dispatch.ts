@@ -144,7 +144,7 @@ export async function parkDispatch(
       );
       return;
     }
-    const work = chargeLoss(row);
+    const work = await chargeLoss(db, row);
     await closeAttempt(db, row, "uncertain");
     await waitLocked(db, row, work, { reason, ...(wakeAt ? { wakeAt } : {}) });
   });
@@ -215,7 +215,7 @@ export async function wakeWaitingTurn(userId: string): Promise<void> {
 }
 
 /** Ends the turns whose owner has not answered for a day, with what they have. */
-async function endOwnerWaits(limit: number): Promise<void> {
+async function endOwnerWaits(limit: number, mayGoOn: () => boolean): Promise<void> {
   const { rows } = await sql.query<TurnOwner & { id: string }>(
     `SELECT r.id, t.id AS "threadId", t.user_id AS "userId" FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
      WHERE r.runtime_version>=4 AND r.status='needs_input' AND r.next_wake_at<=clock_timestamp()
@@ -223,11 +223,12 @@ async function endOwnerWaits(limit: number): Promise<void> {
     [limit],
   );
   for (const ref of rows) {
+    if (!mayGoOn()) return;
     const ended = await runTransaction(async (db) => {
       const row = await lockTurn(db, ref);
       return row.expired ? endOwnerWait(db, row) : null;
     });
-    if (ended) await promoteNext(ref);
+    if (ended && mayGoOn()) await promoteNext(ref, mayGoOn);
   }
 }
 
@@ -303,8 +304,11 @@ export async function recoverTurns(
       if (!open) return;
       if (claims.length < limit) break;
     }
-    await endOwnerWaits(TURN_DISPATCH.batch);
-    await promoteDueQueues(TURN_DISPATCH.batch);
+    const mayGoOn = () => open;
+    await endOwnerWaits(TURN_DISPATCH.batch, mayGoOn);
+    if (!open) return;
+    await promoteDueQueues(TURN_DISPATCH.batch, mayGoOn);
+    if (!open) return;
     Object.assign(counts, await pruneSettledTurns(500));
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
