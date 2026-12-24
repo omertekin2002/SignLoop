@@ -194,3 +194,9 @@ export async function useUpTurnTime(runId: string): Promise<void> {
 export async function pruneTurnLog(runId: string): Promise<void> {
   await withE2EDatabase((client) => client.query("DELETE FROM chat_turn_events WHERE run_id = $1", [runId]));
 }
+/** Their owner has seen every reply so far, so only what a spec does itself is new. */
+export async function seeEveryReply(ownerId: string): Promise<void> {
+  await withE2EDatabase((client) =>
+    client.query("UPDATE chat_threads SET seen_at = clock_timestamp() WHERE user_id = $1", [ownerId]),
+  );
+}

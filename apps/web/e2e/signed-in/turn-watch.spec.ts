@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { pruneTurnLog, useUpTurnTime } from "./database";
+import { pruneTurnLog, seeEveryReply, signedInOwnerId, useUpTurnTime } from "./database";
 import { open, type TaskDevice } from "./tasks";
 import {
   ask,
@@ -29,6 +29,7 @@ async function bothThemes(target: TaskDevice, where: string) {
 }
 
 test("a second device shows a chat at work, then a new reply until it is opened", async ({ turns }) => {
+  await seeEveryReply(await signedInOwnerId());
   const token = `E2E-WATCH-${Date.now()}`;
   await turns.register({ token, script: { kind: "hold", steps: [], at: "answer", answer: "The report is done." } });
   const desk = await turns.newChat({ width: 1280, theme: "dark" });
