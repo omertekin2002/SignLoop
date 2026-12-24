@@ -55,6 +55,10 @@ database("workspace routes", () => {
     expect((await post(o, { name: "Büyük tablo.csv", size: data.length, uploadId })).status).toBe(409);
     // Only the file itself stays once the parts are swept.
     await flushWorkspaceObjects();
+    expect(fakeObjects.size).toBeGreaterThan(1);
+    const { rowCount } = await db().query("UPDATE storage_deletions SET available_at=now() WHERE storage_key LIKE $1 AND available_at>now()+interval '9 minutes'", [`up/${uploadId}/%`]);
+    expect(rowCount).toBe(fakeObjects.size - 1);
+    await flushWorkspaceObjects();
     expect(fakeObjects.size).toBe(1);
     const turn = await suite.turn(o);
     const { result } = await hostOf(turn).run(`data = pd.read_csv("uploads/${body.file!.id}.csv")`);

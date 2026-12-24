@@ -102,7 +102,7 @@ it("pins what a Python workspace adds, and that it changes nothing else", async 
   const lease = { threadId: "thread" } as never;
   const tools = (saved: boolean) => [
     deferrableExtension([pythonTool({ lease, note: pythonNote(FAKE_IMAGE, saved) } as never)], () => {}),
-    workspaceExtension({ lease, images: true, takeView: () => true }),
+    workspaceExtension({ lease, recordForTurn: async () => {}, images: true, takeView: () => true }),
   ];
   const [plain, workspace, unsaved] = [await sent(), await sent(tools(true)), await sent(tools(false))];
   const added = (menu: typeof plain) =>

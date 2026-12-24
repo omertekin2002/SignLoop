@@ -120,7 +120,8 @@ export async function advanceSession(
 
 /**
  * Takes a session for one cell or its recovery, for `leaseMs`. The caller holds the turn's lock and
- * the session's, and has decided that it may. `extendMs` is what the machine's time grows by.
+ * the session's, and has decided that it may. `extendMs` is what the machine's time grows by, and
+ * `cpuMs` the most processor time it can use: that stays with the session until the cell is saved.
  */
 export async function takeSession(
   db: Db,
@@ -129,9 +130,9 @@ export async function takeSession(
 ): Promise<SessionLease> {
   const { rows } = await db.query<{ generation: number }>(
     `UPDATE chat_sandbox_sessions SET state='busy',lease_generation=lease_generation+1,
-       lease_until=${DUE("$2")},private=private OR $3,last_used_at=clock_timestamp()
+       lease_until=${DUE("$2")},private=private OR $3,cpu_reserved_ms=cpu_reserved_ms+$4::bigint,last_used_at=clock_timestamp()
      WHERE id=$1 RETURNING lease_generation::float8 AS generation`,
-    [row.id, take.leaseMs, take.private],
+    [row.id, take.leaseMs, take.private, take.cpuMs],
   );
   await db.query(`UPDATE chat_sandbox_cleanup SET due_at=greatest(due_at,${DUE("$2")}) WHERE name=$1`, [
     row.name,
@@ -153,17 +154,21 @@ export async function lockSession(db: Db, lease: SessionLease): Promise<SessionR
 
 const MAX_SYNCED_CHARACTERS = 200_000;
 
-/** After a cell: the machine is free again, with these files and this interpreter. */
+/** After a cell: the machine is free again, with these files and this interpreter. What was charged
+ * for the cell before it ran, by whichever host, is settled against what it used: once, because the
+ * reservation goes with this statement. */
 export async function releaseSession(
   db: Db,
   lease: SessionLease,
-  now: { epoch: number; synced: Record<string, string>; cpuMs: number; reservedCpuMs: number },
+  now: { epoch: number; synced: Record<string, string>; cpuMs: number },
 ) {
   const synced = JSON.stringify(now.synced);
-  await db.query(
-    `WITH freed AS (UPDATE chat_sandbox_sessions SET state='ready',lease_until=NULL,kernel_epoch=$3,synced_json=$4,
-         cpu_ms=cpu_ms+$5::bigint,last_used_at=clock_timestamp() WHERE id=$1 AND lease_generation=$2 RETURNING name)
-     UPDATE chat_sandbox_cleanup c SET due_at=${DUE("$6")} FROM freed WHERE c.name=freed.name`,
+  const { rows } = await db.query<{ reserved: number }>(
+    `WITH held AS (SELECT id, cpu_reserved_ms AS reserved FROM chat_sandbox_sessions WHERE id=$1 AND lease_generation=$2 FOR UPDATE),
+       freed AS (UPDATE chat_sandbox_sessions s SET state='ready',lease_until=NULL,kernel_epoch=$3,synced_json=$4,
+         cpu_ms=cpu_ms+$5::bigint,cpu_reserved_ms=0,last_used_at=clock_timestamp() FROM held WHERE s.id=held.id RETURNING s.name, held.reserved),
+       due AS (UPDATE chat_sandbox_cleanup c SET due_at=${DUE("$6")} FROM freed WHERE c.name=freed.name)
+     SELECT reserved::float8 AS reserved FROM freed`,
     [
       lease.id,
       lease.generation,
@@ -174,28 +179,30 @@ export async function releaseSession(
       WORKSPACE.idleMs + WORKSPACE.cleanupSlackMs,
     ],
   );
-  await addUsage(db, { vm_cpu_ms: Math.min(0, now.cpuMs - now.reservedCpuMs) });
+  if (rows[0]) await addUsage(db, { vm_cpu_ms: now.cpuMs - rows[0].reserved });
 }
 
 /**
- * Ends a session. From this commit on nothing can be saved from its machine. The machine itself is
- * removed now if the service answers, and by the sweep otherwise. Cells it was running are uncertain.
+ * Ends a session, unless somebody has taken it since the caller read `generation`. From this commit
+ * on nothing can be saved from its machine. The machine itself is removed now if the service answers,
+ * and by the sweep otherwise. Cells it was running are uncertain, and what was charged for them stays.
  */
 export async function retireSession(
   session: Pick<SessionRow, "id" | "name">,
   reason: string,
-  options: { acceptAbsent?: boolean; generation?: number } = {},
+  generation: number,
+  acceptAbsent = false,
 ): Promise<void> {
   const { rowCount } = await sql.query(
     `WITH ended AS (UPDATE chat_sandbox_sessions SET state='stopping',lease_until=NULL,lease_generation=lease_generation+1,stop_reason=$2
-         WHERE id=$1 AND state NOT IN ('gone','lost') AND ($3::bigint IS NULL OR lease_generation=$3) RETURNING id, name),
+         WHERE id=$1 AND state NOT IN ('gone','lost') AND lease_generation=$3 RETURNING id, name),
        cells AS (UPDATE chat_python_cells c SET status='unknown',finished_at=clock_timestamp() FROM ended
          WHERE c.session_id=ended.id AND c.status='running')
      UPDATE chat_sandbox_cleanup c SET due_at=clock_timestamp() FROM ended WHERE c.name=ended.name`,
-    [session.id, reason, options.generation ?? null],
+    [session.id, reason, generation],
   );
-  if (!rowCount && options.generation !== undefined) return;
-  if (await removeWorkspaceMachine(session.name, options.acceptAbsent ?? false))
+  if (!rowCount) return;
+  if (await removeWorkspaceMachine(session.name, acceptAbsent))
     await sessionRemoved(session.name);
   else
     // The chat may have another machine at once. The intent still removes this one.

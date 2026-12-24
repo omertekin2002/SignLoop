@@ -25,7 +25,7 @@ const NEW = [
   "046_chat_deliverables.sql",
   "047_chat_preferences.sql",
   "048_chat_queue_level.sql",
-  "049_chat_cell_numbers.sql",
+  "049_chat_workspace_counters.sql",
 ];
 const name = "signloop_upgrade_" + randomBytes(6).toString("hex");
 const tables = [

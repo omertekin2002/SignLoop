@@ -124,7 +124,14 @@ export type PendingCall = {
 };
 export type PendingBatch = { batch: number; calls: PendingCall[] };
 
-export type DeferredCall = { callId: string; tool: string; input: unknown };
+export type DeferredCall = {
+  callId: string;
+  tool: string;
+  input: unknown;
+  /** How many calls of its step before it do the same (DeferrableTool.same). Absent when that does not
+   * matter to its tool, and in checkpoints of earlier builds. */
+  occurrence?: number;
+};
 
 /** chat_runs.work_json of a unified turn. */
 export type TurnWork = {

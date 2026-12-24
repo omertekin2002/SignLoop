@@ -17,6 +17,11 @@ import { readWorkbook } from "./workbook";
 // Attachments for the workspace, up to 32 MB: larger than one request may be, so the page sends them in
 // parts through the server, which alone reaches the store. An upload belongs to one saved chat of its
 // owner and can be finished once. Until then everything it stored is due for deletion within the hour.
+//
+// A request that was given up on may still write its part, minutes later. So an intent must outlive
+// every write that may be on its way: an upload takes nothing more once its own is due within
+// IN_FLIGHT, and its parts stay due for that long after it was finished. No request lives half
+// as long.
 
 export class UploadError extends Error {
   constructor(message: string, readonly status: 400 | 404 | 409 | 413 | 422 | 507 = 400) {
@@ -59,12 +64,11 @@ export async function beginUpload(owner: Owner, name: string, size: number) {
   ], ({ intent }, reserved) => Array.from({ length: parts(reserved) }, (_, part) => partKey(intent, part, reserved)));
   const object = taken[0]?.object;
   if (!object) throw new UploadError("There is no room left for this file. Delete a chat with large files first.", 507);
-  await runTransaction(async (db) => {
-    await lockThread(db, owner);
-    await db.query("INSERT INTO chat_thread_uploads(storage_deletion_id,thread_id) VALUES ($1,$2)", [object.intent, owner.threadId]);
-  });
   return { uploadId: object.intent, partBytes: FILES.uploadPartBytes, parts: parts(size) };
 }
+
+/** Longer than any request that may still be writing an object: Vercel ends one after 5 minutes. */
+const IN_FLIGHT = "interval '10 minutes'";
 
 /** The open upload, through its owner's own chat. */
 async function openUpload({ userId, threadId }: Owner, id: string): Promise<{ key: string }> {
@@ -72,7 +76,7 @@ async function openUpload({ userId, threadId }: Owner, id: string): Promise<{ ke
     `SELECT d.storage_key AS key FROM chat_thread_uploads u JOIN storage_deletions d ON d.id=u.storage_deletion_id
      JOIN chat_threads t ON t.id=u.thread_id
      WHERE u.storage_deletion_id=$1 AND t.id=$2 AND t.user_id=$3 AND d.backend='r2' AND d.lease_token IS NULL
-       AND d.attempts=0 AND d.available_at>now()`,
+       AND d.attempts=0 AND d.available_at>now()+${IN_FLIGHT}`,
     [id, threadId, userId],
   );
   if (!rows[0]) throw new UploadError(GONE, 409);
@@ -149,7 +153,18 @@ export async function finishUpload(
     throw new UploadError(error instanceof RefusedFile ? error.message : "This file cannot be opened.", 422);
   }
   const inline = size <= FILES.inlineBytes;
-  if (!inline) await store.put(key, data, signal);
+  // From here on nobody else can finish it. Another request would write the same object, perhaps after
+  // the file was saved with these bytes, or was deleted again.
+  const claim = randomUUID();
+  if (!inline) {
+    const claimed = await sql.query(
+      `UPDATE storage_deletions SET lease_token=$2,lease_until=available_at
+       WHERE id=$1 AND lease_token IS NULL AND attempts=0 AND available_at>now()+${IN_FLIGHT}`,
+      [id, claim],
+    );
+    if (!claimed.rowCount) throw new UploadError(GONE, 409);
+    await store.put(key, data, signal);
+  }
   const fileId = randomUUID();
   const digest = digestOf(data);
   await runTransaction(async (db) => {
@@ -160,8 +175,8 @@ export async function finishUpload(
     const consumed = await db.query(
       inline
         ? "DELETE FROM chat_thread_uploads WHERE storage_deletion_id=$1 RETURNING storage_deletion_id"
-        : "DELETE FROM storage_deletions WHERE id=$1 AND lease_token IS NULL AND attempts=0 RETURNING id",
-      [id],
+        : "DELETE FROM storage_deletions WHERE id=$1 AND lease_token=$2 RETURNING id",
+      inline ? [id] : [id, claim],
     );
     if (!consumed.rowCount) throw new UploadError(GONE, 409);
     if (!inline)
@@ -175,7 +190,7 @@ export async function finishUpload(
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
       [fileId, owner.threadId, name, mediaType, inline ? data : null, read.text || (inline ? " " : ""), read.warning ?? null, inline ? null : size, inline ? null : digest],
     );
-    await db.query("UPDATE storage_deletions SET available_at=now() WHERE backend='r2' AND storage_key LIKE $1 AND lease_token IS NULL", [`up/${id}/%`]);
+    await db.query(`UPDATE storage_deletions SET available_at=now()+${IN_FLIGHT} WHERE backend='r2' AND storage_key LIKE $1 AND lease_token IS NULL`, [`up/${id}/%`]);
   });
   return savedChatFile({ id: fileId, name, mediaType, size, ...(read.warning ? { warning: read.warning } : {}) }, owner.threadId);
 }

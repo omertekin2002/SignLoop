@@ -9,7 +9,7 @@ import type { TurnLease } from "@/lib/chat-turns/types";
 import { getUserSettingsByUserId } from "@/lib/server-db";
 import { isRecord } from "@/lib/utils";
 import { sql } from "@vercel/postgres";
-import { runCell, type CellAnswer } from "./cell";
+import { cellDigest, runCell, type CellAnswer, type CellContext } from "./cell";
 import { currentFiles, readWorkspaceFile, type WorkspaceFile } from "./files";
 import { CELLS, WORKSPACE } from "./limits";
 import { FILES_NOTE, IMAGE_NOTE } from "./note";
@@ -63,11 +63,18 @@ export type WorkspaceTurn = {
   isPrivate: () => boolean;
   consent: () => Promise<Consent>;
   emit: (event: CellEvent) => void;
+  onContracts: NonNullable<CellContext["onContracts"]>;
   onAnswer: (answer: CellAnswer) => void;
 };
 
 /** Everything around the code itself: starting a machine, and saving what the cell did. */
 const MARGIN_MS = WORKSPACE.setupMs + WORKSPACE.finishMs;
+
+/** The identity of a call's cell, or null for input that is none. */
+export function sameCell(input: unknown): string | null {
+  const { success, data } = pythonInput.safeParse(input);
+  return success ? cellDigest({ code: data.code, attach: data.attach ?? [], restart: data.restart === true }) : null;
+}
 
 export const pythonTool = (turn: WorkspaceTurn): DeferrableTool => ({
   name: "python",
@@ -79,7 +86,8 @@ export const pythonTool = (turn: WorkspaceTurn): DeferrableTool => ({
     isRecord(input) && typeof input.description === "string" ? clean(input.description) : "",
   needsMs: (input) => pythonInput.parse(input).timeoutSeconds * 1000 + MARGIN_MS,
   consent: turn.consent,
-  async run(input, { callId, signal, deadlineAt }) {
+  same: sameCell,
+  async run(input, { callId, signal, deadlineAt, occurrence }) {
     const { attach, restart, ...request } = pythonInput.parse(input);
     const answer = await runCell(
       { ...request, attach: attach ?? [], restart: restart === true },
@@ -91,6 +99,8 @@ export const pythonTool = (turn: WorkspaceTurn): DeferrableTool => ({
         deadlineAt,
         isPrivate: turn.isPrivate(),
         claimed: turn.claimed(),
+        occurrence,
+        onContracts: turn.onContracts,
         emit: turn.emit,
       },
     );
@@ -126,6 +136,8 @@ const markPrivate = (context: ChatToolContext) =>
 
 export function workspaceExtension(input: {
   lease: TurnLease;
+  /** Records the contracts the workspace may hold on the turn. Awaited before anything is read. */
+  recordForTurn: () => Promise<void>;
   /** False for a model that takes no pictures. */
   images: boolean;
   /** Counts one view and says whether it is within the reply's number. */
@@ -146,6 +158,7 @@ export function workspaceExtension(input: {
             hidden: z.boolean().optional(),
           }),
           execute: async ({ prefix = "", hidden = false }) => {
+            await input.recordForTurn();
             const from = prefix.replace(/^\/work\/?/, "").normalize("NFC");
             const files = (await currentFiles(threadId)).filter(
               ({ path }) => path.startsWith(from) && (hidden || !path.startsWith(".")),
@@ -177,6 +190,7 @@ export function workspaceExtension(input: {
           inputSchema: z.strictObject({ image: z.string().min(1).max(1_024) }),
           execute: async ({ image }): Promise<ViewedImage | { error: string }> => {
             if (!input.images) return { error: "The model of this reply cannot look at pictures." };
+            await input.recordForTurn();
             const file = await findImage(threadId, image);
             if (!file) return { error: "There is no such picture in this conversation's workspace." };
             if (!input.takeView())

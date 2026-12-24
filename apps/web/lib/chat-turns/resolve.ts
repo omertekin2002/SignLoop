@@ -17,7 +17,8 @@ import {
   type TurnAction,
 } from "./approvals";
 import { encodeStep, loadSteps } from "./bodies";
-import { PYTHON_DENIED } from "@/lib/python-workspace/tools";
+import { PYTHON_DENIED, sameCell } from "@/lib/python-workspace/tools";
+import { inCallOrder } from "./deferred";
 import { allowPython, claimOutbound, executeWrite } from "./execute";
 import { addedMessage, readAdded } from "./inbox";
 import { APPROVED_PLAN_NOTE } from "./note";
@@ -166,7 +167,11 @@ export async function resolvePending(
       ...checkpoint,
       steps: [...checkpoint.steps.slice(0, -1), bodies.map(({ digest }) => digest)],
       toolActivity: session.turn.toolActivity,
-      ...(allowed.length ? { deferred: [...allowed, ...(checkpoint.deferred ?? [])] } : {}),
+      ...(allowed.length ? {
+            deferred: inCallOrder([...allowed, ...(checkpoint.deferred ?? [])], last.messages, [
+              { name: "python", same: sameCell },
+            ]),
+          } : {}),
       // Until its result is saved, a sent request stays open: another host must not send it again.
       ...(sending.length
         ? {

@@ -5,16 +5,16 @@ import { lockHeldTurn } from "@/lib/chat-turns/lease";
 import { EVENT_FLUSH_MS } from "@/lib/chat-turns/limits";
 import { lockTurn } from "@/lib/chat-turns/store";
 import { TurnError, TurnFencedError, type TurnLease } from "@/lib/chat-turns/types";
+import { findContracts, linkContracts, recordContracts, type WorkspaceContract } from "./contracts";
 import {
   currentFiles,
   insertFiles,
-  linkContracts,
   linkUploads,
   newFileId,
   readWorkspaceFile,
+  releaseSpace,
   removeFiles,
   reserveSpace,
-  type AttachedContract,
   type NewFile,
   type WorkspaceFile,
 } from "./files";
@@ -86,6 +86,11 @@ export type CellContext = {
   isPrivate: boolean;
   /** Cells this step has already been given, on this host. */
   claimed: Set<string>;
+  /** For a call that was put off: how many calls with the same code came before it in its step. */
+  occurrence?: number;
+  /** Told of every contract the workspace may hold, once the turn's run names it and before any code
+   * runs. The turn's next checkpoint must name it too. */
+  onContracts?: (contracts: readonly WorkspaceContract[]) => void;
   emit: (event: CellEvent) => void;
 };
 export type CellAnswer = {
@@ -134,27 +139,36 @@ const report = (what: string, error: unknown) =>
 
 type Journal =
   | { kind: "new"; cell: CellRow; earlier: boolean }
-  | { kind: "again"; cell: CellRow }
+  | { kind: "again"; cell: CellRow; contracts: WorkspaceContract[] }
   | { kind: "refused"; error: string };
+
+/** What makes two calls the same cell. */
+export const cellDigest = ({ code, attach, restart }: Pick<CellRequest, "code" | "attach" | "restart">) =>
+  canonicalDigest([code, [...attach].sort(), restart]);
 
 /** Writes the cell down, or finds what this same call did before its last host was lost. */
 async function journal(request: CellRequest, context: CellContext): Promise<Journal> {
-  const { lease, step, callId, claimed } = context;
-  const digest = canonicalDigest([request.code, [...request.attach].sort(), request.restart]);
+  const { lease, step, claimed, occurrence } = context;
+  const callId = context.callId.slice(0, 200);
+  const digest = cellDigest(request);
   return runTransaction<Journal>(async (db) => {
     const run = await lockHeldTurn(db, lease);
-    const { rows } = await db.query<CellRow & { step: number; index: number; seconds: number; error: string | null }>(
-      `SELECT id, seq, status, session_id AS "sessionId", input_digest AS digest, logical_step AS step,
+    const { rows } = await db.query<CellRow & { callId: string; step: number; index: number; seconds: number; error: string | null }>(
+      `SELECT id, seq, tool_call_id AS "callId", status, session_id AS "sessionId", input_digest AS digest, logical_step AS step,
          cell_index AS index, coalesce(elapsed_ms,0)/1000.0::float8 AS seconds, error_json->>'line' AS error
        FROM chat_python_cells WHERE thread_id=$1 AND turn_id=$2 ORDER BY seq`,
       [run.threadId, run.turnId],
     );
-    const same = rows.find(
-      (row) => row.step === step && row.digest === digest && !claimed.has(row.id),
-    );
+    const equal = rows.filter((row) => row.step === step && row.digest === digest);
+    const free = equal.filter((row) => !claimed.has(row.id));
+    // This very call, if an earlier host began it. A step that was made again has new call ids, so
+    // then the next cell with this code. A call that was put off knows which of them it is: the ones
+    // before it may have run on another host. One saved by an earlier build does not say.
+    const place = occurrence === undefined ? free[0] : equal[occurrence];
+    const same = free.find((row) => row.callId === callId) ?? (place && free.includes(place) ? place : undefined);
     if (same) {
       claimed.add(same.id);
-      return { kind: "again", cell: same };
+      return { kind: "again", cell: same, contracts: await recordContracts(db, run) };
     }
     if (rows.length >= CELLS.perTurn)
       return { kind: "refused", error: `This reply has run its ${CELLS.perTurn} Python cells. Answer with what you have.` };
@@ -190,7 +204,12 @@ async function journal(request: CellRequest, context: CellContext): Promise<Jour
     if (!(await takeDailyCell(db, run.userId))) throw new DailyLimit();
     const cell = inserted.rows[0]!;
     claimed.add(cell.id);
-    return { kind: "new", cell, earlier: rows.some((row) => row.step === step && !claimed.has(row.id)) };
+    return {
+      kind: "new",
+      cell,
+      // The cells before a call that was put off are its own step's, and it has their results.
+      earlier: occurrence === undefined && rows.some((row) => row.step === step && !claimed.has(row.id)),
+    };
   }).catch((error: unknown): Journal => {
     if (error instanceof DailyLimit)
       return { kind: "refused", error: "Today's limit of Python cells is used up. Go on without it." };
@@ -199,11 +218,14 @@ async function journal(request: CellRequest, context: CellContext): Promise<Jour
 }
 class DailyLimit extends Error {}
 
-const endCell = (id: string, status: "refused" | "unavailable" | "unknown" | "interrupted") =>
+/** Ends a cell that never began, unless another host has the turn now. One that has begun ends only
+ * with its receipt or with its session, under the session's lease. */
+const endCell = ({ id: runId, generation }: TurnLease, id: string, status: "refused" | "unavailable" | "unknown" | "interrupted") =>
   sql.query(
-    `UPDATE chat_python_cells SET status=$2,elapsed_ms=CASE WHEN started_at IS NULL THEN 0 ELSE elapsed_ms END,
-       finished_at=clock_timestamp() WHERE id=$1 AND status IN ('pending','running')`,
-    [id, status],
+    `UPDATE chat_python_cells SET status=$2,elapsed_ms=0,finished_at=clock_timestamp()
+     WHERE id=$1 AND status='pending' AND NOT EXISTS (
+       SELECT 1 FROM chat_runs WHERE id=$3 AND completed_at IS NULL AND lease_generation<>$4)`,
+    [id, status, runId, generation],
   );
 
 // ---------------------------------------------------------------------------------------------
@@ -242,7 +264,7 @@ async function start(
     return { machine };
   } catch (error) {
     // Creation may still be under way, so a missing machine proves nothing yet.
-    await retireSession(session, "launch_failed");
+    await retireSession(session, "launch_failed", session.generation);
     context.signal.throwIfAborted();
     report("launch", error);
     const busy = error instanceof MachineError && error.kind === "busy";
@@ -289,10 +311,10 @@ async function reuse(
     if (!why) {
       const machine = await provider.attach(row.name, AbortSignal.any([context.signal, AbortSignal.timeout(8_000)]));
       if (typeof machine !== "string") return { machine };
-      await retireSession(row, machine === "gone" ? "idle" : "unreachable", { acceptAbsent: machine === "gone" });
+      await retireSession(row, machine === "gone" ? "idle" : "unreachable", row.leaseGeneration, machine === "gone");
       return null;
     }
-    await retireSession(row, why, { acceptAbsent: row.ageMs > WORKSPACE.launchGraceMs });
+    await retireSession(row, why, row.leaseGeneration, row.ageMs > WORKSPACE.launchGraceMs);
     return null;
   }
 }
@@ -301,15 +323,16 @@ type Taken = {
   session: SessionLease;
   row: SessionRow;
   private: boolean;
-  contracts: AttachedContract[];
+  /** Every contract whose text the workspace may hold. */
+  contracts: WorkspaceContract[];
   files: WorkspaceFile[];
-  reservedCpuMs: number;
   /** Variables of the chat's earlier cells are gone. */
   restarted: boolean;
   startedAt: string;
 };
 
-/** Takes the free machine for this cell and says which files it must have. */
+/** Takes the free machine for this cell and says which files it must have. A refusal attaches
+ * nothing: every reference is checked before the first contract is named in the workspace. */
 async function take(
   request: CellRequest,
   context: CellContext,
@@ -322,17 +345,11 @@ async function take(
   return runTransaction<Taken | Blocked>(async (db) => {
     const run = await lockHeldTurn(db, context.lease);
     await linkUploads(db, run.threadId);
-    const contracts = await linkContracts(db, run, contractIds);
-    if (!contracts)
+    const attached = await findContracts(db, run, contractIds);
+    if (!attached)
       return refuse("One of the attached contracts was not found, or has no text. Call list_contracts to see the ids.");
-    if (contracts.length)
-      // Deletion of a contract looks for its id here, also before the next checkpoint is saved.
-      await db.query(
-        `UPDATE chat_runs SET work_json=jsonb_set(work_json,'{contracts}',(SELECT jsonb_agg(DISTINCT id) FROM (
-           SELECT jsonb_array_elements_text(coalesce(work_json->'contracts','[]')) AS id UNION SELECT unnest($2::text[])) AS ids)) WHERE id=$1`,
-        [run.id, contracts.map(({ id }) => id)],
-      );
-    const files = (await currentFiles(run.threadId, db)).filter(({ stored }) => stored);
+    const stored = async () => (await currentFiles(run.threadId, db)).filter((file) => file.stored);
+    let files = await stored();
     for (const ref of others) {
       const id = ref.slice(ref.indexOf(":") + 1);
       const { rows } = await db.query<{ id: string }>(
@@ -345,13 +362,19 @@ async function take(
     }
     const row = await liveSession(db, run.threadId);
     if (!row || row.state !== "ready") return refuse(UNAVAILABLE);
+    if (attached.length) {
+      await linkContracts(db, run.threadId, attached);
+      files = await stored();
+    }
+    // Deletion of a contract looks for its id on the run, also before the next checkpoint is saved.
+    const contracts = await recordContracts(db, run);
     const isPrivate = context.isPrivate || row.private || contracts.length > 0 || files.some((file) => file.private);
-    const cpuMs = request.timeoutSeconds * 1000;
+    const wallMs = request.timeoutSeconds * 1000;
     const session = await takeSession(db, row, {
-      leaseMs: WORKSPACE.setupMs + cpuMs + WORKSPACE.finishMs * 2,
+      leaseMs: WORKSPACE.setupMs + wallMs + WORKSPACE.finishMs * 2,
       private: isPrivate,
       extendMs,
-      cpuMs,
+      cpuMs: wallMs * WORKSPACE.vcpus,
     });
     const previous = await db.query<{ sessionId: string | null; epoch: number | null }>(
       `SELECT session_id AS "sessionId", kernel_epoch AS epoch FROM chat_python_cells
@@ -371,7 +394,6 @@ async function take(
       private: isPrivate,
       contracts,
       files,
-      reservedCpuMs: cpuMs,
       restarted: Boolean(last && (last.sessionId !== row.id || last.epoch !== row.epoch)),
       startedAt: updated.rows[0].startedAt.toISOString(),
     };
@@ -590,6 +612,8 @@ async function collect(
   { observed, cellId }: Receipt,
   threadId: string,
   known: readonly WorkspaceFile[],
+  /** Gets the intent of every object it reserves. */
+  reserved: string[],
   signal: AbortSignal,
 ): Promise<Collected> {
   const store = workspaceStore();
@@ -632,6 +656,7 @@ async function collect(
   const space = store
     ? await reserveSpace(threadId, fresh)
     : { taken: fresh.map((file) => ({ ...file, object: null })), refused: [] };
+  reserved.push(...space.taken.flatMap(({ object }) => (object ? [object.intent] : [])));
   for (const file of space.refused) {
     change(file.path, file.change, file.size, false);
   }
@@ -759,7 +784,17 @@ type Commit = {
  * Saves the receipt and the files it brought, once and together. Null when the session was taken away
  * meanwhile: its contract was deleted, or another host went on. Then nothing is saved.
  */
-async function commit(
+async function commit(...args: SaveArguments): Promise<Commit | null> {
+  const reserved: string[] = [];
+  try {
+    return await save(reserved, ...args);
+  } finally {
+    // What was saved holds its own room now, and the rest needs none.
+    if (reserved.length) await releaseSpace(reserved).catch((error: unknown) => report("release", error));
+  }
+}
+
+type SaveArguments = [
   context: CellContext,
   request: CellRequest,
   cell: CellRow,
@@ -768,12 +803,16 @@ async function commit(
   machine: WorkspaceMachine,
   done: { receipt: Receipt; digest: string },
   extraNotes: string[],
+];
+async function save(
+  reserved: string[],
+  ...[context, request, cell, taken, staged, machine, done, extraNotes]: SaveArguments
 ): Promise<Commit | null> {
   const { threadId } = context.lease;
   const { receipt } = done;
   // Not the turn's signal: what a stopped cell did is still saved.
   const signal = AbortSignal.timeout(60_000);
-  const collected = await collect(machine, receipt, threadId, taken.files, signal);
+  const collected = await collect(machine, receipt, threadId, taken.files, reserved, signal);
   const status = statusOf(receipt);
   const error = errorOf(receipt);
   const { observed, reported } = receipt;
@@ -821,7 +860,6 @@ async function commit(
       epoch: receipt.epoch + (observed.kernelReplaced ? 1 : 0),
       synced,
       cpuMs: observed.cpuMs,
-      reservedCpuMs: taken.reservedCpuMs,
     });
     return session;
   }).catch((error: unknown) => {
@@ -916,7 +954,8 @@ async function restartNote(threadId: string, before: number): Promise<string> {
     : "Python was restarted, so earlier variables are gone. Saved files are still there.";
 }
 
-/** The last host may have been lost between the end of a cell and saving it. */
+/** The last host may have been lost between the end of a cell and saving it. Null when the cell stays
+ * uncertain, which its row then says, or when yet another host has it. */
 async function recover(
   context: CellContext,
   request: CellRequest,
@@ -927,7 +966,15 @@ async function recover(
   const taken = await runTransaction<Taken | null>(async (db) => {
     const run = await lockHeldTurn(db, lease);
     const row = await liveSession(db, run.threadId);
-    if (!row || row.id !== cell.sessionId || row.state !== "busy") return null;
+    if (!row || row.id !== cell.sessionId || row.state !== "busy") {
+      // It never began, or its session is gone. The turn is ours, so nobody else can still save it.
+      await db.query(
+        `UPDATE chat_python_cells SET status='unknown',elapsed_ms=CASE WHEN started_at IS NULL THEN 0 ELSE elapsed_ms END,
+           finished_at=clock_timestamp() WHERE id=$1 AND status IN ('pending','running')`,
+        [cell.id],
+      );
+      return null;
+    }
     const files = (await currentFiles(run.threadId, db)).filter(({ stored }) => stored);
     const session = await takeSession(db, row, {
       leaseMs: WORKSPACE.finishMs * 4,
@@ -935,7 +982,7 @@ async function recover(
       extendMs: 0,
       cpuMs: 0,
     });
-    return { session, row, private: row.private, contracts: [], files, reservedCpuMs: 0, restarted: false, startedAt: "" };
+    return { session, row, private: row.private, contracts: [], files, restarted: false, startedAt: "" };
   });
   if (!taken) return null;
   const signal = AbortSignal.any([context.signal, AbortSignal.timeout(WORKSPACE.finishMs)]);
@@ -949,7 +996,7 @@ async function recover(
   } catch (error) {
     report("recovery", error);
   }
-  await retireSession(taken.session, "uncertain", { generation: taken.session.generation });
+  await retireSession(taken.session, "uncertain", taken.session.generation);
   return null;
 }
 
@@ -979,10 +1026,10 @@ export async function runCell(request: CellRequest, context: CellContext): Promi
     });
   const finish = (
     { cell: finished, end }: Commit,
-    about: { private: boolean; texts?: string[]; contracts?: AttachedContract[] },
+    about: { private: boolean; texts?: string[]; contracts: WorkspaceContract[] },
   ): CellAnswer => {
     emit({ type: "cell", phase: "end", id: cell.id, end });
-    const contracts = about.contracts ?? [];
+    const { contracts } = about;
     return {
       result: modelResult(finished, about.private),
       privacy: {
@@ -993,28 +1040,31 @@ export async function runCell(request: CellRequest, context: CellContext): Promi
       contracts: contracts.map(({ id, revision }) => ({ id, revision })),
     };
   };
-  const uncertain = async (startedAt: string, isPrivate: boolean) => {
+  const uncertain = async (startedAt: string, about: { private: boolean; contracts: WorkspaceContract[] }) => {
     const { cell: row } = await savedCell(cell.id);
     const lost: FinishedCell = { ...row, status: "unknown", restarted: true, notes: [LOST_NOTE] };
     announce(startedAt);
     emit({ type: "workspace", state: "restarted" });
-    return finish({ cell: lost, end: endOf(lost) }, { private: isPrivate });
+    return finish({ cell: lost, end: endOf(lost) }, about);
   };
 
   if (written.kind === "again") {
-    if (cell.status === "running" || cell.status === "pending") {
-      const recovered = cell.status === "running" ? await recover(context, request, cell, provider) : null;
-      if (!recovered) await endCell(cell.id, "unknown");
-    }
+    const { contracts } = written;
+    context.onContracts?.(contracts);
+    const isOpen = (status: CellStatus) => status === "running" || status === "pending";
+    const recovered = isOpen(cell.status) ? await recover(context, request, cell, provider) : null;
     const before = await savedCell(cell.id);
-    if (before.cell.status === "unknown") return uncertain(before.startedAt, before.private);
+    if (isOpen(before.cell.status)) throw new TurnFencedError();
+    // Whatever ended the session, a contract makes the answer private.
+    const about = { private: before.private || contracts.length > 0, contracts, texts: recovered?.texts };
+    if (before.cell.status === "unknown") return uncertain(before.startedAt, about);
     announce(before.startedAt);
-    return finish({ cell: before.cell, end: endOf(before.cell) }, before);
+    return finish({ cell: before.cell, end: endOf(before.cell) }, about);
   }
 
   const wallMs = request.timeoutSeconds * 1000;
   const blocked = async ({ blocked: error, owner }: Blocked, status: "refused" | "unavailable") => {
-    await endCell(cell.id, status);
+    await endCell(lease, cell.id, status);
     if (owner) emit({ type: "workspace", state: "unavailable", reason: owner });
     return refusal(error);
   };
@@ -1032,6 +1082,7 @@ export async function runCell(request: CellRequest, context: CellContext): Promi
     const claim = await take(request, context, cell, extendMs);
     if ("blocked" in claim) return await blocked(claim, "refused");
     taken = claim;
+    context.onContracts?.(taken.contracts);
     announce(taken.startedAt);
     const setup = AbortSignal.any([context.signal, AbortSignal.timeout(WORKSPACE.setupMs)]);
     // Three things that do not wait for each other. The code lies outside the jail until it is run.
@@ -1060,12 +1111,12 @@ export async function runCell(request: CellRequest, context: CellContext): Promi
     }
   } catch (error) {
     if (error instanceof TurnFencedError || context.signal.aborted) {
-      await giveUp(cell, taken, "interrupted");
+      await giveUp(lease, cell, taken, "interrupted");
       throw error;
     }
     report("run", error);
   }
-  await giveUp(cell, taken, "unknown");
+  await giveUp(lease, cell, taken, "unknown");
   context.signal.throwIfAborted();
   if (!taken) return refusal(UNAVAILABLE);
   const { cell: row } = await savedCell(cell.id);
@@ -1074,7 +1125,16 @@ export async function runCell(request: CellRequest, context: CellContext): Promi
   return finish({ cell: lost, end: endOf(lost) }, { private: taken.private, contracts: taken.contracts });
 }
 
-async function giveUp(cell: CellRow, taken: Taken | null, status: "interrupted" | "unknown") {
-  if (taken) await retireSession(taken.session, "uncertain", { generation: taken.session.generation });
-  await endCell(cell.id, status);
+/** The cell of a machine that was taken ends with its session, in one statement, and only while that is
+ * still this host's: whoever took it over may be saving the cell's receipt. */
+async function giveUp(lease: TurnLease, cell: CellRow, taken: Taken | null, status: "interrupted" | "unknown") {
+  if (!taken) return void (await endCell(lease, cell.id, status));
+  await retireSession(taken.session, "uncertain", taken.session.generation);
+  // An operator or a deleted contract may have ended the session instead. Nobody can save the cell of
+  // a session that is not at work.
+  await sql.query(
+    `UPDATE chat_python_cells c SET status='unknown',finished_at=clock_timestamp() WHERE c.id=$1 AND c.status='running'
+       AND NOT EXISTS (SELECT 1 FROM chat_sandbox_sessions s WHERE s.id=c.session_id AND s.state='busy')`,
+    [cell.id],
+  );
 }
