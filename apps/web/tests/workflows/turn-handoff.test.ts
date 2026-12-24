@@ -1,5 +1,6 @@
 import { database, db, setupTaskDatabase } from "../../lib/chat-runs/test-database";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it } from "vitest";
 import type { CompiledApp } from "./compiled-app";
 import {
@@ -107,19 +108,24 @@ database("a turn whose request is killed", () => {
         const response = await turns.request(app, `/api/chat/runs/${id}/events?after=0`, undefined, stop.signal);
         void response.text().catch(() => {});
       }
+      // As the Worker does: call when the last answer said.
+      const alarm = async () => {
+        while (!stop.signal.aborted) {
+          const response = await fetch(app.base + "/api/internal/chat-run-dispatch", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${turns.secrets.alarm}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ run: id }),
+          });
+          const { next } = (await response.json()) as { next: number | null };
+          if (next === null) return;
+          await delay(Math.max(5_000, next - Date.now()), undefined, { signal: stop.signal });
+        }
+      };
+      if (who === "alarm") void alarm().catch(() => {});
       await until(
         async () => {
-          if (who === "alarm") {
-            // As the Worker does: call when the last answer said, a moment later.
-            const response = await fetch(app.base + "/api/internal/chat-run-dispatch", {
-              method: "POST",
-              headers: { Authorization: `Bearer ${turns.secrets.alarm}`, "Content-Type": "application/json" },
-              body: JSON.stringify({ run: id }),
-            });
-            const { next } = (await response.json()) as { next: number | null };
-            await new Promise((resolve) => setTimeout(resolve, Math.max(0, (next ?? 0) - Date.now())));
-          }
-          return (await turnState(id)).host === "background" && (await turnState(id)).leaseLive || (await turnState(id)).ended;
+          const state = await turnState(id);
+          return state.ended || (state.host === "background" && state.leaseLive);
         },
         "a background host",
         240_000,

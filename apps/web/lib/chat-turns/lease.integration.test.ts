@@ -276,5 +276,11 @@ database("a turn's lease", () => {
     if (next.kind !== "claimed") throw new Error(next.kind);
     expect(next.work).toMatchObject({ faults: 1, usage: { modelCalls: 2, searches: 2, pageReads: 1 } });
     expect((await turnRowOf(turn.lease.id)).work_json).toEqual(next.work);
+    // The next host is lost too, before it saved anything. Only its own call is added.
+    await appendTurnEvents(next.lease, [tool("d", "search_web", "running")]);
+    await expire(turn.lease.id);
+    const third = await continueTurn(turn.owner.userId, turn.lease.id, randomUUID());
+    if (third.kind !== "claimed") throw new Error(third.kind);
+    expect(third.work).toMatchObject({ faults: 2, usage: { modelCalls: 3, searches: 3, pageReads: 1 } });
   });
 });
