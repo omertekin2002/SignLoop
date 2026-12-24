@@ -31,17 +31,27 @@ CREATE TABLE chat_artifact_previews (
 );
 CREATE INDEX chat_artifact_previews_created ON chat_artifact_previews(created_at);
 
--- Room taken in Vercel Blob for a shared file that is being uploaded there, one row for each version. It
--- counts towards the month and the store before the upload starts. A host that takes over finds it and
--- uses what is there. It goes with its clean-up intent: when the file is bound, or once the object has
--- been deleted.
+-- Room taken in Vercel Blob for one attempt to upload a shared file. It counts towards the month and the
+-- store before the upload starts. A host that takes over uses an object that is there already, and
+-- otherwise writes to a key of its own, because the first write may still arrive. The row goes with its
+-- clean-up intent: when the file is bound, or once the object has been deleted.
 CREATE TABLE chat_file_uploads (
-  version_id uuid PRIMARY KEY,
-  storage_deletion_id uuid NOT NULL UNIQUE REFERENCES storage_deletions(id) ON DELETE CASCADE,
+  storage_deletion_id uuid PRIMARY KEY REFERENCES storage_deletions(id) ON DELETE CASCADE,
+  version_id uuid NOT NULL,
   storage_key text NOT NULL,
   -- What the store calls the object, once all of it is there.
   object_key text,
   size_bytes bigint NOT NULL CHECK (size_bytes > 0),
   digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX chat_file_uploads_version ON chat_file_uploads(version_id);
+
+-- Commands that changed a chat's queue, and messages that have left it, so that a repeated request does
+-- nothing again. They belong to the chat: its turns can be deleted with a contract.
+CREATE TABLE chat_queue_commands (
+  thread_id uuid NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+  command_id uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (thread_id, command_id)
 );
