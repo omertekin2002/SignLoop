@@ -12,6 +12,7 @@ import {
 import { runTurnHost, type HostOutcome } from "./host";
 import { claimTurn } from "./lease";
 import { BACKGROUND_HOST, TURN_LEASE, TURN_LIMITS } from "./limits";
+import { notifyOwner } from "./notices";
 import { afterTurn } from "./queue";
 import { workToResume } from "./resume";
 import { claimedTurnWork, type ClaimedTurn } from "./session";
@@ -117,7 +118,8 @@ export async function advanceTurn(
   if (claimed.kind === "held")
     return { state: "held", delayMs: (TURN_LEASE.seconds + 1) * 1000 };
   if (claimed.kind !== "claimed") {
-    if (claimed.kind === "ended") await afterTurn(owner);
+    if (claimed.kind === "ended")
+      await Promise.all([afterTurn(owner), notifyOwner(ref, "ended")]);
     return { state: "done" };
   }
   const outcome: HostOutcome = await runTurnHost({
@@ -128,7 +130,11 @@ export async function advanceTurn(
   });
   if (outcome === "released") return { state: "advance" };
   if (outcome === "deferred") await dispatchTurn(worker.id);
-  else if (outcome === "ended") await afterTurn(owner);
-  else await wakeWaitingTurn(owner.userId);
+  else
+    // The step stays for the notification, but the next message and the next turn do not wait for it.
+    await Promise.all([
+      outcome === "ended" ? afterTurn(owner) : wakeWaitingTurn(owner.userId),
+      notifyOwner(ref, outcome),
+    ]);
   return { state: "done" };
 }

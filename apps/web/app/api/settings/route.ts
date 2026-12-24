@@ -12,7 +12,8 @@ import {
   type PersonalityMode,
   isAllowedPersonalityMode,
 } from "@/lib/personality-settings";
-import { turnPythonEnabled, turnsEnabled } from "@/lib/chat-runs/policy";
+import { turnPushEnabled, turnPythonEnabled, turnsEnabled } from "@/lib/chat-runs/policy";
+import { configuredVapidKeys } from "@/lib/push";
 import { getUserSettingsByUserId, upsertUserSettings } from "@/lib/server-db";
 
 export async function GET(req: Request) {
@@ -60,6 +61,10 @@ export async function GET(req: Request) {
             ...(turnPythonEnabled(userId)
               ? { codeExecution: settings?.codeExecution ?? "auto" }
               : {}),
+            // A browser itself turns notifications on (app/api/chat/push). Not offered without a key.
+            ...(turnPushEnabled(userId) && configuredVapidKeys()
+              ? { notifyTitles: settings?.notifyTitles ?? false }
+              : {}),
           },
         }
       : {}),
@@ -78,6 +83,7 @@ export async function PUT(req: Request) {
     longWorkAsk?: unknown;
     effortAuto?: unknown;
     codeExecution?: unknown;
+    notifyTitles?: unknown;
   }>(req);
   if (!body) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
@@ -87,7 +93,7 @@ export async function PUT(req: Request) {
   const personalityInput =
     typeof body.personality === "string" ? body.personality.trim() : "";
 
-  const { followUp, longWorkAsk, effortAuto } = body;
+  const { followUp, longWorkAsk, effortAuto, notifyTitles } = body;
   const codeExecution = (["auto", "ask", "off"] as const).find(
     (value) => value === body.codeExecution,
   );
@@ -95,6 +101,7 @@ export async function PUT(req: Request) {
     (followUp !== undefined && followUp !== "steer" && followUp !== "queue") ||
     (longWorkAsk !== undefined && typeof longWorkAsk !== "boolean") ||
     (effortAuto !== undefined && typeof effortAuto !== "boolean") ||
+    (notifyTitles !== undefined && typeof notifyTitles !== "boolean") ||
     (body.codeExecution !== undefined && !codeExecution)
   )
     return NextResponse.json({ error: "Invalid chat setting" }, { status: 400 });
@@ -105,6 +112,7 @@ export async function PUT(req: Request) {
     followUp === undefined &&
     longWorkAsk === undefined &&
     effortAuto === undefined &&
+    notifyTitles === undefined &&
     codeExecution === undefined
   ) {
     return NextResponse.json({ error: "No setting provided" }, { status: 400 });
@@ -157,6 +165,7 @@ export async function PUT(req: Request) {
     ...(followUp === undefined ? {} : { followUp }),
     ...(longWorkAsk === undefined ? {} : { longWorkAsk }),
     ...(effortAuto === undefined ? {} : { effortAuto }),
+    ...(notifyTitles === undefined ? {} : { notifyTitles }),
     ...(codeExecution === undefined ? {} : { codeExecution }),
   });
 
@@ -166,6 +175,7 @@ export async function PUT(req: Request) {
     ...(followUp === undefined ? {} : { followUp: saved.followUp }),
     ...(longWorkAsk === undefined ? {} : { longWorkAsk: saved.longWorkAsk }),
     ...(effortAuto === undefined ? {} : { effortAuto: saved.effortAuto }),
+    ...(notifyTitles === undefined ? {} : { notifyTitles: saved.notifyTitles }),
     ...(codeExecution === undefined ? {} : { codeExecution: saved.codeExecution }),
     updatedAt: saved.updatedAt,
   });

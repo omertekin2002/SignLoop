@@ -55,6 +55,8 @@ export type UsageResponse = InferenceQuota & {
     python?: "auto" | "ask" | "off" | "unavailable";
     /** Replies share files with versions and previews. */
     files?: true;
+    /** Notifications can be turned on in a browser. */
+    push?: true;
   };
   shared: readonly (typeof INFERENCE_POLICY.shared)[number][];
 };

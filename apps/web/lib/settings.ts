@@ -13,7 +13,9 @@ export type SettingsResponse = {
   /** Present for accounts whose saved chats run as unified turns. */
   chat?: { followUp: "steer" | "queue"; longWorkAsk: boolean; effortAuto: boolean;
     /** Present where replies can run Python. */
-    codeExecution?: "auto" | "ask" | "off" };
+    codeExecution?: "auto" | "ask" | "off";
+    /** Present where SignLoop can send notifications: whether they may name the chat. */
+    notifyTitles?: boolean };
 };
 
 export function getModelSelection(

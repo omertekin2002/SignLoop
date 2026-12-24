@@ -635,6 +635,10 @@ export type UserSettingsRecord = {
   codeExecution: "auto" | "ask" | "off";
   /** A reply on Auto may raise its thinking level by itself. */
   effortAuto: boolean;
+  /** Whether the browsers this owner subscribed get notifications (lib/push-store.ts sets it). */
+  notify: boolean;
+  /** Notifications may name the chat. */
+  notifyTitles: boolean;
   updatedAt: string;
 };
 export type FollowUp = "steer" | "queue";
@@ -4409,7 +4413,7 @@ const ACCOUNT_EXPORT_QUERIES = {
     WHERE t.user_id = $1 ORDER BY r.created_at, r.id, f.created_at, f.revision, f.id`,
   settings: `SELECT primary_model AS "primaryModel", personality, follow_up AS "followUp",
       long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", code_execution AS "codeExecution",
-      updated_at AS "updatedAt"
+      notify = 'push' AS notify, notify_titles AS "notifyTitles", updated_at AS "updatedAt"
     FROM user_settings WHERE user_id = $1`,
 } as const;
 
@@ -4654,6 +4658,8 @@ export async function getUserSettingsByUserId(
       long_work_ask as "longWorkAsk",
       code_execution as "codeExecution",
       effort_auto as "effortAuto",
+      notify = 'push' as "notify",
+      notify_titles as "notifyTitles",
       updated_at as "updatedAt"
     from user_settings
     where user_id = ${userId}
@@ -4671,12 +4677,13 @@ export async function upsertUserSettings(input: {
   longWorkAsk?: boolean;
   codeExecution?: UserSettingsRecord["codeExecution"];
   effortAuto?: boolean;
+  notifyTitles?: boolean;
 }): Promise<UserSettingsRecord> {
   await ensureSchema();
   const { rows } = await sql<UserSettingsRecord>`
-    INSERT INTO user_settings(user_id, primary_model, personality, follow_up, long_work_ask, effort_auto, code_execution, updated_at)
+    INSERT INTO user_settings(user_id, primary_model, personality, follow_up, long_work_ask, effort_auto, code_execution, notify_titles, updated_at)
     SELECT id, ${input.primaryModel ?? null}::text, ${input.personality ?? null}::text,
-      ${input.followUp ?? "steer"}::text, ${input.longWorkAsk ?? false}::boolean, ${input.effortAuto ?? true}::boolean, ${input.codeExecution ?? "auto"}::text, now()
+      ${input.followUp ?? "steer"}::text, ${input.longWorkAsk ?? false}::boolean, ${input.effortAuto ?? true}::boolean, ${input.codeExecution ?? "auto"}::text, ${input.notifyTitles ?? false}::boolean, now()
     FROM application_users WHERE id = ${input.userId} FOR SHARE
     ON CONFLICT (user_id) DO UPDATE SET
       primary_model = CASE WHEN ${input.primaryModel !== undefined} THEN excluded.primary_model ELSE user_settings.primary_model END,
@@ -4685,10 +4692,11 @@ export async function upsertUserSettings(input: {
       code_execution = CASE WHEN ${input.codeExecution !== undefined} THEN excluded.code_execution ELSE user_settings.code_execution END,
       long_work_ask = CASE WHEN ${input.longWorkAsk !== undefined} THEN excluded.long_work_ask ELSE user_settings.long_work_ask END,
       effort_auto = CASE WHEN ${input.effortAuto !== undefined} THEN excluded.effort_auto ELSE user_settings.effort_auto END,
+      notify_titles = CASE WHEN ${input.notifyTitles !== undefined} THEN excluded.notify_titles ELSE user_settings.notify_titles END,
       updated_at = now()
     RETURNING user_id AS "userId", primary_model AS "primaryModel", personality,
       follow_up AS "followUp", long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", code_execution AS "codeExecution",
-      updated_at AS "updatedAt"
+      notify = 'push' AS "notify", notify_titles AS "notifyTitles", updated_at AS "updatedAt"
   `;
   if (!rows[0]) throw new Error("Failed to save user settings");
   return rows[0];

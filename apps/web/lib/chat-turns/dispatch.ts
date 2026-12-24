@@ -24,9 +24,11 @@ import { closeAttempt, waitLocked } from "./lease";
 import { promoteDueQueues, promoteNext } from "./queue";
 import {
   EVENT_RETENTION_SECONDS,
+  NOTICE,
   TURN_ADMISSION,
   TURN_DISPATCH,
 } from "./limits";
+import { sendDueNotices } from "./notices";
 import { chargeLoss } from "./resume";
 import { endOwnerWait } from "./settle";
 import { lockTurn } from "./store";
@@ -321,6 +323,8 @@ export async function recoverTurns(
     await endOwnerWaits(TURN_DISPATCH.batch, mayGoOn);
     if (!open) return;
     await promoteDueQueues(TURN_DISPATCH.batch, mayGoOn);
+    if (!open) return;
+    await sendDueNotices(NOTICE.batch, mayGoOn);
     if (!open) return;
     Object.assign(counts, await pruneSettledTurns(500));
   };

@@ -102,6 +102,7 @@ import { UploadDialog } from "@/components/upload-dialog";
 import { NewProjectDialog } from "@/components/new-project-dialog";
 import type { SavedDraft } from "@/components/chat-task-choice";
 import { ChatPanel } from "@/components/chat-panel";
+import { useSignOut } from "@/components/use-sign-out";
 import { useThreadActivity } from "@/components/use-thread-activity";
 import {
   ChatMatchExcerpt,
@@ -117,6 +118,7 @@ import {
   useIsolatedWorkspaceSearch,
   WorkspaceSearchInput,
 } from "@/components/contract-search";
+import { tendPush } from "@/lib/push-client";
 import { useUsage } from "@/lib/usage-client";
 import type { ThreadNews } from "@/lib/chat-turns/thread-news";
 import type {
@@ -403,7 +405,8 @@ const Dashboard = ({
   const initialFocusContractId = initialFocusThreadId
     ? undefined
     : requestedFocusContractId;
-  const { user, loading, signOut } = useAuth();
+  const { user, loading } = useAuth();
+  const signOut = useSignOut();
   const isLoaded = !loading;
   const isSignedIn = !!user;
   const queryClient = useQueryClient();
@@ -583,6 +586,9 @@ const Dashboard = ({
       document.title = title;
     };
   }, [chatsWithNews]);
+  useEffect(() => {
+    if (userId) void tendPush(userId);
+  }, [userId]);
   const renderLoadMore = (list: {
     hasNextPage: boolean;
     isFetchingNextPage: boolean;
@@ -1423,7 +1429,7 @@ const Dashboard = ({
                       variant="ghost"
                       aria-label="Sign out"
                       className="w-full justify-start text-muted-foreground hover:text-destructive"
-                      onClick={() => signOut({ returnTo: `${window.location.origin}/` })}
+                      onClick={() => void signOut()}
                     >
                       <LogOut className="mr-3 h-4 w-4" />
                       <span>Sign out</span>

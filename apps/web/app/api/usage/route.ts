@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireUserId } from "@/lib/api-auth";
-import { taskAccess, taskCalendarEnabled, turnFilesEnabled, turnPythonEnabled, turnsEnabled } from "@/lib/chat-runs/policy";
+import { taskAccess, taskCalendarEnabled, turnFilesEnabled, turnPushEnabled, turnPythonEnabled, turnsEnabled } from "@/lib/chat-runs/policy";
+import { configuredVapidKeys } from "@/lib/push";
 import { getInferenceQuota, getUserSettingsByUserId } from "@/lib/server-db";
 import {
   INFERENCE_POLICY,
@@ -58,6 +59,7 @@ export async function GET() {
           ? { python: settings?.codeExecution ?? "auto" }
           : {}),
         ...(turnFilesEnabled(authed.userId) ? { files: true as const } : {}),
+        ...(turnPushEnabled(authed.userId) && configuredVapidKeys() ? { push: true as const } : {}),
       };
     }
     const body: UsageResponse = {

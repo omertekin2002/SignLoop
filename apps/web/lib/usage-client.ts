@@ -97,6 +97,7 @@ export function parseUsageResponse(value: unknown): UsageResponse | null {
           : {}),
         ...(python ? { python } : {}),
         ...(value.turns.files === true ? { files: true as const } : {}),
+        ...(value.turns.push === true ? { push: true as const } : {}),
       }
     : undefined;
   return account && service

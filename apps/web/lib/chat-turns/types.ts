@@ -169,6 +169,9 @@ export type TurnWork = {
   limited?: true;
   /** Lowercase ids of the contracts this turn read. Kept after it ends, for deletion. */
   contracts: string[];
+  /** The last thing its owner was sent a notification about (notices.ts): its end, or a batch of
+   * requests. Absent until then. */
+  notice?: string;
   /** After the end: what the account export lists. */
   settled?: { workedMs: number; effortTrail: EffortEntry[] };
 };
