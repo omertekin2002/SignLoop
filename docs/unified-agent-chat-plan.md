@@ -1464,7 +1464,7 @@ All live in `lib/chat-runs/policy.ts`, default off, read exactly `"1"`, and chai
 | Switch | Parents | Effect |
 |---|---|---|
 | `CHAT_TASK_TURNS` | `canWork` (not `CHAT_TASK_STARTS`) | Saved turns become kind 4; composer loses the reply-mode select |
-| `CHAT_TASK_TURN_HANDOFF` | `CHAT_TASK_TURNS` | Background continuation. Off means an accepted turn waits and `continue_inline` resumes it |
+| `CHAT_TASK_TURN_HANDOFF` | `canWork` (acts only on turns) | Background continuation. Off means an accepted turn waits and `continue_inline` resumes it |
 | `CHAT_TASK_TURN_PYTHON` | `CHAT_TASK_TURNS` | The workspace and its tools |
 | `CHAT_TASK_TURN_BROWSER` | `CHAT_TASK_TURNS` | Browser sessions on the baked image |
 | `CHAT_TASK_TURN_FILES` | `CHAT_TASK_TURNS` | New deliverable types, previews, version families |
@@ -1632,6 +1632,27 @@ Build behind switches. At each §13.5 milestone, update the relevant documents, 
 - in §15.5’s blind comparisons the forced handoff loses at most 10 % of matched research and contract cases.
 
 **5.2 Deployment change.** `turn-deployment-change.test.ts`: two `next start` processes on one database, the second fencing the first while a turn is mid-segment. **Pass when** the turn finishes on the second with no duplicate text or settlement. Repeat with approved writes in 6.2.
+
+**Built 24 December 2026**, off by default, except the blind comparison of §15.5, which needs live models and is open for the M1 trial. `host.ts` holds the one loop both hosts run; `dispatch.ts` starts, wakes, recovers and prunes; `workflows/chat-turn.ts` runs one segment per step. Tests: `lib/chat-turns/handoff.integration.test.ts`, `alarm.test.ts` and the unit tests beside them, `tests/workflows/turn-{handoff,deployment-change}.test.ts`, the signed-in `turn-close-tab`, and `apps/turn-alarm`. With real leases on a laptop, a killed host was replaced after 137 seconds, both with a reader and by the alarm's calls alone. The alarm Worker ran in the local Workers runtime and is not deployed. Not verified on Vercel: `getDeadline()` in a Workflow step, a step of 270 seconds, and `after()` once a reader has left. Where the code differs from the sections above:
+
+| Section | Difference | Reason |
+|---|---|---|
+| 4.3 | A handover ends the lease at once and keeps `lease_until`, instead of clearing it. It adds no `host` event and does not raise `segment`; the next claim does both | The turn's clock stops where its lease does, so the time between two hosts is not counted as work |
+| 4.3 | Between two steps of one Workflow run the turn keeps its slot | Three long turns on two slots would otherwise push each other out at every step, at two units each time |
+| 4.3 | Between hosts a turn shows as working, never as interrupted, and an old page's `continue_inline` changes nothing | It goes on by itself |
+| 4.5 | `checkpoint.deferred` is a list in the order the model wrote the calls. After one deferred call, another that no longer fits gets a host of its own | `jsonb` does not keep the order of keys. Calls of one step start together, so they can also defer in any order |
+| 4.5 | A deferred call always gets a new Workflow run | Only a new invocation has a full function's time |
+| 4.7 | A 429 from the provider still ends in a retry within the segment, not in a wait. A turn that lost its host three times at one step ends with what it has | The first is not part of this phase. Without the second, a step that kills its host would repeat for ever |
+| 4.10 | When background work is turned off, a turn in the background waits for **Continue** | It has no other host |
+| 4.11 | The app sets an alarm when a turn is accepted, continued or handed over. Each call answers with the next time to look, so renewals, waits and settlement send nothing | Fewer requests, and one place decides the time |
+| 4.11 | The alarm and the app share one secret for both directions. The alarm's calls also sweep up to 8 other due turns | It opens only an idempotent sweep. The database is awake anyway |
+| 4.11 | The sweep runs beside `recoverTasks`, not inside it. Thread detail does not dispatch; the page's event stream, which follows at once, does | Legacy recovery stays as it was |
+| 11.2 | `chatTurn` never sleeps through a wait and is never woken: it ends, and whatever ends the wait starts a new run. It has no handoff of its own | An open run would cost units while waiting, and 40 segments fit one run |
+| 12.2 | A turn that waits for a slot is started when any slot is freed, the account's own first, and otherwise looks again after 2 minutes | Without a wake it would wait for the hourly sweep |
+| 13.2 | `CHAT_TASK_TURN_HANDOFF` does not need `CHAT_TASK_TURNS` | §13.6: turns accepted before the switch went off still finish |
+| 15.2, 15.3 | `handoff` also covers `retention`. Arm T is not built | Its pins need the owner's approval |
+
+One fault of phase 3 was fixed: when a turn lost its host twice without saving a step, the first host's tool calls were counted twice against the limits.
 
 ### Phase 6. Commands and approvals
 
