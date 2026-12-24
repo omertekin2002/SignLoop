@@ -24,6 +24,10 @@ const LENIENT = {
   flush: zlibConstants.Z_SYNC_FLUSH,
   finishFlush: zlibConstants.Z_SYNC_FLUSH,
 };
+const LENIENT_BROTLI = {
+  flush: zlibConstants.BROTLI_OPERATION_FLUSH,
+  finishFlush: zlibConstants.BROTLI_OPERATION_FLUSH,
+};
 
 export class UnsupportedContentEncodingError extends Error {
   constructor(readonly encoding: string) {
@@ -39,9 +43,13 @@ export class UnsupportedContentEncodingError extends Error {
 class DeflateDecoder extends Transform {
   private inner: Inflate | InflateRaw | null = null;
 
+  constructor(private readonly settings: typeof LENIENT | undefined) {
+    super();
+  }
+
   override _transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback) {
     if (!this.inner) {
-      const inner = (chunk[0]! & 0x0f) === 0x08 ? createInflate(LENIENT) : createInflateRaw(LENIENT);
+      const inner = (chunk[0]! & 0x0f) === 0x08 ? createInflate(this.settings) : createInflateRaw(this.settings);
       inner.on("data", (data: Buffer) => this.push(data));
       inner.on("error", (error) => this.destroy(error));
       this.inner = inner;
@@ -63,18 +71,16 @@ class DeflateDecoder extends Transform {
 
 type Decoder = Gunzip | DeflateDecoder | BrotliDecompress;
 
-function createDecoder(coding: string): Decoder {
+function createDecoder(coding: string, whole: boolean): Decoder {
+  const settings = whole ? undefined : LENIENT;
   switch (coding) {
     case "gzip":
     case "x-gzip":
-      return createGunzip(LENIENT);
+      return createGunzip(settings);
     case "deflate":
-      return new DeflateDecoder();
+      return new DeflateDecoder(settings);
     case "br":
-      return createBrotliDecompress({
-        flush: zlibConstants.BROTLI_OPERATION_FLUSH,
-        finishFlush: zlibConstants.BROTLI_OPERATION_FLUSH,
-      });
+      return createBrotliDecompress(whole ? undefined : LENIENT_BROTLI);
     default:
       throw new UnsupportedContentEncodingError(coding);
   }
@@ -134,6 +140,8 @@ export async function requestPublicHttp(
     dispatcher: Dispatcher;
     headers?: Record<string, string>;
     signal?: AbortSignal;
+    /** Fail on a compressed body that ends too early, instead of returning what there was of it. */
+    whole?: boolean;
   },
 ): Promise<Response> {
   const { statusCode, headers, body } = await request(url, {
@@ -158,7 +166,7 @@ export async function requestPublicHttp(
       .map((coding) => coding.trim().toLowerCase())
       .filter((coding) => coding && coding !== "identity")
       .reverse()
-      .map(createDecoder);
+      .map((coding) => createDecoder(coding, options.whole === true));
   } catch (error) {
     body.destroy();
     throw error;

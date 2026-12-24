@@ -1,11 +1,14 @@
 import { isRecord } from "./utils";
 
-/** The engine's own tools that send model-written text outside the application. */
+/** Tools that send model-written text outside the application: the engine's own, and
+ * download_to_workspace, which an application may add as an extension. It asks for an address like
+ * http_get and is checked the same way. */
 export const OUTBOUND_TOOL_NAMES = [
   "search_web",
   "read_url",
   "http_get",
   "generate_image",
+  "download_to_workspace",
 ] as const;
 export type OutboundToolName = (typeof OUTBOUND_TOOL_NAMES)[number];
 
@@ -14,7 +17,7 @@ export type OutboundRequest = {
   tool: OutboundToolName;
   /** Exactly what would be sent: the search query, the address or the image prompt. */
   text: string;
-  /** For read_url and http_get: the address already appeared in the user's text or public results. */
+  /** For a tool that opens an address: it already appeared in the user's text or public results. */
   shown: boolean;
   /** Every address the turn was shown, for checks on parts of `text`. */
   shownUrls: ReadonlySet<string>;
@@ -34,6 +37,10 @@ export const OUTBOUND_DENIED_ERROR =
 export function isOutboundTool(name: string): name is OutboundToolName {
   return (OUTBOUND_TOOL_NAMES as readonly string[]).includes(name);
 }
+
+/** Tools whose text is the address they open. */
+export const opensAddress = (tool: string): boolean =>
+  isOutboundTool(tool) && tool !== "search_web" && tool !== "generate_image";
 
 export function outboundText(tool: OutboundToolName, input: unknown): string {
   const record = isRecord(input) ? input : {};
