@@ -1,0 +1,45 @@
+#!/usr/bin/python3 -IBS
+"""sl-interrupt <cellId> <epoch>, as root: asks the running cell to stop, keeping its variables.
+
+The cell's own supervisor sends the signal, and ends Python if that does not help. If the supervisor
+is gone, this command ends Python and writes the receipt itself. Prints {"ok":true,"receipt":"..."}
+with the receipt's digest, or {"ok":false,"reason":"not_running"|"no_receipt"}.
+"""
+import json
+import sys
+import time
+
+sys.path.insert(0, "/opt/sl/lib")
+import cell  # noqa: E402
+import common as sl  # noqa: E402
+
+
+def main(cell_id, epoch):
+    if not sl.CELL_ID.fullmatch(cell_id) or not epoch.isdecimal():
+        return {"ok": False, "reason": "not_running"}
+    until = time.monotonic() + sl.LIMITS["interruptGraceMs"] / 1000 + 20
+    asked = False
+    while time.monotonic() < until:
+        digest = cell.existing(cell_id)
+        if digest:
+            return {"ok": True, "receipt": digest}
+        running = sl.load_json("running.json")
+        if not running or running["cellId"] != cell_id or running["epoch"] != int(epoch):
+            # Between the receipt and the end of the running mark there is no gap: look once more.
+            digest = cell.existing(cell_id)
+            return {"ok": True, "receipt": digest} if digest else {"ok": False, "reason": "not_running"}
+        if not asked:
+            sl.save_json("interrupt.json", {"cellId": cell_id, "epoch": int(epoch)})
+            asked = True
+        held = sl.lock(wait=False)
+        if held is not None:
+            cell.settle_lost()
+            held = None
+        time.sleep(0.03)
+    return {"ok": False, "reason": "no_receipt"}
+
+
+if __name__ == "__main__":
+    result = main(*sys.argv[1:]) if len(sys.argv) == 3 else {"ok": False, "reason": "not_running"}
+    print(json.dumps(result), flush=True)
+    sys.exit(0 if result["ok"] else 1)

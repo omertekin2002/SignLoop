@@ -1,0 +1,10 @@
+*
+!jail/
+!*.lock
+!limits.json
+!allowed-executables.txt
+!libreoffice.xcd
+!fonts.conf
+!matplotlibrc
+!manifest.json
+**/__pycache__
