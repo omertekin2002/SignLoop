@@ -43,6 +43,7 @@ import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { useIsClient } from "@/components/theme-toggle";
 import { DeleteAccountCard } from "@/components/delete-account-card";
+import { ChatPreferencesCard } from "@/components/chat-preferences-card";
 import { ExportDataCard } from "@/components/export-data-card";
 import { CalendarConnectionCard } from "@/components/calendar-connection";
 
@@ -473,6 +474,8 @@ export default function SettingsPage() {
                   )}
                 </CardContent>
               </Card>
+
+              {data?.chat ? <ChatPreferencesCard chat={data.chat} /> : null}
             </>
           )}
 

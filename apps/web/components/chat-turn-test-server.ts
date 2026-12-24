@@ -30,7 +30,7 @@ export const call = (id: string, tool = "read_url", change: Partial<TurnToolActi
 export const liveTurn = (change: Partial<LiveTurn> = {}): LiveTurn => ({
   runId: ids.run, turnId: ids.turn, userMessageId: "q", status: "working", lastSeq: 1, segment: 1, startedAt: at,
   activeMs: 0, level: "instant", model: "claude-opus-5-6", answerText: "", commentary: [], toolActivity: [],
-  effortTrail: [], plan: null, files: [], ...change,
+  effortTrail: [], plan: null, files: [], steers: [], questions: [], approvals: [], effects: [], ...change,
 });
 
 /** The reply a turn leaves on its chat. */
@@ -82,7 +82,8 @@ export function createTurnServer() {
     threads,
     /** Every POST body to /api/chat, and every command. */
     sent: [] as Record<string, unknown>[],
-    commands: [] as { runId: string; commandId: string; type: string }[],
+    commands: [] as { runId: string; commandId: string; type: string; body: Record<string, unknown> }[],
+    queued: [] as { commandId: string; body: Record<string, unknown> }[],
     /** Event streams opened, oldest first. */
     follows: [] as { runId: string; after: number; stream: TestStream }[],
     reads: 0,
@@ -90,6 +91,7 @@ export function createTurnServer() {
     offline: false,
     onChat: (() => json({ error: "Unexpected" }, 500)) as Handler,
     onCommand: (() => json({ error: "Unexpected" }, 500)) as Handler,
+    onQueue: (() => json({ ok: true })) as Handler,
     chat(change: Partial<ChatThreadDetail> = {}, id = ids.thread) {
       threads[id] = { id, title: "Lease", hasMore: false, focus: null, plan: null, messages: [], ...change };
       return threads[id];
@@ -134,9 +136,14 @@ export function createTurnServer() {
         server.sent.push(body);
         return server.onChat(body, init?.signal);
       }
+      if (/^\/api\/chat\/threads\/[\w-]+\/queue$/.test(url.pathname)) {
+        const command = { commandId: String(body.commandId), body: body.command as Record<string, unknown> };
+        server.queued.push(command);
+        return server.onQueue(command.body, init?.signal);
+      }
       const run = /^\/api\/chat\/runs\/([\w-]+)\/(events|commands)$/.exec(url.pathname);
       if (run?.[2] === "commands") {
-        const command = { runId: run[1]!, commandId: String(body.commandId), type: (body.command as { type: string }).type };
+        const command = { runId: run[1]!, commandId: String(body.commandId), type: (body.command as { type: string }).type, body: body.command as Record<string, unknown> };
         server.commands.push(command);
         return server.onCommand({ ...command }, init?.signal);
       }

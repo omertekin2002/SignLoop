@@ -10,6 +10,8 @@ export type SettingsResponse = {
   /** OpenRouter models the user may pin even while primary models are available. */
   availableFallbackModels?: string[];
   availablePersonalities: string[];
+  /** Present for accounts whose saved chats run as unified turns. */
+  chat?: { followUp: "steer" | "queue"; longWorkAsk: boolean };
 };
 
 export function getModelSelection(

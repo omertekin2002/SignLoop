@@ -29,6 +29,7 @@ import {
   type TurnRow,
   type TurnView,
 } from "@/lib/chat-turn-view";
+import type { TurnApproval } from "@/lib/chat-approval";
 import { isFinished } from "@/lib/chat-runs/types";
 import { cn } from "@/lib/utils";
 
@@ -92,6 +93,7 @@ const ROW_ICONS = {
   done: CircleCheck,
   failed: CircleAlert,
   refused: Ban,
+  asking: CircleDot,
 } as const;
 
 function StepRow({ row, live }: { row: TurnRow; live: boolean }) {
@@ -243,6 +245,18 @@ export type TurnActions = {
   /** Why the last of them did not work, on this reply. */
   failure: { runId: string; message: string } | null;
   run: (runId: string, type: "continue_inline" | "keep_working") => void;
+  /** The answer being sent, or why the last one did not go through. */
+  request: {
+    runId: string;
+    id: string;
+    approved: boolean;
+    busy: boolean;
+    error?: string;
+  } | null;
+  answer: (runId: string, questionId: string, text: string) => void;
+  decide: (runId: string, approvals: TurnApproval[], approved: boolean) => void;
+  /** Lets the owner write what to change. */
+  changePlan: () => void;
 };
 export const TurnActionsContext = createContext<TurnActions | null>(null);
 

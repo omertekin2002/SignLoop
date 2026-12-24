@@ -210,23 +210,64 @@ export async function* turnEvents(
     if (isTyped(value)) yield value as TurnFollowLine;
 }
 
-export type TurnCommandType = "stop" | "continue_inline" | "keep_working";
+/** See turnCommandSchema (lib/chat-turns/commands.ts). */
+export type TurnCommandBody =
+  | { type: "stop" | "continue_inline" | "keep_working" }
+  | { type: "steer"; text: string }
+  | { type: "approval"; operationId: string; approved: boolean }
+  | { type: "answer"; questionId: string; text: string }
+  | { type: "start_plan"; operationId: string }
+  | { type: "change_plan"; operationId: string; text: string };
 export type TurnCommandResult =
   | TurnReplyStream
   /** Done, or something already works on it. */
-  | { kind: "receipt"; status: RunStatus };
+  | {
+      kind: "receipt";
+      status: RunStatus;
+      /** The id of an added message, as the turn names it. */
+      added?: string;
+    };
+
+/** See queueCommandSchema (lib/chat-turns/queue.ts). */
+export type QueueCommandBody =
+  | { type: "queue"; text: string; files?: readonly string[] }
+  | { type: "queue_update"; itemId: string; text: string }
+  | { type: "queue_delete" | "queue_send_now"; itemId: string };
+
+/** Change a chat's queue. When nothing is being worked on, the next message's reply streams back. */
+export async function sendQueueCommand(
+  threadId: string,
+  command: QueueCommandBody,
+  commandId: string,
+  signal: AbortSignal,
+): Promise<TurnReplyStream | { kind: "saved" }> {
+  if (!isUuid(threadId)) throw new Error("Not a chat id");
+  const response = await fetch(`/api/chat/threads/${threadId}/queue`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ commandId, command }),
+    signal,
+  });
+  if (!response.headers.get("Content-Type")?.includes("application/x-ndjson")) {
+    if (!response.ok) await refuse(response);
+    return { kind: "saved" };
+  }
+  const opened = await openReply(response, signal);
+  if (opened.kind === "turn") return opened;
+  throw new Error("The reply's progress is missing");
+}
 
 /** A repeated `commandId` has no second effect, so an unanswered command is sent again with it. */
 export async function sendTurnCommand(
   id: string,
-  type: TurnCommandType,
+  command: TurnCommandBody,
   commandId: string,
   signal: AbortSignal,
 ): Promise<TurnCommandResult> {
   const response = await fetch(`${runPath(id)}/commands`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ commandId, command: { type } }),
+    body: JSON.stringify({ commandId, command }),
     signal,
   });
   if (response.headers.get("Content-Type")?.includes("application/x-ndjson")) {
@@ -238,7 +279,11 @@ export async function sendTurnCommand(
   const receipt: unknown = await response.json();
   if (!isRecord(receipt) || receipt.ok !== true || !isRunStatus(receipt.status))
     throw new Error("The command was not confirmed");
-  return { kind: "receipt", status: receipt.status };
+  return {
+    kind: "receipt",
+    status: receipt.status,
+    ...(typeof receipt.added === "string" ? { added: receipt.added } : {}),
+  };
 }
 
 /** The state a turn's stream starts from. */
@@ -261,6 +306,10 @@ export function openedTurn(opening: Opening, userMessageId: string): LiveTurn {
       effortTrail: [],
       plan: null,
       files: [],
+      steers: [],
+      questions: [],
+      approvals: [],
+      effects: [],
     }
   );
 }

@@ -6,6 +6,7 @@ import {
   foldTurnEvent,
   type LiveTurn,
   type TurnEvent,
+  type TurnEventBody,
 } from "@/lib/chat-turn-events";
 import { isFinished, type RunStatus } from "@/lib/chat-runs/types";
 import {
@@ -88,6 +89,8 @@ export function useChatTurn(input: {
   load: (threadId: string) => Promise<ChatThreadDetail>;
   /** The turn is over and the chat's detail holds its reply. */
   onEnded: (threadId: string) => void;
+  /** The chat's queue changed elsewhere. */
+  onQueue: (threadId: string) => void;
 }) {
   const { threadId, snapshot, snapshotAt, active } = input;
   const [shown, setShown] = useState<ShownTurn | null>(null);
@@ -254,8 +257,10 @@ export function useChatTurn(input: {
             continue;
           }
           news = true;
+          if (line.type === "queue") callbacks.current.onQueue(threadId!);
           const next =
-            line.type === "resync"
+            // Cards and decisions are only in the saved state, which every device reads the same.
+            line.type === "resync" || line.type === "approval"
               ? "resync"
               : applyTurnEvent(now.turn, line as TurnEvent);
           if (next === "resync") {
@@ -276,8 +281,8 @@ export function useChatTurn(input: {
         // waits for a slot does: its stream only ended because a request may not last longer.
         timer = setTimeout(
           follow,
-          turn.status === "waiting" &&
-            turn.waitReason !== "capacity" &&
+          (turn.status === "needs_input" ||
+            (turn.status === "waiting" && turn.waitReason !== "capacity")) &&
             !unconfirmed.current
             ? quietPause(turn, quiet++)
             : RECONNECT_MS,
@@ -317,6 +322,15 @@ export function useChatTurn(input: {
     };
   }, [active, adopt, advance, round, runId, show, streaming, threadId]);
 
+  /** Show something this page just did before the log says so. */
+  const note = useCallback(
+    (event: TurnEventBody) => {
+      const now = current.current;
+      if (now) advance(foldTurnEvent(now.turn, event));
+    },
+    [advance],
+  );
+
   /** Load the saved state now, as after a command, in place of what this page's request streams. */
   const refresh = useCallback(() => {
     unconfirmed.current = true;
@@ -337,5 +351,6 @@ export function useChatTurn(input: {
     connection,
     attach,
     refresh,
+    note,
   };
 }
