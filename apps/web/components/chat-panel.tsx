@@ -1,7 +1,6 @@
 "use client";
 
-import { extractMessageText } from "@/lib/chat-message-client";
-import { promotionBody, toApiMessages } from "@/lib/chat-message-client";
+import { extractMessageText, promotionBody, toApiMessages } from "@/lib/chat-message-client";
 import type { ChatToolActivity } from "@/lib/chat";
 import { chatAttachmentAdapter, uploadChatFile } from "@/lib/chat-files-client";
 import { pasteChatFiles } from "@/lib/chat-clipboard";
