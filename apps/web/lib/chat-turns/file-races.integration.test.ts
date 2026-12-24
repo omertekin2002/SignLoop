@@ -738,7 +738,7 @@ database("races of shared files", { timeout: 20_000 }, () => {
     await age(o);
     let open = () => {};
     const hold = new Promise<void>((resolve) => (open = resolve));
-    const model = inOrder([{ text: "Reading", hold, calls: [{ name: "list_contracts", input: {} }] }, { text: "Done." }]);
+    const model = inOrder([{ text: "Reading", hold, calls: [{ name: "update_plan", input: { items: [{ text: "One", status: "done" }] } }] }, { text: "Done." }]);
     const reader = readLines(await POST(chatRequest(o, "Look")));
     const { id } = runOf([await reader.until((line) => line.type === "turn")]);
     await reader.until((line) => line.type === "delta");
