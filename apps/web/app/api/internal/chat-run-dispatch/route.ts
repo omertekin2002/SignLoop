@@ -67,7 +67,7 @@ async function alarm(request: Request) {
   try {
     await dispatchTurn(run);
     // The database is awake now, so look at every other turn and old event log as well.
-    await recoverTurns({ maxRuns: 8, claimMs: 10_000 });
+    await recoverTurns({ maxRuns: 8, claimMs: 10_000, returnMs: 20_000 });
     const next = await nextTurnWake(run);
     return Response.json({ next: next?.getTime() ?? null }, { headers: noStore });
   } catch {

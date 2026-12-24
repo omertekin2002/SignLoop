@@ -391,6 +391,31 @@ database("a unified turn in the background", { timeout: 20_000 }, () => {
     expect(rows).toEqual([{ requests: 2 }]);
   });
 
+  it("answers a sweep by its deadline while a start hangs, and the turn still goes on", async () => {
+    const o = await owner();
+    const { id } = await handedOver(o, [{ text: "Finished later." }]);
+    await loseHost(id);
+    const start = workflowMocks.start.getMockImplementation()!;
+    const stalled = held();
+    workflowMocks.start.mockImplementation(async (...args: unknown[]) => {
+      await stalled;
+      return start(...args);
+    });
+    const begun = Date.now();
+    const counts = await recoverTurns({ maxRuns: 32, claimMs: 20_000, returnMs: 500 });
+    expect(Date.now() - begun).toBeLessThan(3_000);
+    expect(counts).toMatchObject({ started: 0, failed: true });
+    expect(counts.claimed).toBeGreaterThanOrEqual(1);
+    const before = startedFor(id).length;
+    release.splice(0).forEach((go) => go());
+    await vi.waitFor(() => expect(startedFor(id)).toHaveLength(before + 1));
+    // What was already answered does not change afterwards.
+    expect(counts.started).toBe(0);
+    await runWorkflow(startedFor(id).at(-1)!);
+    expect((await messagesOf(o)).at(-1)).toMatchObject({ content: "Finished later." });
+    expect((await account(o)).charged).toBe(1);
+  });
+
   it("waits between two steps when the allowance ends there, and can still be stopped", async () => {
     const o = await owner();
     vi.stubEnv("VERCEL", "1");
