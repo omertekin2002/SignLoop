@@ -475,7 +475,7 @@ export type ChatEngineOptions = {
   /**
    * Awaited after every finished step and before the next model call, including the last step and
    * one that asks for approval: the point to save the turn. A step that failed, was cut off or was
-   * aborted is not reported. Every earlier chunk was already delivered. Throwing ends the turn with
+   * aborted is not reported. The caller has taken every chunk before it. Throwing ends the turn with
    * that error, and no further model call is made.
    */
   onStepEnd?: (step: ChatStep) => Promise<void> | void;
@@ -1162,6 +1162,9 @@ export async function* generateChatReplyStream<TTool extends string = string>(
   let stepCount = 0;
   let inRepair = false;
   let stepFailure: { error: unknown } | undefined;
+  // Steps whose chunks the caller has taken. The SDK ends a step while they can still be queued.
+  let stepsRead = 0;
+  let onStepRead = () => {};
   const efforts: ChatStepEffort[] = [];
   // Messages the current step's prompt gained since the last step ended.
   let stepPrefix: ModelMessage[] = [];
@@ -1229,6 +1232,18 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       ["error", "length", "content-filter"].includes(step.finishReason)
     )
       return;
+    try {
+      while (stepsRead <= number)
+        await withAbort(
+          new Promise<void>((resolve) => {
+            onStepRead = resolve;
+          }),
+          signal,
+        );
+    } catch {
+      // The turn ended while its reader was behind; the stream reports why.
+      return;
+    }
     const added = mergeAgentMessages(stepPrefix, step.response.messages);
     work = mergeAgentMessages(work, added);
     passWork = mergeAgentMessages(passWork, added);
@@ -1476,6 +1491,10 @@ export async function* generateChatReplyStream<TTool extends string = string>(
             phase: "end",
             toolCalls: stepToolCalls,
           };
+        if (part.type === "finish-step") {
+          stepsRead = shownStep + 1;
+          onStepRead();
+        }
         if (
           options.allowedProviderTools &&
           part.type === "tool-call" &&
