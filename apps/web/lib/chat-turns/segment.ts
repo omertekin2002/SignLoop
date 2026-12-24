@@ -10,7 +10,6 @@ import {
 import { savedChatFile } from "@/lib/chat-files-constants";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
 import { chatGenerationOptions } from "@/lib/chat-generation-options";
-import { CHAT_TOOL_REGISTRY } from "@/lib/chat-tool-registry";
 import { canonicalDigest, digest } from "@/lib/chat-runs/store";
 import { clip } from "@/lib/chat-runs/text";
 import type { LiveTurn, TurnEventBody } from "@/lib/chat-turn-events";
@@ -86,7 +85,6 @@ export function pauseReason(
 const GENERATED_IMAGE =
   /!\[Generated image\]\(data:image\/png;base64,([A-Za-z0-9+/=]+)\)/g;
 const MAX_ACTIVITY_QUERY = 500;
-const READ_WAIT_MS = 2_000;
 
 const hasNote = (messages: readonly ModelMessage[], note: string) =>
   messages.some((message) => message.role === "user" && message.content === note);
@@ -121,8 +119,6 @@ export async function runSegment(input: {
   let images: { id: string; base64: string }[] = [];
   let imageLinks = "";
   let stepHasText = false;
-  /** The step's text as read here, without images. */
-  let readText = "";
 
   const onDelta = (raw: string) => {
     // The engine writes a finished image into the text as megabytes of base64. Store it with the
@@ -133,41 +129,17 @@ export async function runSegment(input: {
       imageLinks += `![Generated image](/api/chat/threads/${lease.threadId}/images/${id})\n\n`;
       return "";
     });
-    readText += text;
     // Blank lines the engine puts between two steps belong to neither.
     if (!text || (!stepHasText && !text.trim())) return;
     stepHasText = true;
     emit({ type: "delta", step, text });
   };
 
-  /** Whether the loop below has read everything this step streamed. */
-  const isRead = (done: ChatStep) =>
-    readText.trim().length >= done.text.trim().length &&
-    done.messages.every(
-      (message) =>
-        message.role !== "tool" ||
-        message.content.every(
-          (part) =>
-            part.type !== "tool-result" ||
-            !Object.hasOwn(CHAT_TOOL_REGISTRY, part.toolName) ||
-            session.turn.toolActivity.some(
-              (item) => item.id === part.toolCallId && item.status !== "running",
-            ),
-        ),
-    );
-
   const onStepEnd = async (done: ChatStep) => {
     const { work } = session;
     // Claude's stream can break off and still finish, as "other". That text is not an answer.
     if (done.finishReason !== "stop" && done.finishReason !== "tool-calls")
       throw new Error(`Chat did not complete (${done.finishReason})`);
-    // The SDK calls this while the step's last parts can still be on their way to the loop. A
-    // checkpoint taken now would miss them.
-    for (const until = Date.now() + READ_WAIT_MS; !isRead(done); ) {
-      signal.throwIfAborted();
-      if (Date.now() >= until) throw new Error("The step's stream was not read");
-      await new Promise((resolve) => setTimeout(resolve, 1));
-    }
     const toolStep = done.toolCalls > 0;
     if (!toolStep) input.onTiming("generation_complete");
     // The step's last events and its checkpoint are saved together.
@@ -273,7 +245,6 @@ export async function runSegment(input: {
     images = [];
     imageLinks = "";
     stepHasText = false;
-    readText = "";
   };
 
   /** The application's own notes. They become part of the saved work, so each is given once. */
