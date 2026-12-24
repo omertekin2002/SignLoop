@@ -116,7 +116,40 @@ database("a unified turn in the background", { timeout: 20_000 }, () => {
     await db().query("DELETE FROM chat_request_budgets WHERE bucket='workflow'");
     deferrable.tools = [];
     vi.stubEnv("VERCEL", "");
+    vi.stubEnv("CHAT_TASK_ALARM_URL", "");
     vi.restoreAllMocks();
+  });
+
+  it("sets its alarm while the request still works, not once the response has ended", async () => {
+    vi.stubEnv("CHAT_TASK_ALARM_URL", "https://alarm.example");
+    vi.stubEnv("CHAT_TASK_ALARM_SECRET", "a".repeat(40));
+    const real = globalThis.fetch;
+    const alarms: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (!String(input).startsWith("https://alarm.example/")) return real(input, init);
+      alarms.push(String(input));
+      return new Response(null, { status: 204 });
+    });
+    const o = await owner();
+    scriptModel(() => ({ text: "Still working", hold: held() }));
+    const reader = readLines(await POST(chatRequest(o, "Long work")));
+    const { id } = runOf([await reader.until((line) => line.type === "turn")]);
+    await reader.until((line) => line.type === "delta");
+    // What the route handed to after() has not run, as on the server while a response is open.
+    expect(alarms).toEqual([`https://alarm.example/runs/${id}`]);
+    release.splice(0).forEach((go) => go());
+    await reader.all();
+
+    vi.stubEnv("CHAT_TASK_TURN_HANDOFF", "0");
+    const other = await anotherChat(o);
+    const { id: parked } = await handedOver(other, [{ text: "Going on", hold: held() }]);
+    vi.stubEnv("CHAT_TASK_TURN_HANDOFF", "1");
+    alarms.length = 0;
+    const again = readLines(await send(parked, "continue_inline"));
+    await again.until((line) => line.type === "delta");
+    expect(alarms).toEqual([`https://alarm.example/runs/${parked}`]);
+    release.splice(0).forEach((go) => go());
+    await again.all();
   });
 
   it("goes on by itself when its request runs out of time, with one charge and no click", async () => {
@@ -392,12 +425,13 @@ database("a unified turn in the background", { timeout: 20_000 }, () => {
     ]);
     // The first to finish makes room, and says so to the one that waits.
     release.shift()!();
-    await working[0];
+    // Either turn may have reached the model first, and so holds the gate just opened.
+    await Promise.race(working);
     expect(startedFor(c.id)).toHaveLength(1);
     await runWorkflow(startedFor(c.id)[0]!);
     expect((await messagesOf(third))[1]).toMatchObject({ content: "Third answer." });
     release.splice(0).forEach((go) => go());
-    await working[1];
+    await Promise.all(working);
     expect(await account(first)).toEqual({ charged: 3, slots: 0 });
   });
 
