@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { ModelMessage } from "ai";
-import type { ChatPauseReason, ChatStep } from "@repo/chat-engine/chat";
+import type { OutboundRequest } from "@repo/chat-engine";
+import {
+  describeToolInput,
+  type ChatPauseReason,
+  type ChatStep,
+} from "@repo/chat-engine/chat";
 import { mergeAgentMessages } from "@repo/chat-engine/chat-prompt";
 import {
   generateTurnSegmentStream,
@@ -12,7 +17,12 @@ import type { GeneratedChatFile } from "@/lib/chat-file-generation";
 import { chatGenerationOptions } from "@/lib/chat-generation-options";
 import { canonicalDigest, digest } from "@/lib/chat-runs/store";
 import { clip } from "@/lib/chat-runs/text";
-import type { LiveTurn, TurnEventBody } from "@/lib/chat-turn-events";
+import type {
+  LiveTurn,
+  RefusedRequest,
+  TurnEventBody,
+  TurnToolActivity,
+} from "@/lib/chat-turn-events";
 import type { GenerationMilestone } from "@/lib/generation-timings";
 import { turnOutboundPolicy } from "@/lib/turn-tools/egress";
 import { guardTools } from "@/lib/turn-tools/grants";
@@ -86,6 +96,12 @@ const GENERATED_IMAGE =
   /!\[Generated image\]\(data:image\/png;base64,([A-Za-z0-9+/=]+)\)/g;
 const MAX_ACTIVITY_QUERY = 500;
 
+const refusalKey = (tool: string | undefined, query: string) =>
+  `${tool} ${query.trim()}`;
+/** What the engine's activity shows of an outside request's text. */
+const shownInput = (tool: OutboundRequest["tool"], text: string) =>
+  describeToolInput(tool, { query: text, url: text, prompt: text });
+
 const hasNote = (messages: readonly ModelMessage[], note: string) =>
   messages.some((message) => message.role === "user" && message.content === note);
 
@@ -119,6 +135,12 @@ export async function runSegment(input: {
   let images: { id: string; base64: string }[] = [];
   let imageLinks = "";
   let stepHasText = false;
+
+  const refused = new Map<string, RefusedRequest>();
+  const refusalOf = ({ tool, query }: TurnToolActivity) => {
+    const reason = refused.get(refusalKey(tool, query));
+    return reason ? { refused: reason } : {};
+  };
 
   const onDelta = (raw: string) => {
     // The engine writes a finished image into the text as megabytes of base64. Store it with the
@@ -326,6 +348,8 @@ export async function runSegment(input: {
       outboundPolicy: turnOutboundPolicy({
         privateThread: setup.privateThread,
         mayDispatch: () => !signal.aborted,
+        onRefused: ({ tool, text }, reason) =>
+          refused.set(refusalKey(tool, shownInput(tool, text)), reason),
       }),
       guardExtension: guardTools({ mayDispatch: input.mayDispatch, calls }),
       onFile: (file) => files.push(file),
@@ -346,6 +370,8 @@ export async function runSegment(input: {
           type: "tool",
           activity: {
             ...chunk.activity,
+            step,
+            ...(chunk.activity.status === "error" ? refusalOf(chunk.activity) : {}),
             query: clip(chunk.activity.query, MAX_ACTIVITY_QUERY),
           },
         });

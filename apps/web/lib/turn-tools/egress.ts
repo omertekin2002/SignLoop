@@ -3,6 +3,7 @@ import type {
   OutboundPolicy,
   OutboundRequest,
 } from "@repo/chat-engine";
+import type { RefusedRequest } from "@/lib/chat-turn-events";
 
 // Which requests a unified turn may send to outside services (plan section 10.4). The rule about
 // private material comes first; the encoded-text check is a second line that catches data hidden in
@@ -76,12 +77,23 @@ export function decideOutbound(
  */
 export function turnOutboundPolicy(input: {
   privateThread: boolean;
+  /** Told of each refusal, so the turn can say why the request was not sent. */
+  onRefused?: (request: OutboundRequest, reason: RefusedRequest) => void;
   /** False once this host has lost its turn. */
   mayDispatch: () => boolean;
 }): OutboundPolicy {
-  return (request) =>
-    input.mayDispatch() &&
-    decideOutbound(request, input.privateThread) === "allow"
-      ? "allow"
-      : "deny";
+  return (request) => {
+    if (!input.mayDispatch()) return "deny";
+    const decision = decideOutbound(request, input.privateThread);
+    if (decision === "allow") return "allow";
+    input.onRefused?.(
+      request,
+      decision === "deny"
+        ? "unsafe"
+        : request.hasPrivate || input.privateThread
+          ? "private"
+          : "address",
+    );
+    return "deny";
+  };
 }

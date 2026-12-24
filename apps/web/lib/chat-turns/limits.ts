@@ -63,3 +63,12 @@ export const TURN_LEASE = {
 
 export const EVENT_FLUSH_MS = 400;
 export const HEARTBEAT_MS = 15_000;
+
+/** A viewer's stream (GET /api/chat/runs/[id]/events). It ends before the route's 300 seconds. */
+export const TURN_FOLLOW = {
+  pollMs: 1_000,
+  /** While the turn waits for its owner nothing can happen on its own. */
+  waitingPollMs: 5_000,
+  streamMs: 270_000,
+  batch: 500,
+} as const;

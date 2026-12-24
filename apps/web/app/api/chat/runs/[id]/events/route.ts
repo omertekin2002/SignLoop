@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { getRunEvents } from "@/lib/chat-runs/store";
+import { followTurnResponse } from "@/lib/chat-turns/events";
+import { findRun } from "@/lib/chat-turns/store";
 import {
   eventHeaders,
   missingRun,
@@ -8,7 +10,8 @@ import {
   type RunParams,
 } from "@/lib/chat-runs/http";
 
-export const maxDuration = 60;
+// A unified turn is followed for up to 270 seconds; a task's stream ends itself after 25.
+export const maxDuration = 300;
 const encoder = new TextEncoder();
 
 /** Each read is a short, owner-scoped statement. A viewer owns no worker,
@@ -19,6 +22,10 @@ export async function GET(request: Request, context: RunParams) {
     if (!/^(?:0|[1-9]\d{0,9})$/.test(cursor) || Number(cursor) > 2147483647)
       return taskJson({ error: "Invalid progress cursor." }, 400);
     let after = Number(cursor);
+    const run = await findRun(userId, id);
+    if (!run) return missingRun();
+    if (run.runtimeVersion >= 4)
+      return followTurnResponse(userId, id, after, request.signal);
     const first = await getRunEvents(userId, id, after);
     if (!first) return missingRun();
     const closed = new AbortController();
