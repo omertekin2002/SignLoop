@@ -1,78 +1,299 @@
 import { extname } from "node:path";
 
-// Which files the owner plainly asked for, read from their own words without a model. It decides only
-// whether a reply that lacks one is sent back, or says that it is missing. So it looks for a request to
-// make something, and stays silent when a file is merely mentioned.
+// Which files the owner plainly ordered, read from their own words without a model. It decides only
+// whether a reply that lacks one is sent back, or says that it is missing. A wrong hit marks a good
+// reply as unfinished, while a miss costs little, because the model makes the file anyway. So it accepts
+// two forms and nothing else: an order whose object is the file ("make a PDF summary", "bir sunum
+// hazırla"), and an order that names the form of its result ("save it as a PDF", "PDF'ye dönüştür").
+// Questions, reports, clauses about files and files that are only a source stay silent.
 
 const KINDS = {
   spreadsheet: {
-    noun: "spreadsheets?|excel(?: (?:files?|workbooks?|sheets?))?|xlsx|workbooks?",
-    turkish: "excel(?: dosyası)?|xlsx|hesap tablosu",
+    noun: "(?:excel |xlsx )?(?:spreadsheets?|workbooks?)|excel(?: (?:files?|sheets?|tables?|documents?))?|xlsx(?: files?)?",
+    turkish: "excel|xlsx|hesap tablosu",
     endings: [".xlsx", ".csv"],
     label: "a spreadsheet",
   },
   presentation: {
-    noun: "(?:slide ?)?decks?|slides|slide ?shows?|presentations?|power ?points?|pptx",
-    turkish: "sunum|slayt|pptx",
+    noun: "(?:slide ?|pitch )?decks?(?! of cards)|slides|slide ?shows?|(?:power ?point )?presentations?|power ?points?(?: files?)?|pptx(?: files?)?",
+    turkish: "sunum|slayt gösterisi|power ?point|pptx",
     endings: [".pptx"],
     label: "a presentation",
   },
-  word: { noun: "word (?:documents?|files?|docs?)|docx", turkish: "word dosyası|docx", endings: [".docx"], label: "a Word document" },
-  pdf: { noun: "pdfs?(?: (?:files?|documents?|reports?|versions?))?", turkish: "pdf(?: dosyası)?", endings: [".pdf"], label: "a PDF" },
-  csv: { noun: "csvs?(?: files?)?", turkish: "csv(?: dosyası)?", endings: [".csv"], label: "a CSV file" },
-  xml: { noun: "xmls?(?: (?:files?|documents?|extracts?))?", turkish: "xml(?: dosyası)?", endings: [".xml"], label: "an XML file" },
-  page: { noun: "web ?(?:sites?|pages?)|html (?:files?|pages?)", turkish: "web (?:sitesi|sayfası)", endings: [".html", ".zip"], label: "a web page" },
-  zip: { noun: "zips?(?: (?:files?|archives?))?", turkish: "zip(?: dosyası)?", endings: [".zip"], label: "a ZIP file" },
-  chart: { noun: "charts?|graphs?|plots?|diagrams?", turkish: "grafik|çizelge", endings: [".png", ".jpg", ".jpeg", ".webp", ".svg"], label: "a chart" },
+  word: {
+    noun: "word (?:documents?|files?|docs?|versions?)|word|docx(?: files?)?",
+    turkish: "word|docx",
+    endings: [".docx"],
+    label: "a Word document",
+  },
+  pdf: { noun: "pdfs?(?: (?:files?|documents?))?", turkish: "pdf", endings: [".pdf"], label: "a PDF" },
+  csv: { noun: "csvs?(?: files?)?", turkish: "csv", endings: [".csv"], label: "a CSV file" },
+  xml: { noun: "xml(?: (?:files?|documents?))?", turkish: "xml", endings: [".xml"], label: "an XML file" },
+  page: {
+    noun: "web ?(?:sites?|pages?)|html (?:files?|pages?)",
+    turkish: "web (?:sitesi|sayfası)",
+    endings: [".html", ".zip"],
+    label: "a web page",
+  },
+  zip: { noun: "zips?(?: (?:files?|archives?|folders?))?", turkish: "z[iı]p", endings: [".zip"], label: "a ZIP file" },
+  chart: {
+    noun: "(?:bar |line |pie )?(?:charts?(?! of accounts)|graphs?)|(?:bar|line|scatter) plots?",
+    turkish: "grafik|çizelge",
+    endings: [".png", ".jpg", ".jpeg", ".webp", ".svg"],
+    label: "a chart",
+  },
 } as const;
 export type Deliverable = keyof typeof KINDS;
 const NAMES = Object.keys(KINDS) as Deliverable[];
 export const deliverableLabel = (kind: Deliverable): string => KINDS[kind].label;
+const nounOf = (kind: Deliverable) => `(?:${KINDS[kind].noun})`;
 
-const MAKE =
-  /\b(?:make|create|build|generate|produce|prepare|export|write|draw|plot|design|draft|(?:give|send|get|show) (?:me|us)|(?:i|we)(?:['’]d)? (?:need|want|like)|put together|turn|convert|save|deliver|return)\b/iu;
-const NOT_ASKING = /\b(?:do not|don['’]t|never|how (?:do|can|would|should) (?:i|you|we|one)|should (?:i|we)|what (?:is|are))\b/iu;
-/** Words that end a list of things to make, or say that the noun is what it is made from. */
-const FROM = "of|from|in|on|about|with|for|using|this|that|these|those|my|our|your|the|its|their|attached";
-const asked = (noun: string) =>
-  new RegExp(
-    `(?<!\\b(?:of|from|in|on|about|with|for|using|reading) )\\b(?:an?|one|two|three|four|five|some|another|\\d+|and|plus|or|as|into|to) (?:(?!(?:${FROM}) )[^\\s.,;:!?]+ ){0,4}(?:${noun})\\b`,
-    "iu",
-  );
-const askedInTurkish = (noun: string) =>
-  new RegExp(
-    `(?:^|\\s)(?:${noun})(?!['’]?[td][ae]n?\\b)[^.!?\\n]{0,40}(?:hazırla|oluştur|yap|üret|ver|gönder|kaydet|çiz|çıkar)`,
-    "iu",
-  );
-const DROPPED = /\b(?:skip|drop|forget|never ?mind|no need for|don['’]t need|do without|leave out|instead of|cancel)\b|\b(?:gerek yok|boş ver|vazgeç)/iu;
-const DROPPED_ALL = /\b(?:never ?mind|forget (?:it|the files?|that)|just (?:answer|tell me|reply) (?:here|in (?:the )?chat|in text)|no files?)\b/iu;
-
-const PATTERNS = NAMES.map((kind) => {
-  const { noun, turkish } = KINDS[kind];
-  return { kind, english: asked(noun), turkish: askedInTurkish(turkish), mention: new RegExp(`\\b(?:${noun})\\b|(?:${turkish})`, "iu") };
-});
-export const mentions = (text: string, kind: Deliverable): boolean =>
-  PATTERNS.find((item) => item.kind === kind)!.mention.test(text);
+const mention = Object.fromEntries(
+  NAMES.map((kind) => [kind, new RegExp(`\\b(?:${KINDS[kind].noun})\\b|(?:^|\\s)(?:${KINDS[kind].turkish})`, "iu")]),
+) as Record<Deliverable, RegExp>;
+export const mentions = (text: string, kind: Deliverable): boolean => mention[kind].test(text);
 
 export const sentencesOf = (text: string): string[] =>
   text.replace(/^>.*$/gmu, " ").split(/(?<=[.!?])\s+|\n+/u).filter((part) => part.trim());
 
-/** What the owner asked for and has not taken back, from the question and what they added, in order. */
-export function requestedOutputs(requests: readonly string[]): Deliverable[] {
-  const wanted = new Set<Deliverable>();
-  for (const sentence of requests.flatMap(sentencesOf)) {
-    if (DROPPED_ALL.test(sentence)) wanted.clear();
-    const drops = DROPPED.test(sentence);
-    for (const { kind, english, turkish, mention } of PATTERNS) {
-      if (drops) {
-        if (mention.test(sentence)) wanted.delete(kind);
-      } else if (!NOT_ASKING.test(sentence) && ((MAKE.test(sentence) && english.test(sentence)) || turkish.test(sentence)))
-        wanted.add(kind);
+type Counts = Map<Deliverable, number>;
+const add = (counts: Counts, kind: Deliverable, n = 1) => counts.set(kind, Math.min(10, (counts.get(kind) ?? 0) + n));
+
+// ---------------------------------------------------------------------------------------------
+// English
+
+/** Orders to make something. What follows is its object. */
+const MAKE = "make|create|build|generate|produce|prepare|draw|plot|design|draft|write|put together|provide|export|compile";
+const HAND = "give|send|get|hand";
+/** Orders whose result can be named by its form. */
+const SHAPE = `${MAKE}|${HAND}|save|convert|turn|transform|change|return|deliver|redo|format|type`;
+/** Orders that put something into a file. */
+const PUT = "put|turn|convert|transform|bundle|pack|combine|merge|compile|collect|export|write|copy|pull|gather|save|organi[sz]e|zip";
+const PUT_IN = "put|draft|prepare|list|collect|compile|organi[sz]e|summari[sz]e|set out|lay out|give|deliver|type";
+/** Other orders that can stand before one of those in the same sentence. */
+const OTHER =
+  "read|look at|go through|check|review|compare|extract|take|use|update|fix|research|find|edit|correct|translate|calculate|sort|group|add|remove|shorten|analy[sz]e|summari[sz]e|include|work out|list|rewrite|clean up";
+const ORDER = `${SHAPE}|${PUT}|${PUT_IN}|${OTHER}`;
+const FILLER = "(?:(?:please|now|then|next|also|just|actually|ok|okay|so|and|hi|hello|finally|instead|yes|no|great|thanks|lastly)\\b[,!]? *)*";
+const ASKED_POLITELY = "(?:(?:can|could|would|will) you(?: please| kindly| just| also)* |(?:i|we)(?:['’]d| would)? (?:need|want|like) you to )?";
+const WANT = "(?:i|we)(?:['’]d| would)? (?:also )?(?:need|want|like) (?!you\\b|to\\b)";
+
+const orderAt = new RegExp(`^${FILLER}${ASKED_POLITELY}${FILLER}(${ORDER})\\b *(?!n['’]t)`, "iu");
+const politeAt = new RegExp(`^${FILLER}(?:can|could|would|will) you\\b`, "iu");
+const wantAt = new RegExp(`^${FILLER}${WANT}`, "iu");
+/** From here on the words belong to something else than the order: a clause's content, a purpose, a
+ * condition or a person's words. */
+const ELSEWHERE =
+  /\b(?:that|which|who|whose|where|when|while|because|since|if|unless|whether|before|after|until|how|why|asking|requiring|requesting|telling|saying|stating|explaining|reminding|about|shall|must|should|would|has to|have to|had|was|were|is|are|(?:to|for) (?=(?:parse|open|read|check|convert|be|send|file|show|explain|deliver|return|create|make|use|ask|tell|remind|review|compare|redact|edit|sign|print|process|extract|import)\b))/iu;
+
+const NUMBERS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+const countOf = (word: string) => {
+  const n = /^\d+$/.test(word) ? Number(word) : NUMBERS.indexOf(word.toLowerCase()) + 1;
+  return n >= 1 && n <= 10 ? n : 1;
+};
+/** What can follow "PDF" and still be the file itself. Anything else, such as an editor or a formula, is
+ * another thing. */
+const AS_FILE =
+  "summary|summaries|copy|copies|report|reports|version|versions|letter|letters|invoice|invoices|export|draft|brief|memo|overview|handout|checklist|contract|agreement|quote|proposal|table|statement|form|template|one-pager|extract|tracker|certificate|receipt|list";
+const DETERMINED = `(?:(an?|one|some|another|both|single|${NUMBERS.slice(1).join("|")}|\\d{1,2})(?: (?:separate|different|more|new|short|simple))*)`;
+/** The end of the object: nothing more, or words that say what it holds or what it is for. */
+const END = "(?=$|[,.;:!?)]|\\s+(?:and|or|plus|as well|of|for|from|with|to|in|on|by|over|under|listing|showing|containing|covering|using|based|i|we|you|he|she|they|so|too|please|this|next|today|tomorrow|comparing|tracking|summari[sz]ing|there|here|it)\\b)";
+
+/** "In a word" asks for brevity: the program's name alone is a file only without an article. */
+const articled = (kind: Deliverable) => (kind === "word" ? "(?:word (?:documents?|files?|docs?|versions?)|docx(?: files?)?)" : nounOf(kind));
+
+const OBJECT = NAMES.map((kind) => ({
+  kind,
+  // "a one-page PDF summary", "two separate PDFs", "slides", "the spreadsheet we discussed"
+  counted: new RegExp(`^${DETERMINED}(?: (?!(?:of|for|from|in|on|about|with|to|and|or|plus|an?|one|two|three)(?= ))[^\\s,.;:!?]+){0,4}? ${articled(kind)}(?: (?:${AS_FILE}))?${END}`, "iu"),
+  bare: kind === "presentation" ? new RegExp(`^(?:\\d+ |a few |some )?slides${END}`, "iu") : null,
+  known: new RegExp(`^the ${nounOf(kind)} (?:we|i|you)\\b`, "iu"),
+  as: new RegExp(`\\b(?:as|in) (?:(?:an? |one )(?:[a-z-]+ )?${articled(kind)}|(?:(?!an?\\b|one\\b|the\\b)[a-z-]+ )?${nounOf(kind)})(?: format)?${END}`, "iu"),
+  asOnly: new RegExp(`\\bas (?:(?:an? |one )(?:(?!single\\b)[a-z-]+ )?${articled(kind)}|(?:(?!an?\\b|one\\b|the\\b|single\\b)[a-z-]+ )?${nounOf(kind)})(?: format)?${END}`, "iu"),
+  into: new RegExp(`\\b(?:into|to) (?:(?:an? |one )(?:[a-z-]+ )?${articled(kind)}|(?:(?!an?\\b|one\\b|the\\b)[a-z-]+ )?${nounOf(kind)})(?: format)?${END}`, "iu"),
+}));
+
+const starts = (verbs: string, verb: string) => new RegExp(`^(?:${verbs})$`, "iu").test(verb);
+
+/** The files one order names as what it makes, each as often as it asks for it. */
+function readOrder(verb: string, rest: string, wanted: Counts) {
+  const found: Counts = new Map();
+  const made = rest.replace(/^(?:(?:me|us|him|her|them|it|this|that|these|those)\b(?! (?:file|document)s?\b) *)/iu, "");
+  const reach = ELSEWHERE.exec(made)?.index ?? made.length;
+  const own = made.slice(0, reach).trimEnd();
+  const hands = starts(HAND, verb);
+  if (starts(MAKE, verb) || hands || /^show$/iu.test(verb) || verb === "want") {
+    // A list of objects ends with the first that is not one: what follows belongs to that.
+    let left = own;
+    for (;;) {
+      left = left.replace(/^(?:[,&] *|and |plus |or |also |then )+/iu, "");
+      const item = OBJECT.map(({ kind, counted, bare, known }) => {
+        if (/^show$/iu.test(verb) && kind !== "chart") return null;
+        const match = counted.exec(left) ?? bare?.exec(left) ?? (hands || verb === "want" ? null : known.exec(made));
+        return match && { kind, match };
+      }).find((entry) => entry);
+      if (!item) break;
+      const { kind, match } = item;
+      add(found, kind, kind === "presentation" ? 1 : countOf(match[1] ?? ""));
+      const next = /,? (?:and|plus)(?: also)? (?=(?:an?|one|two|three|another|\d)\b)|, (?=(?:an?|one|two|three|another|\d)\b)/iu.exec(left.slice(match[0].length));
+      // "one for the buyer and one for the seller" explains the two that were counted.
+      if (!next || (countOf(match[1] ?? "") > 1 && /^one\b/iu.test(left.slice(match[0].length + next.index + next[0].length)))) break;
+      left = left.slice(match[0].length + next.index + next[0].length);
     }
   }
-  return [...wanted];
+  if (!found.size)
+    for (const { kind, as, asOnly, into } of OBJECT) {
+      const formed =
+        (starts(SHAPE, verb) || verb === "want" ? (starts(PUT_IN, verb) ? as : asOnly).test(own) : starts(PUT_IN, verb) && as.test(own)) ||
+        (starts(PUT, verb) && into.test(own)) ||
+        // "I need the signed agreement converted to PDF"
+        (verb === "want" && new RegExp(`\\bconverted (?:in)?to (?:an? )?${nounOf(kind)}${END}`, "iu").test(own));
+      if (formed) add(found, kind);
+    }
+  for (const [kind, n] of found) wanted.set(kind, Math.max(n, wanted.get(kind) ?? 0));
 }
 
-export const provides = (kind: Deliverable, names: readonly string[], charts: number): boolean =>
-  (kind === "chart" && charts > 0) ||
-  names.some((name) => (KINDS[kind].endings as readonly string[]).includes(extname(name).toLowerCase()));
+const DROP = new RegExp(
+  `^${FILLER}(?:skip|drop|forget|cancel|leave out|never ?mind|instead of|rather than|(?:there['’]s |there is )?no need for|(?:i|we) (?:do not|don['’]t) (?:need|want)|(?:do not|don['’]t) (?:make|create|build|generate|produce|prepare|write|draw|send|give me))\\b`,
+  "iu",
+);
+const DROP_ALL = /\b(?:never ?mind|forget (?:it|the files?|that)|just (?:answer|tell me|reply) (?:here|in (?:the )?chat|in text)|no files?(?: please)?$)\b/iu;
+const NEGATED = new RegExp(`^${FILLER}(?:do not|don['’]t|never|no)\\b`, "iu");
+/** Where another order begins in the same sentence. */
+const AND_THEN = new RegExp(`(?:[,;:] *(?:(?:and|but|then|so|please|also) +)*|\\s+(?:and|but)(?: then| also| please)* +)(?=(?:${ORDER}|skip|drop|instead of)\\b)`, "iu");
+/** The same after words that are no order: only where it plainly turns to the reader. */
+const TURNS_TO_READER = new RegExp(`[,;:] *(?:(?:and|but|then|so) +)*(?=(?:please|can you|could you|would you|will you) )|[,;] *so +(?=(?:${MAKE}) (?:me|us)\\b)`, "iu");
+
+function readEnglish(sentence: string, wanted: Counts) {
+  const asks = /\?\s*["”')]*$/u.test(sentence);
+  let left = sentence.trim();
+  let polite = false;
+  while (left) {
+    polite ||= politeAt.test(left);
+    const order = orderAt.exec(left) ?? /^(?:please )?(show)\b (?=me|us)/iu.exec(left);
+    const want = order ? null : wantAt.exec(left);
+    const drops = DROP.test(left);
+    const plain = order || want || drops || NEGATED.test(left);
+    const next = (plain ? AND_THEN : TURNS_TO_READER).exec(left);
+    // Words after "that", "asking" or "if" can hold an order that is not the owner's.
+    const buried = plain && !drops && next && ELSEWHERE.test(left.slice(order?.[0].length ?? want?.[0].length ?? 0, next.index));
+    const part = next && !buried ? left.slice(0, next.index) : left;
+    if (drops) {
+      for (const kind of NAMES) if (mentions(part, kind)) wanted.delete(kind);
+    } else if (!asks || polite) {
+      if (order) readOrder(order[1]!, part.slice(order[0].length), wanted);
+      else if (want && !asks) readOrder("want", part.slice(want[0].length), wanted);
+    }
+    if (!next || buried) return;
+    left = left.slice(next.index + next[0].length);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Turkish, where the verb comes last and its form says whether it is an order.
+
+const stems = {
+  make: ["hazırla", "oluştur", "yap", "üret", "ver", "çiz", "çıkar", "yaz", "düzenle", "tasarla"],
+  hand: ["gönder", "yolla", "kaydet", "ilet", "at", "indir", "dışa aktar"],
+  shape: ["dönüştür", "çevir", "aktar", "dök", "koy", "geçir"],
+};
+const AORIST: Record<string, string> = {
+  hazırla: "hazırlar", oluştur: "oluşturur", yap: "yapar", üret: "üretir", ver: "verir", çiz: "çizer", çıkar: "çıkarır", yaz: "yazar",
+  düzenle: "düzenler", tasarla: "tasarlar", gönder: "gönderir", yolla: "yollar", kaydet: "kaydeder", ilet: "iletir", at: "atar",
+  indir: "indirir", "dışa aktar": "dışa aktarır", dönüştür: "dönüştürür", çevir: "çevirir", aktar: "aktarır", dök: "döker", koy: "koyar", geçir: "geçirir",
+};
+/** Orders and polite questions: "hazırla", "hazırlayın", "hazırlar mısın", "hazırlamanı istiyorum". */
+const orderOf = (list: readonly string[]) =>
+  `(?:${list
+    .flatMap((stem) => [`${stem}(?:y?[ıiuü]n(?:[ıiuü]z)?)?`, `${AORIST[stem]} m[ıi]s[ıi]n(?:[ıi]z)?`, `${stem}m[ae]n[ıi](?:z[ıi])? (?:istiyorum|rica ediyorum)`])
+    .join("|")})(?=\\s*(?:$|[,.;!?:)]|(?:ve|lütfen|bana|sonra)(?:[\\s.,!?]|$)))`;
+const MAKES = orderOf(stems.make);
+const SHAPES = orderOf([...stems.shape, "kaydet", "yaz"]);
+const ANY = orderOf([...stems.make, ...stems.hand, ...stems.shape]);
+const TURKISH_NUMBERS = ["bir", "iki", "üç", "dört", "beş", "altı", "yedi", "sekiz", "dokuz", "on"];
+const START = "(?<![\\p{L}\\p{N}])";
+const TURKISH = NAMES.map((kind) => {
+  const name = `${START}(?:${KINDS[kind].turkish})`;
+  return {
+    kind,
+    // "PDF olarak kaydet", "Word dosyası olarak bana ver", "PDF formatında istiyorum"
+    as: new RegExp(`${name}(?: (?:dosyası|belgesi|tablosu|dökümanı|dokümanı))? (?:olarak|formatında|halinde)(?: (?:bana|bize|lütfen|müşteriye))? (?:${ANY}|istiyorum|isterim|rica ediyorum)`, "u"),
+    // "PDF'ye dönüştür", "bir Excel tablosuna dök", "CSV dosyasına aktar"
+    into: new RegExp(`${name}(?:['’]?y?[ea]| (?:dosyasına|belgesine|tablosuna|formatına|haline)) ${SHAPES}`, "u"),
+    // "bir sunum hazırla", "iki ayrı PDF hazırla", "tek sayfalık bir PDF özet hazırla", "grafik çiz"
+    made: new RegExp(
+      `(?<!${START}(?:bu|şu|o|ekteki|gönderdiğim|yüklediğim) )(?:${START}(${TURKISH_NUMBERS.join("|")}|\\d{1,2}) (?:ayrı |farklı |adet |tane |tek )?(?:[\\p{L}-]+ ){0,2}?)?${name}(?: (?:dosyası|belgesi|tablosu|özet|özeti|rapor|raporu|kopya|kopyası|sürümü))? ${MAKES}`,
+      "u",
+    ),
+  };
+});
+const TURKISH_DROP = /(?:gerek yok|boş ?ver|vazgeç|istemiyorum|iptal et|hazırlama|yapma)(?=\s*(?:$|[,.;!?]))/u;
+
+function readTurkish(sentence: string, wanted: Counts) {
+  // Turkish has its own lower case: I is ı, and İ is i.
+  const text = sentence.toLocaleLowerCase("tr").trim();
+  if (TURKISH_DROP.test(text)) {
+    for (const { kind } of TURKISH) if (new RegExp(`${START}(?:${KINDS[kind].turkish})`, "u").test(text)) wanted.delete(kind);
+    return;
+  }
+  for (const { kind, as, into, made } of TURKISH) {
+    const object = made.exec(text);
+    if (!object && !as.test(text) && !into.test(text)) continue;
+    const said = object?.[1];
+    const n = !said || kind === "presentation" ? 1 : /^\d/.test(said) ? countOf(said) : TURKISH_NUMBERS.indexOf(said) + 1;
+    wanted.set(kind, Math.max(Math.max(1, n), wanted.get(kind) ?? 0));
+  }
+}
+
+/**
+ * What the owner ordered and has not taken back, from the question and what they added, in order. A kind
+ * stands as often as they asked for separate files of it.
+ */
+export function requestedOutputs(requests: readonly string[]): Deliverable[] {
+  const wanted: Counts = new Map();
+  for (const sentence of requests.flatMap(sentencesOf)) {
+    // Words in quotation marks are somebody else's, or a clause.
+    const own = sentence.replace(/["“„][^"”“\n]*["”“]/gu, " … ");
+    if (DROP_ALL.test(own)) wanted.clear();
+    readEnglish(own, wanted);
+    readTurkish(own, wanted);
+  }
+  return [...wanted].flatMap(([kind, n]) => Array<Deliverable>(n).fill(kind));
+}
+
+export const provides = (kind: Deliverable, name: string): boolean =>
+  (KINDS[kind].endings as readonly string[]).includes(extname(name).toLowerCase());
+
+/**
+ * The orders that no file answers. Each file answers one, and versions of one file are one. A kind with
+ * the fewest endings chooses first, so that a CSV goes to whoever asked for a CSV.
+ */
+export function unanswered(wanted: readonly Deliverable[], files: readonly { name: string; family: string }[], charts: number): Deliverable[] {
+  const left = [...new Map(files.map((file) => [file.family, file])).values()];
+  let pictures = charts;
+  return wanted
+    .map((kind, order) => ({ kind, order }))
+    .sort((a, b) => KINDS[a.kind].endings.length - KINDS[b.kind].endings.length)
+    .filter(({ kind }) => {
+      if (kind === "chart" && pictures > 0) {
+        pictures -= 1;
+        return false;
+      }
+      const at = left.findIndex(({ name }) => provides(kind, name));
+      if (at >= 0) left.splice(at, 1);
+      return at < 0;
+    })
+    .sort((a, b) => a.order - b.order)
+    .map(({ kind }) => kind);
+}
+
+/** The answer ends by asking what exactly it should make. Offering something more is no such question,
+ * nor is asking for leave. */
+export function asksWhatToMake(answer: string): boolean {
+  const last = sentencesOf(answer).at(-1)?.trim() ?? "";
+  return (
+    /\?["”')*_]*$/u.test(last) &&
+    !/\b(?:also|as well|else|another|anything|in addition|too)\b|\b(?:ayrıca|başka)\b/iu.test(last) &&
+    /\b(?:which|what|who|whose|where|how (?:many|long|should)|should (?:it|the|they)|do you (?:want|prefer|need) (?:it|the|this|them))\b|(?:^|\s)(?:hangi|kaç|nasıl|kimin|ne tür|hangisi)/iu.test(last)
+  );
+}
