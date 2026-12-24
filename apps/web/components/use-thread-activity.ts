@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { useTurnChanges } from "@/components/use-chat-turn";
+import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
 import { apiClient } from "@/lib/api-client";
 import type { ThreadActivity } from "@/lib/chat-turns/seen";
 import type { ThreadNews } from "@/lib/chat-turns/thread-news";
@@ -55,7 +56,7 @@ export function useThreadActivity(enabled: boolean): ((id: string) => ThreadNews
     return () => document.removeEventListener("visibilitychange", look);
   }, []);
   useTurnChanges(() => {
-    if (enabled) void queryClient.invalidateQueries({ queryKey: ACTIVITY_KEY });
+    if (enabled) void invalidateAfterWrite(queryClient, ACTIVITY_KEY);
   });
 
   // A reply that began or ended elsewhere also changes the list: its order, a title, a count.
@@ -72,7 +73,7 @@ export function useThreadActivity(enabled: boolean): ((id: string) => ThreadNews
         .sort()
         .join();
     if (live(before) !== live(threads))
-      void queryClient.invalidateQueries({ queryKey: ["chat-threads"], exact: true });
+      void invalidateAfterWrite(queryClient, ["chat-threads"]);
   }, [queryClient, threads]);
 
   return useMemo(() => {

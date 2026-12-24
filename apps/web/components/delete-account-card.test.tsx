@@ -34,7 +34,7 @@ describe("DeleteAccountCard", () => {
       "projects and their reference documents",
       "saved chats, with their images and files",
       "your Google Calendar connection, if you have one. SignLoop asks Google to revoke its access. If SignLoop is still listed in your Google Account's third-party connections afterwards, remove it there.",
-      "your settings",
+      "your settings and notifications",
       "your SignLoop sign-in",
     ]);
     // Deletion signs the owner out and never shows Google's answer, so the

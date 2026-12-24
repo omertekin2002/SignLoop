@@ -57,8 +57,9 @@ it("asks every ten seconds while something is being worked on, and slows down on
   await wait(10_005);
   expect(result.current!("a")).toEqual({ unread: true });
   expect(result.current!("b")).toEqual({});
+  // Refreshing the list for it asked once more, so the first pause is over already.
   get.mockClear();
-  await wait(59_000);
+  await wait(119_000);
   expect(get).not.toHaveBeenCalled();
   await wait(1_500);
   expect(get).toHaveBeenCalledTimes(1);

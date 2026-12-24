@@ -40,7 +40,7 @@ test("a second device shows a chat at work, then a new reply until it is opened"
 
   const phone = await turns.newChat({ width: 320, height: 640, theme: "light", from: desk.context });
   const { page } = phone;
-  await button(page, "Open sidebar").click();
+  await button(page, /^Open sidebar/).click();
   await expect(row(page, token)).toContainText("Working");
   await bothThemes(phone, "a chat at work in the list at 320 px");
   await expect(page).toHaveTitle("SignLoop");
@@ -53,7 +53,7 @@ test("a second device shows a chat at work, then a new reply until it is opened"
   await news.click();
   await expect(page.getByText("The report is done.")).toBeVisible();
   await expect(page).toHaveTitle("SignLoop");
-  await button(page, "Open sidebar").click();
+  await button(page, /^Open sidebar/).click();
   await expect(news).toHaveCount(0);
   // The server knows too, so no device shows it any more.
   const list = await page.request.get("/api/chat/threads/activity");
