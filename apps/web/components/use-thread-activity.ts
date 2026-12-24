@@ -37,7 +37,9 @@ const isNews = ({ activity, unread }: ThreadNews) =>
 
 /** Nothing is unread in this chat any more, wherever the page still says so. */
 export async function clearNews(queryClient: QueryClient, threadId: string) {
-  // An answer on its way may be from before.
+  // An answer on its way may be from before. It is asked for again below, or a list still waiting for
+  // its first one would never load.
+  const cut = queryClient.getQueryCache().findAll({ queryKey: ["chat-threads"], fetchStatus: "fetching" });
   await queryClient.cancelQueries({ queryKey: ["chat-threads"] });
   const without = <T extends { id: string } & ThreadNews>(threads: T[]): T[] =>
     threads.some((thread) => thread.id === threadId && (thread.unread || thread.activity === "failed"))
@@ -56,6 +58,9 @@ export async function clearNews(queryClient: QueryClient, threadId: string) {
   });
   queryClient.setQueryData<InfiniteData<{ data: ListedThread[] }>>(["chat-threads"], (now) =>
     now && { ...now, pages: now.pages.map((page) => ({ ...page, data: without(page.data) })) },
+  );
+  await Promise.all(
+    cut.map(({ queryKey }) => queryClient.invalidateQueries({ queryKey, exact: true })),
   );
 }
 

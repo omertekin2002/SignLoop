@@ -204,6 +204,35 @@ describe("notifications in this browser", () => {
     expect(registered).toBeNull();
   });
 
+  it("is not ended by a tab that opens while another is turning them on", async () => {
+    let tail: Promise<unknown> = Promise.resolve();
+    Object.assign(navigator, {
+      locks: { request: (_name: string, work: () => Promise<unknown>) => (tail = tail.then(work, work)) },
+    });
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let save = () => {};
+    const saving = new Promise<void>((done) => (save = done));
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (init!.method === "POST") await saving;
+      return answer(url, init);
+    });
+    const pressed = turnPushOn("a");
+    await vi.waitFor(() => expect(subscription).not.toBeNull());
+    const opened = tendPush("a");
+    await new Promise((done) => setTimeout(done, 20));
+    save();
+    expect(await pressed).toBe("on");
+    await opened;
+    expect(await pushState()).toBe("on");
+  });
+
+  it("is over after a sign-out even while another tab holds its turn", async () => {
+    await turnPushOn("a");
+    Object.assign(navigator, { locks: { request: () => new Promise(() => {}) } });
+    await forgetPush();
+    expect([subscription, registered]).toEqual([null, null]);
+  });
+
   it("does nothing in a browser without Web Push", async () => {
     vi.stubGlobal("navigator", {});
     expect(await pushState()).toBe("unsupported");

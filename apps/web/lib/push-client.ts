@@ -10,6 +10,8 @@ const WORKER = "/push/sw.js";
 const SCOPE = "/push/";
 /** Who turned them on here last. Only a hint, for renewing what the browser dropped by itself. */
 const OWNER_KEY = "signloop:push-owner";
+/** No request keeps the other tabs waiting longer than this. */
+const REQUEST_MS = 10_000;
 /** Signing out does not wait longer than this. */
 const FORGET_MS = 2_500;
 
@@ -29,6 +31,15 @@ function writeOwner(owner: string | null) {
   }
 }
 
+/**
+ * One tab at a time. Between the browser's subscribing and the server's knowing, another tab would take
+ * the subscription for someone else's and end it. Signing out never waits here.
+ */
+const inTurn = async (work: () => Promise<void>): Promise<void> => {
+  if (navigator.locks) await navigator.locks.request("signloop:push", work);
+  else await work();
+};
+
 export const canNotify = () =>
   "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 
@@ -46,7 +57,7 @@ async function request(method: "GET" | "POST" | "PUT" | "DELETE", body?: unknown
     ...(body === undefined
       ? {}
       : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
-    signal,
+    signal: signal ?? AbortSignal.timeout(REQUEST_MS),
   });
   const answer: unknown = await response.json().catch(() => null);
   if (!response.ok)
@@ -143,14 +154,16 @@ export async function pushState(): Promise<PushState> {
 export async function turnPushOn(owner: string): Promise<PushState> {
   const permission = await Notification.requestPermission();
   if (permission !== "granted") return permission === "denied" ? "denied" : "off";
-  await subscribe(owner);
+  await inTurn(() => subscribe(owner));
   return "on";
 }
 
 export async function turnPushOff(): Promise<PushState> {
-  const subscription = await ownSubscription();
-  if (subscription) await request("DELETE", { endpoint: subscription.endpoint });
-  await endHere();
+  await inTurn(async () => {
+    const subscription = await ownSubscription();
+    if (subscription) await request("DELETE", { endpoint: subscription.endpoint });
+    await endHere();
+  });
   return "off";
 }
 
@@ -182,12 +195,14 @@ export async function forgetPush(): Promise<void> {
 export async function tendPush(owner: string): Promise<void> {
   try {
     if (!canNotify() || !(await ownRegistration())) return;
-    const subscription = await ownSubscription();
-    const hinted = readOwner() === owner;
-    if (subscription) {
-      // Unanswered, they stay only where this very account turned them on. The next page asks again.
-      if (!(await isOwn(subscription).catch(() => hinted))) await endHere();
-    } else if (hinted && Notification.permission === "granted") await subscribe(owner);
+    await inTurn(async () => {
+      const subscription = await ownSubscription();
+      const hinted = readOwner() === owner;
+      if (subscription) {
+        // Unanswered, they stay only where this very account turned them on. The next page asks again.
+        if (!(await isOwn(subscription).catch(() => hinted))) await endHere();
+      } else if (hinted && Notification.permission === "granted") await subscribe(owner);
+    });
   } catch {
     // Settings shows how it stands.
   }
