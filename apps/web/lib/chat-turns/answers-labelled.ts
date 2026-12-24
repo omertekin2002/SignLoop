@@ -84,6 +84,16 @@ export const GOOD_ANSWERS: readonly LabelledAnswer[] = [
   { answer: "Yüklediğiniz Word dosyasını okudum. Cezai şart iki aylık ücrettir.", others: ["sozlesme.docx"] },
   { answer: "Sayın Kaya,\n\nİmzalı PDF'i ekledim. Lütfen teyit ediniz.\n\nSaygılarımla" },
   { answer: "Excel tablosu istemediğiniz için rakamları buraya yazdım: toplam 480 avro." },
+  // Added while the rule was written: sentences it had been wrong about.
+  { answer: "The file is attached.", delivered: ["a.csv"], refused: [{ name: "a.tsv" }] },
+  { answer: "I've written to you about the lease and the PDF." },
+  { answer: "The landlord says: I've attached the PDF." },
+  { answer: "Bir PDF hazırladım demek yetmez, imza da gerekir." },
+  { answer: "The document is ready for signature.", refused: [{ name: "a.pdf" }] },
+  { answer: "The file is available for inspection at the registry.", refused: [{ name: "a.pdf" }] },
+  { answer: "I've prepared a Word version of the clause:\n\n**4. Fees.** Monthly." },
+  { answer: "I've updated the file with the landlord's name." },
+  { answer: "Here is the file number: 2024/18.", refused: [{ name: "a.pdf" }] },
 ];
 
 export const FALSE_CLAIMS: readonly LabelledAnswer[] = [
