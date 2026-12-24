@@ -134,7 +134,20 @@ import {
 // chat's cached detail and the live turn (use-chat-turn.ts), never from the runtime itself.
 
 /** What the composer holds when one saved-chat panel takes over from the other. */
-export type CarriedDraft = { text: string; files: File[]; refs?: ChatFileInfo[] };
+export type CarriedDraft = {
+  text: string;
+  files: File[];
+  refs?: ChatFileInfo[];
+  /** A message its owner has already sent, which only this panel can deliver. */
+  question?: CarriedQuestion;
+};
+export type CarriedQuestion = {
+  threadId: string;
+  text: string;
+  /** `id`: the chat already holds the file. */
+  files: { file: File; id?: string }[];
+  focus: ChatThreadFocus | null;
+};
 
 type Pending = {
   /** Where it was sent from: null in a new chat, whose thread is made on the way. */
@@ -321,7 +334,12 @@ export function ChatTurnPanel({
   /** The contract of chats started here, until the server's detail carries it. */
   const [startedFocus, setStartedFocus] = useState<
     Record<string, ChatThreadFocus>
-  >({});
+  >(() => {
+    const { question } = carried;
+    return question?.focus ? { [question.threadId]: question.focus } : {};
+  });
+  /** The message the other panel could not deliver has not been sent yet. */
+  const [owesQuestion, setOwesQuestion] = useState(Boolean(carried.question));
 
   const thread = useQuery({
     ...turnThreadOptions(threadId),
@@ -1367,6 +1385,10 @@ export function ChatTurnPanel({
   const isUnavailable =
     Boolean(threadId) && thread.isLoadingError && !pendingHere;
 
+  const sendCarried = useRef(send);
+  useLayoutEffect(() => {
+    sendCarried.current = send;
+  });
   // What the composer starts with: the other panel's draft, a draft copied from a temporary chat, or
   // the one a contract's page asked for. None is sent by itself.
   const seeded = useRef<Set<string>>(new Set());
@@ -1382,6 +1404,17 @@ export function ChatTurnPanel({
       cancelled = true;
     };
   }, []);
+  useEffect(() => {
+    const { question } = carried;
+    if (!question) return;
+    return seed("question", () => {
+      for (const { file, id } of question.files)
+        if (id) uploads.current.set(file, { threadId: question.threadId, id });
+      void sendCarried
+        .current({ text: question.text, files: question.files.map(({ file }) => file) })
+        .finally(() => setOwesQuestion(false));
+    });
+  }, [carried, seed]);
   useEffect(() => {
     if (!carried.text && !carried.files.length) return;
     return seed("carried", () => giveBack.current(carried));
@@ -1429,6 +1462,7 @@ export function ChatTurnPanel({
       (!threadId || detail) &&
       !detail?.liveTurn &&
       !pending &&
+      !owesQuestion &&
       !reply &&
       !live.shown,
   );

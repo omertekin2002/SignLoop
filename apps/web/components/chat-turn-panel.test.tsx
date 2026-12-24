@@ -721,6 +721,106 @@ describe("moving between the two saved-chat panels", () => {
     await waitFor(() => expect(server.sent[0]).toMatchObject({ protocol: 2, messages: [{ content: "Typed early" }] }));
   });
 
+  describe("a message sent before the page knew that the account has turns", () => {
+    /** The server as it answers the older panel, and after that the right one. */
+    const refuseOld = (after: (body: Record<string, unknown>, signal?: AbortSignal | null) => Response) => {
+      server.onChat = (body, signal) =>
+        body.protocol === 2
+          ? after(body, signal)
+          : json({ error: "Update the page to send this message.", code: "update" }, 400);
+    };
+    const accepts = (body: Record<string, unknown>, signal?: AbortSignal | null) => {
+      const stream = openStream(signal);
+      stream.send(server.accept(body));
+      return stream.response;
+    };
+    beforeEach(() => {
+      state.usage = undefined;
+    });
+
+    it("is sent once by the right panel, in the chat made for it, with no error on the way", async () => {
+      refuseOld(accepts);
+      const alerts: string[] = [];
+      const seen = new MutationObserver(() => {
+        for (const alert of screen.queryAllByRole("alert")) alerts.push(alert.textContent ?? "");
+        if (screen.queryByText(/Update (the )?page/)) alerts.push("update");
+      });
+      seen.observe(document.body, { childList: true, subtree: true, characterData: true });
+      open(null);
+      await ask("Asked at once");
+      expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
+      expect(screen.getAllByText("Asked at once")).toHaveLength(1);
+      expect(box()).toHaveValue("");
+      expect(server.sent.filter(({ protocol }) => protocol === 2)).toMatchObject([
+        { threadId: ids.thread, messages: [{ content: "Asked at once" }] },
+      ]);
+      expect(server.sent).toHaveLength(2);
+      expect(server.created).toBe(1);
+      expect(alerts).toEqual([]);
+      seen.disconnect();
+    });
+
+    it("is sent once when the usage answer comes in the same moment", async () => {
+      let refuse = () => {};
+      const page = open(null);
+      server.onChat = (body, signal) =>
+        body.protocol === 2
+          ? accepts(body, signal)
+          : new Promise((resolve) => {
+              refuse = () => resolve(json({ error: "Update the page to send this message.", code: "update" }, 400));
+            });
+      await ask("Asked at once");
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      await userEvent.type(box(), "And one more thing");
+      state.usage = withTurns();
+      page.again();
+      await act(async () => refuse());
+      expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
+      expect(server.sent).toHaveLength(2);
+      expect(screen.getAllByText("Asked at once")).toHaveLength(1);
+      // What was typed meanwhile is still being written.
+      await waitFor(() => expect(box()).toHaveValue("And one more thing"));
+    });
+
+    it("keeps its files, which are uploaded once, and the contract it is about", async () => {
+      refuseOld(accepts);
+      const { container } = open(null, { focusContract: { contractId: ids.contract, title: "Lease" }, focusDraft: null });
+      await waitFor(() => expect(box()).toBeEnabled());
+      await userEvent.upload(
+        container.querySelector<HTMLInputElement>('input[type="file"]')!,
+        new File(["terms"], "terms.txt", { type: "text/plain" }),
+      );
+      await ask("Compare these");
+      await waitFor(() => expect(server.sent).toHaveLength(2));
+      expect(server.sent[1]).toMatchObject({
+        protocol: 2,
+        focusContractId: ids.contract,
+        messages: [{ content: "Compare these", fileIds: ["77e3e947-f71f-4ecd-a901-adbf24edbb8a"] }],
+      });
+      expect(server.fetch.mock.calls.filter(([url]) => String(url).startsWith("/api/chat/files"))).toHaveLength(1);
+    });
+
+    it("is not lost when an older usage answer still says there are no turns", async () => {
+      state.usage = { ...withTurns(), turns: undefined };
+      server.chat();
+      refuseOld(accepts);
+      open();
+      await ask("Asked at once");
+      expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
+      expect(server.sent).toHaveLength(2);
+    });
+
+    it("comes back to the composer when the right panel cannot send it either", async () => {
+      server.chat();
+      refuseOld(() => json({ error: "Chat is temporarily unavailable. Please try again shortly." }, 503));
+      open();
+      await ask("Asked at once");
+      expect(await screen.findByRole("alert")).toHaveTextContent("temporarily unavailable");
+      expect(box()).toHaveValue("Asked at once");
+      expect(server.sent).toHaveLength(2);
+    });
+  });
+
   it("gives back a message this page sent the old way before it knew", () => {
     const file = new File(["x"], "x.txt");
     const runtime = (requestError?: object) => ({
