@@ -279,7 +279,7 @@ A machine is counted before it is created: one creation, five minutes of 4 GB, a
 
 Limits of `CHAT_TASK_TURN_FILES` and `CHAT_TASK_TURN_REVIEW`, all in [limits.ts](../apps/web/lib/turn-files/limits.ts) and checked row by row by [reading.test.ts](../apps/web/lib/turn-files/reading.test.ts). Times are in milliseconds and sizes in bytes unless the name says otherwise.
 
-A shared file and the workspace version it was made from are one object in R2, so sharing takes no more room there. Without R2, shared files over 64 KiB go to Vercel Blob, one upload each, whichever host makes it. Room is taken before the upload. A PDF preview starts a machine of its own for some seconds and counts towards the allowances of section 10, one creation each, with the processor time of both its cores; at most three run at once.
+A shared file and the workspace version it was made from are one object in R2, so sharing takes no more room there. Without R2, shared files over 64 KiB go to Vercel Blob, normally one upload each: another host uses an object that is there, and otherwise makes its own attempt, which counts too. Room is taken before each. A PDF preview starts a machine of its own for some seconds and counts towards the allowances of section 10, one creation each, with the processor time of both its cores; at most three run at once.
 
 | Value | Constant | What it limits |
 | ---: | --- | --- |

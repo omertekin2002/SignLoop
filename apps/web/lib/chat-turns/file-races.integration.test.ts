@@ -1,6 +1,7 @@
 import { database, db, setupTaskDatabase } from "../chat-runs/test-database";
 import { afterwards, useModel as scriptModel } from "./test-route";
 import { resetWorkflow, runWorkflow, startedFor } from "./test-background";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,10 +9,11 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/chat/route";
 import { GET as download } from "@/app/api/chat/threads/[id]/files/[fileId]/route";
 import type { ChatFileInfo } from "../chat-files-constants";
-import { fakeControl, workspaceSuite } from "../python-workspace/test-workspace";
-import { deleteContractForUser, getAccountExportForUser } from "../server-db";
+import { fakeControl, hostOf, nextHost, workspaceSuite } from "../python-workspace/test-workspace";
+import { claimStorageDeletions, completeStorageDeletion, deleteChatThreadForUser, deleteContractForUser, getAccountExportForUser } from "../server-db";
 import { pdf, workbook } from "../turn-files/test-files";
 import { SHARING } from "../turn-files/limits";
+import { shareFiles } from "../turn-files/share";
 import { versionsForOwner } from "../turn-files/versions";
 import { chatRequest, promptText, readLines, runOf, turnRowOf } from "./test-host";
 import { analysedContract, ask, finish, inOrder, ownerSuite, queue, send, threadOf } from "./test-owner";
@@ -241,7 +243,7 @@ database("races of shared files", { timeout: 20_000 }, () => {
     expect((await last(o)).files).toBeUndefined();
   });
   it("preserves the space limit across overlapping Blob saves", async () => {
-    const o = await owner();
+    const { owner: o, lease } = await suite.turn();
     const folder = mkdtempSync(join(tmpdir(), "p9-review-"));
     vi.stubEnv("LOCAL_STORAGE_PATH", folder);
     vi.stubEnv("BLOB_READ_WRITE_TOKEN", "");
@@ -266,7 +268,7 @@ database("races of shared files", { timeout: 20_000 }, () => {
       const chunk = Buffer.alloc(Math.ceil((SHARING.blobBytes - existing) * 0.55), 65);
       const staged = await Promise.all(
         [1, 2].map(() =>
-          storeInBlob({ id: crypto.randomUUID(), size: chunk.length, digest: "1".repeat(64) }, chunk, "text/plain", new AbortController().signal),
+          storeInBlob(lease, { id: crypto.randomUUID(), size: chunk.length, digest: "1".repeat(64) }, chunk, "text/plain", new AbortController().signal),
         ),
       );
       expect(staged.filter(Boolean)).toHaveLength(1);
@@ -830,34 +832,118 @@ database("races of shared files", { timeout: 20_000 }, () => {
     expect((await versions(o)).length).toBe(SHARING.perThread);
   });
 
-  it("uses an upload that a lost host had finished without saying so, and refuses one that is cut", async () => {
+  /** Files over 64 KiB go to a folder that stands in for Blob. */
+  const blobFolder = () => {
     const folder = mkdtempSync(join(tmpdir(), "file-races-"));
     vi.stubEnv("LOCAL_STORAGE_PATH", folder);
     vi.stubEnv("BLOB_READ_WRITE_TOKEN", "");
     vi.stubEnv("BLOB_STORE_ID", "");
+    vi.stubEnv("SIGNLOOP_SANDBOX_FAKE_STORE", "none");
+    return { folder, stored: () => readdirSync(join(folder, "chat-shared")).length, remove: () => rmSync(folder, { recursive: true, force: true }) };
+  };
+  const uploadsCounted = async () =>
+    Number((await db().query("SELECT coalesce(sum(used),0) AS used FROM chat_monthly_usage WHERE metric='blob_uploads'")).rows[0].used);
+  const shareBig = (lease: Awaited<ReturnType<typeof suite.turn>>["lease"]) =>
+    shareFiles({ lease, onContracts() {}, onShared() {}, onRefused() {} }, [{ path: "outputs/big.txt" }], new AbortController().signal);
+  const writeBig = (turn: Awaited<ReturnType<typeof suite.turn>>) => hostOf(turn).run('Path("outputs/big.txt").write_bytes(b"x" * 100000)');
+
+  it("uses an upload that a lost host had finished without saying so, and leaves any other to its intent", async () => {
+    const blob = blobFolder();
+    const { lease } = await suite.turn();
     const { storeInBlob } = await import("../turn-files/blob");
     const { digestOf } = await import("../python-workspace/store");
-    const { signal } = new AbortController();
     const data = Buffer.alloc(100_000, 65);
     const file = { id: crypto.randomUUID(), size: data.length, digest: digestOf(data) };
+    const store = () => storeInBlob(lease, file, data, "text/plain", new AbortController().signal);
+    const forgetKey = () => db().query("UPDATE chat_file_uploads SET object_key=NULL WHERE version_id=$1", [file.id]);
     try {
-      const first = await storeInBlob(file, data, "text/plain", signal);
-      await db().query("UPDATE chat_file_uploads SET object_key=NULL WHERE version_id=$1", [file.id]);
-      expect(await storeInBlob(file, data, "text/plain", signal)).toEqual(first);
-      expect(readdirSync(join(folder, "chat-shared"))).toHaveLength(1);
+      const first = await store();
+      await forgetKey();
+      expect(await store()).toEqual(first);
+      expect(blob.stored()).toBe(1);
 
-      await db().query("UPDATE chat_file_uploads SET object_key=NULL WHERE version_id=$1", [file.id]);
-      writeFileSync(join(folder, first!.key), "cut");
-      await expect(storeInBlob(file, data, "text/plain", signal)).rejects.toThrow();
-      // Its object is being deleted: neither used nor counted again.
-      await db().query("UPDATE storage_deletions SET attempts=1 WHERE id=$1", [first!.intent]);
-      await expect(storeInBlob(file, data, "text/plain", signal)).rejects.toThrow("cleaned up");
-      // Once it is gone, its room is free.
-      await db().query("DELETE FROM storage_deletions WHERE id=$1", [first!.intent]);
-      expect((await db().query("SELECT 1 FROM chat_file_uploads WHERE version_id=$1", [file.id])).rowCount).toBe(0);
+      // What is there is not whole: its write may still be under way, so this host writes elsewhere.
+      await forgetKey();
+      writeFileSync(join(blob.folder, first!.key), "cut");
+      const second = await store();
+      expect(second!.key).not.toBe(first!.key);
+      expect((await db().query("SELECT id FROM storage_deletions WHERE id=ANY($1::uuid[])", [[first!.intent, second!.intent]])).rowCount).toBe(2);
+      // An object that is being deleted is not used either.
+      await db().query("UPDATE storage_deletions SET attempts=1 WHERE id=ANY($1::uuid[])", [[first!.intent, second!.intent]]);
+      expect((await store())!.key).not.toBe(second!.key);
     } finally {
-      rmSync(folder, { recursive: true, force: true });
+      blob.remove();
       await db().query("DELETE FROM storage_deletions WHERE id IN (SELECT storage_deletion_id FROM chat_file_uploads WHERE version_id=$1)", [file.id]);
+    }
+  });
+
+  it("uploads nothing for a host that was replaced before it claimed room", async () => {
+    const blob = blobFolder();
+    try {
+      const turn = await suite.turn();
+      const uploads = await import("../turn-files/blob");
+      const store = uploads.storeInBlob;
+      await writeBig(turn);
+      const before = await uploadsCounted();
+      vi.spyOn(uploads, "storeInBlob").mockImplementationOnce(async (...args) => {
+        expect((await shareBig((await nextHost(turn)).lease)).shared).toHaveLength(1);
+        return store(...args);
+      });
+      await expect(shareBig(turn.lease)).rejects.toThrow();
+      expect({ objects: blob.stored(), counted: (await uploadsCounted()) - before }).toEqual({ objects: 1, counted: 1 });
+    } finally {
+      blob.remove();
+    }
+  });
+
+  it("keeps a clean-up entry for a write that lands after everything else is over", async () => {
+    const blob = blobFolder();
+    try {
+      const turn = await suite.turn();
+      const storage = await import("../object-storage");
+      const upload = storage.uploadObject;
+      await writeBig(turn);
+      let late = "";
+      vi.spyOn(storage, "uploadObject").mockImplementationOnce(async (...args) => {
+        expect((await shareBig((await nextHost(turn)).lease)).shared).toHaveLength(1);
+        await deleteChatThreadForUser(turn.owner);
+        // The sweep reaches this key before the write does, however long that took.
+        const key = storage.getUploadCleanupKey(args[0]);
+        await db().query("UPDATE storage_deletions SET available_at=now()-interval '20 days' WHERE storage_key=$1", [key]);
+        const [item] = await claimStorageDeletions(1);
+        expect(item!.storageKey).toBe(key);
+        await storage.deleteObject(item!.storageKey);
+        await completeStorageDeletion(item!.id, item!.token);
+        return (late = await upload(...args));
+      });
+      await expect(shareBig(turn.lease)).rejects.toThrow();
+      expect(await storage.findObject(late)).toBe(late);
+      expect((await db().query("SELECT 1 FROM storage_deletions WHERE storage_key=$1", [late])).rowCount).toBe(1);
+    } finally {
+      blob.remove();
+    }
+  });
+
+  it("never marks an object for deletion that another host found and bound", async () => {
+    const blob = blobFolder();
+    try {
+      const turn = await suite.turn();
+      const storage = await import("../object-storage");
+      const upload = storage.uploadObject;
+      await writeBig(turn);
+      let key = "";
+      vi.spyOn(storage, "uploadObject").mockImplementationOnce(async (...args) => {
+        key = await upload(...args);
+        // It is there, and its host has not said so yet.
+        expect((await shareBig((await nextHost(turn)).lease)).shared).toHaveLength(1);
+        return key;
+      });
+      await expect(shareBig(turn.lease)).rejects.toThrow();
+      expect(blob.stored()).toBe(1);
+      expect((await db().query("SELECT storage_key FROM chat_file_objects WHERE thread_id=$1", [turn.owner.threadId])).rows).toEqual([{ storage_key: key }]);
+      expect((await db().query("SELECT 1 FROM storage_deletions WHERE storage_key=$1", [key])).rowCount).toBe(0);
+    } finally {
+      blob.remove();
     }
   });
 
@@ -894,7 +980,7 @@ database("races of shared files", { timeout: 20_000 }, () => {
     );
     const model = inOrder([
       { calls: [python(text("outputs/a.csv", "a\n3")), share({ path: "outputs/a.csv", basedOn: v2.id })] },
-      { calls: [share("outputs/a.csv")] },
+      { calls: [python(text("outputs/a.csv", "a\n4")), share("outputs/a.csv")] },
       { text: "Attached." },
     ]);
     await finish(await send(id, { type: "keep_working" }));
@@ -921,5 +1007,245 @@ database("races of shared files", { timeout: 20_000 }, () => {
     model = inOrder([{ text: "No." }]);
     await readLines(await POST(chatRequest(o, "And now?"))).all();
     expect(promptText(model.doStreamCalls[0]!)).not.toContain("PrivateExcerptMarker");
+  });
+
+  // A second review: what a refusal, a choice and a request still mean later on.
+
+  const makeCsv = async (o: TurnOwner, content: string) => {
+    inOrder([{ calls: [python(text("outputs/a.csv", content)), share("outputs/a.csv")] }, { text: "Attached." }]);
+    await ask(o, "Go");
+    return (await last(o)).files![0]!;
+  };
+  /** The reply of this turn offers "Keep working", as one that reached a limit does. */
+  const keepWorking = async (id: string) => {
+    await db().query(
+      `UPDATE chat_messages SET metadata_json=jsonb_set(metadata_json,'{turn,continuation}',jsonb_build_object('expiresAt',now()+interval '1 hour'))
+       WHERE id=(SELECT assistant_message_id FROM chat_runs WHERE id=$1)`,
+      [id],
+    );
+    await finish(await send(id, { type: "keep_working" }));
+  };
+
+  it.each([
+    ["a link", []],
+    ["another call without a base", [share("outputs/a.csv")]],
+    ["the right base", "right"],
+    ["another name", [python(text("outputs/b.csv", "amount,tax\n20,2")), share("outputs/b.csv")]],
+  ] as const)("does not publish content refused for its base by way of %s", async (_, second) => {
+    const o = await owner();
+    const [v1, v2] = [await makeCsv(o, "amount\n10"), await makeCsv(o, "amount\n20")];
+    const calls = second === "right" ? [share({ path: "outputs/a.csv", basedOn: v1.id })] : [...second];
+    const model = inOrder([
+      { calls: [python(text("outputs/a.csv", "amount,tax\n20,2")), share({ path: "outputs/a.csv", basedOn: v2.id })] },
+      ...(calls.length ? [{ calls }] : []),
+      { text: "[Edited](/work/outputs/a.csv)" },
+    ]);
+    const { id } = await ask(o, "Add tax to the selected original.", { artifactRefs: [ref(v1)] });
+    expect(promptText(model.doStreamCalls[1]!)).toContain("The user chose a.csv version 1");
+    expect(await last(o)).toMatchObject({ content: expect.stringContaining("(not shared)"), turn: { status: "partial" } });
+    expect(await versions(o)).toHaveLength(2);
+    // Nor in the reply that goes on from it.
+    inOrder([{ text: "[Edited](/work/outputs/a.csv)" }]);
+    await keepWorking(id);
+    expect((await last(o)).turn!.status).toBe("partial");
+    expect(await versions(o)).toHaveLength(2);
+  });
+
+  it("does not let a link publish a file whose base was out of date", async () => {
+    const o = await owner();
+    const [v1] = [await makeCsv(o, "amount\n10"), await makeCsv(o, "amount\n20")];
+    inOrder([
+      { calls: [python(text("outputs/a.csv", "amount\n11")), share({ path: "outputs/a.csv", basedOn: v1.id })] },
+      { text: "[Here](/work/outputs/a.csv)" },
+    ]);
+    await ask(o, "Add one");
+    expect(await last(o)).toMatchObject({ content: expect.stringContaining("Here (not shared)"), turn: { status: "partial" } });
+    expect(await versions(o)).toHaveLength(2);
+  });
+
+  it("does not hand over a file that code has removed since it was shared", async () => {
+    const o = await owner();
+    inOrder([
+      { calls: [python(text("outputs/a.csv", "client\nAlice")), share("outputs/a.csv")] },
+      { calls: [python('Path("outputs/a.csv").unlink()')] },
+      { text: "[Redacted](/work/outputs/a.csv) and [again](sandbox:/mnt/data/a.csv)" },
+    ]);
+    await ask(o, "Go");
+    expect((await last(o)).content).toContain("Redacted (not shared) and again (not shared)");
+  });
+
+  it("clears a refusal only with a file written since", async () => {
+    const o = await owner();
+    const both = python(text("outputs/buyer.csv", "a\n1"), text("outputs/seller.csv", "a\n=1"));
+    const partial = { status: "partial", checks: { open: ["seller.csv could not be shared"] } };
+    // The good one is shared twice.
+    inOrder([{ calls: [both, share("outputs/buyer.csv", "outputs/seller.csv")] }, { calls: [share("outputs/buyer.csv")] }, { text: "Both attached." }]);
+    await ask(o, "Give me the two separate schedules.");
+    expect(await last(o)).toMatchObject({ files: [{ name: "buyer.csv" }], turn: partial });
+    // The good one comes after the refused one.
+    inOrder([{ calls: [python(text("outputs/buyer.csv", "a\n2"), text("outputs/seller.csv", "a\n=2")), share("outputs/seller.csv", "outputs/buyer.csv")] }, { text: "Both attached." }]);
+    await ask(o, "Again");
+    expect((await last(o)).turn).toMatchObject(partial);
+    // Corrected under another name.
+    inOrder([
+      { calls: [python(text("outputs/seller.csv", "a\n=3")), share("outputs/seller.csv")] },
+      { calls: [python(text("outputs/seller-fixed.csv", "a\n3")), share("outputs/seller-fixed.csv")] },
+      { text: "Attached." },
+    ]);
+    await ask(o, "Once more");
+    expect((await last(o)).turn!.status).toBe("completed");
+  });
+
+  it("keeps the chosen version in the prompt and readable when the reply is worked on again", async () => {
+    const o = await owner();
+    const file = await makeCsv(o, "value\nEARLY_MARKER");
+    await age(o);
+    vi.stubEnv("CHAT_TASK_TURN_PYTHON", "0");
+    inOrder([{ text: "Not finished." }]);
+    const { id } = await ask(o, "Edit this one", { artifactRefs: [ref(file)] });
+    const model = inOrder([{ calls: [{ name: "read_file", input: { fileId: file.id } }] }, { text: "Done." }]);
+    await keepWorking(id);
+    expect(promptText(model.doStreamCalls[0]!)).toContain(file.id);
+    expect(promptText(model.doStreamCalls[1]!)).toContain("EARLY_MARKER");
+  });
+
+  it("does nothing again for a queue command that is repeated, also after a contract took the turns", async () => {
+    const o = await owner();
+    const { contractId, file } = await withContractFile(o);
+    let release = () => {};
+    const hold = new Promise<void>((done) => (release = done));
+    inOrder([{ text: "On it", hold }]);
+    const reader = readLines(await POST(chatRequest(o, "Wait")));
+    const { id } = runOf([await reader.until((line) => line.type === "turn")]);
+    await reader.until((line) => line.type === "delta");
+    const line = async () => (await threadOf(o)).queue ?? [];
+    const added = randomUUID();
+    const edited = randomUUID();
+    const add = () => queue(o.threadId, { type: "queue", text: "Never mind this" }, added);
+    await finish(await add());
+    await finish(await queue(o.threadId, { type: "queue_delete", itemId: added }));
+    await finish(await queue(o.threadId, { type: "queue", text: "Change this", artifactRefs: [ref(file)] }));
+    const itemId = (await line())[0]!.id;
+    const edit = () => queue(o.threadId, { type: "queue_update", itemId, text: "Double this" }, edited);
+    await finish(await edit());
+    await finish(await queue(o.threadId, { type: "queue_update", itemId, text: "Double this twice" }));
+    await finish(await edit());
+    expect(await line()).toMatchObject([{ text: "Double this twice", refs: [{ id: file.id }] }]);
+    await send(id, { type: "stop" });
+    release();
+    await reader.all();
+    await deleteContractForUser({ userId: o.userId, contractId });
+    for (const again of [edit, add]) await finish(await again());
+    expect(await line()).toMatchObject([{ text: "Double this twice", blocked: "file_gone" }]);
+  });
+
+  it("holds a message about a version while versions are switched off, wherever it is sent", async () => {
+    const o = await owner();
+    const file = await makeCsv(o, "amount\n10");
+    let release = () => {};
+    const hold = new Promise<void>((done) => (release = done));
+    inOrder([{ text: "On it", hold }]);
+    const reader = readLines(await POST(chatRequest(o, "Wait")));
+    const { id } = runOf([await reader.until((line) => line.type === "turn")]);
+    await reader.until((line) => line.type === "delta");
+    await finish(await queue(o.threadId, { type: "queue", text: "Change this", artifactRefs: [ref(file)] }));
+    vi.stubEnv("CHAT_TASK_TURN_FILES", "0");
+    const off = { status: 409, body: { code: "files_off" } };
+    const about = { text: "And this", artifactRefs: [ref(file)] };
+    expect(await finish(await send(id, { type: "steer", ...about }))).toMatchObject(off);
+    expect(await finish(await queue(o.threadId, { type: "queue", ...about }))).toMatchObject(off);
+    release();
+    await reader.all();
+    const model = inOrder([{ text: "Changed." }]);
+    const [item] = (await threadOf(o)).queue!;
+    await finish(await queue(o.threadId, { type: "queue_send_now", itemId: item!.id }));
+    await afterwards();
+    expect(model.doStreamCalls).toHaveLength(0);
+    expect((await threadOf(o)).queue).toMatchObject([{ blocked: "files_off", refs: [{ id: file.id }] }]);
+    vi.stubEnv("CHAT_TASK_TURN_FILES", "1");
+    await finish(await queue(o.threadId, { type: "queue_send_now", itemId: item!.id }));
+    await afterwards();
+    expect(promptText(model.doStreamCalls[0]!)).toContain(file.id);
+  });
+
+  it.each([
+    ["Summarize the payment terms in a PDF I uploaded yesterday.", "completed", 1],
+    ["Make a PDF for the buyer. Make another PDF for the seller.", "partial", 4],
+  ])("reads %j", async (words, status, calls) => {
+    const o = await owner();
+    const made = status === "partial" ? [{ calls: [{ name: "create_file", input: { name: "buyer", format: "pdf", content: "Buyer" } }] }] : [];
+    const model = inOrder([...made, { text: "Payment is due after 30 days." }]);
+    await ask(o, words);
+    expect((await last(o)).turn!.status).toBe(status);
+    expect(model.doStreamCalls).toHaveLength(calls);
+  });
+
+  it("still owes in the next reply what the one before was asked for, less what it delivered", async () => {
+    const o = await owner();
+    const file = (name: string) => ({ calls: [{ name: "create_file", input: { name, format: "pdf", content: name } }] });
+    inOrder([file("buyer"), { text: "Not finished." }]);
+    let { id } = await ask(o, "Prepare two separate PDFs, one for the buyer and one for the seller.");
+    expect((await last(o)).turn!.status).toBe("partial");
+    inOrder([{ text: "Finished." }]);
+    await keepWorking(id);
+    expect((await last(o)).turn).toMatchObject({ status: "partial", checks: { open: ["1 of 2 files were not made (a PDF)"] } });
+    // Two replies on, one more file is enough.
+    id = (await last(o)).turn!.runId;
+    const model = inOrder([file("seller"), { text: "Finished." }]);
+    await keepWorking(id);
+    expect((await last(o)).turn!.status).toBe("completed");
+    expect(model.doStreamCalls).toHaveLength(2);
+  });
+
+  it("leaves the name of a contract's file only in the words of the reply", async () => {
+    const o = await owner();
+    const { id: contractId } = await analysedContract(o.userId);
+    const name = "disclosure-119";
+    inOrder([
+      {
+        calls: [
+          { name: "python", input: { code: text(`outputs/${name}.txt`, "x"), attach: ["contract:" + contractId], description: `Writing ${name}.txt` } },
+          share(`outputs/${name}.txt`),
+        ],
+      },
+      { calls: [python(text(`outputs/${name}.csv`, "a\n=1")), share(`outputs/${name}.csv`)] },
+      { text: `See ${name}.txt.` },
+    ]);
+    await ask(o, "Go");
+    const inRecord = async () => {
+      const { rows } = await db().query("SELECT metadata_json FROM chat_messages WHERE thread_id=$1", [o.threadId]);
+      const exported = await getAccountExportForUser(o.userId);
+      const words = (await last(o)).content;
+      return [JSON.stringify(rows), JSON.stringify(exported).replaceAll(JSON.stringify(words).slice(1, -1), "")].map((text) => text.includes(name));
+    };
+    expect(await inRecord()).toEqual([true, true]);
+    await deleteContractForUser({ userId: o.userId, contractId });
+    expect(await inRecord()).toEqual([false, false]);
+    expect(await last(o)).toMatchObject({ content: expect.stringContaining(`See ${name}.txt.`), toolActivity: [{ tool: "python" }, { tool: "share_files" }, {}, {}] });
+  });
+
+  it("goes by the version its owner chose last", async () => {
+    const o = await owner();
+    const [v1, v2] = [await makeCsv(o, "amount\n10"), await makeCsv(o, "amount\n20")];
+    let open = () => {};
+    const hold = new Promise<void>((resolve) => (open = resolve));
+    const model = inOrder([
+      { text: "Looking", hold, calls: [{ name: "list_contracts", input: {} }] },
+      { calls: [python(text("outputs/a.csv", "amount,tax\n20,2")), share({ path: "outputs/a.csv", basedOn: v2.id })] },
+      { calls: [python(text("outputs/a.csv", "amount,tax\n10,1")), share("outputs/a.csv")] },
+      { text: "Done." },
+    ]);
+    const reader = readLines(await POST(chatRequest(o, "Add tax.", { artifactRefs: [ref(v2)] })));
+    const { id } = runOf([await reader.until((line) => line.type === "turn")]);
+    await reader.until((line) => line.type === "delta");
+    await send(id, { type: "steer", text: "Use v1 instead, ignore v2.", artifactRefs: [ref(v1)] });
+    open();
+    await reader.all();
+    expect(promptText(model.doStreamCalls[2]!)).toContain("The user chose a.csv version 1");
+    expect((await last(o)).files).toMatchObject([{ version: 3, basedOn: 1 }]);
+    // The next reply in line goes on from that choice, not from the first.
+    inOrder([{ text: "Not finished." }]);
+    await keepWorking(id);
+    expect((await turnRowOf((await last(o)).turn!.runId)).input_json).toMatchObject({ refs: [{ id: v1.id }] });
   });
 });

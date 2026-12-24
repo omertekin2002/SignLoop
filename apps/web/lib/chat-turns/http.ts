@@ -26,6 +26,10 @@ const REFUSALS: Record<
     status: 400,
     error: "A file version this message is about has been deleted. Choose another, or send the message without it.",
   },
+  files_off: {
+    status: 409,
+    error: "This message is about a version of a file, and file versions are paused. Try again later, or send it without the file.",
+  },
   stale: {
     status: 409,
     error: "This reply has changed. Reload the chat to see where it stands.",

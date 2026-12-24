@@ -175,6 +175,12 @@ describe("the queue", () => {
     await waitFor(() => expect(server.queued.at(-1)!.body).toEqual({ type: "queue_send_now", itemId: op(1) }));
   });
 
+  it("says that a message about a version waits for versions to be on again", async () => {
+    server.chat({ messages: [question, settled("Done.")], queue: [queued(1, { blocked: "files_off" })] });
+    open();
+    expect(await screen.findByRole("region", { name: "Queued messages" })).toHaveTextContent("file versions are paused");
+  });
+
   it("says why a message whose file was deleted waits, and offers no way to send it as it is", async () => {
     server.chat({ messages: [question, settled("Done.")], queue: [queued(1, { blocked: "file_gone" })] });
     open();

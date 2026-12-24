@@ -6,7 +6,7 @@ import type { PythonConsent } from "@/lib/python-workspace/tools";
 import type { ClaimIdentity, RunStatus } from "@/lib/chat-runs/types";
 import type { AdmissionRejection } from "@/lib/inference-policy";
 import type { ChatFocusContractRecord } from "@/lib/server-db";
-import type { RefusedShare } from "@/lib/turn-files/share";
+import type { RefusedContent, RefusedShare } from "@/lib/turn-files/share";
 import { newEffort, type TurnEffort } from "./effort";
 import type {
   EffortChoice,
@@ -169,6 +169,8 @@ export type TurnWork = {
   python?: PythonConsent;
   /** Files that could not be shared and have not been replaced since: this reply still owes them. */
   refusedShares?: RefusedShare[];
+  /** Files that were refused because of the version they were made from. */
+  refusedContent?: RefusedContent[];
   review?: TurnReview;
   /** A ceiling was reached: the answer that follows is the turn's last, and it is partial. */
   limited?: true;
@@ -256,6 +258,8 @@ export type TurnErrorCode =
   | "invalid"
   /** A version its owner chose was deleted, with a contract it may have quoted. */
   | "version_gone"
+  /** It names a version of a file, and those are switched off. */
+  | "files_off"
   /** The chat is about another contract, or was not started about one. */
   | "focus"
   | "contract"

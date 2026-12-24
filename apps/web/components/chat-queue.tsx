@@ -41,6 +41,8 @@ function reason(blocked: QueueBlock, retryAt?: string): string {
       return "This can't be sent. Check the message, or remove it: a file it had may be gone.";
     case "file_gone":
       return "Not sent: a file this message is about was deleted. Edit the message to send it without that file, or remove it.";
+    case "files_off":
+      return "This is about a version of a file, and file versions are paused. It is sent once they are on again.";
     default:
       return "Ready to send.";
   }

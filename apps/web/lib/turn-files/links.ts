@@ -4,9 +4,21 @@ import { modelPath } from "@/lib/python-workspace/paths";
 // workspace. No browser can open one. A link names exactly one version: what stands at that path now, if
 // its owner may have it. Any other becomes its words.
 
-/** Links outside code, whose address is one of the workspace or of a chat's files. */
+/** Links outside code, whose address is one of the workspace or of a chat's files. What stands between
+ * the brackets is taken whole and read by `addressIn`: an expression that also looked for a title would
+ * try every space anew. The limit keeps many unfinished links from each reading to the end. */
 const LINK =
-  /(!?)\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(\s*<?((?:sandbox:|\/mnt\/data\/|\/work\/|(?:\.\/)?outputs\/|\/api\/chat\/threads\/[\da-f-]{36}\/files\/)[^)\n>]*?)>?(?:\s+"[^"\n]*")?\s*\)/gi;
+  /(!?)\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(\s*<?((?:sandbox:|\/mnt\/data\/|\/work\/|(?:\.\/)?outputs\/|\/api\/chat\/threads\/[\da-f-]{36}\/files\/)(?:[^)\n"]|"[^"\n]{0,300}"){0,4000})\)/gi;
+
+/** The address without the bracket that may close it, and without a title. */
+function addressIn(inside: string): string {
+  let address = inside.trimEnd();
+  if (address.endsWith('"')) {
+    const start = address.lastIndexOf('"', address.length - 2);
+    if (start > 0 && /\s/.test(address[start - 1]!)) address = address.slice(0, start).trimEnd();
+  }
+  return address.endsWith(">") ? address.slice(0, -1).trimEnd() : address;
+}
 const CODE = /(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)/g;
 
 const FILE_ROUTE = /^\/api\/chat\/threads\/([\da-f-]{36})\/files\/([\da-f-]{36})$/i;
@@ -34,7 +46,7 @@ function eachLink(text: string, replace: (link: { label: string; address: string
       index % 2
         ? part
         : part.replace(LINK, (whole: string, _bang: string, label: string, address: string) =>
-            replace({ label, address: address.trim(), whole }),
+            replace({ label, address: addressIn(address), whole }),
           ),
     )
     .join("");
@@ -55,8 +67,8 @@ const lower = (text: string) => text.normalize("NFKC").toLowerCase();
 const nameOf = (path: string) => path.split("/").at(-1)!;
 
 /**
- * The one version a link names, or null. `current` is the newest content of each path of the
- * workspace, also where code has deleted it since. `shared` is what this reply gave its owner, oldest
+ * The one version a link names, or null. `current` is what stands at each path of the
+ * workspace now: a file that code has deleted, perhaps because it should not be seen, is not among them. `shared` is what this reply gave its owner, oldest
  * first; one the server wrote has no path.
  */
 export function versionFor(

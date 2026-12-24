@@ -1,7 +1,6 @@
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import type { ModelMessage } from "ai";
 import type { ChatFileInfo } from "@/lib/chat-files-constants";
-import { turnFilesEnabled } from "@/lib/chat-runs/policy";
 import { FILES_CONTRACT, OWNER_CONTRACT } from "@/lib/chat-runs/runtime-fence";
 import { recordContracts } from "@/lib/python-workspace/contracts";
 import { withRefs, type RefReading } from "@/lib/turn-files/note";
@@ -35,7 +34,7 @@ export async function addMessage(
 ): Promise<number> {
   if (row.inboxSeq >= TURN_LIMITS.steers) throw new TurnError("steers");
   const seq = row.inboxSeq + 1;
-  const refs = turnFilesEnabled(row.userId) ? await resolveRefs(db, row.threadId, versions) : [];
+  const refs = await resolveRefs(db, row, versions);
   await db.query(
     "INSERT INTO chat_turn_inbox(run_id,seq,text,artifact_refs) VALUES ($1,$2,$3,$4)",
     [row.id, seq, text, JSON.stringify(refs)],

@@ -2,7 +2,6 @@ import type { VercelPoolClient } from "@vercel/postgres";
 import { z } from "zod";
 import {
   canWork,
-  turnFilesEnabled,
   turnHandoffEnabled,
   turnsEnabled,
 } from "@/lib/chat-runs/policy";
@@ -26,7 +25,7 @@ import {
 import { addMessage, MAX_ADDED_CHARACTERS } from "./inbox";
 import { appendLocked, claimTurn, waitLocked, wakeForOwner } from "./lease";
 import { KEEP_WORKING_TEXT, THINK_LONGER_TEXT } from "./note";
-import { insertQueued, queuedLevel, readQueue, wasTaken } from "./queue-rows";
+import { insertQueued, isRecorded, queuedLevel, readQueue } from "./queue-rows";
 import { workToResume } from "./resume";
 import { endOwnerWait, settleInTransaction } from "./settle";
 import { findRun, lockTurn, readLocked } from "./store";
@@ -331,11 +330,11 @@ export async function sendAfterEnd(
     const queue = await readQueue(db, row.threadId);
     if (
       queue.some((item) => item.id === commandId) ||
-      (await wasTaken(db, row.threadId, commandId))
+      (await isRecorded(db, row.threadId, commandId))
     )
       return { kind: "queued" };
     if (queue.length) {
-      const refs = turnFilesEnabled(userId) ? await resolveRefs(db, row.threadId, artifactRefs) : [];
+      const refs = await resolveRefs(db, row, artifactRefs);
       if (!(await insertQueued(db, row.threadId, { id: commandId, text, files: [], refs, ...queuedLevel(row.input.level) })))
         throw new TurnError("queue_full");
       return { kind: "queued" };

@@ -9,7 +9,7 @@ import {
   TURN_CONTRACT,
   turnStartsOpen,
 } from "@/lib/chat-runs/runtime-fence";
-import { turnFilesEnabled, turnsEnabled } from "@/lib/chat-runs/policy";
+import { turnsEnabled } from "@/lib/chat-runs/policy";
 import {
   canonicalDigest,
   digest,
@@ -37,6 +37,7 @@ import {
 import { anyShared, recordContracts } from "@/lib/python-workspace/contracts";
 import { resolveRefs } from "@/lib/turn-files/versions";
 import { appendLocked, claimTurnSlot, openAttempt } from "./lease";
+import { currentChoices, owedBy } from "./line";
 import { TURN_ADMISSION, TURN_LEASE, TURN_LIMITS } from "./limits";
 import {
   newTurnWork,
@@ -45,6 +46,7 @@ import {
   type TurnInput,
   type TurnLease,
   type TurnOwner,
+  type TurnWork,
 } from "./types";
 
 // Accepting a message as a turn: the question, the run, its charge and its slot are saved together
@@ -69,8 +71,8 @@ export type AcceptedTurn =
       startedAt: Date;
       level: EffortLevel;
       userMessage: ChatMessageRecord;
-      /** What the run depends on from its first moment. */
-      contracts: string[];
+      /** The run's work as it was saved. */
+      work: TurnWork;
       /** Absent for a turn that is not charged. */
       quota?: AccountQuota;
       /** The title this first message gave the chat until a better one is written. */
@@ -217,9 +219,13 @@ export async function acceptInTransaction(
     return { kind: "degraded" };
 
   const files = await readFiles(db, owner.threadId, submission.fileIds);
-  const refs = turnFilesEnabled(owner.userId)
-    ? await resolveRefs(db, owner.threadId, submission.refs ?? [])
-    : [];
+  // A turn that goes on from another is about the versions its owner had chosen there.
+  const { continues } = submission;
+  const refs = await resolveRefs(
+    db,
+    owner,
+    submission.refs ?? (continues ? (await currentChoices(db, continues)).map((chosen) => ({ id: chosen })) : []),
+  );
   // A deleted contract no longer shapes the chat, but a first message keeps naming it.
   const focus = focusId && facts.contract ? focusId : null;
   const level =
@@ -231,7 +237,7 @@ export async function acceptInTransaction(
     ...(focus ? { focusContractId: focus } : {}),
     level: submission.level,
     ...(refs.length ? { refs } : {}),
-    ...(submission.continues ? { continues: submission.continues } : {}),
+    ...(continues ? { continues } : {}),
     ...(submission.start ? { start: submission.start } : {}),
   };
   const provisionalTitle =
@@ -266,6 +272,11 @@ export async function acceptInTransaction(
     level,
   ]);
 
+  const work: TurnWork = {
+    ...newTurnWork(level),
+    contracts: focus ? [focus] : [],
+    ...(continues ? await owedBy(db, continues) : {}),
+  };
   const id = randomUUID();
   const slot = randomUUID();
   // The attempt trigger overwrites the worker's identity from this session setting.
@@ -290,7 +301,7 @@ export async function acceptInTransaction(
         userMessage.id,
         level,
         focus ? JSON.stringify({ contractId: focus }) : null,
-        JSON.stringify({ ...newTurnWork(level), contracts: focus ? [focus] : [] }),
+        JSON.stringify(work),
         slot,
         // For a background host the lease is over at once, as after a handover.
         inline ? TURN_LEASE.seconds : 0,
@@ -328,7 +339,7 @@ export async function acceptInTransaction(
     level,
     startedAt: started[0]!.at,
     userMessage,
-    contracts: [...new Set([...(focus ? [focus] : []), ...recorded.map((contract) => contract.id)])],
+    work: { ...work, contracts: [...new Set([...work.contracts, ...recorded.map((contract) => contract.id)])] },
     ...(charged ? { quota: charged.quota } : {}),
     provisionalTitle,
   };

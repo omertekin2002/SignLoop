@@ -53,6 +53,8 @@ export function commitmentGaps(input: {
   files: number;
   /** Files that were asked for are compared elsewhere (verify.ts), which reads requests more closely. */
   filesChecked?: boolean;
+  /** The replies this one goes on from, whose requests still stand. */
+  earlier?: { requests: readonly string[]; actions: readonly Pick<TurnAction, "tool" | "state">[]; files: number };
   /** Contract changes were on the menu. */
   canWrite: boolean;
   /** What was asked for but not tried is pointed out once only. */
@@ -81,7 +83,8 @@ export function commitmentGaps(input: {
           !claimed.includes(kind) &&
           (kind === "file" ? !input.filesChecked : input.canWrite) &&
           !did(kind) &&
-          input.requests.some((request) =>
+          !(kind === "file" ? input.earlier?.files : input.earlier?.actions.some(({ tool }) => tool === kind)) &&
+          [...(input.earlier?.requests ?? []), ...input.requests].some((request) =>
             sentences(request).some(
               (sentence) => ASKED[kind].test(sentence) && !REFUSING.test(sentence),
             ),

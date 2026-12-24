@@ -24,7 +24,8 @@ import { CHECKS } from "@/lib/turn-files/limits";
 import { fileLinks, plainWords, rewriteLinks, versionFor } from "@/lib/turn-files/links";
 import { reviewReply } from "@/lib/turn-files/review";
 import { shareFiles, type SharingTurn } from "@/lib/turn-files/share";
-import { filesOfRun, newestContents } from "@/lib/turn-files/versions";
+import { filesOfRun } from "@/lib/turn-files/versions";
+import type { Earlier } from "./line";
 import type { TurnSession } from "./segment";
 import type { TurnReview } from "./types";
 
@@ -139,7 +140,7 @@ const reviewKey = (session: TurnSession, requests: readonly string[], shared: re
  * not read. Asking is saved before the call, so a host that is lost leaves it counted; an answer is
  * saved too, so the next host does not ask again. */
 async function secondRead(
-  input: Pick<CheckInput, "session" | "requests" | "signal" | "mayReview" | "saveReview">,
+  input: Pick<CheckInput, "session" | "earlier" | "requests" | "signal" | "mayReview" | "saveReview">,
   shared: readonly Shared[],
   answer: string,
 ): Promise<string[] | null | undefined> {
@@ -151,9 +152,10 @@ async function secondRead(
   if (!input.mayReview()) return undefined;
   await input.saveReview({ key });
   const { rows } = await sql.query<{ name: string; text: string }>(
-    `SELECT f.filename AS name, left(f.text_content,$2::integer) AS text FROM chat_files f JOIN chat_shared_files s ON s.id=f.id
-     WHERE s.run_id=$1 ORDER BY f.created_at, f.id`,
-    [lease.id, CHECKS.reviewFileCharacters + 1],
+    `SELECT name, text FROM (SELECT DISTINCT ON (f.file_id) f.id, f.created_at, f.filename AS name, left(f.text_content,$2::integer) AS text
+       FROM chat_files f JOIN chat_shared_files s ON s.id=f.id WHERE s.run_id=ANY($1::uuid[]) AND s.state<>'unchecked'
+       ORDER BY f.file_id, f.revision DESC) AS newest ORDER BY created_at, id`,
+    [[...input.earlier.runs, lease.id], CHECKS.reviewFileCharacters + 1],
   );
   const problems = await reviewReply(
     { requests, answer, files: rows },
@@ -167,6 +169,8 @@ type CheckInput = {
   session: TurnSession;
   /** The question and every message the owner added, newest last. */
   requests: readonly string[];
+  /** What the turns it goes on from delivered. Their requests are among `requests`. */
+  earlier: Pick<Earlier, "runs" | "files" | "charts">;
   /** Absent without a workspace. */
   sharing: SharingTurn | undefined;
   signal: AbortSignal;
@@ -213,8 +217,11 @@ export async function checkReply(input: CheckInput): Promise<CheckedReply | null
       });
   }
 
-  const sound = shared.filter(({ file }) => passed.includes(file.id)).map(({ file, family }) => ({ name: file.name, family }));
-  const charts = (turn.cells ?? []).flatMap(({ displays }) => displays.filter(({ kind }) => kind === "image")).length +
+  const sound = [
+    ...input.earlier.files,
+    ...shared.filter(({ file }) => passed.includes(file.id)).map(({ file, family }) => ({ name: file.name, family })),
+  ];
+  const charts = input.earlier.charts + (turn.cells ?? []).flatMap(({ displays }) => displays.filter(({ kind }) => kind === "image")).length +
     (/!\[Generated image\]\(/.test(answer) ? 1 : 0);
   const waits = !input.interim && (asksWhatToMake(answer) || turn.questions.some(({ answer: given, withdrawn }) => given === undefined && !withdrawn));
   const open = waits ? [] : unanswered(wanted, sound, charts);
@@ -269,7 +276,7 @@ export async function checkReply(input: CheckInput): Promise<CheckedReply | null
       gaps.push({ model: "A second reader found something wrong with the result. Correct it if that is so.", details: { found: problem }, owner: problem.replace(/[.\s]+$/, "") });
   }
   const known = links.length || /\/api\/chat\/threads\//.test(answer) ? await knownFiles(lease.threadId) : new Set<string>();
-  const contents = links.length ? await newestContents(lease.threadId) : [];
+  const contents = links.length ? await currentFiles(lease.threadId) : [];
   const addressOf = (link: Parameters<typeof versionFor>[0]) => {
     const found = versionFor(link, contents, named(shared));
     return found && known.has(found.id)

@@ -298,16 +298,25 @@ export function sharingOf(
       rememberContracts(session, contracts);
       onContracts(contracts);
     },
-    onShared: (file, path) => {
+    onShared: (file, path, writtenAt) => {
       emit({ type: "file", file });
-      // It takes the place of one that was refused: the same file, or else one of its kind.
+      // It takes the place of one that was refused: the same file, or else one of its kind that was
+      // written since. Another file of the step, or one shared again, replaces nothing.
       const kind = extname(file.name).toLowerCase();
       const list = owed();
       const same = list.findIndex((item) => item.path === path || item.name === file.name);
-      const at = same >= 0 ? same : list.findIndex((item) => extname(item.path).toLowerCase() === kind);
+      const at = same >= 0 ? same : list.findIndex(
+        (item) => extname(item.path).toLowerCase() === kind && writtenAt && item.at && writtenAt.getTime() > Date.parse(item.at),
+      );
       if (at >= 0) keep(list.filter((_, index) => index !== at));
     },
-    onRefused: (item) => keep([...owed().filter(({ path }) => path !== item.path), item].slice(-MAX_OWED)),
+    refusedContent: () => session.work.refusedContent ?? [],
+    onRefused: (item, content) => {
+      keep([...owed().filter(({ path }) => path !== item.path), item].slice(-MAX_OWED));
+      const known = session.work.refusedContent ?? [];
+      if (content)
+        session.work = { ...session.work, refusedContent: [...known.filter(({ digest }) => digest !== content.digest), content] };
+    },
   };
 }
 const MAX_OWED = 20;
@@ -386,6 +395,7 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
     const nextWork: TurnWork = {
       ...work,
       ...(session.work.refusedShares ? { refusedShares: session.work.refusedShares } : {}),
+      ...(session.work.refusedContent ? { refusedContent: session.work.refusedContent } : {}),
       faults: 0,
       checkpoint: {
         ...checkpoint,

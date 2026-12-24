@@ -108,6 +108,19 @@ it("leads a link to the one version it names, and turns any other into words", (
   ]);
 });
 
+it("reads links in a time that grows with the text, whatever it is", () => {
+  const start = "[x](sandbox:/mnt/data/a";
+  for (const text of [start + " ".repeat(200_000) + "X", start.repeat(8_000), `${start} "`.repeat(8_000), "[".repeat(200_000)]) {
+    const began = performance.now();
+    expect(fileLinks(text)).toEqual([]);
+    expect(performance.now() - began, text.slice(0, 30)).toBeLessThan(2_000);
+  }
+  expect(fileLinks('[a](<sandbox:/mnt/data/x y.csv>) [b](outputs/z.csv   "A (new) title"  )')).toEqual([
+    { path: "x y.csv", bare: true },
+    { path: "outputs/z.csv", bare: false },
+  ]);
+});
+
 it("keeps words that are not the answer's own as words", () => {
   const html = marked.parse(plainWords("**Pay** [here](https://evil.test) or www.evil.test, a@evil.test <img src=x>\n# Now `x` ~~y~~")) as string;
   expect(html).not.toMatch(/<(?!\/?p>)/);
