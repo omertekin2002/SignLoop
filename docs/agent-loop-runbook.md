@@ -190,7 +190,7 @@ UPDATE chat_sandbox_cleanup SET due_at=clock_timestamp() WHERE name LIKE 'sl-w-%
 
 With `CHAT_TASK_TURN_FILES=1` replies attach files with versions and previews, and a reply that came with files is checked before it ends. `CHAT_TASK_TURN_REVIEW=1` adds one more model call for larger ones.
 
-- **Stop sharing:** `CHAT_TASK_TURN_FILES=0` and a redeploy. A reply under way is told so. Files already shared stay downloadable, and their previews still open.
+- **Stop sharing:** `CHAT_TASK_TURN_FILES=0` and a redeploy. A reply under way is told so. A waiting message about a version of a file stays in line and says so. Files already shared stay downloadable, and their previews still open.
 - **PDF previews** start a machine named `sl-w-…` without a session. It is removed at once. One that was left behind is a row of `chat_sandbox_cleanup` whose `session_generation` is null, and the sweep removes it. `UPDATE chat_sandbox_cleanup SET due_at=clock_timestamp() WHERE name LIKE 'sl-w-%';` covers it too.
 - **Previews are a cache.** `DELETE FROM chat_artifact_previews;` loses nothing: each is made again when it is opened. The sweep deletes those older than 30 days.
 - **Without R2**, shared files over 64 KiB go to Vercel Blob. `SELECT used FROM chat_monthly_usage WHERE metric='blob_uploads' ORDER BY month DESC LIMIT 1;` says how many this month, of at most 1,000. A row of `chat_file_uploads` is room taken by an upload that is not finished; it goes with its row of `storage_deletions`, within a day at most.
