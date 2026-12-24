@@ -302,12 +302,7 @@ export async function runTurnCommand(
             { headers: privateHeaders },
           );
         }
-        if (receipt.resume) {
-          const claimed = await resumeAnswered(userId, id);
-          if (claimed.kind === "running" && turnHandoffEnabled(userId))
-            after(() => dispatchTurn(id));
-          return await hostClaimed(userId, id, claimed, scope);
-        }
+        if (receipt.resume) return await goOn(userId, id, scope);
         return Response.json(
           {
             ok: true,
@@ -344,6 +339,14 @@ export async function runTurnCommand(
  * Change a chat's queue. When nothing is being worked on, the first message is sent at once and this
  * request answers it, with or without background work.
  */
+/** Work on a turn its owner has just answered or added to, in this request. */
+async function goOn(userId: string, id: string, scope: RequestScope) {
+  const claimed = await resumeAnswered(userId, id);
+  if (claimed.kind === "running" && turnHandoffEnabled(userId))
+    after(() => dispatchTurn(id));
+  return hostClaimed(userId, id, claimed, scope);
+}
+
 export async function runQueueCommand(
   owner: TurnOwner,
   { commandId, command }: output<typeof queueCommandSchema>,
@@ -351,6 +354,8 @@ export async function runQueueCommand(
 ): Promise<Response> {
   try {
     const result = await changeQueue(owner, commandId, command);
+    if (result.kind === "added" && result.resume)
+      return await goOn(owner.userId, result.runId, scope);
     if (
       result.kind === "saved" &&
       result.idle &&

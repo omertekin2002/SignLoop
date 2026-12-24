@@ -177,6 +177,24 @@ async function decide(
 }
 
 /**
+ * After the owner said something to a turn that waited for them: true when nothing is left to ask, and
+ * the turn is due at once. Every way to answer or add to a turn ends with this, under the turn's lock.
+ */
+export async function wakeIfAnswered(
+  db: VercelPoolClient,
+  row: TurnRow,
+): Promise<{ seq: number; resume: boolean }> {
+  const { rows } = await db.query<{ open: number }>(
+    "SELECT count(*)::integer AS open FROM chat_run_actions WHERE run_id=$1 AND state='proposed'",
+    [row.id],
+  );
+  const { open } = rows[0]!;
+  const seq = await appendLocked(db, row.id, [{ type: "approval", pending: open }]);
+  if (!open) await wakeForOwner(db, row, turnHandoffEnabled(row.userId));
+  return { seq, resume: !open };
+}
+
+/**
  * Something the owner says to a live turn: a message to take into account, a decision, or an answer.
  * It is saved under the turn's lock. When nothing is left to ask, the turn is due at once.
  */
@@ -243,16 +261,8 @@ export async function answerTurn(
     await record(db, row, commandId, command);
     if (row.status !== "needs_input")
       return { seq: row.lastSeq + 1, status: row.status, resume: false, ended: false, added };
-    const { rows } = await db.query<{ open: number }>(
-      "SELECT count(*)::integer AS open FROM chat_run_actions WHERE run_id=$1 AND state='proposed'",
-      [row.id],
-    );
-    const { open } = rows[0]!;
-    const seq = await appendLocked(db, row.id, [{ type: "approval", pending: open }]);
-    if (open)
-      return { seq, status: row.status, resume: false, ended: false };
-    await wakeForOwner(db, row, turnHandoffEnabled(userId));
-    return { seq, status: "working", resume: true, ended: false };
+    const { seq, resume } = await wakeIfAnswered(db, row);
+    return { seq, status: resume ? "working" : row.status, resume, ended: false };
   });
 }
 

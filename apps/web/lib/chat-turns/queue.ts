@@ -16,6 +16,7 @@ import {
   type TurnSubmission,
 } from "./accept";
 import { armRecovery } from "./alarm";
+import { wakeIfAnswered } from "./commands";
 import { addMessage, MAX_ADDED_CHARACTERS } from "./inbox";
 import { appendLocked } from "./lease";
 import { QUEUE_RETRY_SECONDS } from "./limits";
@@ -25,6 +26,7 @@ import {
   readQueue,
   removeQueued,
 } from "./queue-rows";
+import { endOwnerWait } from "./settle";
 import { lockTurn } from "./store";
 import { TurnError, type TurnOwner } from "./types";
 
@@ -79,7 +81,13 @@ const announce = (db: VercelPoolClient, live: { id: string; turn: boolean } | nu
 export type QueueResult =
   | { kind: "saved"; queue: QueuedMessage[]; idle: boolean }
   /** The message now belongs to the reply being worked on. */
-  | { kind: "added"; queue: QueuedMessage[]; runId: string };
+  | {
+      kind: "added";
+      queue: QueuedMessage[];
+      runId: string;
+      /** The reply waited for its owner. It goes on now, in the request that says so. */
+      resume: boolean;
+    };
 
 /** Change one chat's queue. Adding uses the command's id as the message's, so a repeat adds nothing. */
 export async function changeQueue(
@@ -129,10 +137,22 @@ export async function changeQueue(
         }
         // A reply is being worked on, so "now" means that one. It cannot take new files.
         if (!live.turn || item.files.length) throw new TurnError("conflict");
+        const row = await lockTurn(db, { ...owner, id: live.id });
+        if (row.expired) {
+          // It waited too long and ends here, so the message starts a reply of its own.
+          await endOwnerWait(db, row);
+          await removeQueued(db, threadId, item.id);
+          await insertQueued(db, threadId, item, "first");
+          return { kind: "saved", queue: await readQueue(db, threadId), idle: true };
+        }
         await removeQueued(db, threadId, item.id);
-        await addMessage(db, await lockTurn(db, { ...owner, id: live.id }), item.text);
+        await addMessage(db, row, item.text);
         await announce(db, live);
-        return { kind: "added", queue: await readQueue(db, threadId), runId: live.id };
+        const { resume } =
+          row.status === "needs_input"
+            ? await wakeIfAnswered(db, row)
+            : { resume: false };
+        return { kind: "added", queue: await readQueue(db, threadId), runId: live.id, resume };
       }
     }
     await announce(db, live);
