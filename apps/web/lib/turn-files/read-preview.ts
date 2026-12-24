@@ -50,20 +50,62 @@ function grid(data: Buffer): FilePreview {
   };
 }
 
+/** The first `bytes` of a text file, never half a character. */
+function beginning(data: Buffer, bytes: number): { text: string; partial: boolean } {
+  let end = Math.min(data.length, bytes);
+  if (end < data.length) while (end > 0 && (data[end]! & 0xc0) === 0x80) end -= 1;
+  return { text: plainText(data.subarray(0, end)) ?? "", partial: end < data.length };
+}
+
+const SNIFFED_RECORDS = 50;
+/** What stands between the columns: the mark that whole records have equally often. One inside
+ * quotation marks belongs to a cell. */
+export function separatorOf(text: string, partial = false): "," | ";" | "\t" {
+  const marks = [",", ";", "\t"] as const;
+  const records: number[][] = [];
+  let counts = [0, 0, 0];
+  let quoted = false;
+  let empty = true;
+  for (const character of text) {
+    if (character === '"') quoted = !quoted;
+    else if (!quoted && character === "\n") {
+      if (!empty) records.push(counts);
+      counts = [0, 0, 0];
+      empty = true;
+      if (records.length >= SNIFFED_RECORDS) break;
+      continue;
+    } else if (!quoted) {
+      const at = marks.indexOf(character as ",");
+      if (at >= 0) counts[at]! += 1;
+    }
+    if (character !== "\r") empty = false;
+  }
+  if (!empty && !partial && records.length < SNIFFED_RECORDS) records.push(counts);
+  const [best] = marks
+    .map((mark, n) => {
+      const first = records[0]?.[n] ?? 0;
+      return { mark, first, alike: first ? records.filter((record) => record[n] === first).length : 0 };
+    })
+    .sort((a, b) => b.alike - a.alike || b.first - a.first);
+  return best!.mark;
+}
+
 function csv(data: Buffer, name: string): FilePreview {
-  const text = plainText(data) ?? "";
-  const first = text.split("\n", 1)[0]!;
-  const separator = first.split(";").length > first.split(",").length ? ";" : ",";
-  const { columns, rows, total } = previewCsv(text, PREVIEWS.rows - 1, separator);
+  const { text, partial } = beginning(data, PREVIEWS.scanBytes);
+  const { columns, rows, total, widest } = previewCsv(text, PREVIEWS.rows - 1, separatorOf(text, partial), {
+    columns: PREVIEWS.columns,
+    // One more, so that `short` sees that something was cut.
+    cellCharacters: PREVIEWS.cellCharacters + 1,
+    partial,
+  });
   let characters = 0;
   const shown: string[][] = [];
   for (const row of [columns, ...rows]) {
-    const line = row.slice(0, PREVIEWS.columns).map((cell) => short(cell));
+    const line = row.map((cell) => short(cell));
     characters += line.reduce((sum, cell) => sum + cell.length + 4, 0);
     if (characters > PREVIEWS.bytes / 3) break;
     shown.push(line);
   }
-  const widest = [columns, ...rows].reduce((most, row) => Math.max(most, row.length), 0);
   return {
     kind: "grid",
     sheets: [
@@ -71,15 +113,16 @@ function csv(data: Buffer, name: string): FilePreview {
         name,
         rows: shown,
         columns: Math.min(widest, PREVIEWS.columns),
-        ...(shown.length < total + 1 || widest > PREVIEWS.columns ? { truncated: true as const } : {}),
+        ...(partial || shown.length < total + 1 || widest > PREVIEWS.columns ? { truncated: true as const } : {}),
       },
     ],
   };
 }
 
 function source(data: Buffer): FilePreview {
-  const text = clean(plainText(data) ?? "");
-  return text.length > PREVIEWS.textCharacters
+  const { text: start, partial } = beginning(data, PREVIEWS.textCharacters * 4);
+  const text = clean(start);
+  return partial || text.length > PREVIEWS.textCharacters
     ? { kind: "text", text: text.slice(0, PREVIEWS.textCharacters).replace(/[\ud800-\udbff]$/, ""), truncated: true }
     : { kind: "text", text };
 }

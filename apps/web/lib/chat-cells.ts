@@ -171,41 +171,62 @@ export function parseTurnCells(value: unknown): TurnCell[] {
 
 export const FIGURE_ID = /^(?:fig|tbl):\d{1,9}-\d{1,3}$/;
 
-/** The rows of a CSV, up to `max`. For a preview: what is cut off is counted, not shown. */
-export function previewCsv(text: string, max = 50, separator = ","): { columns: string[]; rows: string[][]; total: number } {
+/**
+ * The rows of a CSV, up to `max`. For a preview: what is cut off is counted, not shown. `limits` apply
+ * while it reads, so a long row or cell is never built whole; with `partial` the text itself was cut, and
+ * its last record is left out.
+ */
+export function previewCsv(
+  text: string,
+  max = 50,
+  separator = ",",
+  limits: { columns?: number; cellCharacters?: number; partial?: boolean } = {},
+): { columns: string[]; rows: string[][]; total: number; widest: number } {
+  const { columns: most = Infinity, cellCharacters = Infinity, partial = false } = limits;
   const lines: string[][] = [];
   let row: string[] = [];
   let cell = "";
   let quoted = false;
   let total = 0;
-  const endRow = () => {
-    row.push(cell);
+  let width = 0;
+  let widest = 0;
+  const add = (part: string) => {
+    if (width < most && cell.length < cellCharacters) cell += part;
+  };
+  const endCell = () => {
+    if (width < most) row.push(cell);
+    width += 1;
     cell = "";
-    if (row.length > 1 || row[0]) {
+  };
+  const endRow = () => {
+    endCell();
+    if (width > 1 || row[0]) {
       total += 1;
-      if (lines.length <= max) lines.push(row);
+      if (lines.length <= max) {
+        lines.push(row);
+        widest = Math.max(widest, width);
+      }
     }
     row = [];
+    width = 0;
   };
   const source = text.replace(/^\ufeff/, "");
   for (let at = 0; at < source.length; at += 1) {
     const character = source[at]!;
     if (quoted) {
-      if (character !== '"') cell += character;
+      if (character !== '"') add(character);
       else if (source[at + 1] === '"') {
-        cell += '"';
+        add('"');
         at += 1;
       } else quoted = false;
     } else if (character === '"') quoted = true;
-    else if (character === separator) {
-      row.push(cell);
-      cell = "";
-    } else if (character === "\n") endRow();
-    else if (character !== "\r") cell += character;
+    else if (character === separator) endCell();
+    else if (character === "\n") endRow();
+    else if (character !== "\r") add(character);
   }
-  if (cell || row.length) endRow();
+  if (!partial && (cell || width)) endRow();
   const [columns = [], ...rows] = lines;
-  return { columns, rows, total: Math.max(0, total - 1) };
+  return { columns, rows, total: Math.max(0, total - 1), widest };
 }
 
 /** "Ran in 1.4 s · 18 lines", or how else a cell stands. */
