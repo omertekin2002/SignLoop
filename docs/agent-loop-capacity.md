@@ -141,6 +141,44 @@ Across the first hosted batch, the preview database's daily allowance counter mo
 - **The synthetic Workflow probe** ([runtime-probe.ts](../apps/web/workflows/runtime-probe.ts)) is off in production. Each probe run is started by an operator on a preview and is outside the allowance.
 - **Exceeding any Hobby allowance** pauses the team: every deployment stops, production included, for up to 30 days. That is why the allowance is enforced in code rather than watched on a dashboard.
 
+## 9. Unified turns
+
+Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/lib/chat-turns/limits.ts) and checked row by row by [limits.test.ts](../apps/web/lib/chat-turns/limits.test.ts). They stop a runaway turn; owners never choose them. A turn at a ceiling gets one last step without tools, ends **partial** and offers **Keep working**. Turns run inside requests today, so they use no Workflow units.
+
+| Value | Constant | Meaning |
+|---|---|---|
+| 3,600,000 | `TURN_LIMITS.activeMs` | a turn works for 60 minutes; waiting does not count |
+| 240 | `TURN_LIMITS.steps` | engine steps per turn |
+| 300 | `TURN_LIMITS.modelCalls` | model steps started, lost ones included |
+| 6,000,000 | `TURN_LIMITS.inputTokens` | model input tokens per turn |
+| 400,000 | `TURN_LIMITS.outputTokens` | model output tokens per turn |
+| 40 | `TURN_LIMITS.searches` | web searches per turn |
+| 120 | `TURN_LIMITS.pageReads` | page reads per turn |
+| 80 | `TURN_LIMITS.httpFetches` | HTTP fetches per turn |
+| 10 | `TURN_LIMITS.images` | generated images per turn |
+| 12 | `TURN_LIMITS.flatSteps` | steps without anything new before the model is told |
+| 4 | `TURN_LIMITS.flatStepsAfterNote` | further such steps before it must answer |
+| 3 | `TURN_LIMITS.identicalCalls` | the same call of one of SignLoop's own tools; the next is refused |
+| 40 | `TURN_LIMITS.segments` | requests that may work on one turn |
+| 3 | `TURN_LIMITS.faults` | lost hosts and abandoned steps in a row before the turn ends with what it has |
+| 604,800,000 | `TURN_LIMITS.continuationMs` | **Keep working** stays usable for 7 days |
+| 240 | `TURN_REPLAY.messages` | messages a resumed segment replays |
+| 400,000 | `TURN_REPLAY.characters` | serialized size of that replay |
+| 3 | `TURN_ADMISSION.accountTurns` | unfinished turns per account; one per chat |
+| 32 | `TURN_ADMISSION.serviceTurns` | unfinished turns for the service |
+| 4 | `TURN_ADMISSION.accountSlots` | replies, analyses, task attempts and turns at work at once, for an owner of turns; everyone else keeps 2 |
+| 2 | `TURN_ADMISSION.backgroundSlots` | of those, background segments (none exist yet) |
+| 150,000 | `INLINE_HOST.softMs` | a turn in its request pauses at the next step after this |
+| 270,000 | `INLINE_HOST.hardMs` | whatever still runs is aborted |
+| 330 | `INLINE_HOST.slotSeconds` | a slot outlives the 300-second function |
+| 120 | `TURN_LEASE.seconds` | a lease without renewal |
+| 30,000 | `TURN_LEASE.renewMs` | between renewals; each checkpoint also renews |
+| 2,000 | `TURN_LEASE.watchMs` | between checks that the host still holds its turn |
+| 15 | `TURN_LEASE.graceSeconds` | recovery is due this long after a lease ends |
+| 0.8 | `WRAP_UP_AT` | share of the active time after which the model is asked to finish |
+| 400 | `EVENT_FLUSH_MS` | streamed text is saved at least this often |
+| 15,000 | `HEARTBEAT_MS` | between keep-alive lines on a quiet stream |
+
 ## Sources
 
 Fetched on 16 December 2026: [Workflow pricing and limits](https://vercel.com/docs/workflows/pricing) (updated 16 September 2026); [Hobby plan](https://vercel.com/docs/plans/hobby) (updated 12 November 2026); [Sandbox pricing and quotas](https://vercel.com/docs/sandbox/pricing) (updated 10 September 2026). Blob, Functions and Neon figures as recorded in [provider-data-and-plan.md](provider-data-and-plan.md) on the same day.

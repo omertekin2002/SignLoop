@@ -1026,7 +1026,7 @@ The next free number is **044**. 038, 039 and 042 never existed and must not be 
 | 047 | `effort_level` on a thread is one of `auto`, `instant`, `thinking`, `deep`, or null | The values of `EffortChoice` |
 | 047 | The push endpoint must be HTTPS and is unique. The list of supported push services belongs to the route | Hosts change without a migration |
 
-The account and service limits for executing attempts (4 and 8) are arguments of `claim_chat_turn_slot`. `INFERENCE_POLICY.account.concurrency` stays 2 until phase 3, because raising it changes legacy chat and tasks today. Daily cells, live workspaces and R2 quotas are enforced with their first writer in phase 8.
+The account and service limits for executing attempts (4 and 8) are arguments of `claim_chat_turn_slot`. `INFERENCE_POLICY.account.concurrency` stays 2, because raising it changes legacy chat and tasks; phase 3 gives 4 only to owners of turns. Daily cells, live workspaces and R2 quotas are enforced with their first writer in phase 8.
 
 ### 9.2 `044_chat_turns.sql`
 
@@ -1566,6 +1566,31 @@ Build behind switches. At each §13.5 milestone, update the relevant documents, 
 - a segment that reaches its soft budget with handoff off enters `waiting`, and `continue_inline` resumes it once;
 - with two seeded background attempts holding slots, a new question in another chat starts streaming normally. Repeat with real hosts in phase 5;
 - each turn charges once. At 60 active minutes a stub settles partial and saves a single-use continuation. Test the command and live export through the API.
+
+**Built 24 December 2026**, off by default. Tests: `lib/chat-turns/{accept,lease,host,privacy}.integration.test.ts`, the unit tests beside them, and the A/B in `chat-route.test.ts`. On PostgreSQL on a laptop, 50 pairs, the first words came at 9.4 ms for a request-bound reply and 21.6 ms for a turn (medians). `after()` on a real preview is not verified yet. Where the code differs from the sections above:
+
+| Section | Difference | Reason |
+|---|---|---|
+| 4.2 | An enrolled owner's new saved message must send `protocol: 2`, `stream: true` and a turn id; anything else gets 400 "Update the page", including `task*` fields | A page that does not know the `turn` event would fail on it. Continue, approvals and temporary chats are not affected. Today's page does not send `protocol`, so the switch must stay off until phase 4 |
+| 4.2 | Turns closed, a refused worker, or a request-bound reply that already has the turn id returns to the old path from inside the acceptance transaction, before anything is written | One decision point, and the old path already replays a saved answer |
+| 4.3 | The inline host uses the time since its request started, not `getDeadline()` | One request is one function lifetime. A step of a Workflow run is not, so phase 5 needs it |
+| 4.3 | `detached` never pauses a turn | Without a background host, a pause would only leave it waiting for its owner |
+| 4.4 | A checkpoint names each step's messages, evidence and shown addresses by the digest of one stored text, not each large result by id. The rows are deleted at settlement | Evidence and addresses also grow with every step and would pass the 1 MiB limit. A private copy has no use once the reply is saved |
+| 4.4 | The checkpoint keeps what it read of contracts in `work_json.contracts`. Fields for cells, deferred calls, questions and offers are left out | Contract deletion must find turns in unfocused chats. The other fields come with their first writer |
+| 4.6 | `rewind` lists the ids of the tool calls to keep, not the calls | 400 calls can pass the 64 KiB limit of an event |
+| 4.6 | `chat_turn_events` of older turns are pruned when the owner's next turn ends | The alarm that prunes after an hour is phase 5 |
+| 4.7 | Model calls are counted before they are made. Searches and reads are counted when made and saved with the step; those of a lost step are recovered from its logged tool calls | The engine's budget callback cannot wait for a write |
+| 4.7 | The refusal of a repeated call covers SignLoop's own tools | The engine already answers a repeated search or read from its cache, and budgets bound the rest |
+| 4.7 | A provider error is retried once only when the step had shown something. A step that never answered has already tried every provider | §4.7 lists both; the engine does the second |
+| 4.7 | A crashed turn is not resumed by itself. It shows as waiting, and `continue_inline` resumes it | Recovery is phase 5 |
+| 4.8 | Only tier 0. Quotations in a contract chat are checked and stored, with no repair pass | Commitments need deliverables (phase 9) |
+| 4.9 | Stop always settles in its own transaction, also while a host works, from the checkpoint and the log. At most the last 400 ms of text are lost | One path, no wait for the host, and it is fenced like any other. The page sees the end within the host's 2 s check |
+| 4.9 | `continue_inline` and `keep_working` answer with the turn's stream; `keep_working` uses its command id as the new turn's id | The request that sends them is the host, and a repeat finds the same turn |
+| 4.11 | A write is fenced on generation, host, lease and end, not also on `state_version` | Every takeover raises the generation, and an end is an end |
+| 4.12 | `activeRun` stays beside `liveTurn`, and a turn still shows today's page the Parked card | The page changes in phase 4. `unread` and `/seen` are phase 10 |
+| 6.2, 7.2 | `ask_owner`, `set_effort` and contract writes are not on the menu | Their handlers are phases 6 and 7. The model is told that contract changes are made on the contract's page |
+| 10.4 | A chat is private once a file was uploaded, a contract read or a focus set, in any earlier message. A model-composed address counts as needing approval even in a public chat. Both are refused until phase 6 | §6.2 allows only shown links without approval |
+| 12.2 | Account concurrency is 4 for owners with `CHAT_TASK_TURNS` and stays 2 for everyone else | `INFERENCE_POLICY.account.concurrency` also governs legacy chat, analysis and tasks |
 
 ### Phase 4. Viewer and composer
 
