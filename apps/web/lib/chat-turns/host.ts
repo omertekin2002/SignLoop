@@ -141,7 +141,7 @@ export async function runTurnHost(input: {
         if (renew) renewedAt = Date.now();
         session.inbox = Math.max(session.inbox, inbox);
         // The answer being written does not know the new message. A tool at work is left alone.
-        if (steerable && inbox > session.work.consumedInbox) {
+        if (steerable && inbox > session.heard) {
           steerable = false;
           step.abort(new TurnSteered());
         }

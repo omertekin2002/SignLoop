@@ -13,6 +13,7 @@ export type ClaimedTurn = { lease: TurnLease; row: TurnRow; work: TurnWork };
 /** What a host keeps for itself, before it has learned anything. */
 export const newSession = (inbox: number) => ({
   inbox,
+  heard: 0,
   notes: [] as string[],
   sending: [],
   inFlight: null,

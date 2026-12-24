@@ -11,7 +11,7 @@ import {
 } from "../server-db";
 import { PLAN_FIRST_ERROR } from "../turn-tools/long-work";
 import { unzip } from "../test-unzip";
-import { INLINE_HOST, TURN_LIMITS } from "./limits";
+import { INLINE_HOST, TURN_LEASE, TURN_LIMITS } from "./limits";
 import { chatRequest, eventsOf, promptText, readLines, runOf, turnRowOf } from "./test-host";
 import {
   account,
@@ -129,6 +129,31 @@ database("what the owner says to a unified turn", { timeout: 20_000 }, () => {
     expect((await turnRowOf(id)).work_json).toMatchObject({ faults: 0, usage: { modelCalls: 2 } });
     expect((await account(o)).charged).toBe(1);
   });
+
+  it("lets a slow answer that already follows the message finish, and stops only for a newer one", async () => {
+    const o = await owner();
+    const gates = [gate(), gate()];
+    const model = useModel((_call, index) =>
+      index === 0
+        ? { text: "Enterprise firms", hold: never }
+        : { text: index === 1 ? "Mid-market firms" : "Mid-market firms in Europe.", hold: gates[index - 1]!.hold },
+    );
+    const { reader, id } = await start(o);
+    await reader.until((line) => line.type === "delta");
+    await steer(id, "Mid-market only");
+    await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(2), { timeout: 5_000 });
+    // Several of the host's checks pass while the second answer is written.
+    await new Promise((resolve) => setTimeout(resolve, TURN_LEASE.watchMs * 2.5));
+    expect(model.doStreamCalls).toHaveLength(2);
+    expect(model.doStreamCalls[1]!.abortSignal!.aborted).toBe(false);
+    await steer(id, "Only in Europe");
+    await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(3), { timeout: 5_000 });
+    expect(promptText(model.doStreamCalls[2]!)).toContain("Only in Europe");
+    gates.forEach(({ open }) => open());
+    expect((await reader.all()).at(-1)).toMatchObject({ type: "done", status: "completed" });
+    expect((await threadOf(o)).messages[1]!.content).toBe("Mid-market firms in Europe.");
+    expect((await turnRowOf(id)).work_json).toMatchObject({ usage: { modelCalls: 3 } });
+  }, 25_000);
 
   it("reads a message that arrives after the answer was written but before it is published", async () => {
     const o = await owner();

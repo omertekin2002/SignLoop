@@ -76,6 +76,8 @@ export type TurnSession = {
   saved: StepBody;
   /** The latest message the owner added, as far as this host knows. */
   inbox: number;
+  /** The latest one in the prompt being answered. Its checkpoint records that only once the step ends. */
+  heard: number;
   /** Notes of the application for the next step, once. */
   notes: string[];
   /** Approved requests that the next segment sends before anything else. */
@@ -273,8 +275,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   const mayStart = setup.longWorkAsk ? () => countLongWork(longWork) : undefined;
   const { sending } = session;
   session.sending = [];
-  /** Messages the owner added that this segment's prompt holds, up to this one. */
-  let heard = session.work.consumedInbox;
+  session.heard = session.work.consumedInbox;
   const steerSteps = { ...session.work.steerSteps };
   let answering = false;
   let planSaved = false;
@@ -310,7 +311,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     const actions: NewAction[] = [];
     const calls: PendingCall[] = [];
     const answers = new Map<string, unknown>();
-    const authority = heard;
+    const authority = session.heard;
     const batch = work.batch + 1;
     const run = lease;
     const add = (made: ReturnType<typeof newProposal>) => {
@@ -468,7 +469,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       calls: { ...calls },
       longWork: { ...longWork },
       batch: asked.batch,
-      consumedInbox: heard,
+      consumedInbox: session.heard,
       steerSteps: { ...steerSteps },
       faults: 0,
       progress: {
@@ -537,9 +538,11 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   /** What the prompt gains before a step: first the owner's words, then the application's notes. */
   const inject = async (): Promise<ModelMessage[]> => {
     const added =
-      session.inbox > heard ? await readAdded(lease.id, heard) : [];
+      session.inbox > session.heard
+        ? await readAdded(lease.id, session.heard)
+        : [];
     for (const { seq, text } of added) {
-      heard = seq;
+      session.heard = seq;
       steerSteps[seq] = step;
       emit({ type: "steer", id: String(seq), text, state: "applied", step });
     }
