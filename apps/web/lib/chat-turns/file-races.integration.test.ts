@@ -1314,6 +1314,24 @@ database("races of shared files", { timeout: 20_000 }, () => {
     expect(promptText(model.doStreamCalls[0]!)).toContain(file.id);
   });
 
+  it.each(["switched off", "closed"])("does not answer about a version without a turn while turns are %s", async (how) => {
+    const o = await owner();
+    const file = await makeCsv(o, "amount\n10");
+    const before = (await threadOf(o)).messages.length;
+    const model = inOrder([{ text: "Changed." }]);
+    if (how === "closed") await db().query("SELECT set_chat_turn_controls(false, NULL)");
+    else vi.stubEnv("CHAT_TASK_TURNS", "0");
+    try {
+      const refused = await POST(chatRequest(o, "Change this", { artifactRefs: [ref(file)] }));
+      expect([refused.status, await refused.json()]).toMatchObject([409, { code: "files_off" }]);
+    } finally {
+      await db().query("SELECT set_chat_turn_controls(true, NULL)");
+    }
+    expect(model.doStreamCalls).toHaveLength(0);
+    vi.stubEnv("CHAT_TASK_TURNS", "1");
+    expect((await threadOf(o)).messages).toHaveLength(before);
+  });
+
   it.each([
     ["Summarize the payment terms in a PDF I uploaded yesterday.", "completed", 1],
     ["Make a PDF for the buyer. Make another PDF for the seller.", "partial", 4],
