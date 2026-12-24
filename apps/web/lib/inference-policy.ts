@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import { turnsEnabled } from "@/lib/chat-runs/policy";
+
+/** Requests, analyses, task attempts and turns an owner of unified turns may run at once. */
+export const TURN_ACCOUNT_CONCURRENCY = 4;
 
 /**
  * Shared chat/analysis admission policy. claimChatAdmission enforces it and getInferenceQuota
@@ -42,6 +46,8 @@ export type InferenceQuota = { account: AccountQuota; service: ServiceStatus };
 
 export type UsageResponse = InferenceQuota & {
   tasks?: import("./chat-runs/choice").TaskAccess;
+  /** Present when the owner's saved messages run as unified turns; `paused` while new ones do not. */
+  turns?: { paused?: "closed" };
   shared: readonly (typeof INFERENCE_POLICY.shared)[number][];
 };
 
@@ -81,7 +87,11 @@ export function admissionLimits(userId: string | null): AdmissionLimits {
       ? createHash("sha256").update(userId).digest("hex")
       : "anonymous",
     hourlyLimit: bucket.limit,
-    concurrency: bucket.concurrency,
+    // Only owners of unified turns get more, so everyone else's admission stays as it was.
+    concurrency:
+      userId && turnsEnabled(userId)
+        ? TURN_ACCOUNT_CONCURRENCY
+        : bucket.concurrency,
     globalDailyLimit: positiveLimit(
       process.env.CHAT_DAILY_REQUEST_LIMIT,
       INFERENCE_POLICY.global.dailyLimit,

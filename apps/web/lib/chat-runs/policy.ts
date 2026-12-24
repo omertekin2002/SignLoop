@@ -74,3 +74,9 @@ export function canStartTask(userId: string) {
 export function taskEscalationEnabled(userId: string) {
   return process.env.CHAT_TASK_ESCALATION === "1" && canStartTask(userId);
 }
+
+/** Every new saved message of an enrolled owner becomes a unified turn (lib/chat-turns/). It does not
+ * need CHAT_TASK_STARTS: the database's turn_starts_open governs turn starts. */
+export function turnsEnabled(userId: string) {
+  return process.env.CHAT_TASK_TURNS === "1" && canWork(userId);
+}

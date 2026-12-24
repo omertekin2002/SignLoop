@@ -87,8 +87,19 @@ export function parseUsageResponse(value: unknown): UsageResponse | null {
             : {}),
         }
       : undefined;
+  const turns = isRecord(value.turns)
+    ? value.turns.paused === "closed"
+      ? { paused: "closed" as const }
+      : {}
+    : undefined;
   return account && service
-    ? { account, shared, service, ...(tasks ? { tasks } : {}) }
+    ? {
+        account,
+        shared,
+        service,
+        ...(tasks ? { tasks } : {}),
+        ...(turns ? { turns } : {}),
+      }
     : null;
 }
 

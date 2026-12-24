@@ -27,9 +27,9 @@ export const LONG_JOB_CONTRACT = 2;
 export const ESCALATION_CONTRACT = 3;
 
 /** Workers that know unified turns (runtime version 4, "kind 4"). Migration 044 refuses a kind-4 run
- * that requires less, so an older worker can never claim one. This build claims none either: it
- * leaves their rows alone, shows a live one as parked (store.ts, parkedSnapshot), and is the
- * oldest build a deployment that wrote them may roll back to. */
+ * that requires less, so an older worker can never claim one. Only lib/chat-turns/ claims and changes
+ * them: the saved-task code of this build leaves their rows alone (store.ts, parkedSnapshot). The
+ * first build of this contract is the oldest a deployment that wrote them may roll back to. */
 export const TURN_CONTRACT = 4;
 
 /** A deployment identifier as migration 040 accepts it. */
@@ -111,6 +111,26 @@ export const isWorkerFenced = (error: unknown) =>
 /** The run trigger refused a new start because the operator closed starts. */
 export const isStartsClosed = (error: unknown) =>
   refusedBy(error, "chat_task_starts_closed", "chat task starts closed");
+
+/** The run trigger refused a new unified turn because the operator closed turn starts. */
+export const isTurnStartsClosed = (error: unknown) =>
+  refusedBy(error, "chat_turn_starts_closed", "chat turn starts closed");
+
+/** Whether a new unified turn may start on this deployment: turn starts are open and the controls
+ * allow this worker. When not, a new message gets a request-bound reply instead. */
+export async function turnStartsOpen(
+  db?: VercelPoolClient,
+  identity: ClaimIdentity = currentIdentity(),
+): Promise<boolean> {
+  const query = `SELECT turn_starts_open AND $1::integer>=$3::integer
+      AND chat_task_worker_allowed($1::integer,$2::text) AS open FROM chat_task_controls`;
+  const values = [identity.contract, identity.deployment, TURN_CONTRACT];
+  if (!db) await ensureSchema();
+  const { rows } = db
+    ? await db.query<{ open: boolean }>(query, values)
+    : await sql.query<{ open: boolean }>(query, values);
+  return rows[0]?.open === true;
+}
 
 /** Whether new background tasks may start. False when an operator closed starts, and when the
  * controls row is missing. Reads inside `db`'s transaction when given one. */

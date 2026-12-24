@@ -1679,6 +1679,7 @@ database("durable arms: one case set, every arm (design §5)", () => {
       "CHAT_TASK_BROWSER_SESSIONS",
       "CHAT_TASK_LONG_JOBS",
       "CHAT_TASK_ESCALATION",
+      "CHAT_TASK_TURNS",
     ])
       vi.stubEnv(name, "0");
   });

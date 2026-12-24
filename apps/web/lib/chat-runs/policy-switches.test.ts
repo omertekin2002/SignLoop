@@ -6,6 +6,7 @@ import {
   taskEscalationEnabled,
   taskLongJobsEnabled,
   taskPartialDeliveryEnabled,
+  turnsEnabled,
 } from "./policy";
 
 const OWNER = "00000000-0000-4000-8000-0000000000f1";
@@ -26,6 +27,7 @@ const SWITCHES = [
   "CHAT_TASK_LONG_JOBS",
   "CHAT_TASK_ESCALATION",
   "CHAT_TASK_BROWSER_SESSIONS",
+  "CHAT_TASK_TURNS",
 ] as const;
 
 function on(...names: string[]) {
@@ -43,7 +45,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-// Each Phase F switch is its own function, needs its own variable set to exactly "1", and
+// Each Phase F and unified-turn switch is its own function, needs its own variable set to exactly "1", and
 // needs the whole chain of the switch it extends (`parents`, beside enrolment).
 const CASES = [
   { fn: taskPartialDeliveryEnabled, own: "CHAT_TASK_PARTIAL_DELIVERY", parents: [] },
@@ -58,6 +60,7 @@ const CASES = [
     own: "CHAT_TASK_BROWSER_SESSIONS",
     parents: ["CHAT_TASK_BROWSER"],
   },
+  { fn: turnsEnabled, own: "CHAT_TASK_TURNS", parents: [] },
 ] as const;
 
 describe.each(CASES)("$fn.name ($own)", ({ fn, own, parents }) => {
@@ -99,7 +102,7 @@ describe.each(CASES)("$fn.name ($own)", ({ fn, own, parents }) => {
     }
   });
 
-  it("does not turn on any other Phase F switch", () => {
+  it("does not turn on any other of these switches", () => {
     enroll();
     on(own, ...parents, "CHAT_TASK_STARTS", "CHAT_TASK_FILES", "CHAT_TASK_COMPUTE", "CHAT_TASK_BROWSER");
     for (const other of CASES) {
