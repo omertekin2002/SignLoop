@@ -14,8 +14,8 @@ import { GET as activityRoute } from "@/app/api/chat/threads/activity/route";
 import { deleteAccountForUser, getAccountExportForUser, listChatThreadsByUserId } from "../server-db";
 import { recoverTurns } from "./dispatch";
 import { NOTICE } from "./limits";
-import { sendDueNotices } from "./notices";
-import { chatRequest, readLines, runOf } from "./test-host";
+import { notifyOwner, sendDueNotices } from "./notices";
+import { chatRequest, readLines, runOf, turnRowOf } from "./test-host";
 import { analysedContract, ask, finish, inOrder, live, notesCall, ownerSuite, queue, send, threadOf } from "./test-owner";
 import type { TurnOwner } from "./types";
 
@@ -70,13 +70,16 @@ database("notifications", { timeout: 20_000 }, () => {
   }
   const received = ({ endpoint, read }: Browser) =>
     service.mock.calls.filter(([url]) => url === endpoint).map(([, init]) => read(Buffer.from(init.body as Uint8Array)));
-  const see = (o: TurnOwner, runId: string, threadId = o.threadId) =>
-    seenRoute(new Request("http://localhost/x", { method: "POST", body: JSON.stringify({ runId }) }), { params: Promise.resolve({ id: threadId }) });
+  /** The page shows this reply as it ended or, with `requests`, waiting for an answer to them. */
+  const see = (o: TurnOwner, runId: string, requests?: string[], threadId = o.threadId) =>
+    seenRoute(new Request("http://localhost/x", {
+      method: "POST",
+      body: JSON.stringify(requests ? { runId, showing: "requests", requests } : { runId, showing: "reply" }),
+    }), { params: Promise.resolve({ id: threadId }) });
   const activity = async () => ((await (await activityRoute()).json()) as { data: { threads: { id: string }[]; busy: boolean } }).data;
   const subscriptions = async (userId: string) =>
     (await db().query("SELECT endpoint FROM push_subscriptions WHERE user_id=$1 ORDER BY created_at", [userId])).rows.map(({ endpoint }) => endpoint);
-  const notifySetting = async (userId: string) =>
-    (await db().query("SELECT notify FROM user_settings WHERE user_id=$1", [userId])).rows[0]?.notify;
+  const areOn = async (userId: string) => (await getAccountExportForUser(userId)).settings?.notify;
 
   it("tells every browser once that a reply is ready, with no word of the chat", async () => {
     const o = await owner();
@@ -148,9 +151,9 @@ database("notifications", { timeout: 20_000 }, () => {
       { text: "That one." },
     ]);
     const { id } = await ask(o, "Choose");
-    expect((await see(o, id)).status).toBe(200);
-    await afterwards();
     const { questions } = await live(o, id);
+    expect((await see(o, id, [questions[0]!.id])).status).toBe(200);
+    await afterwards();
     await finish(await send(id, { type: "answer", questionId: questions[0]!.id, text: "The first" }));
     await see(o, id);
     await afterwards();
@@ -179,7 +182,7 @@ database("notifications", { timeout: 20_000 }, () => {
     await ask(o, "Again");
     await afterwards();
     vi.stubEnv("WEB_PUSH_VAPID_PRIVATE_KEY", "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw");
-    await db().query("UPDATE user_settings SET notify='off' WHERE user_id=$1", [o.userId]);
+    await db().query("DELETE FROM push_subscriptions WHERE user_id=$1", [o.userId]);
     await ask(o, "And again");
     await afterwards();
     expect(service).not.toHaveBeenCalled();
@@ -276,8 +279,15 @@ database("notifications", { timeout: 20_000 }, () => {
     await ask(o, "Hi");
     await afterwards();
     expect(await subscriptions(o.userId)).toEqual([down!.endpoint]);
+    expect(await areOn(o.userId)).toBe(true);
     // No retry: once is once.
     expect(service).toHaveBeenCalledTimes(2);
+    service.mockImplementation(async () => new Response(null, { status: 404 }));
+    await ask(o, "Again");
+    await afterwards();
+    expect(await subscriptions(o.userId)).toEqual([]);
+    // The export says what is true, not what was once chosen.
+    expect(await areOn(o.userId)).toBe(false);
   });
 
   it("stores only browsers of known services, for their last owner, up to the limit", async () => {
@@ -285,7 +295,7 @@ database("notifications", { timeout: 20_000 }, () => {
     const [first] = await subscribed();
     for (const endpoint of ["https://push.example/x", "http://fcm.googleapis.com/x", "https://169.254.169.254/latest", "https://localhost/x"])
       expect((await pushRoute.POST(pushRequest("POST", { ...browser().subscription, endpoint }))).status, endpoint).toBe(400);
-    expect(await notifySetting(a.userId)).toBe("push");
+    expect(await areOn(a.userId)).toBe(true);
     // Subscribed again, as after new keys: still one.
     expect((await pushRoute.POST(pushRequest("POST", { ...browser().subscription, endpoint: first!.endpoint }))).status).toBe(200);
     expect(await subscriptions(a.userId)).toHaveLength(1);
@@ -296,6 +306,7 @@ database("notifications", { timeout: 20_000 }, () => {
     expect(await subscriptions(a.userId)).toHaveLength(1);
     await pushRoute.POST(pushRequest("POST", first!.subscription));
     expect([await subscriptions(a.userId), await subscriptions(b.userId)]).toEqual([[], [first!.endpoint]]);
+    expect([await areOn(a.userId), await areOn(b.userId)]).toEqual([false, true]);
     for (let count = 0; count < NOTICE.browsers + 1; count += 1) await subscribed();
     const kept = await subscriptions(b.userId);
     expect(kept).toHaveLength(NOTICE.browsers);
@@ -314,9 +325,9 @@ database("notifications", { timeout: 20_000 }, () => {
     expect((await pushRoute.POST(pushRequest("POST", phone!.subscription))).status).toBe(404);
     expect((await pushRoute.GET()).status).toBe(404);
     expect(await subscriptions(o.userId)).toEqual([laptop!.endpoint]);
-    expect(await notifySetting(o.userId)).toBe("push");
+    expect(await areOn(o.userId)).toBe(true);
     await pushRoute.DELETE(pushRequest("DELETE", { endpoint: laptop!.endpoint }));
-    expect(await notifySetting(o.userId)).toBe("off");
+    expect(await areOn(o.userId)).toBe(false);
     vi.stubEnv("CHAT_TASK_TURN_PUSH", "1");
     expect(await (await pushRoute.GET()).json()).toEqual({ publicKey: expect.stringMatching(/^B[\w-]{86}$/) });
 
@@ -364,9 +375,9 @@ database("notifications", { timeout: 20_000 }, () => {
     vi.stubEnv("CHAT_TASK_TURNS", "1");
 
     const other = await owner();
-    expect((await see(other, failed.id, o.threadId)).status).toBe(404);
+    expect((await see(other, failed.id, undefined, o.threadId)).status).toBe(404);
     expect((await see(other, failed.id)).status).toBe(200);
-    expect(await activity()).toEqual({ threads: [], busy: false });
+    expect(await activity()).toMatchObject({ threads: [], busy: false });
     signIn(o.userId);
     expect(await states()).toEqual(["failed", true, false]);
     expect((await see(o, failed.id)).status).toBe(200);
@@ -377,10 +388,10 @@ database("notifications", { timeout: 20_000 }, () => {
     const o = await owner();
     inOrder([{ calls: [{ name: "ask_owner", input: { question: "Which?", options: [], blocking: true } }] }]);
     const { id } = await ask(o, "Choose");
-    expect(await activity()).toEqual({ threads: [{ id: o.threadId, activity: "needs_you" }], busy: false });
+    expect(await activity()).toMatchObject({ threads: [{ id: o.threadId, activity: "needs_you" }], busy: false });
     // A host that was lost long ago is not at work either, though recovery is still due.
     await db().query("UPDATE chat_runs SET status='working',frozen_at=NULL,slot_token=gen_random_uuid(),lease_until=clock_timestamp()-interval '10 minutes' WHERE id=$1", [id]);
-    expect(await activity()).toEqual({ threads: [{ id: o.threadId, activity: "working" }], busy: false });
+    expect(await activity()).toMatchObject({ threads: [{ id: o.threadId, activity: "working" }], busy: false });
   });
 
   it("says where the chats it looked at end", async () => {
@@ -390,8 +401,105 @@ database("notifications", { timeout: 20_000 }, () => {
     await db().query("UPDATE chat_threads SET seen_at=NULL,updated_at='2020-01-01T00:00:00.5Z' WHERE id=$1", [o.threadId]);
     const add = (n: number) => db().query("INSERT INTO chat_threads(user_id,title) SELECT $1,'Quiet' FROM generate_series(1,$2)", [o.userId, n]);
     await add(199);
-    expect(await activity()).toEqual({ threads: [{ id: o.threadId, unread: true }], busy: false });
+    expect(await activity()).toMatchObject({ threads: [{ id: o.threadId, unread: true }], busy: false });
     await add(1);
-    expect(await activity()).toEqual({ threads: [], busy: false, notBefore: "2020-01-01T00:00:00.500Z" });
+    expect(await activity()).toMatchObject({ threads: [], busy: false, notBefore: "2020-01-01T00:00:00.500Z" });
+  });
+
+  it("keeps to the limit when two browsers subscribe at the same moment", async () => {
+    const o = await owner();
+    for (let count = 0; count < NOTICE.browsers; count += 1) await subscribed();
+    // Hold the oldest, which each of them makes room by removing.
+    const gate = await db().connect();
+    try {
+      await gate.query("BEGIN");
+      await gate.query("SELECT 1 FROM push_subscriptions WHERE endpoint=$1 FOR UPDATE", [(await subscriptions(o.userId))[0]]);
+      const both = Promise.all([1, 2].map(() => pushRoute.POST(pushRequest("POST", browser().subscription))));
+      await vi.waitFor(async () => {
+        const { rows } = await db().query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid))>0");
+        expect(rows[0].n).toBe(2);
+      });
+      await gate.query("ROLLBACK");
+      expect((await both).map(({ status }) => status)).toEqual([200, 200]);
+    } finally {
+      gate.release();
+    }
+    expect(await subscriptions(o.userId)).toHaveLength(NOTICE.browsers);
+  });
+
+  it("knows one address in every way it can be written, and whose it is", async () => {
+    const o = await owner();
+    const [phone] = await subscribed();
+    for (const written of [`${phone!.endpoint}#one`, `${phone!.endpoint}?`, phone!.endpoint.replace("https", "HTTPS")])
+      expect((await pushRoute.POST(pushRequest("POST", { ...phone!.subscription, endpoint: written }))).status).toBe(200);
+    expect(await subscriptions(o.userId)).toEqual([phone!.endpoint]);
+    const own = async (endpoint: string) => (await (await pushRoute.PUT(pushRequest("PUT", { endpoint }))).json()) as { own?: boolean };
+    expect(await own(`${phone!.endpoint}#two`)).toEqual({ own: true });
+    expect((await pushRoute.PUT(pushRequest("PUT", { endpoint: "nonsense" }))).status).toBe(400);
+    await owner();
+    expect(await own(phone!.endpoint)).toEqual({ own: false });
+    signIn(o.userId);
+    await pushRoute.DELETE(pushRequest("DELETE", { endpoint: `${phone!.endpoint}#three` }));
+    expect(await subscriptions(o.userId)).toEqual([]);
+  });
+
+  it("counts only what was on screen as seen", async () => {
+    const o = await owner();
+    const [phone] = await subscribed();
+    const question = (text: string) => ({ calls: [{ name: "ask_owner", input: { question: text, options: [], blocking: true } }] });
+    inOrder([question("First?"), question("Second?"), { text: "Answer." }]);
+    const { id } = await ask(o, "Choose");
+    routeMocks.after.mock.calls.splice(0);
+    const [first] = (await live(o, id)).questions;
+    await finish(await send(id, { type: "answer", questionId: first!.id, text: "A" }));
+    // A page that still shows the first question has not seen the second.
+    await see(o, id, [first!.id]);
+    // Nor does one that shows some ended reply.
+    await see(o, id);
+    await afterwards();
+    expect(received(phone!)).toHaveLength(1);
+    const second = (await live(o, id)).questions.at(-1)!;
+    await finish(await send(id, { type: "answer", questionId: second.id, text: "B" }));
+    expect(await (await see(o, id, [first!.id, second.id])).json()).toEqual({ data: { unread: true } });
+    expect((await activity()).threads).toEqual([{ id: o.threadId, unread: true }]);
+    expect(await (await see(o, id)).json()).toEqual({ data: {} });
+    // A page that cannot say what it showed is not believed.
+    expect((await seenRoute(new Request("http://localhost/x", { method: "POST", body: JSON.stringify({ runId: id }) }), { params: Promise.resolve({ id: o.threadId }) })).status).toBe(400);
+  });
+
+  it("gives each piece of news its own time to be seen", async () => {
+    const o = await owner();
+    await subscribed();
+    inOrder([{ calls: [{ name: "ask_owner", input: { question: "Which?", options: [], blocking: true } }] }, { text: "Answer." }]);
+    const { id } = await ask(o, "Choose");
+    const { questions } = await live(o, id);
+    routeMocks.after.mock.calls.splice(0);
+    // Long enough for the answer to be given and written before the question's wait is over.
+    const limits = NOTICE as { graceMs: number };
+    limits.graceMs = 1_000;
+    const earlier = notifyOwner({ id, ...o }, "asked").finally(() => (limits.graceMs = 60));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const { lines } = await finish(await send(id, { type: "answer", questionId: questions[0]!.id, text: "First" }));
+    expect(lines.at(-1)).toMatchObject({ type: "done" });
+    await earlier;
+    expect(service).not.toHaveBeenCalled();
+    await afterwards();
+    expect(service).toHaveBeenCalledOnce();
+    expect((await turnRowOf(id)).work_json).toMatchObject({ notice: "end" });
+  });
+
+  it("finds a waiting chat however old it is, and says when any chat last changed", async () => {
+    const o = await owner();
+    inOrder([{ calls: [{ name: "ask_owner", input: { question: "Which?", options: [], blocking: true } }] }]);
+    await ask(o, "Choose");
+    await db().query("UPDATE chat_threads SET updated_at='2020-01-01T00:00:00Z' WHERE id=$1", [o.threadId]);
+    await db().query("INSERT INTO chat_threads(user_id,title,updated_at) SELECT $1,'Quiet','2021-01-01'::timestamptz+n*interval '1 minute' FROM generate_series(1,200) n", [o.userId]);
+    const { data } = await listChatThreadsByUserId(o.userId);
+    expect(await activity()).toEqual({
+      threads: [{ id: o.threadId, activity: "needs_you" }],
+      busy: false,
+      latest: new Date(data[0]!.updatedAt).toISOString(),
+      notBefore: "2020-01-01T00:00:00.000Z",
+    });
   });
 });

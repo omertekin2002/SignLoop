@@ -1,7 +1,8 @@
 import { useEffect } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ACTIVITY_KEY } from "@/components/use-thread-activity";
-import type { ThreadActivity } from "@/lib/chat-turns/seen";
+import { clearNews } from "@/components/use-thread-activity";
+import type { ThreadNews } from "@/lib/chat-turns/thread-news";
+import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
 
 /** What this page load has already reported. */
 const reported = new Set<string>();
@@ -13,43 +14,39 @@ const reported = new Set<string>();
 export function useSeen({
   threadId,
   runId,
-  state,
+  requests,
   onScreen,
 }: {
   threadId: string | null;
   /** The newest reply, when it has something to tell. */
   runId: string | null;
-  /** Tells apart what one reply has to tell over time. */
-  state: string;
+  /** The ids of what a waiting reply asks, joined with commas. Null for a reply that has ended. */
+  requests: string | null;
   onScreen: boolean;
 }) {
   const queryClient = useQueryClient();
   useEffect(() => {
-    if (!threadId || !runId || !onScreen) return;
-    const key = `${runId}:${state}`;
+    if (!threadId || !runId || requests === "" || !onScreen) return;
+    const key = `${runId}:${requests ?? "reply"}`;
     const report = () => {
       if (document.visibilityState !== "visible" || !document.hasFocus() || reported.has(key)) return;
       reported.add(key);
       void fetch(`/api/chat/threads/${threadId}/seen`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ runId }),
+        body: JSON.stringify(
+          requests === null
+            ? { runId, showing: "reply" }
+            : { runId, showing: "requests", requests: requests.split(",") },
+        ),
         keepalive: true,
       })
-        .then((response) => {
+        .then(async (response) => {
           if (!response.ok) throw new Error("Not recorded");
-          queryClient.setQueryData<ThreadActivity>(ACTIVITY_KEY, (now) =>
-            now && {
-              ...now,
-              threads: now.threads.flatMap(({ unread: _unread, ...thread }) =>
-                thread.id !== threadId
-                  ? [{ ...thread, ...(_unread ? { unread: _unread } : {}) }]
-                  : thread.activity && thread.activity !== "failed"
-                    ? [thread]
-                    : [],
-              ),
-            },
-          );
+          const { data } = (await response.json()) as { data: ThreadNews };
+          // The chat may hold something newer than what is on screen here.
+          if (data.unread) void invalidateAfterWrite(queryClient, ["chat-threads"]);
+          else await clearNews(queryClient, threadId);
         })
         // Tried again when the page is looked at the next time.
         .catch(() => reported.delete(key));
@@ -61,5 +58,5 @@ export function useSeen({
       window.removeEventListener("focus", report);
       document.removeEventListener("visibilitychange", report);
     };
-  }, [onScreen, queryClient, runId, state, threadId]);
+  }, [onScreen, queryClient, requests, runId, threadId]);
 }

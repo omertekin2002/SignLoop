@@ -167,6 +167,14 @@ export const openQuestion = ({ questions }: Pick<LiveTurn, "questions">) =>
     (item) => item.blocking && item.answer === undefined && !item.withdrawn,
   );
 
+/** Everything that waits for the owner's answer. */
+export const openRequestIds = ({ questions, approvals }: Pick<LiveTurn, "questions" | "approvals">) => [
+  ...approvals.flatMap(({ operationId, decision }) => (decision ? [] : [operationId])),
+  ...questions.flatMap(({ id, blocking, answer, withdrawn }) =>
+    blocking && answer === undefined && !withdrawn ? [id] : [],
+  ),
+];
+
 /** What an owner who is asked for something is asked for first. */
 export function openRequest(
   turn: Pick<LiveTurn, "questions" | "approvals">,

@@ -2,9 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import { turnPushEnabled, turnPushOwners } from "@/lib/chat-runs/policy";
 import { runTransaction } from "@/lib/chat-runs/store";
-import { isFinished } from "@/lib/chat-runs/types";
 import { configuredVapidKeys, sendPush, type PushSubscriptionKeys } from "@/lib/push";
-import { hasPushSubscription } from "@/lib/push-store";
 import { ensureSchema } from "@/lib/server-db";
 import type { HostOutcome } from "./host";
 import { NOTICE } from "./limits";
@@ -23,29 +21,25 @@ import type { TurnOwner, TurnRow } from "./types";
 
 type TurnRef = TurnOwner & { id: string };
 
-/** What there is to tell about a turn as it stands: a key that names it once, and the words. */
-function newsOf(row: TurnRow): { key: string; words: string } | null {
-  if (row.status === "needs_input") {
-    const pending = row.work.checkpoint?.pending;
-    if (row.expired || !pending) return null;
-    return {
-      key: `ask:${pending.batch}`,
-      words: pending.calls.some(({ kind }) => kind !== "question")
+/** Names each piece of news of a turn `r` once: its end, or one batch of requests. Null when it has
+ * none. Who stopped a reply knows. */
+const NEWS_KEY = `CASE WHEN r.completed_at IS NOT NULL THEN CASE WHEN r.status<>'cancelled' THEN 'end' END
+  WHEN r.status='needs_input' AND r.next_wake_at>clock_timestamp()
+    THEN 'ask:'||(r.work_json#>>'{checkpoint,pending,batch}') END`;
+
+function wordsFor(row: TurnRow): string {
+  switch (row.status) {
+    case "needs_input":
+      return row.work.checkpoint?.pending?.calls.some(({ kind }) => kind !== "question")
         ? "Waiting for your approval"
-        : "SignLoop has a question for you",
-    };
+        : "SignLoop has a question for you";
+    case "completed":
+      return "Your reply is ready";
+    case "failed":
+      return "A reply could not be finished";
+    default:
+      return "A reply is partly done";
   }
-  // Who stopped it knows.
-  if (!isFinished(row.status) || row.status === "cancelled") return null;
-  return {
-    key: "end",
-    words:
-      row.status === "completed"
-        ? "Your reply is ready"
-        : row.status === "failed"
-          ? "A reply could not be finished"
-          : "A reply is partly done",
-  };
 }
 
 type Notice = {
@@ -59,40 +53,46 @@ const oneLine = (title: string) => {
   return [...line].length > 80 ? `${[...line].slice(0, 79).join("")}…` : line;
 };
 
-/** Record under the turn's lock that this news is being sent. Null when there is nothing to send. */
-async function claimNotice(db: VercelPoolClient, ref: TurnRef): Promise<Notice | null> {
+/**
+ * Record under the turn's lock that this news is being sent. Null when there is nothing to send, also
+ * when the turn has something newer to tell: whoever waited for the older news did not wait for that.
+ */
+async function claimNotice(
+  db: VercelPoolClient,
+  ref: TurnRef,
+  key: string,
+): Promise<Notice | null> {
   const row = await lockTurn(db, ref);
-  const news = newsOf(row);
-  if (!news || row.work.notice === news.key) return null;
+  if (row.work.notice === key) return null;
   const { rows } = await db.query<{ title: string; titles: boolean; subscriptions: Notice["subscriptions"] }>(
-    `SELECT t.title, u.notify_titles AS titles,
+    `SELECT t.title, coalesce(u.notify_titles,false) AS titles,
        (SELECT coalesce(jsonb_agg(jsonb_build_object('id',s.id,'endpoint',s.endpoint,'keys',s.keys)),'[]')
         FROM push_subscriptions s WHERE s.user_id=t.user_id AND s.created_at<=n.at) AS subscriptions
      FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
-     JOIN user_settings u ON u.user_id=t.user_id AND u.notify='push'
+     LEFT JOIN user_settings u ON u.user_id=t.user_id
      CROSS JOIN LATERAL (SELECT ${NEWS_AT} AS at) n
-     WHERE r.id=$1 AND n.at>coalesce(t.seen_at,'-infinity')
+     WHERE r.id=$1 AND ${NEWS_KEY}=$2 AND n.at>coalesce(t.seen_at,'-infinity')
        AND n.at>clock_timestamp()-${NOTICE.maxAgeSeconds}*interval '1 second'`,
-    [row.id],
+    [row.id, key],
   );
   const found = rows[0];
   if (!found?.subscriptions.length) return null;
   await db.query(
     "UPDATE chat_runs SET work_json=jsonb_set(work_json,'{notice}',to_jsonb($2::text)) WHERE id=$1",
-    [row.id, news.key],
+    [row.id, key],
   );
   return {
     subscriptions: found.subscriptions,
-    body: found.titles ? `${news.words}: ${oneLine(found.title)}` : news.words,
+    body: found.titles ? `${wordsFor(row)}: ${oneLine(found.title)}` : wordsFor(row),
   };
 }
 
-/** Tell the owner's browsers about this turn, if there is something they have not seen. Never throws. */
-async function sendNotice(ref: TurnRef): Promise<void> {
+/** Tell the owner's browsers this news, if it still is news and they have not seen it. Never throws. */
+async function sendNotice(ref: TurnRef, key: string): Promise<void> {
   try {
     const keys = turnPushEnabled(ref.userId) ? configuredVapidKeys() : null;
     if (!keys) return;
-    const notice = await runTransaction((db) => claimNotice(db, ref));
+    const notice = await runTransaction((db) => claimNotice(db, ref, key));
     if (!notice) return;
     const payload = JSON.stringify({
       body: notice.body,
@@ -131,14 +131,24 @@ async function sendNotice(ref: TurnRef): Promise<void> {
  */
 export async function notifyOwner(ref: TurnRef, outcome: HostOutcome): Promise<void> {
   if (outcome !== "ended" && outcome !== "asked") return;
+  let key: string | null;
   try {
     if (!turnPushEnabled(ref.userId) || !configuredVapidKeys()) return;
-    if (!(await hasPushSubscription(ref.userId))) return;
+    await ensureSchema();
+    const { rows } = await sql.query<{ key: string | null }>(
+      `SELECT ${NEWS_KEY} AS key FROM chat_runs r
+       WHERE r.id=$1 AND EXISTS (SELECT 1 FROM push_subscriptions WHERE user_id=$2)`,
+      [ref.id, ref.userId],
+    );
+    key = rows[0]?.key ?? null;
   } catch {
+    // The sweep makes up for it.
     return;
   }
+  if (!key) return;
+  // From here this news has its whole time to be seen. News that comes meanwhile has a wait of its own.
   await delay(NOTICE.graceMs);
-  await sendNotice(ref);
+  await sendNotice(ref, key);
 }
 
 /** For the sweep: news whose host was lost before it could tell, and ends no host was there for. */
@@ -146,19 +156,18 @@ export async function sendDueNotices(limit: number, mayGoOn: () => boolean): Pro
   const owners = turnPushOwners();
   if (!owners.length || !configuredVapidKeys()) return;
   await ensureSchema();
-  const { rows } = await sql.query<TurnRef>(
-    `SELECT r.id, t.id AS "threadId", t.user_id AS "userId"
-     FROM user_settings u JOIN chat_threads t ON t.user_id=u.user_id JOIN chat_runs r ON r.thread_id=t.id
+  const { rows } = await sql.query<TurnRef & { key: string }>(
+    `SELECT r.id, t.id AS "threadId", t.user_id AS "userId", ${NEWS_KEY} AS key
+     FROM chat_threads t JOIN chat_runs r ON r.thread_id=t.id
      CROSS JOIN LATERAL (SELECT ${NEWS_AT} AS at) n
-     WHERE u.user_id=ANY($1::text[]) AND u.notify='push' AND r.runtime_version>=4 AND r.status<>'cancelled'
+     WHERE t.user_id=ANY($1::text[]) AND r.runtime_version>=4
        AND n.at BETWEEN clock_timestamp()-${NOTICE.maxAgeSeconds}*interval '1 second'
          AND clock_timestamp()-$3::integer*interval '1 millisecond'
        AND n.at>coalesce(t.seen_at,'-infinity')
-       AND r.work_json->>'notice' IS DISTINCT FROM CASE WHEN r.completed_at IS NULL
-         THEN 'ask:'||(r.work_json#>>'{checkpoint,pending,batch}') ELSE 'end' END
-       AND EXISTS (SELECT 1 FROM push_subscriptions s WHERE s.user_id=u.user_id AND s.created_at<=n.at)
+       AND ${NEWS_KEY} IS NOT NULL AND r.work_json->>'notice' IS DISTINCT FROM ${NEWS_KEY}
+       AND EXISTS (SELECT 1 FROM push_subscriptions s WHERE s.user_id=t.user_id AND s.created_at<=n.at)
      ORDER BY n.at DESC LIMIT $2`,
     [owners, limit, NOTICE.graceMs],
   );
-  await Promise.all(rows.map((ref) => (mayGoOn() ? sendNotice(ref) : undefined)));
+  await Promise.all(rows.map(({ key, ...ref }) => (mayGoOn() ? sendNotice(ref, key) : undefined)));
 }

@@ -116,6 +116,7 @@ import {
 import {
   openQuestion,
   openRequest,
+  openRequestIds,
   type EffortChoice,
   type QueuedMessage,
 } from "@/lib/chat-turn-events";
@@ -1541,9 +1542,7 @@ export function ChatTurnPanel({
         ? shown.turn.runId
         : null
       : (last?.turn?.runId ?? null),
-    state: shown
-      ? [...shown.turn.approvals.map((item) => item.operationId), ...shown.turn.questions.map(({ id }) => id)].join()
-      : "ended",
+    requests: shown ? openRequestIds(shown.turn).join() : null,
     onScreen: active && onScreen && !isHydrating,
   });
   // A notification names the reply it is about, which need not be the newest any more.
