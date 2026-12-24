@@ -45,7 +45,7 @@ import {
 } from "./settings";
 import { pruneTurnEvents } from "./settle";
 import { loadEnd, loadLiveTurn } from "./store";
-import { TurnError, newTurnWork, type TurnOwner } from "./types";
+import { TurnError, type TurnOwner } from "./types";
 
 // The requests that work on a turn: a new message, "Continue" and "Keep working" run it in their
 // own response; Stop only ends it.

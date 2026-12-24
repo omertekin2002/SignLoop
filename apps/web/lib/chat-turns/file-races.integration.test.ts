@@ -881,11 +881,11 @@ database("races of shared files", { timeout: 20_000 }, () => {
     const blob = blobFolder();
     try {
       const turn = await suite.turn();
-      const module = await import("../turn-files/blob");
-      const store = module.storeInBlob;
+      const uploads = await import("../turn-files/blob");
+      const store = uploads.storeInBlob;
       await writeBig(turn);
       const before = await uploadsCounted();
-      vi.spyOn(module, "storeInBlob").mockImplementationOnce(async (...args) => {
+      vi.spyOn(uploads, "storeInBlob").mockImplementationOnce(async (...args) => {
         expect((await shareBig((await nextHost(turn)).lease)).shared).toHaveLength(1);
         return store(...args);
       });
