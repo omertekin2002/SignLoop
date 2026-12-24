@@ -1,6 +1,7 @@
 import type { ToolSet } from "ai";
 import type { ChatToolExtension } from "@repo/chat-engine/chat";
 import { canonicalDigest } from "@/lib/chat-runs/store";
+import { isContractWriteToolName } from "@/lib/chat-approval";
 import { TURN_LIMITS } from "@/lib/chat-turns/limits";
 
 export const ALREADY_DONE_ERROR =
@@ -19,12 +20,16 @@ export function guardTools(input: {
   mayDispatch: () => Promise<boolean>;
   /** Shared with the checkpoint, so a repeat counts across segments. */
   calls: Record<string, number>;
+  /** Refuses a call that is long work its owner has not started. */
+  mayStart?: (name: string) => string | null;
 }) {
   const refuse = async (name: string, value: unknown) => {
     if (!(await input.mayDispatch())) return NOT_PERMITTED_ERROR;
     const key = canonicalDigest([name, value]).slice(0, 16);
     const made = input.calls[key] ?? 0;
     if (made >= TURN_LIMITS.identicalCalls) return ALREADY_DONE_ERROR;
+    const early = input.mayStart?.(name);
+    if (early) return early;
     if (made || Object.keys(input.calls).length < MAX_COUNTED_CALLS)
       input.calls[key] = made + 1;
     return null;
@@ -38,6 +43,14 @@ export function guardTools(input: {
         const guarded: ToolSet = {};
         for (const [name, definition] of Object.entries(createTools(context))) {
           const { execute } = definition;
+          // A contract change is only made by chat-turns/execute.ts, from the owner's saved approval.
+          if (isContractWriteToolName(name)) {
+            guarded[name] = {
+              ...definition,
+              execute: async () => ({ error: NOT_PERMITTED_ERROR }),
+            } as typeof definition;
+            continue;
+          }
           guarded[name] = execute
             ? ({
                 ...definition,

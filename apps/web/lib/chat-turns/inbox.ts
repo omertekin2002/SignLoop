@@ -1,0 +1,60 @@
+import { sql, type VercelPoolClient } from "@vercel/postgres";
+import type { ModelMessage } from "ai";
+import { cancelOpenActions } from "./approvals";
+import { appendLocked } from "./lease";
+import { TURN_LIMITS } from "./limits";
+import { TurnError, type TurnRow } from "./types";
+
+// What an owner adds to a reply while it is worked on. The insert, under the turn's lock, is the
+// moment it counts: every request the owner has not answered, or approved but not yet seen carried
+// out, is cancelled with it. The turn reads new rows between two steps, and its checkpoint records how
+// far it has read, so neither a checkpoint nor a lost host can drop one.
+
+/** A row holds 32,000 bytes, and one character takes at most four. */
+export const MAX_ADDED_CHARACTERS = 8_000;
+
+export type AddedMessage = { seq: number; text: string };
+
+/** The caller holds the turn's lock. */
+export async function addMessage(
+  db: VercelPoolClient,
+  row: TurnRow,
+  text: string,
+): Promise<number> {
+  if (row.inboxSeq >= TURN_LIMITS.steers) throw new TurnError("steers");
+  const seq = row.inboxSeq + 1;
+  await db.query(
+    "INSERT INTO chat_turn_inbox(run_id,seq,text) VALUES ($1,$2,$3)",
+    [row.id, seq, text],
+  );
+  // The two count together: what was asked before this message no longer has its owner's consent.
+  await db.query(
+    "UPDATE chat_runs SET inbox_seq=$2,authority_version=authority_version+1 WHERE id=$1",
+    [row.id, seq],
+  );
+  await cancelOpenActions(db, row.id);
+  return appendLocked(db, row.id, [
+    { type: "steer", id: String(seq), text, state: "received" },
+  ]);
+}
+
+export async function readAdded(
+  runId: string,
+  after: number,
+  db: Pick<VercelPoolClient, "query"> = sql,
+): Promise<AddedMessage[]> {
+  const { rows } = await db.query<AddedMessage>(
+    "SELECT seq, text FROM chat_turn_inbox WHERE run_id=$1 AND seq>$2 ORDER BY seq",
+    [runId, after],
+  );
+  return rows;
+}
+
+/** The owner's own words, unlike the application's notes, so nothing marks them as data. */
+export const addedPrompt = ({ text }: Pick<AddedMessage, "text">): string =>
+  `The owner added while you were working:\n\n${text}`;
+
+export const addedMessage = (added: AddedMessage): ModelMessage => ({
+  role: "user",
+  content: addedPrompt(added),
+});

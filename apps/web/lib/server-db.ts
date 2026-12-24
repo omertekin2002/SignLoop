@@ -1,6 +1,7 @@
 import { CITATION_MARKER } from "./chat-runs/replay-policy";
 import { LIVE_TURN_SQL, parseLiveTurn } from "./chat-turns/live";
-import type { EffortEntry, LiveTurn, SettledTurn } from "./chat-turn-events";
+import { parseQueue, queueSql } from "./chat-turns/queue-rows";
+import type { EffortEntry, LiveTurn, QueuedMessage, SettledTurn } from "./chat-turn-events";
 import { turnHandoffEnabled } from "./chat-runs/policy";
 import { MAX_SCREENSHOT, validScreenshot } from "./chat-runs/browser/png";
 import {
@@ -625,8 +626,13 @@ export type UserSettingsRecord = {
   userId: string;
   primaryModel: PrimaryModel | null;
   personality: PersonalityMode | null;
+  /** What a message sent while a reply is worked on does: join it, or wait its turn. */
+  followUp: FollowUp;
+  /** The owner starts long work, from its plan. */
+  longWorkAsk: boolean;
   updatedAt: string;
 };
+export type FollowUp = "steer" | "queue";
 
 export type ChatMessageRole = "system" | "user" | "assistant";
 
@@ -703,6 +709,8 @@ export type ChatThreadDetailRecord = {
   hasMore: boolean;
   /** The agent's working checklist for this chat (update_plan), or null when it has none. */
   plan: ChatPlan | null;
+  /** Messages waiting for a turn of their own, in order. */
+  queue?: QueuedMessage[];
 };
 
 type UploadedContractFileInput = {
@@ -3805,10 +3813,22 @@ export type AccountExportTurn = {
   effortTrail: EffortEntry[];
   /** What a turn that had not ended had written so far. */
   liveReply?: { answerText: string; commentary: string[] };
+  /** What the owner added, answered and decided while it worked. */
+  addedMessages?: unknown[];
+  questions?: unknown[];
+  approvals?: unknown[];
+};
+type QueuedExport = {
+  threadId: string;
+  text: string;
+  files: ChatFileInfo[];
+  createdAt: string;
 };
 
 export type AccountExportData = {
   chatTurns?: AccountExportTurn[];
+  /** Messages still waiting to be sent, in order. */
+  chatQueue?: QueuedExport[];
   calendarConnection?: { email: string; canSend: boolean; connectedAt: string };
   calendarDrafts?: Array<{ runId: string; id: string; invitation: import("./chat-runs/calendar/types").CalendarInvitation; createdAt:string }>;
   contracts: Array<{
@@ -4195,9 +4215,24 @@ const ACCOUNT_EXPORT_QUERIES = {
   chatTurns: `SELECT r.id, r.thread_id AS "threadId", r.status, r.started_at AS "startedAt",
       r.completed_at AS "completedAt", r.work_json#>'{settled,workedMs}' AS "workedMs",
       coalesce(r.work_json#>'{settled,effortTrail}', '[]'::jsonb) AS "effortTrail",
-      CASE WHEN r.completed_at IS NULL THEN ${LIVE_TURN_SQL} END AS live
+      CASE WHEN r.completed_at IS NULL THEN ${LIVE_TURN_SQL} END AS live,
+      (SELECT coalesce(jsonb_agg(jsonb_build_object('text', i.text, 'createdAt', i.created_at,
+          'read', i.seq <= coalesce((r.work_json->>'consumedInbox')::integer, 0)) ORDER BY i.seq), '[]')
+        FROM chat_turn_inbox i WHERE i.run_id = r.id) AS "addedMessages",
+      (SELECT coalesce(jsonb_agg(jsonb_build_object('question', a.input_json->'question',
+          'options', a.input_json->'options', 'waited', a.input_json->'blocking',
+          'answer', a.result_json->'answer') ORDER BY a.batch, a.ordinal), '[]')
+        FROM chat_run_actions a WHERE a.run_id = r.id AND a.tool = 'ask_owner') AS questions,
+      (SELECT coalesce(jsonb_agg(jsonb_build_object('tool', a.tool, 'state', a.state,
+          'proposal', (a.approval_json->'preview') - 'operationId' - 'goalVersion' - 'cost', 'input', a.input_json,
+          'approved', a.approved, 'decidedAt', a.decided_at, 'summary', a.receipt_json->'summary')
+          ORDER BY a.batch, a.ordinal), '[]')
+        FROM chat_run_actions a WHERE a.run_id = r.id AND a.approval_json IS NOT NULL) AS approvals
     FROM chat_runs r JOIN chat_threads t ON t.id = r.thread_id
     WHERE t.user_id = $1 AND r.runtime_version >= 4 ORDER BY r.created_at, r.id`,
+  chatQueue: `SELECT q.thread_id AS "threadId", q.text, q.files_json AS files, q.created_at AS "createdAt"
+    FROM chat_thread_queue q JOIN chat_threads t ON t.id = q.thread_id
+    WHERE t.user_id = $1 ORDER BY q.thread_id, q.position`,
   chatRunInstructions: `SELECT c.run_id AS "runId", c.body->>'type' AS kind,
       CASE WHEN jsonb_typeof(c.body->'text') = 'string' THEN c.body->>'text' END AS text,
       c.created_at AS "createdAt"
@@ -4215,7 +4250,7 @@ const ACCOUNT_EXPORT_QUERIES = {
         THEN left(a.receipt_json->>'summary', 2000) END AS "receiptSummary",
       a.created_at AS "createdAt", a.updated_at AS "updatedAt"
     FROM chat_run_actions a JOIN chat_runs r ON r.id = a.run_id JOIN chat_threads t ON t.id = r.thread_id
-    WHERE t.user_id = $1 AND a.effect IN ('local', 'external')
+    WHERE t.user_id = $1 AND r.runtime_version < 4 AND a.effect IN ('local', 'external')
       AND (a.approval_json IS NOT NULL OR a.state IN ('succeeded', 'failed', 'unknown', 'denied'))
     ORDER BY r.created_at, r.id, a.batch, a.ordinal`,
   // Only public result fields and references to the owner's archived file versions.
@@ -4245,7 +4280,8 @@ const ACCOUNT_EXPORT_QUERIES = {
       f.created_at AS "createdAt"
     FROM chat_run_files f JOIN chat_runs r ON r.id = f.run_id JOIN chat_threads t ON t.id = r.thread_id
     WHERE t.user_id = $1 ORDER BY r.created_at, r.id, f.created_at, f.revision, f.id`,
-  settings: `SELECT primary_model AS "primaryModel", personality, updated_at AS "updatedAt"
+  settings: `SELECT primary_model AS "primaryModel", personality, follow_up AS "followUp",
+      long_work_ask AS "longWorkAsk", updated_at AS "updatedAt"
     FROM user_settings WHERE user_id = $1`,
 } as const;
 
@@ -4277,7 +4313,13 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
       await read<Omit<AccountExportTurn, "liveReply"> & { live: unknown }>(
         ACCOUNT_EXPORT_QUERIES.chatTurns,
       )
-    ).map(({ live, ...turn }): AccountExportTurn => {
+    ).map(({ live, addedMessages, questions, approvals, ...saved }): AccountExportTurn => {
+      const turn = {
+        ...saved,
+        ...(addedMessages?.length ? { addedMessages } : {}),
+        ...(questions?.length ? { questions } : {}),
+        ...(approvals?.length ? { approvals } : {}),
+      };
       if (!live) return turn;
       const { answerText, commentary, activeMs, effortTrail } = parseLiveTurn(live);
       return {
@@ -4287,8 +4329,12 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
         liveReply: { answerText, commentary: commentary.map(({ text }) => text) },
       };
     });
+    const queued = (
+      await read<QueuedExport & { files: unknown }>(ACCOUNT_EXPORT_QUERIES.chatQueue)
+    ).map((item): QueuedExport => ({ ...item, files: parseChatFileInfos(item.files) }));
     const data: AccountExportData = {
       ...(turns.length ? { chatTurns: turns } : {}),
+      ...(queued.length ? { chatQueue: queued } : {}),
       ...(calendar ? {calendarConnection:calendar} : {}),
       ...(drafts.length ? {calendarDrafts:drafts} : {}),
       contracts: await read(ACCOUNT_EXPORT_QUERIES.contracts),
@@ -4459,6 +4505,8 @@ export async function getUserSettingsByUserId(
       user_id as "userId",
       primary_model as "primaryModel",
       personality as "personality",
+      follow_up as "followUp",
+      long_work_ask as "longWorkAsk",
       updated_at as "updatedAt"
     from user_settings
     where user_id = ${userId}
@@ -4472,17 +4520,23 @@ export async function upsertUserSettings(input: {
   userId: string;
   primaryModel?: PrimaryModel;
   personality?: PersonalityMode;
+  followUp?: FollowUp;
+  longWorkAsk?: boolean;
 }): Promise<UserSettingsRecord> {
   await ensureSchema();
   const { rows } = await sql<UserSettingsRecord>`
-    INSERT INTO user_settings(user_id, primary_model, personality, updated_at)
-    SELECT id, ${input.primaryModel ?? null}::text, ${input.personality ?? null}::text, now()
+    INSERT INTO user_settings(user_id, primary_model, personality, follow_up, long_work_ask, updated_at)
+    SELECT id, ${input.primaryModel ?? null}::text, ${input.personality ?? null}::text,
+      ${input.followUp ?? "steer"}::text, ${input.longWorkAsk ?? false}::boolean, now()
     FROM application_users WHERE id = ${input.userId} FOR SHARE
     ON CONFLICT (user_id) DO UPDATE SET
       primary_model = CASE WHEN ${input.primaryModel !== undefined} THEN excluded.primary_model ELSE user_settings.primary_model END,
       personality = CASE WHEN ${input.personality !== undefined} THEN excluded.personality ELSE user_settings.personality END,
+      follow_up = CASE WHEN ${input.followUp !== undefined} THEN excluded.follow_up ELSE user_settings.follow_up END,
+      long_work_ask = CASE WHEN ${input.longWorkAsk !== undefined} THEN excluded.long_work_ask ELSE user_settings.long_work_ask END,
       updated_at = now()
-    RETURNING user_id AS "userId", primary_model AS "primaryModel", personality, updated_at AS "updatedAt"
+    RETURNING user_id AS "userId", primary_model AS "primaryModel", personality,
+      follow_up AS "followUp", long_work_ask AS "longWorkAsk", updated_at AS "updatedAt"
   `;
   if (!rows[0]) throw new Error("Failed to save user settings");
   return rows[0];
@@ -4915,6 +4969,9 @@ export async function getRecentChatMessagesForThreadForUser(
           'interruptedReason', m.metadata_json->'interruptedReason',
           'pendingApprovals', m.metadata_json->'pendingApprovals',
           'paused', m.metadata_json->'paused',
+          'turn', CASE WHEN m.metadata_json->'turn' ?| ARRAY['steers','questions'] THEN jsonb_build_object(
+            'runId', m.metadata_json#>'{turn,runId}', 'steers', m.metadata_json#>'{turn,steers}',
+            'questions', m.metadata_json#>'{turn,questions}') END,
           'restricted', restricted.found,
           'agentMessages', CASE WHEN char_length((m.metadata_json->'agentMessages')::text) <= ${MAX_AGENT_STATE_CHARACTERS * 2}
             THEN m.metadata_json->'agentMessages' END,
@@ -4995,6 +5052,7 @@ export async function getChatThreadByIdForUser(
     planUpdatedAt: unknown;
     activeRun: ChatThreadDetailRecord["activeRun"] | null;
     liveTurn: unknown;
+    queue: unknown;
     messageId: string | null;
     role: string | null;
     content: string | null;
@@ -5016,6 +5074,7 @@ export async function getChatThreadByIdForUser(
       (select ${LIVE_TURN_SQL}
        from chat_runs r where r.thread_id=t.id and r.completed_at is null
        and r.runtime_version>=4) as "liveTurn",
+      ${queueSql("t.id")} as queue,
       m.id as "messageId",
       m.role,
       m.content,
@@ -5050,6 +5109,7 @@ export async function getChatThreadByIdForUser(
     return null;
   }
 
+  const queue = parseQueue(first.queue);
   const messageRows = rows.flatMap((row) =>
     row.messageId === null
       ? []
@@ -5080,6 +5140,7 @@ export async function getChatThreadByIdForUser(
     plan: toChatPlan(first),
     ...(first.activeRun ? { activeRun: first.activeRun } : {}),
     ...(first.liveTurn ? { liveTurn: parseLiveTurn(first.liveTurn) } : {}),
+    ...(queue.length ? { queue } : {}),
   };
 }
 

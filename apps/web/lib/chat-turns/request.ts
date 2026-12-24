@@ -12,9 +12,13 @@ import {
 import { acceptTurn, type AcceptedTurn, type TurnSubmission } from "./accept";
 import { armRecovery } from "./alarm";
 import {
+  answerTurn,
   continueTurn,
   keepWorking,
+  resumeAnswered,
+  sendAfterEnd,
   stopTurn,
+  type Continued,
   type turnCommandSchema,
 } from "./commands";
 import { loadTurnContext, type TurnSettings } from "./context";
@@ -28,7 +32,8 @@ import {
   streamTurn,
   turnFailure,
 } from "./http";
-import { claimedTurnView, claimedTurnWork } from "./session";
+import { afterTurn, changeQueue, promoteHead, type queueCommandSchema } from "./queue";
+import { claimedTurnView, claimedTurnWork, newSession } from "./session";
 import {
   readTurnSettings,
   turnSettings,
@@ -74,16 +79,16 @@ const prune = (userId: string) =>
     console.error("Turn event clean-up failed"),
   );
 
-/** After this request stopped working on a turn: a background host goes on with it, or its slot goes
- * to a turn that waits for one. */
+/** After this request stopped working on a turn: a background host goes on with it, or the chat's next
+ * message is sent, and its slot goes to a turn that waits for one. */
 async function afterHost(
-  { id, userId }: { id: string; userId: string },
+  { id, userId, threadId }: TurnOwner & { id: string },
   outcome: HostOutcome,
 ) {
-  if (turnHandoffEnabled(userId)) {
-    if (outcome === "released" || outcome === "deferred") {
+  if (outcome === "ended") await afterTurn({ userId, threadId });
+  else if (turnHandoffEnabled(userId)) {
+    if (outcome === "released" || outcome === "deferred")
       await Promise.all([armRecovery({ id, userId }), dispatchTurn(id)]);
-    }
     await wakeWaitingTurn(userId);
   }
   await prune(userId);
@@ -141,6 +146,7 @@ function runAccepted(
               lastSeq: 1,
             },
             saved: { messages: [], evidence: [], shownUrls: [] },
+            ...newSession(0),
           },
           request: input,
           loadContext: async () =>
@@ -213,13 +219,13 @@ export async function startTurn(
   }
 }
 
-async function resume(
+/** Work on a turn this request has taken over, or say how it stands. */
+async function hostClaimed(
   userId: string,
   id: string,
-  commandId: string,
+  claimed: Continued,
   scope: RequestScope,
 ): Promise<Response> {
-  const claimed = await continueTurn(userId, id, commandId);
   if (claimed.kind === "running") {
     const end = await loadEnd(userId, id);
     const live = end ? null : await loadLiveTurn(userId, id);
@@ -230,7 +236,7 @@ async function resume(
     );
   }
   const { lease } = claimed;
-  const turn = claimedTurnView(claimed);
+  const turn = await claimedTurnView(claimed);
   const { response, settled } = streamTurn(
     {
       type: "turn",
@@ -268,7 +274,46 @@ export async function runTurnCommand(
         return Response.json({ ok: true, ...receipt }, { headers: privateHeaders });
       }
       case "continue_inline":
-        return await resume(userId, id, commandId, scope);
+        return await hostClaimed(
+          userId,
+          id,
+          await continueTurn(userId, id, commandId),
+          scope,
+        );
+      case "steer":
+      case "approval":
+      case "answer":
+      case "start_plan":
+      case "change_plan": {
+        const receipt = await answerTurn(userId, id, commandId, command);
+        if (receipt.ended && command.type === "steer") {
+          const next = await sendAfterEnd(userId, id, commandId, command.text);
+          if (next.kind === "accepted") {
+            const settings = readSettings(userId);
+            settings.catch(() => {});
+            return runAccepted(next, settings, scope);
+          }
+          return Response.json(
+            { ok: true, seq: receipt.seq, status: receipt.status, next: true },
+            { headers: privateHeaders },
+          );
+        }
+        if (receipt.resume) {
+          const claimed = await resumeAnswered(userId, id);
+          if (claimed.kind === "running" && turnHandoffEnabled(userId))
+            after(() => dispatchTurn(id));
+          return await hostClaimed(userId, id, claimed, scope);
+        }
+        return Response.json(
+          {
+            ok: true,
+            seq: receipt.seq,
+            status: receipt.status,
+            ...(receipt.added ? { added: receipt.added } : {}),
+          },
+          { headers: privateHeaders },
+        );
+      }
       case "keep_working": {
         const accepted = await keepWorking(userId, id, commandId);
         if (accepted.kind !== "accepted") {
@@ -286,6 +331,39 @@ export async function runTurnCommand(
         return runAccepted(accepted, settings, scope);
       }
     }
+  } catch (error) {
+    return turnFailure(error);
+  }
+}
+
+/**
+ * Change a chat's queue. When nothing is being worked on, the first message is sent at once and this
+ * request answers it, with or without background work.
+ */
+export async function runQueueCommand(
+  owner: TurnOwner,
+  { commandId, command }: output<typeof queueCommandSchema>,
+  scope: RequestScope,
+): Promise<Response> {
+  try {
+    const result = await changeQueue(owner, commandId, command);
+    if (
+      result.kind === "saved" &&
+      result.idle &&
+      (command.type === "queue" || command.type === "queue_send_now")
+    ) {
+      const accepted = await promoteHead(owner, "request").catch((error: unknown) => {
+        // It keeps its place in line, which now says why it waits.
+        if (error instanceof TurnError) return null;
+        throw error;
+      });
+      if (accepted) {
+        const settings = readSettings(owner.userId);
+        settings.catch(() => {});
+        return runAccepted(accepted, settings, scope);
+      }
+    }
+    return Response.json({ ok: true }, { headers: privateHeaders });
   } catch (error) {
     return turnFailure(error);
   }

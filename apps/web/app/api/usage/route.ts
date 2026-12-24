@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireUserId } from "@/lib/api-auth";
 import { taskAccess, taskCalendarEnabled, turnsEnabled } from "@/lib/chat-runs/policy";
-import { getInferenceQuota } from "@/lib/server-db";
+import { getInferenceQuota, getUserSettingsByUserId } from "@/lib/server-db";
 import {
   INFERENCE_POLICY,
   rateLimitHeaders,
@@ -47,7 +47,14 @@ export async function GET() {
     let turns: UsageResponse["turns"];
     if (turnsEnabled(authed.userId)) {
       const { turnStartsOpen } = await import("@/lib/chat-runs/runtime-fence");
-      turns = (await turnStartsOpen()) ? {} : { paused: "closed" };
+      const [open, settings] = await Promise.all([
+        turnStartsOpen(),
+        getUserSettingsByUserId(authed.userId),
+      ]);
+      turns = {
+        ...(open ? {} : { paused: "closed" as const }),
+        ...(settings?.followUp === "queue" ? { followUp: "queue" as const } : {}),
+      };
     }
     const body: UsageResponse = {
       account,

@@ -12,7 +12,7 @@ import {
 const start: LiveTurn = {
   runId: "run", turnId: "turn", userMessageId: "message", status: "working", lastSeq: 0, segment: 1,
   startedAt: "2026-12-24T00:00:00.000Z", activeMs: 0, level: "instant", model: "", answerText: "",
-  commentary: [], toolActivity: [], effortTrail: [], plan: null, files: [],
+  commentary: [], toolActivity: [], effortTrail: [], plan: null, files: [], steers: [], questions: [], approvals: [], effects: [],
 };
 const tool = (id: string, status: "running" | "complete" = "complete") =>
   ({ type: "tool", activity: { id, tool: "read_url", query: id, status } }) as const;

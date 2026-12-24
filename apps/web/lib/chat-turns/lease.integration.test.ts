@@ -118,8 +118,7 @@ database("a turn's lease", () => {
 
   it("saves a step's events, results and checkpoint together, and stores each result once", async () => {
     const { lease } = await accepted();
-    const seq = await save(lease);
-    expect(seq).toBe(2);
+    expect(await save(lease)).toEqual({ seq: 2, inbox: 0 });
     await save(lease);
     const row = await turnRowOf(lease.id);
     const { steps, throughSeq } = (row.work_json as unknown as TurnWork).checkpoint!;
@@ -148,7 +147,7 @@ database("a turn's lease", () => {
     const before = await eventsOf(lease.id);
     await expire(lease.id);
     expect(await isLeaseCurrent(lease)).toBe(false);
-    expect(await renewTurn(lease)).toBe(false);
+    expect(await renewTurn(lease)).toBeNull();
     for (const write of [
       () => appendTurnEvents(lease, [delta("Late")]),
       () => save(lease),
@@ -169,7 +168,7 @@ database("a turn's lease", () => {
     expect(next.lease).toMatchObject({ generation: 2, segment: 2 });
     await expect(appendTurnEvents(turn.lease, [delta("Zombie")])).rejects.toBeInstanceOf(TurnFencedError);
     await expect(settleTurn(turn.lease, end(turn))).rejects.toBeInstanceOf(TurnFencedError);
-    expect(await renewTurn(turn.lease)).toBe(false);
+    expect(await renewTurn(turn.lease)).toBeNull();
     expect(await isLeaseCurrent(next.lease)).toBe(true);
     await appendTurnEvents(next.lease, [delta("Mine")]);
     expect(await slots(turn.owner)).toBe(1);
@@ -222,7 +221,7 @@ database("a turn's lease", () => {
       expect((await eventsOf(turn.lease.id)).filter(({ kind }) => kind === "done")).toHaveLength(1);
       expect(await slots(turn.owner)).toBe(0);
       expect(row).toMatchObject({ lease_until: null, slot_token: null });
-      expect(await renewTurn(turn.lease)).toBe(false);
+      expect(await renewTurn(turn.lease)).toBeNull();
     }
     expect([...ends].every((status) => ["completed", "cancelled"].includes(status))).toBe(true);
   });

@@ -39,6 +39,21 @@ it("refuses the same call after its limit, also in a later segment, but not anot
   expect(later.run).toHaveBeenCalledTimes(1);
 });
 
+it("never runs a contract change itself, whatever asks for it", async () => {
+  const run = vi.fn();
+  const { createTools } = guardTools({ mayDispatch: async () => true, calls: {} })({
+    toolNames: ["save_notes"],
+    createTools: () => ({
+      save_notes: tool({ description: "Save", inputSchema: z.object({}), execute: run }),
+    }),
+  });
+  const tools = createTools!({} as ChatToolContext) as ToolSet;
+  expect(await tools.save_notes!.execute!({}, { toolCallId: "c", messages: [] } as never)).toEqual({
+    error: NOT_PERMITTED_ERROR,
+  });
+  expect(run).not.toHaveBeenCalled();
+});
+
 it("leaves an extension without tools as it is", () => {
   const extension = { toolNames: ["work"] };
   expect(guardTools({ mayDispatch: async () => true, calls: {} })(extension)).toBe(extension);

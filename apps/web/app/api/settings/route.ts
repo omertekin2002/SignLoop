@@ -12,6 +12,7 @@ import {
   type PersonalityMode,
   isAllowedPersonalityMode,
 } from "@/lib/personality-settings";
+import { turnsEnabled } from "@/lib/chat-runs/policy";
 import { getUserSettingsByUserId, upsertUserSettings } from "@/lib/server-db";
 
 export async function GET(req: Request) {
@@ -49,6 +50,15 @@ export async function GET(req: Request) {
     availablePrimaryModels,
     availableFallbackModels: SELECTABLE_FALLBACK_MODELS,
     availablePersonalities: PERSONALITY_OPTIONS,
+    // Only unified turns read these, so nobody else is shown a setting without effect.
+    ...(turnsEnabled(userId)
+      ? {
+          chat: {
+            followUp: settings?.followUp ?? "steer",
+            longWorkAsk: settings?.longWorkAsk ?? false,
+          },
+        }
+      : {}),
   });
 }
 
@@ -60,6 +70,8 @@ export async function PUT(req: Request) {
   const body = await parseJsonBody<{
     primaryModel?: string;
     personality?: string;
+    followUp?: unknown;
+    longWorkAsk?: unknown;
   }>(req);
   if (!body) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
@@ -69,7 +81,19 @@ export async function PUT(req: Request) {
   const personalityInput =
     typeof body.personality === "string" ? body.personality.trim() : "";
 
-  if (!modelInput && !personalityInput) {
+  const { followUp, longWorkAsk } = body;
+  if (
+    (followUp !== undefined && followUp !== "steer" && followUp !== "queue") ||
+    (longWorkAsk !== undefined && typeof longWorkAsk !== "boolean")
+  )
+    return NextResponse.json({ error: "Invalid chat setting" }, { status: 400 });
+
+  if (
+    !modelInput &&
+    !personalityInput &&
+    followUp === undefined &&
+    longWorkAsk === undefined
+  ) {
     return NextResponse.json({ error: "No setting provided" }, { status: 400 });
   }
 
@@ -117,11 +141,15 @@ export async function PUT(req: Request) {
     userId,
     ...(model ? { primaryModel: model } : {}),
     ...(personality ? { personality } : {}),
+    ...(followUp === undefined ? {} : { followUp }),
+    ...(longWorkAsk === undefined ? {} : { longWorkAsk }),
   });
 
   return NextResponse.json({
     primaryModel: saved.primaryModel,
     personality: saved.personality ?? DEFAULT_PERSONALITY_MODE,
+    ...(followUp === undefined ? {} : { followUp: saved.followUp }),
+    ...(longWorkAsk === undefined ? {} : { longWorkAsk: saved.longWorkAsk }),
     updatedAt: saved.updatedAt,
   });
 }

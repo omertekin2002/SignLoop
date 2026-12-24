@@ -392,12 +392,13 @@ database("a unified turn in the background", { timeout: 20_000 }, () => {
     ]);
     // The first to finish makes room, and says so to the one that waits.
     release.shift()!();
-    await working[0];
+    // Either of them may have asked its model first.
+    await Promise.race(working);
     expect(startedFor(c.id)).toHaveLength(1);
     await runWorkflow(startedFor(c.id)[0]!);
     expect((await messagesOf(third))[1]).toMatchObject({ content: "Third answer." });
     release.splice(0).forEach((go) => go());
-    await working[1];
+    await Promise.all(working);
     expect(await account(first)).toEqual({ charged: 3, slots: 0 });
   });
 
@@ -524,13 +525,16 @@ database("a unified turn in the background", { timeout: 20_000 }, () => {
 
   it("leaves a turn that waits for its owner to its owner", async () => {
     const o = await owner();
+    const until = new Date(Date.now() + 60 * 60_000);
     const { id } = await seedTurn(db(), o.threadId, "needs_input", {
-      host: "background", recover_at: new Date(0), next_wake_at: new Date(0),
+      host: "background", recover_at: new Date(0), next_wake_at: until,
     });
     expect(await dispatchTurn(id)).toBe(false);
     await recoverTurns();
     expect(startedFor(id)).toEqual([]);
-    expect(await nextTurnWake(id)).toBeNull();
+    expect(await turnRowOf(id)).toMatchObject({ status: "needs_input" });
+    // The alarm comes back when the owner has had long enough.
+    expect(await nextTurnWake(id)).toEqual(until);
   });
 
   it("leaves everything to Continue once background work is turned off", async () => {

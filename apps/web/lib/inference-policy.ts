@@ -47,7 +47,11 @@ export type InferenceQuota = { account: AccountQuota; service: ServiceStatus };
 export type UsageResponse = InferenceQuota & {
   tasks?: import("./chat-runs/choice").TaskAccess;
   /** Present when the owner's saved messages run as unified turns; `paused` while new ones do not. */
-  turns?: { paused?: "closed" };
+  turns?: {
+    paused?: "closed";
+    /** Set when the owner prefers that a message sent meanwhile waits its turn. */
+    followUp?: "queue";
+  };
   shared: readonly (typeof INFERENCE_POLICY.shared)[number][];
 };
 

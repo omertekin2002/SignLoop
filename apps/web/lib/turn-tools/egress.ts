@@ -1,9 +1,9 @@
 import type {
-  OutboundDecision,
   OutboundPolicy,
   OutboundRequest,
 } from "@repo/chat-engine";
 import type { RefusedRequest } from "@/lib/chat-turn-events";
+import { hasHiddenText } from "./hidden-text";
 
 // Which requests a unified turn may send to outside services (plan section 10.4). The rule about
 // private material comes first; the encoded-text check is a second line that catches data hidden in
@@ -60,10 +60,12 @@ export function hasEncodedText(text: string): boolean {
 export function decideOutbound(
   request: OutboundRequest,
   privateThread: boolean,
-): OutboundDecision {
+): "allow" | "deny" | "approve" {
   const { tool, text, shown, approved } = request;
   if (!text || (tool === "search_web" && text.length > MAX_SEARCH_CHARACTERS))
     return "deny";
+  // Its owner could not see what an invisible character says.
+  if (hasHiddenText(text)) return "deny";
   if (!shown && hasEncodedText(text)) return "deny";
   if (approved) return "allow";
   if (request.hasPrivate || privateThread) return "approve";
@@ -71,9 +73,12 @@ export function decideOutbound(
   return isAddress && !shown ? "approve" : "allow";
 }
 
+export const requestKey = (tool: string, text: string) => `${tool} ${text.trim()}`;
+
 /**
- * The policy of one turn. Approval cards for unified turns do not exist yet (plan phase 6), so a
- * request that would need one is refused, and the model is told it cannot be sent.
+ * The policy of one turn. A request that needs its owner is put to them when they can be asked, and
+ * refused otherwise. An approved one runs only if this host holds the right to send exactly it, and
+ * the checks for hidden and encoded text still apply.
  */
 export function turnOutboundPolicy(input: {
   privateThread: boolean;
@@ -81,19 +86,36 @@ export function turnOutboundPolicy(input: {
   onRefused?: (request: OutboundRequest, reason: RefusedRequest) => void;
   /** False once this host has lost its turn. */
   mayDispatch: () => boolean;
+  /** The owner can be asked. */
+  canAsk?: boolean;
+  /** What claimOutbound allowed this host to send, by requestKey. */
+  approved?: Set<string>;
+  /** Refuses a call that is long work its owner has not started. */
+  mayStart?: () => string | null;
 }): OutboundPolicy {
   return (request) => {
     if (!input.mayDispatch()) return "deny";
     const decision = decideOutbound(request, input.privateThread);
-    if (decision === "allow") return "allow";
-    input.onRefused?.(
-      request,
-      decision === "deny"
-        ? "unsafe"
-        : request.hasPrivate || input.privateThread
-          ? "private"
-          : "address",
-    );
-    return "deny";
+    const reason =
+      request.hasPrivate || input.privateThread ? "private" : "address";
+    if (request.approved) {
+      if (
+        decision === "allow" &&
+        input.approved?.has(requestKey(request.tool, request.text))
+      )
+        return "allow";
+      input.onRefused?.(request, decision === "deny" ? "unsafe" : reason);
+      return "deny";
+    }
+    if (decision === "deny" || (decision === "approve" && !input.canAsk)) {
+      input.onRefused?.(request, decision === "deny" ? "unsafe" : reason);
+      return "deny";
+    }
+    const early = input.mayStart?.();
+    if (early) {
+      input.onRefused?.(request, "plan");
+      return { deny: early };
+    }
+    return decision;
   };
 }

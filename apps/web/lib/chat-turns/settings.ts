@@ -32,6 +32,7 @@ export function turnSettings(
       primaryModel && snapshot.availableImageInputModels?.includes(primaryModel),
     ),
     images: snapshot.imageGenerationAvailable,
+    longWorkAsk: settings?.longWorkAsk === true,
   };
 }
 

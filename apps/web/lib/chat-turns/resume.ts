@@ -1,6 +1,7 @@
 import type { VercelPoolClient } from "@vercel/postgres";
 import { parseContractEvidence } from "@/lib/contract-evidence";
 import { CONTRACT_TEXT_REVISION } from "@/lib/server-db";
+import { cancelOpenActions } from "./approvals";
 import { uncertainCalls } from "./lease";
 import type { TurnRow, TurnWork } from "./types";
 
@@ -37,6 +38,24 @@ export function chargeLoss(row: TurnRow): TurnWork {
   };
 }
 
+/** Begin again from the question, with everything the owner has said since. What they approved and saw
+ * done stays done (recapNote); requests made from the old text are withdrawn. */
+async function restart(
+  db: VercelPoolClient,
+  row: TurnRow,
+  work: TurnWork,
+): Promise<TurnWork> {
+  await cancelOpenActions(db, row.id);
+  return {
+    ...work,
+    next: "segment",
+    checkpoint: null,
+    setup: null,
+    consumedInbox: 0,
+    steerSteps: {},
+  };
+}
+
 /** The caller holds the turn's lock and is about to claim it (claimTurn). */
 export async function workToResume(
   db: VercelPoolClient,
@@ -59,5 +78,5 @@ export async function workToResume(
   // Saved work that quotes a contract's old text cannot be used. Answer again from the question.
   return (await evidenceIsCurrent(db, row))
     ? work
-    : { ...work, next: "segment", checkpoint: null, setup: null };
+    : restart(db, row, work);
 }

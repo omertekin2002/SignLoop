@@ -22,6 +22,12 @@ export const TURN_LIMITS = {
   /** The same call of one of SignLoop's own tools; the next one is refused. */
   identicalCalls: 3,
   segments: 40,
+  /** Messages the owner may add to one reply. */
+  steers: 12,
+  /** How long a request or question waits for the owner before the turn ends with what it has. */
+  ownerWaitMs: 24 * 60 * 60_000,
+  /** Times an answer that claims something SignLoop did not do is sent back. */
+  repairs: 2,
   /** Hosts lost and steps abandoned before the turn ends with what it has. */
   faults: 3,
   /** How long "Keep working" stays on a reply that stopped at a limit. */
@@ -30,6 +36,15 @@ export const TURN_LIMITS = {
 
 /** Of the active time, the share after which the model is asked to finish. */
 export const WRAP_UP_AT = 0.8;
+
+/** With "ask before long work" on, what a reply may do before its plan must be started: this many
+ * searches, page reads, requests, images and files. A plan this long is shown at once. */
+export const LONG_WORK = { freeCalls: 3, planItems: 3 } as const;
+
+/** Messages waiting in one chat. chat_thread_queue holds at most this many. */
+export const MAX_QUEUED = 5;
+/** When a queued message that found no room, or turns closed, is tried again. */
+export const QUEUE_RETRY_SECONDS = 120;
 
 /** The replay a resumed segment may send, in place of the short excerpts of earlier turns. */
 export const TURN_REPLAY = { messages: 240, characters: 400_000 } as const;

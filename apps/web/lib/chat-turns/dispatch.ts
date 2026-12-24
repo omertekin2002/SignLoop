@@ -20,12 +20,14 @@ import { isUuid } from "@/lib/utils";
 import { chatTurn, turnHookToken } from "@/workflows/chat-turn";
 import { TURN_DUE } from "./due";
 import { closeAttempt, waitLocked } from "./lease";
+import { promoteDueQueues, promoteNext } from "./queue";
 import {
   EVENT_RETENTION_SECONDS,
   TURN_ADMISSION,
   TURN_DISPATCH,
 } from "./limits";
 import { chargeLoss } from "./resume";
+import { endOwnerWait } from "./settle";
 import { lockTurn } from "./store";
 import type { TurnOwner } from "./types";
 
@@ -211,6 +213,23 @@ export async function wakeWaitingTurn(userId: string): Promise<void> {
   }
 }
 
+/** Ends the turns whose owner has not answered for a day, with what they have. */
+async function endOwnerWaits(limit: number): Promise<void> {
+  const { rows } = await sql.query<TurnOwner & { id: string }>(
+    `SELECT r.id, t.id AS "threadId", t.user_id AS "userId" FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
+     WHERE r.runtime_version>=4 AND r.status='needs_input' AND r.next_wake_at<=clock_timestamp()
+     ORDER BY r.next_wake_at LIMIT $1`,
+    [limit],
+  );
+  for (const ref of rows) {
+    const ended = await runTransaction(async (db) => {
+      const row = await lockTurn(db, ref);
+      return row.expired ? endOwnerWait(db, row) : null;
+    });
+    if (ended) await promoteNext(ref);
+  }
+}
+
 /** After an operator fenced a deployment: the turns its requests were working on are due now, as
  * release_chat_task_workers makes those of its Workflow runs. */
 export async function releaseFencedTurns(): Promise<void> {
@@ -273,6 +292,8 @@ export async function recoverTurns(
       counts.started += started.filter(Boolean).length;
       if (claims.length < limit) break;
     }
+    await endOwnerWaits(TURN_DISPATCH.batch);
+    await promoteDueQueues(TURN_DISPATCH.batch);
     Object.assign(counts, await pruneSettledTurns(500));
   } catch {
     report("recovery");
@@ -282,17 +303,23 @@ export async function recoverTurns(
 }
 
 /**
- * When the alarm should look at a turn again: when it is due, or when its event log can go. Null when
- * neither will come by itself.
+ * When the alarm should look at a turn again: when it is due, when its owner has had long enough to
+ * answer, when the next message in its chat may be sent, or when its event log can go. Null when none
+ * of them will come by itself.
  */
 export async function nextTurnWake(id: string): Promise<Date | null> {
   await ensureSchema();
   const { rows } = await sql.query<{ at: Date | null }>(
     `SELECT CASE WHEN r.completed_at IS NULL THEN CASE
-         WHEN r.status='needs_input' OR r.status='waiting' AND NOT isfinite(r.next_wake_at) THEN NULL
+         WHEN r.status='needs_input' THEN r.next_wake_at
+         WHEN r.status='waiting' AND NOT isfinite(r.next_wake_at) THEN NULL
          ELSE greatest(r.recover_at, r.delivery_until, CASE WHEN r.status='waiting' THEN r.next_wake_at END) END
-       WHEN EXISTS (SELECT 1 FROM chat_turn_events WHERE run_id=r.id)
-         THEN r.completed_at+${EVENT_RETENTION_SECONDS}*interval '1 second' END AS at
+       ELSE least(CASE WHEN EXISTS (SELECT 1 FROM chat_turn_events WHERE run_id=r.id)
+           THEN r.completed_at+${EVENT_RETENTION_SECONDS}*interval '1 second' END,
+         -- A message that waits behind it, unless a newer turn looks after the chat.
+         (SELECT greatest(q.next_wake_at, clock_timestamp()+interval '30 seconds') FROM chat_thread_queue q
+          WHERE q.thread_id=r.thread_id AND q.position=0 AND isfinite(q.next_wake_at)
+            AND NOT EXISTS (SELECT 1 FROM chat_runs n WHERE n.thread_id=r.thread_id AND n.completed_at IS NULL))) END AS at
      FROM chat_runs r WHERE r.id=$1 AND r.runtime_version>=4`,
     [id],
   );

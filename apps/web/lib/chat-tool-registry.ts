@@ -73,6 +73,12 @@ export const CHAT_TOOL_REGISTRY = {
     "local",
     "draft",
   ),
+  // Only unified turns offer it (lib/turn-tools/ask-owner.ts).
+  ask_owner: describe(
+    "chat",
+    "Ask the user a question",
+    "the user's answer",
+  ),
   update_plan: describe(
     "chat",
     "Keep a checklist",

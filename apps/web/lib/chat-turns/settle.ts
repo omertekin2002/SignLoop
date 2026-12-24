@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { VercelPoolClient } from "@vercel/postgres";
 import { sql } from "@vercel/postgres";
 import type { ChatToolActivity } from "@/lib/chat";
@@ -9,6 +10,7 @@ import type {
 import type { ChatQuoteChecks } from "@/lib/chat-quote-checks";
 import { runTransaction } from "@/lib/chat-runs/store";
 import type { EndStatus } from "@/lib/chat-runs/types";
+import { isRecord } from "@/lib/utils";
 import {
   parseContractEvidence,
   type ContractEvidence,
@@ -17,9 +19,18 @@ import {
   appendChatTurnInTransaction,
   type ChatMessageRecord,
 } from "@/lib/server-db";
+import {
+  cancelOpenActions,
+  effectOf,
+  ownerQuestion,
+  readActions,
+} from "./approvals";
 import { storableJson } from "./event-log";
+import { readAdded } from "./inbox";
 import { appendLocked, closeAttempt, lockHeldTurn } from "./lease";
 import { TURN_LIMITS } from "./limits";
+import { blockHead, insertQueued } from "./queue-rows";
+import { readLocked } from "./store";
 import type { TurnLease, TurnRow, TurnWork } from "./types";
 
 // The end of a turn: its reply joins the chat, its slot is freed and its private working state is
@@ -60,6 +71,51 @@ async function inheritedEvidence(db: VercelPoolClient, threadId: string) {
   return [...refs.values()];
 }
 
+/** The owner added a message that no saved step has read. The turn has to read it before it ends. */
+export class TurnUnreadError extends Error {
+  constructor(readonly inbox: number) {
+    super("The turn has unread messages");
+    this.name = "TurnUnreadError";
+  }
+}
+
+/** What the owner said and decided while the turn worked. Requests still open are cancelled. */
+async function ownerRecord(
+  db: VercelPoolClient,
+  row: TurnRow,
+  work: TurnWork,
+): Promise<Pick<SettledTurn, "steers" | "questions" | "effects">> {
+  await cancelOpenActions(db, row.id);
+  // Its host is gone or about to be: nobody will learn how this request ended.
+  await db.query(
+    "UPDATE chat_run_actions SET state='unknown',updated_at=clock_timestamp() WHERE run_id=$1 AND state='executing'",
+    [row.id],
+  );
+  const steers = (row.inboxSeq ? await readAdded(row.id, 0, db) : []).map(
+    ({ seq, text }) => ({
+      id: String(seq),
+      text,
+      ...(seq <= work.consumedInbox
+        ? { state: "applied" as const, step: work.steerSteps[seq] }
+        : { state: "received" as const }),
+    }),
+  );
+  const actions = await readActions(db, row.id);
+  const questions = actions.flatMap(ownerQuestion);
+  const effects = actions.flatMap(
+    (action) =>
+      effectOf({
+        ...action,
+        summary: isRecord(action.result) ? action.result.summary : "",
+      }) ?? [],
+  );
+  return {
+    ...(steers.length ? { steers } : {}),
+    ...(questions.length ? { questions } : {}),
+    ...(effects.length ? { effects } : {}),
+  };
+}
+
 /** The caller holds the run's lock and has checked that it may end the turn. */
 export async function settleInTransaction(
   db: VercelPoolClient,
@@ -91,6 +147,8 @@ export async function settleInTransaction(
     workedMs: Math.round(row.activeMs),
     effortTrail: turn.effortTrail,
     commentary: turn.commentary,
+    ...(await ownerRecord(db, row, work)),
+    ...(work.repairs ? { revised: true as const } : {}),
     ...(end.offer
       ? {
           continuation: {
@@ -168,11 +226,39 @@ export async function settleInTransaction(
       "This reply has ended.",
     ],
   );
+  if (status === "cancelled")
+    // Someone who stops a reply does not expect the next message to start by itself.
+    await blockHead(db, row.threadId, "stopped");
+  else {
+    const unread = (record.steers ?? []).filter(({ state }) => state === "received");
+    // Too late for this reply, so they come next. A full queue leaves them on the reply only.
+    for (const { text } of unread.reverse())
+      await insertQueued(db, row.threadId, { id: randomUUID(), text, files: [] }, "first");
+  }
   const seq = await appendLocked(db, row.id, [
     ...(end.events ?? []),
     { type: "done", status, messageId: message!.id },
   ]);
   return { message: message!, seq };
+}
+
+const NO_ANSWER =
+  "SignLoop asked for your answer and waited a day for it, so this reply ended here. What it asked for was not done.";
+
+/** Ends a turn whose owner has not answered in time. The caller holds its lock. */
+export async function endOwnerWait(db: VercelPoolClient, row: TurnRow) {
+  const turn = await readLocked(db, row.id);
+  return settleInTransaction(db, row, {
+    status: "partial",
+    offer: true,
+    work: row.work,
+    turn,
+    reply: {
+      content: [turn.answerText.trim(), NO_ANSWER].filter(Boolean).join("\n\n"),
+      provider: row.work.checkpoint?.provider ?? null,
+      model: row.work.checkpoint?.model ?? null,
+    },
+  });
 }
 
 /** The host's own settlement, under its lease. */
@@ -182,9 +268,11 @@ export async function settleTurn(
 ) {
   return runTransaction(async (db) => {
     const row = await lockHeldTurn(db, lease);
-    // A message the owner added must be read before the turn can end (plan section 4.8).
-    if (row.inboxSeq !== end.work.consumedInbox)
-      throw new Error("The turn has unread messages");
+    // A message the owner added is read before an answer counts as final. A turn that cannot go on
+    // leaves it to the next one.
+    const canGoOn = !end.cut && !end.offer && end.status !== "failed";
+    if (canGoOn && row.inboxSeq !== end.work.consumedInbox)
+      throw new TurnUnreadError(row.inboxSeq);
     return settleInTransaction(db, row, end);
   });
 }

@@ -21,7 +21,7 @@ export async function POST(request: Request, context: RunParams) {
       return taskJson({ error: "Send a JSON command." }, 415);
     const body = await parseBoundedJsonRequest<unknown>(
       request,
-      32 * 1024,
+      64 * 1024,
       request.signal,
     );
     if (!body.ok) return taskJson({ error: body.error }, body.status);

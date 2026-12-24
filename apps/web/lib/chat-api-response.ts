@@ -143,6 +143,11 @@ export const TOOL_ACTIVITY_LABELS: Record<
     complete: "Checked available tools",
     error: "Could not check available tools",
   },
+  ask_owner: {
+    running: "Asking you",
+    complete: "Asked you",
+    error: "Question not answered",
+  },
   update_plan: {
     running: "Updating the plan",
     complete: "Updated the plan",

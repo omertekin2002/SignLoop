@@ -202,7 +202,8 @@ const changedSince = (field: string) =>
  * its title, text revision and latest analysis under the contract's row lock, and the field's
  * `expectedUpdatedAt`. Any difference fails without a write. It never begins, commits or rolls
  * back, opens another connection, or rebases onto newer data; an unexpected database error is
- * thrown for the caller to roll back.
+ * thrown for the caller to roll back. `enabled` replaces the task switches for a unified turn, which
+ * has its own.
  */
 export async function executeContractMutation(
   db: VercelPoolClient,
@@ -210,6 +211,7 @@ export async function executeContractMutation(
   target: ContractMutationTarget,
   tool: ContractWriteToolName,
   input: unknown,
+  enabled = taskContractsEnabled(ownerId) && taskApprovalsEnabled(ownerId),
 ): Promise<ContractMutationResult> {
   if (!isContractWriteToolName(tool)) {
     return refused(
@@ -217,7 +219,7 @@ export async function executeContractMutation(
     );
   }
   const field = FIELD[tool];
-  if (!taskContractsEnabled(ownerId) || !taskApprovalsEnabled(ownerId)) {
+  if (!enabled) {
     return refused(
       `Approved contract changes are turned off for this account, so the ${field} was not changed.`,
     );

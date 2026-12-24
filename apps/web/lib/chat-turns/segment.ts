@@ -25,17 +25,42 @@ import type {
 } from "@/lib/chat-turn-events";
 import type { GenerationMilestone } from "@/lib/generation-timings";
 import { isRecord } from "@/lib/utils";
-import { turnOutboundPolicy } from "@/lib/turn-tools/egress";
+import { chatToolApprovalSecret } from "@/lib/chat-engine-config";
+import {
+  askOwnerExtension,
+  type AskedQuestion,
+} from "@/lib/turn-tools/ask-owner";
+import { requestKey, turnOutboundPolicy } from "@/lib/turn-tools/egress";
+import { countLongWork, shouldAskToStart } from "@/lib/turn-tools/long-work";
+import {
+  actionDigest,
+  effectOf,
+  newProposal,
+  type NewAction,
+} from "./approvals";
+import { addedMessage, readAdded } from "./inbox";
+import {
+  planProposal,
+  proposeCalls,
+  resolveCalls,
+  waitingCalls,
+} from "./propose";
 import { guardTools } from "@/lib/turn-tools/grants";
 import { deferrableTools } from "@/lib/turn-tools/deferrable";
 import { encodeStep, loadSteps, type StepBody } from "./bodies";
 import type { TurnContext } from "./context";
 import { deferrableExtension, inCallOrder, runDeferred, withResult } from "./deferred";
 import type { EventWriter } from "./event-log";
-import type { CheckpointWrite } from "./lease";
+import type { CheckpointWrite, Saved } from "./lease";
 import { TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import { FINAL_ANSWER_NOTE, FLAT_PROGRESS_NOTE, WRAP_UP_NOTE } from "./note";
-import type { DeferredCall, TurnLease, TurnWork } from "./types";
+import type {
+  DeferredCall,
+  PendingBatch,
+  PendingCall,
+  TurnLease,
+  TurnWork,
+} from "./types";
 
 // One engine call of a turn, from its checkpoint to an answer or a pause. Every finished step is
 // saved before the next model call starts.
@@ -47,6 +72,16 @@ export type TurnSession = {
   /** What a viewer sees now, including events not yet checkpointed. */
   turn: LiveTurn;
   saved: StepBody;
+  /** The latest message the owner added, as far as this host knows. */
+  inbox: number;
+  /** Notes of the application for the next step, once. */
+  notes: string[];
+  /** Approved requests that the next segment sends before anything else. */
+  sending: (PendingCall & { callId: string; approvalId: string; key: string })[];
+  /** Those requests until their results are saved, as the checkpoint has them. */
+  inFlight: PendingBatch | null;
+  /** Operations the owner declined in this turn, by digest. */
+  declined: Set<string>;
 };
 
 export type SegmentClock = {
@@ -101,8 +136,6 @@ const GENERATED_IMAGE =
   /!\[Generated image\]\(data:image\/png;base64,([A-Za-z0-9+/=]+)\)/g;
 const MAX_ACTIVITY_QUERY = 500;
 
-const refusalKey = (tool: string | undefined, query: string) =>
-  `${tool} ${query.trim()}`;
 /** What the engine's activity shows of an outside request's text. */
 const shownInput = (tool: OutboundRequest["tool"], text: string) =>
   describeToolInput(tool, { query: text, url: text, prompt: text });
@@ -110,23 +143,48 @@ const shownInput = (tool: OutboundRequest["tool"], text: string) =>
 const hasNote = (messages: readonly ModelMessage[], note: string) =>
   messages.some((message) => message.role === "user" && message.content === note);
 
-type SegmentInput = {
+export type SegmentInput = {
   session: TurnSession;
   context: TurnContext;
   writer: EventWriter;
   /** Shows and logs one event; it also becomes part of session.turn. */
   emit: (event: TurnEventBody) => void;
-  checkpoint: (write: CheckpointWrite) => Promise<number>;
+  checkpoint: (write: CheckpointWrite) => Promise<Saved>;
   clock: SegmentClock;
   signal: AbortSignal;
   /** Answer without tools: a ceiling was reached. */
   final: boolean;
+  /** Whether a message of the owner may end the model call now: its answer has begun, and nothing it
+   * started could be lost. */
+  onSteerable: (steerable: boolean) => void;
   /** The host's reader has gone and this segment has run long enough to hand over. */
   detached?: () => boolean;
   mayDispatch: () => Promise<boolean>;
   savePlan: Parameters<typeof generateTurnSegmentStream>[2]["savePlan"];
   onTiming: (milestone: GenerationMilestone) => void;
 };
+
+/** Save changed work with every event shown so far. */
+export async function saveWork(
+  input: Pick<SegmentInput, "session" | "writer" | "checkpoint">,
+  work: TurnWork,
+  bodies: CheckpointWrite["bodies"],
+  extra: Partial<Omit<CheckpointWrite, "work" | "events" | "bodies">> = {},
+) {
+  await input.writer.commit(async (events) => {
+    const { seq, inbox } = await input.checkpoint({
+      work,
+      events,
+      bodies,
+      files: [],
+      images: [],
+      ...extra,
+    });
+    work.checkpoint!.throughSeq = seq;
+    input.session.inbox = inbox;
+    return seq;
+  });
+}
 
 /**
  * Run the calls the last step put off, one after another, and save each result in place of its
@@ -178,17 +236,7 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
         deferred,
       },
     };
-    await input.writer.commit(async (events) => {
-      const seq = await input.checkpoint({
-        work: nextWork,
-        events,
-        bodies,
-        files: [],
-        images: [],
-      });
-      nextWork.checkpoint!.throughSeq = seq;
-      return seq;
-    });
+    await saveWork(input, nextWork, bodies);
     session.work = nextWork;
     session.saved = {
       ...session.saved,
@@ -216,10 +264,19 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   let stepHasText = false;
   const extraTools = deferrableTools();
   let deferred: DeferredCall[] = [];
+  let questions: { callId: string; question: AskedQuestion }[] = [];
+  const longWork = { ...session.work.longWork };
+  const mayStart = setup.longWorkAsk ? () => countLongWork(longWork) : undefined;
+  const { sending } = session;
+  session.sending = [];
+  /** Messages the owner added that this segment's prompt holds, up to this one. */
+  let heard = session.work.consumedInbox;
+  const steerSteps = { ...session.work.steerSteps };
+  let answering = false;
 
   const refused = new Map<string, RefusedRequest>();
   const refusalOf = ({ tool, query }: TurnToolActivity) => {
-    const reason = refused.get(refusalKey(tool, query));
+    const reason = refused.get(requestKey(tool ?? "", query));
     return reason ? { refused: reason } : {};
   };
 
@@ -235,11 +292,93 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     // Blank lines the engine puts between two steps belong to neither.
     if (!text || (!stepHasText && !text.trim())) return;
     stepHasText = true;
+    if (!answering && !sending.length) {
+      answering = true;
+      input.onSteerable(true);
+    }
     emit({ type: "delta", step, text });
+  };
+
+  /** What the step asks its owner. Requests that cannot be put to them are answered here. */
+  const ask = async (done: ChatStep) => {
+    const { work } = session;
+    const actions: NewAction[] = [];
+    const calls: PendingCall[] = [];
+    const answers = new Map<string, unknown>();
+    const authority = heard;
+    const batch = work.batch + 1;
+    const run = lease;
+    const add = (made: ReturnType<typeof newProposal>) => {
+      if (!made) return false;
+      actions.push(made.action);
+      calls.push(made.pending);
+      return true;
+    };
+    for (const { callId, question } of questions) {
+      const id = randomUUID();
+      const { question: text, options = [], blocking } = question;
+      const input = { question: text, options, blocking };
+      actions.push({
+        id,
+        authority,
+        batch,
+        ordinal: actions.length,
+        callId,
+        tool: "ask_owner",
+        input,
+        digest: actionDigest("ask_owner", input),
+        effect: "read",
+        state: blocking ? "proposed" : "succeeded",
+        grant: null,
+      });
+      if (blocking) calls.push({ id, kind: "question", tool: "ask_owner", callId });
+      emit({ type: "question", question: { id, text, options, blocking } });
+    }
+    const proposed = await proposeCalls(lease.userId, waitingCalls(done.messages), {
+      hasPrivate:
+        setup.privateThread ||
+        done.state.hasPrivate === true ||
+        done.state.contractEvidence.length > 0,
+      wasDeclined: (tool, input) =>
+        session.declined.has(actionDigest(tool, input)),
+    });
+    for (const item of proposed) {
+      if (
+        "proposal" in item &&
+        add(newProposal(run, item.proposal, { authority, batch, ordinal: actions.length }))
+      )
+        continue;
+      answers.set(
+        item.call.callId,
+        "refused" in item
+          ? item.refused
+          : { error: "The user cannot be asked for approval now, so this was not done." },
+      );
+      const shown = session.turn.toolActivity.find(({ id }) => id === item.call.callId);
+      if (shown) emit({ type: "tool", activity: { ...shown, status: "error" } });
+    }
+    const { plan } = session.turn;
+    if (setup.longWorkAsk && shouldAskToStart(longWork, plan))
+      add(newProposal(run, planProposal(plan), { authority, batch, ordinal: actions.length }));
+    if (calls.length) emit({ type: "approval", pending: calls.length });
+    return {
+      actions,
+      messages: resolveCalls(done.messages, answers),
+      batch: actions.length ? batch : work.batch,
+      contracts: proposed.flatMap((item) =>
+        "proposal" in item && item.proposal.target
+          ? [item.proposal.target.contractId.toLowerCase()]
+          : [],
+      ),
+      ...(calls.length ? { pending: { batch, calls } } : {}),
+    };
   };
 
   const onStepEnd = async (done: ChatStep) => {
     const { work } = session;
+    // From here on the step is being saved, so a new message waits for the next one.
+    answering = false;
+    input.onSteerable(false);
     // Claude's stream can break off and still finish, as "other". That text is not an answer.
     if (done.finishReason !== "stop" && done.finishReason !== "tool-calls")
       throw new Error(`Chat did not complete (${done.finishReason})`);
@@ -265,9 +404,40 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     if (!toolStep && !session.turn.answerText.trim() && narration)
       emit({ type: "revision", text: narration });
 
+    const asked = await ask(done);
+    const sent = sending.splice(0).map(({ id, callId, tool }) => ({
+      id,
+      tool,
+      ok: done.messages.some(
+        (message) =>
+          message.role === "tool" &&
+          message.content.some(
+            (part) =>
+              part.type === "tool-result" &&
+              part.toolCallId === callId &&
+              part.output.type === "json" &&
+              !(isRecord(part.output.value) && "error" in part.output.value),
+          ),
+      ),
+    }));
+    if (sent.length)
+      emit({
+        type: "approval",
+        pending: 0,
+        effects: sent.flatMap(
+          ({ id, tool, ok }) =>
+            effectOf({
+              id,
+              tool,
+              state: ok ? "succeeded" : "failed",
+              approved: true,
+              summary: "",
+            }) ?? [],
+        ),
+      });
     const { figureEvidence, shownUrls = [], ...state } = done.state;
     const body: StepBody = {
-      messages: done.messages,
+      messages: asked.messages,
       evidence: figureEvidence.slice(read),
       shownUrls: shownUrls.slice(shown),
     };
@@ -290,6 +460,10 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       setup,
       usage: { ...usage },
       calls: { ...calls },
+      longWork: { ...longWork },
+      batch: asked.batch,
+      consumedInbox: heard,
+      steerSteps: { ...steerSteps },
       faults: 0,
       progress: {
         lastDigest,
@@ -302,6 +476,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         ...new Set([
           ...work.contracts,
           ...state.contractEvidence.map(({ id }) => id.toLowerCase()),
+          ...asked.contracts,
         ]),
       ],
       checkpoint: {
@@ -322,23 +497,20 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         ...(deferred.length
           ? { deferred: inCallOrder(deferred, done.messages) }
           : {}),
+        ...(asked.pending ? { pending: asked.pending } : {}),
         // The statement that saves this sets the number its events reached.
         throughSeq: 0,
       },
     };
-    await input.writer.commit(async (events) => {
-      const seq = await input.checkpoint({
-        work: next,
-        events,
-        bodies,
-        files,
-        images,
-      });
-      next.checkpoint!.throughSeq = seq;
-      return seq;
+    await saveWork(input, next, bodies, {
+      files,
+      images,
+      actions: asked.actions,
+      sent,
     });
     session.work = next;
-    messages = mergeAgentMessages(messages, done.messages);
+    session.inFlight = null;
+    messages = mergeAgentMessages(messages, asked.messages);
     session.saved = {
       messages,
       evidence: figureEvidence,
@@ -352,6 +524,24 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     imageLinks = "";
     stepHasText = false;
     deferred = [];
+    questions = [];
+  };
+
+  /** What the prompt gains before a step: first the owner's words, then the application's notes. */
+  const inject = async (): Promise<ModelMessage[]> => {
+    const added =
+      session.inbox > heard ? await readAdded(lease.id, heard) : [];
+    for (const { seq, text } of added) {
+      heard = seq;
+      steerSteps[seq] = step;
+      emit({ type: "steer", id: String(seq), text, state: "applied", step });
+    }
+    const own = session.notes.splice(0);
+    return [
+      ...added.map(addedMessage),
+      ...own.map((content): ModelMessage => ({ role: "user", content })),
+      ...notes(),
+    ];
   };
 
   /** The application's own notes. They become part of the saved work, so each is given once. */
@@ -368,7 +558,22 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   };
 
   const resumed: ChatMessage[] = start
-    ? [{ role: "assistant", content: "", agentMessages: messages, pausedForTime: true }]
+    ? [
+        {
+          role: "assistant",
+          content: "",
+          agentMessages: messages,
+          pausedForTime: true,
+          ...(sending.length
+            ? {
+                approvalResponses: sending.map(({ approvalId }) => ({
+                  approvalId,
+                  approved: true,
+                })),
+              }
+            : {}),
+        },
+      ]
     : [];
   const stream: AsyncGenerator<ChatSegmentChunk> = generateTurnSegmentStream(
     [...context.messages, ...resumed],
@@ -381,8 +586,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       enableWebSearch: true,
       documents: context.documents,
       focusContract: setup.focus,
-      // Contract changes need the approval handler of plan phase 6.
-      approvalSecret: null,
+      // Puts contract changes on the menu. They are only ever made from a saved approval.
+      approvalSecret: setup.approvals ? chatToolApprovalSecret() : null,
       signal,
       onTiming: input.onTiming,
       previousDownloadCount: session.turn.files.length,
@@ -427,29 +632,51 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
           ] += 1;
         },
       },
-      injectMessages: notes,
-      pauseWhen: () => 
+      injectMessages: inject,
+      pauseWhen: () =>
         final
           ? undefined
-          : pauseReason(session.work, clock, Date.now(), input.detached),
+          : session.work.checkpoint?.pending
+            ? "owner"
+            : pauseReason(session.work, clock, Date.now(), input.detached),
       onStepEnd,
       outboundPolicy: turnOutboundPolicy({
         privateThread: setup.privateThread,
         mayDispatch: () => !signal.aborted,
         onRefused: ({ tool, text }, reason) =>
-          refused.set(refusalKey(tool, shownInput(tool, text)), reason),
+          refused.set(requestKey(tool, shownInput(tool, text)), reason),
+        canAsk: setup.approvals && !final && Boolean(chatToolApprovalSecret()),
+        approved: new Set(sending.map(({ key }) => key)),
+        ...(mayStart ? { mayStart } : {}),
       }),
-      guardExtension: guardTools({ mayDispatch: input.mayDispatch, calls }),
+      guardExtension: guardTools({
+        mayDispatch: input.mayDispatch,
+        calls,
+        ...(mayStart
+          ? {
+              mayStart: (name: string) => {
+                if (name !== "create_file" && !extraTools.some((item) => item.name === name))
+                  return null;
+                return mayStart();
+              },
+            }
+          : {}),
+      }),
       onFile: (file) => files.push(file),
-      ...(extraTools.length
-        ? {
-            extensions: [
+      extensions: [
+        askOwnerExtension({
+          onQuestion: (callId, question) => {
+            questions.push({ callId, question });
+          },
+        }),
+        ...(extraTools.length
+          ? [
               deferrableExtension(extraTools, (call) => {
                 deferred.push(call);
               }),
-            ],
-          }
-        : {}),
+            ]
+          : []),
+      ],
       savePlan: input.savePlan,
       privatePlan: setup.privateThread,
     },
@@ -463,6 +690,9 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         break;
       case "tool":
         input.onTiming("first_output");
+        // A tool may be at work now, and only a finished step keeps its result.
+        answering = false;
+        input.onSteerable(false);
         emit({
           type: "tool",
           activity: {
@@ -471,7 +701,9 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
             ...(chunk.activity.status === "error" ? refusalOf(chunk.activity) : {}),
             query: clip(chunk.activity.query, MAX_ACTIVITY_QUERY),
             // It has not run yet, whatever its placeholder says.
-            ...(deferred.some(({ callId }) => callId === chunk.activity.id)
+            ...([...deferred, ...questions.filter((item) => item.question.blocking)].some(
+              ({ callId }) => callId === chunk.activity.id,
+            )
               ? { status: "running" as const }
               : {}),
           },
@@ -479,12 +711,17 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         break;
       case "step":
         break;
+      case "approval":
+        // onStepEnd reads the requests from the finished step, where they are signed.
+        break;
       case "done":
+        if (chunk.reply.pendingApprovals?.length)
+          return { type: "paused", reason: "owner" };
         return chunk.reply.paused
           ? { type: "paused", reason: chunk.reply.pauseReason ?? "host_deadline" }
           : { type: "answer" };
       default:
-        // Approvals, repairs and tool events are not part of this turn's menu yet.
+        // Repairs and tool events are not part of a turn.
         throw new Error(`Unexpected ${chunk.type} in a unified turn`);
     }
   }
