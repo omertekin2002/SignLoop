@@ -116,7 +116,40 @@ database("a unified turn in the background", { timeout: 20_000 }, () => {
     await db().query("DELETE FROM chat_request_budgets WHERE bucket='workflow'");
     deferrable.tools = [];
     vi.stubEnv("VERCEL", "");
+    vi.stubEnv("CHAT_TASK_ALARM_URL", "");
     vi.restoreAllMocks();
+  });
+
+  it("sets its alarm while the request still works, not once the response has ended", async () => {
+    vi.stubEnv("CHAT_TASK_ALARM_URL", "https://alarm.example");
+    vi.stubEnv("CHAT_TASK_ALARM_SECRET", "a".repeat(40));
+    const real = globalThis.fetch;
+    const alarms: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (!String(input).startsWith("https://alarm.example/")) return real(input, init);
+      alarms.push(String(input));
+      return new Response(null, { status: 204 });
+    });
+    const o = await owner();
+    scriptModel(() => ({ text: "Still working", hold: held() }));
+    const reader = readLines(await POST(chatRequest(o, "Long work")));
+    const { id } = runOf([await reader.until((line) => line.type === "turn")]);
+    await reader.until((line) => line.type === "delta");
+    // What the route handed to after() has not run, as on the server while a response is open.
+    expect(alarms).toEqual([`https://alarm.example/runs/${id}`]);
+    release.splice(0).forEach((go) => go());
+    await reader.all();
+
+    vi.stubEnv("CHAT_TASK_TURN_HANDOFF", "0");
+    const other = await anotherChat(o);
+    const { id: parked } = await handedOver(other, [{ text: "Going on", hold: held() }]);
+    vi.stubEnv("CHAT_TASK_TURN_HANDOFF", "1");
+    alarms.length = 0;
+    const again = readLines(await send(parked, "continue_inline"));
+    await again.until((line) => line.type === "delta");
+    expect(alarms).toEqual([`https://alarm.example/runs/${parked}`]);
+    release.splice(0).forEach((go) => go());
+    await again.all();
   });
 
   it("goes on by itself when its request runs out of time, with one charge and no click", async () => {
@@ -358,6 +391,31 @@ database("a unified turn in the background", { timeout: 20_000 }, () => {
     expect(rows).toEqual([{ requests: 2 }]);
   });
 
+  it("answers a sweep by its deadline while a start hangs, and the turn still goes on", async () => {
+    const o = await owner();
+    const { id } = await handedOver(o, [{ text: "Finished later." }]);
+    await loseHost(id);
+    const start = workflowMocks.start.getMockImplementation()!;
+    const stalled = held();
+    workflowMocks.start.mockImplementation(async (...args: unknown[]) => {
+      await stalled;
+      return start(...args);
+    });
+    const begun = Date.now();
+    const counts = await recoverTurns({ maxRuns: 32, claimMs: 20_000, returnMs: 500 });
+    expect(Date.now() - begun).toBeLessThan(3_000);
+    expect(counts).toMatchObject({ started: 0, failed: true });
+    expect(counts.claimed).toBeGreaterThanOrEqual(1);
+    const before = startedFor(id).length;
+    release.splice(0).forEach((go) => go());
+    await vi.waitFor(() => expect(startedFor(id)).toHaveLength(before + 1));
+    // What was already answered does not change afterwards.
+    expect(counts.started).toBe(0);
+    await runWorkflow(startedFor(id).at(-1)!);
+    expect((await messagesOf(o)).at(-1)).toMatchObject({ content: "Finished later." });
+    expect((await account(o)).charged).toBe(1);
+  });
+
   it("waits between two steps when the allowance ends there, and can still be stopped", async () => {
     const o = await owner();
     vi.stubEnv("VERCEL", "1");
@@ -392,7 +450,7 @@ database("a unified turn in the background", { timeout: 20_000 }, () => {
     ]);
     // The first to finish makes room, and says so to the one that waits.
     release.shift()!();
-    // Either of them may have asked its model first.
+    // Either turn may have reached the model first, and so holds the gate just opened.
     await Promise.race(working);
     expect(startedFor(c.id)).toHaveLength(1);
     await runWorkflow(startedFor(c.id)[0]!);

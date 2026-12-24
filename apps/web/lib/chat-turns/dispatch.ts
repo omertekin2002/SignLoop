@@ -4,6 +4,7 @@ import {
   turnHandoffEnabled,
   turnHandoffOwners,
 } from "@/lib/chat-runs/policy";
+import type { RecoveryBudget } from "@/lib/chat-runs/dispatch";
 import { currentIdentity } from "@/lib/chat-runs/runtime-fence";
 import { runTransaction } from "@/lib/chat-runs/store";
 import type { Dispatch, WorkerIdentity } from "@/lib/chat-runs/types";
@@ -267,12 +268,13 @@ export type TurnRecovery = {
 
 /**
  * The sweep: starts a host for every due turn and prunes old event logs, until none is left or its
- * time is up. A turn claimed but not started is due again soon. Never throws.
+ * time is up. It answers by `returnMs` even while a start is still in flight, and starts nothing
+ * after that. A turn claimed but not started is due again soon. Never throws.
  */
 export async function recoverTurns(
-  budget: { maxRuns: number; claimMs: number } = { maxRuns: 32, claimMs: 20_000 },
+  budget: RecoveryBudget = { maxRuns: 32, claimMs: 20_000, returnMs: 40_000 },
 ): Promise<TurnRecovery> {
-  const until = Date.now() + budget.claimMs;
+  const begun = Date.now();
   const counts: TurnRecovery = {
     claimed: 0,
     started: 0,
@@ -280,26 +282,52 @@ export async function recoverTurns(
     backlog: 0,
     failed: false,
   };
-  try {
-    while (counts.claimed < budget.maxRuns && Date.now() < until) {
+  let open = true;
+  const sweep = async () => {
+    while (
+      counts.claimed < budget.maxRuns &&
+      Date.now() - begun < budget.claimMs
+    ) {
       const limit = Math.min(
         TURN_DISPATCH.batch,
         budget.maxRuns - counts.claimed,
       );
       const claims = await claimDue(null, limit);
+      if (!open) return;
       counts.claimed += claims.length;
-      const started = await Promise.all(claims.map(launch));
-      counts.started += started.filter(Boolean).length;
+      await Promise.all(
+        claims.map(async (claim) => {
+          if (await launch(claim)) counts.started += 1;
+        }),
+      );
+      if (!open) return;
       if (claims.length < limit) break;
     }
     await endOwnerWaits(TURN_DISPATCH.batch);
     await promoteDueQueues(TURN_DISPATCH.batch);
     Object.assign(counts, await pruneSettledTurns(500));
-  } catch {
-    report("recovery");
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const failure = await Promise.race([
+    sweep().then(
+      () => null,
+      () => "recovery",
+    ),
+    new Promise<string>((resolve) => {
+      timer = setTimeout(
+        () => resolve("recovery deadline"),
+        Math.max(0, budget.returnMs),
+      );
+    }),
+  ]);
+  clearTimeout(timer);
+  open = false;
+  if (failure) {
+    report(failure);
     counts.failed = true;
   }
-  return counts;
+  // A copy, which a start that is still in flight cannot change.
+  return { ...counts };
 }
 
 /**

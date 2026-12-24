@@ -168,7 +168,10 @@ function runAccepted(
     },
   );
   // The function must outlive a reader who leaves, until the turn has ended or is parked.
-  after(() => Promise.all([settled, naming, armRecovery(lease)]));
+  // Set now: after() starts its work only once the response has ended, and a host lost before that is
+  // what the alarm is for.
+  const armed = armRecovery(lease);
+  after(() => Promise.all([settled, naming, armed]));
   return response;
 }
 
@@ -256,7 +259,8 @@ async function hostClaimed(
       await afterHost(lease, outcome);
     },
   );
-  after(() => Promise.all([settled, armRecovery(lease)]));
+  const armed = armRecovery(lease);
+  after(() => Promise.all([settled, armed]));
   return response;
 }
 
