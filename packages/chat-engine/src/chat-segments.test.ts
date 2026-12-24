@@ -195,6 +195,38 @@ describe("onStepEnd", () => {
     expect(steps[1]).toMatchObject({ step: 1, toolCalls: 0, text: "The fee is 40 euros." });
   });
 
+  it("waits for a reader that is slower than the model", async () => {
+    let text = "";
+    const seen: string[] = [];
+    const statuses: string[] = [];
+    for await (const chunk of generateChatReplyStream([QUESTION], {
+      ...engine(
+        scripted([
+          step(
+            [
+              { type: "text-start", id: "text" },
+              ..."Checking each of the pages first."
+                .split(" ")
+                .map((word) => ({ type: "text-delta", id: "text", delta: `${word} ` })),
+              { type: "text-end", id: "text" },
+              toolCall("c1", "work", { id: "1" }),
+            ],
+            "tool-calls",
+          ),
+          answer("All of it is read."),
+        ]),
+      ),
+      onStepEnd: (ended) => {
+        seen.push(`${text.trim().endsWith(ended.text.trim())} ${statuses.join()}`);
+      },
+    })) {
+      await new Promise((resolve) => setTimeout(resolve, 3));
+      if (chunk.type === "delta") text += chunk.text;
+      if (chunk.type === "tool") statuses.push(chunk.activity.status);
+    }
+    expect(seen).toEqual(["true running,complete", "true running,complete"]);
+  });
+
   it("reports a pending approval with its signature, and makes no further model call", async () => {
     const steps: ChatStep[] = [];
     const model = scripted([call("c1", "work", { id: "1" })]);
