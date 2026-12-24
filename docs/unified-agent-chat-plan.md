@@ -1004,6 +1004,30 @@ The next free number is **044**. 038, 039 and 042 never existed and must not be 
 | `046_chat_deliverables.sql` | Larger objects, versioned images, XML and other media types, existing `file_id` families, thread-owned previews, thread upload intents | Files: yes. Previews: operational |
 | `047_chat_preferences.sql` | `user_settings` columns, `chat_threads.effort_level` and `seen_at`, `push_subscriptions` | Settings: yes. Push endpoints: deleted, not exported |
 
+**Implemented in phase 2.** The migration files are the record; the SQL below is the design they started from. They differ from it where it contradicted the schema or left something out:
+
+| Migration | Difference | Reason |
+|---|---|---|
+| 044 | `next_wake_at` is not added. A turn parked with no time to resume at stores `'infinity'` | Migration 030 already has the column, `NOT NULL` |
+| 044 | `chat_runs_frozen` also refuses `paused` for kind 4 | §4.1 says kind 4 never pauses |
+| 044 | New table `chat_turn_bodies (id, run_id, body, digest)`, immutable and cascading from the run | §9.1 and §4.4 need replay bodies stored by id; the SQL had no table. `body` is text, because `jsonb` reorders keys and replay must repeat the exact bytes |
+| 044 | Two admission functions. `admit_chat_turn(run, account cap, service cap)` counts active turns after the insert, in the acceptance transaction. `claim_chat_turn_slot(...)` holds an executing slot | Active runs and executing attempts are different limits (§12.2), and a slot is claimed many times per turn |
+| 044 | `chat_admissions.background` | The cap of 2 background attempts needs the host of each slot |
+| 044 | Closed turn starts raise `chat_turn_starts_closed`, not `chat_task_starts_closed` | Legacy code maps the old name to "background tasks are paused" |
+| 044 | In the drain report `dispatch.due` still counts kinds 1-3 only, `dispatch.dueByRuntimeVersion` counts every kind, and `waitingOnOwner` leaves out capacity waits | `due` is what the legacy sweep claims; a kind-4 `waiting` turn is frozen but its owner has nothing to do |
+| 045 | Cells are unique on `(thread_id, turn_id, logical_step, cell_index)` | Steps count per turn (§4.4), so without the turn the second turn's first cell would collide with the first's |
+| 045 | `object_id` references `chat_file_objects(version_id)` | That table has no `id` column |
+| 045 | Same-thread references are checked by a trigger | Foreign keys alone do not say it |
+| 045 | Each file origin is tied to its folder; paths must be NFC and at most 1,024 bytes, 255 per name | The reserved roots and aliases of §5.5 |
+| 045 | Sessions are unique on `(thread_id, generation)`; indexes back the new foreign keys | A new session is always `generation + 1`; cascades would scan otherwise |
+| 045 | The monthly ledger is `chat_monthly_usage (month, metric, used)`, service-wide | §9.1 names it with no SQL. Reservation comes with phase 8 |
+| 045 | `storage_deletions.backend` (`blob` or `r2`) | The R2 outbox kind. The Blob cleanup now claims only its own rows |
+| 046 | An image may be a stored object; only stored objects, presentations and archives may lack text | Versioned images, without loosening the rule for documents |
+| 047 | `effort_level` on a thread is one of `auto`, `instant`, `thinking`, `deep`, or null | The values of `EffortChoice` |
+| 047 | The push endpoint must be HTTPS and is unique. The list of supported push services belongs to the route | Hosts change without a migration |
+
+The account and service limits for executing attempts (4 and 8) are arguments of `claim_chat_turn_slot`. `INFERENCE_POLICY.account.concurrency` stays 2 until phase 3, because raising it changes legacy chat and tasks today. Daily cells, live workspaces and R2 quotas are enforced with their first writer in phase 8.
+
 ### 9.2 `044_chat_turns.sql`
 
 ```sql
@@ -1527,6 +1551,8 @@ Build behind switches. At each §13.5 milestone, update the relevant documents, 
 **2.1 Apply 044–047 in order before consumers.** Add the integration globs (§15.2). **Pass when** an upgrade from 043 succeeds, rollback keeps the migrations, kind 4 requires contract 4, the old SQL signatures work, the new admission functions enforce §12.2, start switches affect only their own kinds, the pair check holds and the drain report counts by version. Use seeded rows for cascades and owner isolation. Test actual exports as their writers land.
 
 **2.2 Contract 4 and the compatibility release.** `TASK_WORKER_CONTRACT = 4`, `TURN_CONTRACT`. The compatibility build ignores kind-4 rows in legacy snapshots and commands and shows a parked state. **Pass when** a contract-3 worker cannot claim a kind-4 attempt, `release-deployment` (D1-D8b), `runtime-fence` and `retirement` suites pass, with any expected contract numbers changed deliberately in the same commit, the arms S pin is unchanged, and the compatibility build reads live working, waiting and settled kind-4 rows without throwing.
+
+**Phase 2 is implemented** with the differences listed in §9.1. The compatibility build shows a live turn as a **Parked** card with the saved question and no controls, refuses every legacy command on it with 409 `parked` before taking a lock, and leaves kind-4 runs out of the export's task list until phase 3 writes them.
 
 ### Phase 3. Inline host (`CHAT_TASK_TURNS`, handoff off)
 
