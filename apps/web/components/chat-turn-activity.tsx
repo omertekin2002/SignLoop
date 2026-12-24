@@ -12,6 +12,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { ChatPlanCard } from "@/components/chat-plan-card";
+import { ChatPythonCell, TurnDisplays } from "@/components/chat-python-cell";
 import { Button } from "@/components/ui/button";
 import { SignLoopMark } from "@/components/brand";
 import {
@@ -61,7 +62,7 @@ function useWorkedTime(view: TurnView): string {
 }
 
 const isCompact = (view: TurnView) =>
-  view.toolActivity.length > 0 && view.toolActivity.length <= COMPACT_STEPS;
+  !view.cells?.length && view.toolActivity.length > 0 && view.toolActivity.length <= COMPACT_STEPS;
 
 /** The reply's first line: who answers, how hard it thinks, and how it stands. */
 export function ChatTurnHeader({ view }: { view: TurnView }) {
@@ -103,7 +104,8 @@ const LevelText = ({ text }: { text: string }) => (
   </>
 );
 
-function StepRow({ row, live }: { row: TurnRow; live: boolean }) {
+function StepRow({ row, live, runId }: { row: TurnRow; live: boolean; runId: string }) {
+  const actions = useContext(TurnActionsContext);
   if (row.kind === "note")
     return (
       <li className="whitespace-pre-wrap break-words py-1 text-subtle-foreground">
@@ -114,6 +116,16 @@ function StepRow({ row, live }: { row: TurnRow; live: boolean }) {
     return (
       <li className="flex items-start gap-2 py-1 text-xs text-muted-foreground">
         <LevelText text={row.text} />
+      </li>
+    );
+  if (row.kind === "cell")
+    return (
+      <li>
+        <ChatPythonCell
+          cell={row.cell}
+          live={live}
+          stop={live && actions?.stopCell ? () => actions.stopCell!(runId, row.cell.callId) : undefined}
+        />
       </li>
     );
   const running = row.status === "running" && live;
@@ -178,7 +190,7 @@ export function ChatTurnActivity({ view }: { view: TurnView }) {
         {plan}
         <ol aria-label="Steps of this reply">
           {rows.map((row) => (
-            <StepRow key={row.id} row={row} live={live} />
+            <StepRow key={row.id} row={row} live={live} runId={view.runId} />
           ))}
         </ol>
       </div>
@@ -192,7 +204,7 @@ export function ChatTurnActivity({ view }: { view: TurnView }) {
     live && !allSteps ? Math.max(0, rows.length - VISIBLE_STEPS) : 0;
   const earlierSteps = rows
     .slice(0, earlier)
-    .filter((row) => row.kind === "tool").length;
+    .filter((row) => row.kind === "tool" || row.kind === "cell").length;
   const hidden = earlierSteps ? earlier : 0;
   const line = compact
     ? live
@@ -200,7 +212,7 @@ export function ChatTurnActivity({ view }: { view: TurnView }) {
       : summarizeSteps(view.toolActivity)
     : view.status === "completed"
       ? `Worked for ${time}`
-      : `${view.toolActivity.length} steps`;
+      : `${view.toolActivity.length} ${view.toolActivity.length === 1 ? "step" : "steps"}`;
   // While the list is closed, the newest progress note still says what is going on.
   const caption = live && !open ? view.commentary.at(-1)?.text : undefined;
   // So does the newest change of level, which a short reply keeps in sight.
@@ -259,12 +271,23 @@ export function ChatTurnActivity({ view }: { view: TurnView }) {
         ) : null}
         <ol>
           {rows.slice(hidden).map((row) => (
-            <StepRow key={row.id} row={row} live={live} />
+            <StepRow key={row.id} row={row} live={live} runId={view.runId} />
           ))}
         </ol>
       </div>
+      {live && view.workspace?.state === "ready" && view.workspace.reason ? (
+        <p className="py-1 text-xs text-muted-foreground">{view.workspace.reason}</p>
+      ) : null}
     </div>
   );
+}
+
+/** The charts and tables of a reply that its text does not show itself. */
+export function ChatTurnDisplays({ view }: { view: TurnView }) {
+  const answer = useMessage((state) =>
+    state.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+  );
+  return view.cells?.length ? <TurnDisplays cells={view.cells} answer={answer} /> : null;
 }
 
 /** What the owner can do about a reply from its message. Null where replies are only shown. */
@@ -285,6 +308,8 @@ export type TurnActions = {
   } | null;
   answer: (runId: string, questionId: string, text: string) => void;
   decide: (runId: string, approvals: TurnApproval[], approved: boolean) => void;
+  /** Stops one Python cell. The reply goes on without its result. */
+  stopCell?: (runId: string, callId: string) => void;
   /** Lets the owner write what to change. */
   changePlan: () => void;
 };

@@ -218,6 +218,7 @@ export type TurnCommandBody =
   | { type: "stop" | "continue_inline" | "keep_working" }
   | { type: "accept_effort" | "decline_effort"; offerId: string }
   | { type: "steer"; text: string }
+  | { type: "interrupt_cell"; callId: string }
   | { type: "approval"; operationId: string; approved: boolean }
   | { type: "answer"; questionId: string; text: string }
   | { type: "start_plan"; operationId: string }

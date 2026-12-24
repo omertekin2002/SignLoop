@@ -120,6 +120,33 @@ export function ChatPreferencesCard({ chat }: { chat: ChatPreferences }) {
             The other choice stays one press away in the chat.
           </p>
         </div>
+        {chat.codeExecution ? (
+          <div className="grid min-w-0 gap-2">
+            <label htmlFor="code-execution" className="text-[13px] font-medium text-subtle-foreground">
+              Python in replies
+            </label>
+            <Select
+              value={chat.codeExecution}
+              disabled={save.isPending}
+              onValueChange={(value) =>
+                save.mutate({ codeExecution: value === "ask" || value === "off" ? value : "auto" })
+              }
+            >
+              <SelectTrigger id="code-execution">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">Runs when a reply needs it</SelectItem>
+                <SelectItem value="ask">Asks you first, once a reply</SelectItem>
+                <SelectItem value="off">Off</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-caption text-muted-foreground">
+              SignLoop writes the code and runs it in a private workspace of the
+              chat, which has no internet access.
+            </p>
+          </div>
+        ) : null}
         <fieldset className="space-y-2">
           <legend className="text-[13px] font-medium text-subtle-foreground">
             Ask before

@@ -12,7 +12,7 @@ import {
   type PersonalityMode,
   isAllowedPersonalityMode,
 } from "@/lib/personality-settings";
-import { turnsEnabled } from "@/lib/chat-runs/policy";
+import { turnPythonEnabled, turnsEnabled } from "@/lib/chat-runs/policy";
 import { getUserSettingsByUserId, upsertUserSettings } from "@/lib/server-db";
 
 export async function GET(req: Request) {
@@ -57,6 +57,9 @@ export async function GET(req: Request) {
             followUp: settings?.followUp ?? "steer",
             longWorkAsk: settings?.longWorkAsk ?? false,
             effortAuto: settings?.effortAuto ?? true,
+            ...(turnPythonEnabled(userId)
+              ? { codeExecution: settings?.codeExecution ?? "auto" }
+              : {}),
           },
         }
       : {}),
@@ -74,6 +77,7 @@ export async function PUT(req: Request) {
     followUp?: unknown;
     longWorkAsk?: unknown;
     effortAuto?: unknown;
+    codeExecution?: unknown;
   }>(req);
   if (!body) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
@@ -84,10 +88,14 @@ export async function PUT(req: Request) {
     typeof body.personality === "string" ? body.personality.trim() : "";
 
   const { followUp, longWorkAsk, effortAuto } = body;
+  const codeExecution = (["auto", "ask", "off"] as const).find(
+    (value) => value === body.codeExecution,
+  );
   if (
     (followUp !== undefined && followUp !== "steer" && followUp !== "queue") ||
     (longWorkAsk !== undefined && typeof longWorkAsk !== "boolean") ||
-    (effortAuto !== undefined && typeof effortAuto !== "boolean")
+    (effortAuto !== undefined && typeof effortAuto !== "boolean") ||
+    (body.codeExecution !== undefined && !codeExecution)
   )
     return NextResponse.json({ error: "Invalid chat setting" }, { status: 400 });
 
@@ -96,7 +104,8 @@ export async function PUT(req: Request) {
     !personalityInput &&
     followUp === undefined &&
     longWorkAsk === undefined &&
-    effortAuto === undefined
+    effortAuto === undefined &&
+    codeExecution === undefined
   ) {
     return NextResponse.json({ error: "No setting provided" }, { status: 400 });
   }
@@ -148,6 +157,7 @@ export async function PUT(req: Request) {
     ...(followUp === undefined ? {} : { followUp }),
     ...(longWorkAsk === undefined ? {} : { longWorkAsk }),
     ...(effortAuto === undefined ? {} : { effortAuto }),
+    ...(codeExecution === undefined ? {} : { codeExecution }),
   });
 
   return NextResponse.json({
@@ -156,6 +166,7 @@ export async function PUT(req: Request) {
     ...(followUp === undefined ? {} : { followUp: saved.followUp }),
     ...(longWorkAsk === undefined ? {} : { longWorkAsk: saved.longWorkAsk }),
     ...(effortAuto === undefined ? {} : { effortAuto: saved.effortAuto }),
+    ...(codeExecution === undefined ? {} : { codeExecution: saved.codeExecution }),
     updatedAt: saved.updatedAt,
   });
 }

@@ -184,6 +184,8 @@ describe("parsing", () => {
     expect(parseUsageResponse({ ...usage(18), turns: { paused: "closed", other: 1 } })?.turns).toEqual({ paused: "closed" });
     expect(parseUsageResponse({ ...usage(18), turns: { followUp: "queue" } })?.turns).toEqual({ followUp: "queue" });
     expect(parseUsageResponse({ ...usage(18), turns: { followUp: "steer" } })?.turns).toEqual({});
+    expect(parseUsageResponse({ ...usage(18), turns: { python: "ask" } })?.turns).toEqual({ python: "ask" });
+    expect(parseUsageResponse({ ...usage(18), turns: { python: "yes" } })?.turns).toEqual({});
   });
 
   it("keeps the escalation offer only when it is exactly true", () => {

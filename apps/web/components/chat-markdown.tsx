@@ -21,7 +21,9 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { Lexer } from "marked";
 import { cn } from "@/lib/utils";
+import { FigureReference, TableReference } from "@/components/chat-python-cell";
 import { normalizeAssistantMarkdown } from "@/lib/assistant-markdown";
+import { FIGURE_ID } from "@/lib/chat-cells";
 // Loaded with this lazy chunk, so the ~24KB stylesheet arrives only once assistant markdown renders.
 import "katex/dist/katex.min.css";
 
@@ -33,6 +35,9 @@ function markdownUrlTransform(url: string): string {
   if (/^blob:/i.test(url)) {
     return url;
   }
+
+  // Charts and tables of this chat. What an id stands for is looked up when it is drawn.
+  if (FIGURE_ID.test(url)) return url;
 
   return defaultUrlTransform(url);
 }
@@ -121,6 +126,7 @@ const MarkdownImage = ({
   if (typeof src !== "string" || !src) {
     return null;
   }
+  if (FIGURE_ID.test(src)) return <FigureReference id={src} alt={alt} />;
 
   const isInlineImage =
     /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,/i.test(src) ||
@@ -166,7 +172,22 @@ const MarkdownImage = ({
 };
 
 const markdownComponents: Components = {
+  // A chart brings its own controls and table, which cannot stand inside a paragraph.
+  p: ({ node, ...props }) =>
+    node?.children.some(
+      (child) => child.type === "element" && child.tagName === "img" && FIGURE_ID.test(String(child.properties.src)),
+    ) ? (
+      <div className="my-4">{props.children}</div>
+    ) : (
+      <p {...props}>{props.children}</p>
+    ),
   img: (props) => <MarkdownImage {...props} />,
+  a: ({ node: _node, ...props }) =>
+    props.href && FIGURE_ID.test(props.href) ? (
+      <TableReference id={props.href}>{props.children}</TableReference>
+    ) : (
+      <a {...props}>{props.children}</a>
+    ),
 };
 
 // Hoisted so the plugin arrays keep a stable identity across every block render.

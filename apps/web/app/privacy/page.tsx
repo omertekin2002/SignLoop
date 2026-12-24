@@ -104,13 +104,22 @@ export default function PrivacyPage() {
               background tasks. If you enable code execution for a task, SignLoop sends
               the script and copies of selected inputs to a temporary Vercel Sandbox.
               The program runs without network access. SignLoop requests removal of the
-              sandbox after each run. SignLoop gives Vercel’s workflow service, which schedules
+              sandbox after each run. If replies in your chats can run Python, each chat has a
+              Vercel Sandbox of its own while it is in use, without network access: SignLoop copies
+              the chat’s files into it, and contract text a reply needs, runs the code SignLoop
+              wrote, and removes the sandbox once it has been idle for a few minutes. The code,
+              what it printed and the files it made stay with the chat until you delete it.
+              SignLoop gives Vercel’s workflow service, which schedules
               background tasks, only internal identifiers, and asks it to delete each run’s data
               when the run ends. Vercel can keep details about a run, such as its identifiers,
               status and times, for up to a year.
             </li>
             <li>
               <strong>Neon</strong>: the database that stores your workspace.
+            </li>
+            <li>
+              <strong>Cloudflare</strong> stores larger files of chats that can run Python, in a
+              private storage area only SignLoop’s server can read. They are deleted with the chat.
             </li>
             <li>
               <strong>AI model providers.</strong> To produce analyses and replies, your messages,
