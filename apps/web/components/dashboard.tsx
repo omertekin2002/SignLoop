@@ -118,7 +118,6 @@ import {
   useIsolatedWorkspaceSearch,
   WorkspaceSearchInput,
 } from "@/components/contract-search";
-import { tendPush } from "@/lib/push-client";
 import { useUsage } from "@/lib/usage-client";
 import type { ThreadNews } from "@/lib/chat-turns/thread-news";
 import type {
@@ -562,21 +561,19 @@ const Dashboard = ({
   const chatOnScreen =
     activeTab === "chat" && !isTemporaryChatSelected ? selectedChatThreadId : null;
   const hasTurns = Boolean(useUsage(canUseSavedWorkspace).data?.turns);
-  const activityOf = useThreadActivity(canUseSavedWorkspace && hasTurns);
+  const activity = useThreadActivity(canUseSavedWorkspace && hasTurns, chatThreads);
   /** What is new about a chat. The one on screen shows its own reply, so only its work is said. */
   const newsOf = (thread: ChatThreadSummary): ThreadNews => {
-    const news = activityOf?.(thread) ?? thread;
+    const news = activity?.of(thread) ?? thread;
     return thread.id !== chatOnScreen
       ? news
       : news.activity === "failed"
         ? {}
         : { activity: news.activity };
   };
-  const chatsWithNews = hasTurns
-    ? (chatThreads ?? []).filter((thread) => {
-        const { activity, unread } = newsOf(thread);
-        return thread.id !== chatOnScreen && (unread || activity === "needs_you");
-      }).length
+  // Also chats further down than the list is loaded.
+  const chatsWithNews = activity
+    ? [...activity.news].filter((id) => id !== chatOnScreen).length
     : 0;
   useEffect(() => {
     if (!chatsWithNews) return;
@@ -586,9 +583,6 @@ const Dashboard = ({
       document.title = title;
     };
   }, [chatsWithNews]);
-  useEffect(() => {
-    if (userId) void tendPush(userId);
-  }, [userId]);
   const renderLoadMore = (list: {
     hasNextPage: boolean;
     isFetchingNextPage: boolean;

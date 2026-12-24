@@ -565,6 +565,35 @@ describe("Stop, Continue and Keep working", () => {
       // One minute comes before the 90 seconds. Another look, and it starts from one again.
       expect(pauses).toEqual([1, 1]);
     });
+
+    it("stops asking once nobody is there, and asks at the first sign of life", async () => {
+      const pauses = watchPauses(true);
+      liveChat({ status: "waiting", waitReason: "handoff_off" });
+      open();
+      await waitFor(() => expect(server.follows).toHaveLength(1));
+      const left = Date.now();
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => left + 21 * 60_000);
+      await closeFollow(1);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(pauses).toEqual([]);
+      expect(server.follows).toHaveLength(1);
+      window.dispatchEvent(new Event("pointermove"));
+      await waitFor(() => expect(server.follows).toHaveLength(2));
+      clock.mockRestore();
+    });
+
+    it("still looks once at the time a reply said it goes on", async () => {
+      const pauses = watchPauses(true);
+      const left = Date.now();
+      liveChat({ status: "waiting", waitReason: "allowance", resumeAt: new Date(left + 141 * 60_000).toISOString() });
+      open();
+      await waitFor(() => expect(server.follows).toHaveLength(1));
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => left + 21 * 60_000);
+      await closeFollow(1);
+      await waitFor(() => expect(pauses).toHaveLength(1));
+      expect(pauses[0]).toBeCloseTo(120, 0);
+      clock.mockRestore();
+    });
   });
 
   it("says why Continue did not work, on the reply", async () => {
@@ -909,10 +938,33 @@ describe("what its owner has seen", () => {
     await show(false);
     expect(server.seen).toEqual([]);
     await show(true);
-    expect(server.seen).toEqual([{ threadId: ids.thread, runId: run(1) }]);
+    expect(server.seen).toEqual([{ threadId: ids.thread, runId: run(1), showing: "reply" }]);
     await show(true);
     await act(async () => void window.dispatchEvent(new Event("focus")));
     expect(server.seen).toHaveLength(1);
+  });
+
+  it("clears the chat's news on the page only when the server holds nothing newer", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const listed = { pages: [{ data: [{ id: ids.thread, unread: true, activity: "failed" }, { id: "x", unread: true }] }], pageParams: [0] };
+    const known = { busy: false, threads: [{ id: ids.thread, unread: true }, { id: "x", unread: true }] };
+    for (const [n, news] of [[6, { unread: true }], [7, {}]] as const) {
+      server.news = news;
+      ended(run(n));
+      const { client, unmount } = open(null);
+      client.setQueryData(["chat-threads"], listed);
+      client.setQueryData(["chat-threads", "activity"], known);
+      act(() => select(ids.thread));
+      await waitFor(() => expect(server.seen).toHaveLength(n - 5));
+      await act(async () => {});
+      const left = "unread" in news;
+      await waitFor(() =>
+        expect(client.getQueryData(["chat-threads", "activity"])).toEqual(left ? known : { busy: false, threads: [{ id: "x", unread: true }] }));
+      expect(client.getQueryData(["chat-threads"])).toEqual(
+        left ? listed : { pages: [{ data: [{ id: ids.thread }, { id: "x", unread: true }] }], pageParams: [0] });
+      expect(client.getQueryState(["chat-threads"])!.isInvalidated).toBe(left);
+      unmount();
+    }
   });
 
   it("does not report a chat that another part of the workspace covers", async () => {
@@ -938,6 +990,11 @@ describe("what its owner has seen", () => {
     asked("b");
     await act(() => client.invalidateQueries());
     await waitFor(() => expect(server.seen).toHaveLength(2));
+    // It names what was on screen, so the server can tell it from what came later.
+    expect(server.seen).toMatchObject([
+      { showing: "requests", requests: ["a"] },
+      { showing: "requests", requests: ["b"] },
+    ]);
   });
 
   it("brings the reply a notification names into view when it is not the newest", async () => {

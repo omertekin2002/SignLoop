@@ -1302,7 +1302,7 @@ describe("what the chat list says about each chat", () => {
     data: { account: { limit: 30, used: 1, remaining: 29, resetAt: "2099-01-01T00:00:00Z", concurrency: { limit: 4, inUse: 0 } }, service: "ok", shared: [], ...(turns ? { turns } : {}) },
   });
   const chats: Row[] = [{ id: "open", title: "Open chat" }, { id: "b", title: "Report" }, { id: "c", title: "Lease" }, { id: "d", title: "Quiet" }];
-  function serve(state: { threads: object[]; busy: boolean }, turns: object | undefined = {}, listed: object = {}) {
+  function serve(state: { threads: object[]; busy: boolean; latest?: string }, turns: object | undefined = {}, listed: object = {}) {
     const asked: string[] = [];
     mocks.get.mockImplementation(async (url: string) => {
       const { pathname } = new URL(url, "https://app.test");
@@ -1338,6 +1338,7 @@ describe("what the chat list says about each chat", () => {
 
     state.threads = [{ id: "b", unread: true }, { id: "c", activity: "failed", unread: true }];
     state.busy = false;
+    Object.assign(state, { latest: "2026-01-05T11:00:00.000Z" });
     const lists = () => mocks.get.mock.calls.filter(([url]) => String(url).startsWith("/chat/threads?")).length;
     const before = lists();
     await act(() => client.invalidateQueries({ queryKey: ["chat-threads", "activity"] }));
@@ -1346,8 +1347,12 @@ describe("what the chat list says about each chat", () => {
     expect(document.title).toBe("(2) SignLoop");
     // A reply that ended changes the list too: its order, its title, its count.
     await waitFor(() => expect(lists()).toBe(before + 1));
+    // Also a chat further down than the list is loaded.
+    state.threads.push({ id: "elsewhere", activity: "needs_you" });
+    await act(() => client.invalidateQueries({ queryKey: ["chat-threads", "activity"] }));
+    await waitFor(() => expect(document.title).toBe("(3) SignLoop"));
     await userEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
-    expect(screen.getByRole("button", { name: "Open sidebar. News in 2 chats" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Open sidebar. News in 3 chats" })).toBeVisible();
     cleanup();
     expect(document.title).toBe("SignLoop");
   });
