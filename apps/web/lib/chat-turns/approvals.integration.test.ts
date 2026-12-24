@@ -73,7 +73,7 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     expect(waiting.approvals).toMatchObject([
       // The item's name comes from the analysis, not from the model.
       { kind: "contract", tool: "record_decision", contractTitle: "Gym membership", input: { itemLabel: TERM_LABEL, reason: "Agreed by phone" } },
-      { kind: "contract", tool: "save_notes", input: { openQuestions: "Who pays?" } },
+      { kind: "contract", tool: "save_notes", input: { openQuestions: "Who pays?" }, unchanged: ["acceptanceReasons"] },
     ]);
     // Nothing private to the server reaches the page.
     expect(JSON.stringify(waiting)).not.toMatch(/binding|signature|sha256:/);
@@ -102,6 +102,20 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     });
     expect((await account(o)).charged).toBe(1);
     expect((await turnRowOf(id)).segment).toBe(2);
+  });
+
+  it("tells a note that would be cleared from one that was empty already", async () => {
+    const o = await owner();
+    const { id: contractId } = await analysedContract(o.userId);
+    inOrder([{ calls: [notesCall(contractId)] }, { text: "Saved." }]);
+    const first = await ask(o, "Save it");
+    const [card] = (await live(o, first.id)).approvals;
+    await finish(await send(first.id, { type: "approval", operationId: card!.operationId, approved: true }));
+    const saved = (await notesOf(contractId))[0] as { updated_at: Date };
+    inOrder([{ calls: [notesCall(contractId, "", saved.updated_at.toISOString())] }]);
+    const { id } = await ask(o, "Clear it");
+    const [clearing] = (await live(o, id)).approvals;
+    expect(clearing).toMatchObject({ unchanged: ["acceptanceReasons"], replaces: expect.any(String), input: { openQuestions: "" } });
   });
 
   it("stops the clock while it waits", async () => {

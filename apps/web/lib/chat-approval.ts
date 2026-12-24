@@ -167,6 +167,8 @@ export function describeTaskEffect(
 export type TurnContractApproval = ContractTaskApproval & {
   /** What the change replaces, as it is now. */
   replaces?: string;
+  /** Fields of the input that already hold what they would be set to. */
+  unchanged?: string[];
 };
 export type OutboundTurnApproval = TaskApprovalBase & {
   kind: "outbound";

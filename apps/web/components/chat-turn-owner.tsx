@@ -123,6 +123,7 @@ function ContractCard({
         contractTitle: approval.contractTitle,
         ...(approval.decision ? { decision: approval.decision } : {}),
       }}
+      unchanged={approval.unchanged}
       context={[
         ...(approval.replaces
           ? [{ label: "Replaces", value: approval.replaces }]

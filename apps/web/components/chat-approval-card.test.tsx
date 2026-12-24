@@ -120,6 +120,24 @@ describe("ChatApprovalCard", () => {
     expect(getDefinitionValue("Open questions")).toHaveTextContent("Cleared");
   });
 
+  it("says that nothing changes in a field that already holds its new value", () => {
+    render(
+      <ChatApprovalCard
+        request={{
+          approvalId: "approval-notes-3",
+          tool: "save_notes",
+          input: { acceptanceReasons: "", openQuestions: "Who pays?" },
+        }}
+        unchanged={["acceptanceReasons"]}
+        onApprove={vi.fn()}
+        onDeny={vi.fn()}
+      />,
+    );
+    expect(getDefinitionValue("Acceptance reasons")).toHaveTextContent(/^No change$/);
+    expect(getDefinitionValue("Open questions")).toHaveTextContent(/^Who pays\?$/);
+    expect(screen.queryByText("Cleared")).toBeNull();
+  });
+
   it("renders set_party for both setting and clearing a party", () => {
     const { rerender } = render(
       <ChatApprovalCard
