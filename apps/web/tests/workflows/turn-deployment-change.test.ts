@@ -114,10 +114,8 @@ database("a deployment change in the middle of a turn", () => {
 
     const next = await turns.launch("dpl_new", env);
     old.freeze();
-    expect(await next.controls({ fence: "dpl_old" })).toMatchObject({ status: 200 });
-    // Ends the lease of the request the frozen process was serving.
-    await expireLease(id);
-    await next.sweep();
+    // Fencing ends the lease of the request the frozen process was serving, and sweeps.
+    expect(await next.controls({ fence: "dpl_old" })).toMatchObject({ status: 200, body: { released: { leasesEnded: 1 } } });
     await until(async () => turns.steps(token).length === 3, "the new deployment's segment");
     // The answer sent again, now to the new deployment.
     expect((await turns.request(next, `/api/chat/runs/${id}/commands`, answer)).status).toBe(200);

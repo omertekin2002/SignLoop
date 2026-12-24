@@ -332,6 +332,18 @@ test("unauthenticated viewers cannot stop a saved task", async ({ request }) => 
   expect(await response.json()).toEqual({ error: "Unauthorized" });
 });
 
+test("unauthenticated viewers cannot queue a message or answer for a reply", async ({ request }) => {
+  const id = "11e3e947-f71f-4ecd-a901-adbf24edbb8a";
+  for (const [path, command] of [
+    [`/api/chat/threads/${id}/queue`, { type: "queue", text: "Next" }],
+    [privateTask + "/commands", { type: "approval", operationId: id, approved: true }],
+  ] as const) {
+    const response = await request.post(path, { data: { commandId: id, command }, maxRedirects: 0 });
+    expect(response.status()).toBe(401);
+    expect(await response.json()).toEqual({ error: "Unauthorized" });
+  }
+});
+
 for (const path of ["/api/usage", "/api/contracts", "/api/account/export", "/api/uploads", privateTask, privateTask + "/events?after=0"]) {
   test(`unauthenticated GET ${path} returns a JSON 401`, async ({ request }) => {
     const response = await request.get(path, { maxRedirects: 0 });

@@ -5,6 +5,8 @@ import { expect, it, vi } from "vitest";
 import { POST } from "@/app/api/chat/route";
 import { deleteContractForUser, listClarifyDecisionsForUser } from "../server-db";
 import { OUTBOUND_DENIED_ERROR } from "@repo/chat-engine";
+import { answerTurn, resumeAnswered } from "./commands";
+import { executeWrite } from "./execute";
 import { chatRequest, eventsOf, promptText, readLines, runOf, turnRowOf } from "./test-host";
 import {
   account,
@@ -159,6 +161,34 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     expect(await notesOf(contractId)).toMatchObject([{ updated_at: at }]);
     expect(promptText(model.doStreamCalls[1]!)).toContain('"status":"saved"');
     expect((await threadOf(o)).messages[1]!.turn!.effects).toHaveLength(1);
+  });
+
+  it("carries an operation out once however often it is asked, and refuses its id for anything else", async () => {
+    const o = await owner();
+    const { id: contractId } = await analysedContract(o.userId);
+    inOrder([{ calls: [notesCall(contractId)] }]);
+    const { id } = await ask(o, "Save it");
+    const [card] = (await live(o, id)).approvals;
+    await answerTurn(o.userId, id, randomUUID(), { type: "approval", operationId: card!.operationId, approved: true });
+    const claimed = await resumeAnswered(o.userId, id);
+    if (claimed.kind !== "claimed") throw new Error("Not claimed");
+    const [row] = (await db().query("SELECT call_id, input_json FROM chat_run_actions WHERE run_id=$1", [id])).rows;
+    const same = { id: card!.operationId, callId: row.call_id, tool: "save_notes", input: row.input_json };
+    for (const other of [
+      { ...same, input: { ...row.input_json, openQuestions: "Something else" } },
+      { ...same, tool: "set_party" },
+      { ...same, callId: "call_other" },
+    ])
+      expect((await executeWrite(claimed.lease, other)).result).toMatchObject({ error: expect.stringContaining("could not be verified") });
+    expect(await notesOf(contractId)).toEqual([]);
+    const first = await executeWrite(claimed.lease, same);
+    expect(first.result).toMatchObject({ status: "saved" });
+    const saved = await notesOf(contractId);
+    expect(await executeWrite(claimed.lease, same)).toEqual(first);
+    expect(await notesOf(contractId)).toEqual(saved);
+    // Nor does a host that lost the turn get to do it.
+    await send(id, { type: "stop" });
+    await expect(executeWrite(claimed.lease, same)).rejects.toThrow("no longer holds");
   });
 
   it.each([

@@ -10,7 +10,7 @@ import { TurnError, type TurnRow } from "./types";
 // out, is cancelled with it. The turn reads new rows between two steps, and its checkpoint records how
 // far it has read, so neither a checkpoint nor a lost host can drop one.
 
-/** A row holds 32,000 bytes, and one character takes at most four. */
+/** A row holds 32,000 bytes, and the commands route takes 32 KiB. */
 export const MAX_ADDED_CHARACTERS = 8_000;
 
 export type AddedMessage = { seq: number; text: string };

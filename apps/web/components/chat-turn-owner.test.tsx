@@ -203,6 +203,7 @@ describe("a reply that waits for its owner", () => {
     waiting({ approvals: [notes(1), notes(2)] });
     open();
     expect(await screen.findByText("Waiting for your approval", { selector: "div > span" })).toBeVisible();
+    expect(button("Saving notes · Waiting for you")).toBeVisible();
     const cards = screen.getAllByRole("region", { name: /Approve contract notes update/ });
     expect(cards[0]).toHaveTextContent("Question 1");
     expect(cards[0]).toHaveTextContent("Lease");

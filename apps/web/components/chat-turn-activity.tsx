@@ -146,6 +146,8 @@ function StepRow({ row, live }: { row: TurnRow; live: boolean }) {
 function currentStep(rows: readonly TurnRow[]): string {
   const row = rows.filter((item) => item.kind === "tool").at(-1);
   if (row?.kind !== "tool") return "";
+  // Its words say that it is being done, and it is not.
+  if (row.status === "asking") return `${row.label} · ${row.statusLabel}`;
   return row.target ? `${row.label}: ${row.target}` : row.label;
 }
 
