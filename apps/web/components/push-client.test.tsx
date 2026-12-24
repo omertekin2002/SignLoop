@@ -10,6 +10,9 @@ let registered: { scope: string } | null;
 let permission: string;
 let requests: { method: string; body?: unknown }[];
 let serverDown: boolean;
+/** Whose session the requests carry, and whose each address is. */
+let session: string | null;
+let kept: Map<string, string>;
 
 const pushManager = {
   getSubscription: async () => subscription,
@@ -37,6 +40,8 @@ beforeEach(() => {
   permission = "granted";
   requests = [];
   serverDown = false;
+  session = "a";
+  kept = new Map();
   window.localStorage.clear();
   pushManager.subscribe.mockClear();
   vi.stubGlobal("PushManager", class {});
@@ -55,18 +60,24 @@ beforeEach(() => {
     expect(url).toBe("/api/chat/push");
     requests.push({ method: init.method!, ...(init.body ? { body: JSON.parse(String(init.body)) } : {}) });
     if (serverDown) return Response.json({ error: "Down" }, { status: 503 });
+    if (!session) return Response.json({ error: "Unauthorized" }, { status: 401 });
+    const { endpoint } = (init.body ? JSON.parse(String(init.body)) : {}) as { endpoint: string };
+    if (init.method === "PUT") return Response.json({ own: kept.get(endpoint) === session });
+    if (init.method === "POST") kept.set(endpoint, session);
+    if (init.method === "DELETE" && kept.get(endpoint) === session) kept.delete(endpoint);
     return Response.json(init.method === "GET" ? { publicKey: KEY } : { ok: true });
   }));
 });
 afterEach(() => vi.unstubAllGlobals());
-const methods = () => requests.map(({ method }) => method);
 
 describe("notifications in this browser", () => {
   it("turns on, reads as on for this account only, and turns off everywhere", async () => {
-    expect(await pushState("a")).toBe("off");
+    expect(await pushState()).toBe("off");
     expect(await turnPushOn("a")).toBe("on");
-    expect(await pushState("a")).toBe("on");
-    expect(await pushState("b")).toBe("off");
+    expect(await pushState()).toBe("on");
+    session = "b";
+    expect(await pushState()).toBe("off");
+    session = "a";
     const { endpoint } = subscription!;
     expect(requests.find(({ method }) => method === "POST")!.body).toMatchObject({ endpoint });
     expect(await turnPushOff()).toBe("off");
@@ -77,7 +88,7 @@ describe("notifications in this browser", () => {
   it("keeps a refused permission to itself", async () => {
     permission = "denied";
     expect(await turnPushOn("a")).toBe("denied");
-    expect(await pushState("a")).toBe("denied");
+    expect(await pushState()).toBe("denied");
     permission = "default";
     expect(await turnPushOn("a")).toBe("off");
     expect(requests).toEqual([]);
@@ -90,17 +101,17 @@ describe("notifications in this browser", () => {
       init!.method === "GET" ? Response.json({ publicKey: KEY }) : Response.json({ error: "Down" }, { status: 503 }));
     await expect(turnPushOn("a")).rejects.toThrow("Down");
     expect(subscription).toBeNull();
-    expect(await pushState("a")).toBe("off");
+    expect(await pushState()).toBe("off");
   });
 
   it("subscribes again under a new key of SignLoop's", async () => {
     await turnPushOn("a");
     subscription!.options.applicationServerKey = new Uint8Array([4, 1, 2]).buffer;
     const old = subscription;
-    expect(await pushState("a")).toBe("off");
+    expect(await pushState()).toBe("off");
     await turnPushOn("a");
     expect(subscription).not.toBe(old);
-    expect(await pushState("a")).toBe("on");
+    expect(await pushState()).toBe("on");
   });
 
   it("is over once its owner signs out, also when the server cannot be reached", async () => {
@@ -114,25 +125,86 @@ describe("notifications in this browser", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("ends for the next account that uses this browser, and renews its own when it was dropped", async () => {
+  it("renews its own when the browser dropped it, and costs nothing where it was never on", async () => {
     await tendPush("a");
     expect(requests).toEqual([]);
     await turnPushOn("a");
-    requests = [];
     await tendPush("a");
-    expect(requests).toEqual([]);
+    expect(pushManager.subscribe).toHaveBeenCalledOnce();
+    expect(await pushState()).toBe("on");
     subscription = null;
     await tendPush("a");
-    expect(methods()).toEqual(["GET", "POST"]);
-    expect(subscription).not.toBeNull();
-    await tendPush("b");
-    expect(subscription).toBeNull();
-    expect(await pushState("a")).toBe("off");
+    expect(await pushState()).toBe("on");
+  });
+
+  describe("when someone else signs in on this browser", () => {
+    const store = window.localStorage;
+    const blocked = { getItem: () => null, setItem: () => { throw new DOMException("Full", "QuotaExceededError"); }, removeItem: () => {} };
+    const useStorage = (value: object) =>
+      Object.defineProperty(window, "localStorage", { configurable: true, value });
+    afterEach(() => useStorage(store));
+
+    /** What the browser says about whose the subscription is, which can be anything. */
+    it.each([
+      ["remembers the first person", () => {}],
+      ["remembers nobody, as after storage was cleared or a sign-out was cut short", () => store.clear()],
+      ["remembers the second person, from an earlier time", () => store.setItem("signloop:push-owner", "b")],
+    ])("ends the first person's notifications when it %s", async (_name, spoil) => {
+      await turnPushOn("a");
+      spoil();
+      // The session of the first person ran out: nothing was ended.
+      session = "b";
+      expect(await pushState()).toBe("off");
+      await tendPush("b");
+      expect([subscription, registered]).toEqual([null, null]);
+    });
+
+    it("ends them when storage is blocked, and when the server cannot say whose they are", async () => {
+      useStorage(blocked);
+      await turnPushOn("a");
+      session = "b";
+      await tendPush("b");
+      expect(subscription).toBeNull();
+
+      useStorage(store);
+      session = "a";
+      await turnPushOn("a");
+      session = "b";
+      serverDown = true;
+      await tendPush("b");
+      expect(subscription).toBeNull();
+    });
+
+    it("keeps an account's own while the server cannot be reached", async () => {
+      await turnPushOn("a");
+      serverDown = true;
+      await tendPush("a");
+      expect(subscription).not.toBeNull();
+    });
+
+    it("gives the second person an address of their own", async () => {
+      await turnPushOn("a");
+      const first = subscription!.endpoint;
+      session = "b";
+      expect(await turnPushOn("b")).toBe("on");
+      expect(subscription!.endpoint).not.toBe(first);
+      expect(kept.get(subscription!.endpoint)).toBe("b");
+    });
+  });
+
+  it("is over after a sign-out or a deletion even if one way of ending it fails", async () => {
+    await turnPushOn("a");
+    // The account is gone, so the server refuses.
+    session = null;
+    subscription!.unsubscribe = async () => { throw new Error("push service unreachable"); };
+    await forgetPush();
+    // Without its worker a subscription receives nothing.
+    expect(registered).toBeNull();
   });
 
   it("does nothing in a browser without Web Push", async () => {
     vi.stubGlobal("navigator", {});
-    expect(await pushState("a")).toBe("unsupported");
+    expect(await pushState()).toBe("unsupported");
     await forgetPush();
     await tendPush("a");
     expect(requests).toEqual([]);

@@ -4,8 +4,8 @@ import { requireUserId } from "@/lib/api-auth";
 import { parseBoundedJsonRequest } from "@/lib/chat-policy";
 import { taskJson } from "@/lib/chat-runs/http";
 import { turnPushEnabled } from "@/lib/chat-runs/policy";
-import { configuredVapidKeys, pushSubscriptionSchema } from "@/lib/push";
-import { removePushSubscription, savePushSubscription } from "@/lib/push-store";
+import { configuredVapidKeys, pushAddress, pushSubscriptionSchema } from "@/lib/push";
+import { ownsPushSubscription, removePushSubscription, savePushSubscription } from "@/lib/push-store";
 
 // Notifications in the browser that asks (Web Push). A refused permission never reaches the server.
 
@@ -57,17 +57,24 @@ export const POST = (request: Request) =>
       : taskJson({ error: "Unauthorized" }, 401);
   });
 
-const removal = z.object({ endpoint: z.string().max(2_048) });
+const named = z.object({
+  endpoint: z.string().max(2_048).refine((endpoint) => URL.canParse(endpoint)).transform(pushAddress),
+});
 
 /** Always possible, whatever the switches say. */
 export const DELETE = (request: Request) =>
   owned(request, async (userId, body) => {
-    const subscription = removal.safeParse(body);
+    const subscription = named.safeParse(body);
     if (!subscription.success) return taskJson({ error: "Invalid request." }, 400);
-    const { endpoint } = subscription.data;
-    await removePushSubscription(
-      userId,
-      URL.canParse(endpoint) ? new URL(endpoint).href : endpoint,
-    );
+    await removePushSubscription(userId, subscription.data.endpoint);
     return taskJson({ ok: true });
+  });
+
+/** Whether this browser's subscription is this account's. Only the server knows: whatever the browser
+ * remembers about it can be lost or wrong. The address is a credential, so it travels in the body. */
+export const PUT = (request: Request) =>
+  owned(request, async (userId, body) => {
+    const subscription = named.safeParse(body);
+    if (!subscription.success) return taskJson({ error: "Invalid request." }, 400);
+    return taskJson({ own: await ownsPushSubscription(userId, subscription.data.endpoint) });
   });

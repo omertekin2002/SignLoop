@@ -30,7 +30,7 @@ export function ChatNotifications({
   useEffect(() => {
     if (!userId) return;
     let left = false;
-    pushState(userId)
+    pushState()
       .catch((): PushState => "off")
       .then((now) => {
         if (!left) setState(now);

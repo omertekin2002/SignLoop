@@ -38,6 +38,16 @@ export function isPushEndpoint(endpoint: string): boolean {
   );
 }
 
+/** The address as requests go to it: without a fragment, which no request carries, and written as the
+ * URL parser writes it. One browser then has one address. */
+export function pushAddress(endpoint: string): string {
+  const url = new URL(endpoint);
+  url.hash = "";
+  // Also drops a "?" with nothing behind it.
+  if (!url.search) url.search = "";
+  return url.href;
+}
+
 /** A point on the curve, uncompressed, as browsers give it. */
 function isPublicKey(key: string): boolean {
   const point = bytes(key);
@@ -54,11 +64,10 @@ function isPublicKey(key: string): boolean {
 
 /** What `PushSubscription.toJSON()` holds that a server needs. */
 export const pushSubscriptionSchema = z.object({
-  // Stored as the URL parser writes it, which is also what the request goes to.
   endpoint: z
     .string()
     .refine(isPushEndpoint)
-    .transform((endpoint) => new URL(endpoint).href),
+    .transform(pushAddress),
   keys: z.object({
     p256dh: z.string().max(100).refine(isPublicKey),
     auth: z.string().max(40).refine((key) => bytes(key).length === 16),

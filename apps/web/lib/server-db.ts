@@ -635,8 +635,6 @@ export type UserSettingsRecord = {
   codeExecution: "auto" | "ask" | "off";
   /** A reply on Auto may raise its thinking level by itself. */
   effortAuto: boolean;
-  /** Whether the browsers this owner subscribed get notifications (lib/push-store.ts sets it). */
-  notify: boolean;
   /** Notifications may name the chat. */
   notifyTitles: boolean;
   updatedAt: string;
@@ -4105,7 +4103,8 @@ export type AccountExportData = {
     published: boolean;
     createdAt: string;
   }>;
-  settings: Omit<UserSettingsRecord, "userId"> | null;
+  /** `notify`: some browser gets notifications. Which ones is a credential, and stays out. */
+  settings: (Omit<UserSettingsRecord, "userId"> & { notify: boolean }) | null;
 };
 
 export type AccountExportRunRequirement = {
@@ -4439,7 +4438,7 @@ const ACCOUNT_EXPORT_QUERIES = {
     WHERE t.user_id = $1 ORDER BY r.created_at, r.id, f.created_at, f.revision, f.id`,
   settings: `SELECT primary_model AS "primaryModel", personality, follow_up AS "followUp",
       long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", code_execution AS "codeExecution",
-      notify = 'push' AS notify, notify_titles AS "notifyTitles", updated_at AS "updatedAt"
+      EXISTS (SELECT 1 FROM push_subscriptions s WHERE s.user_id = $1) AS notify, notify_titles AS "notifyTitles", updated_at AS "updatedAt"
     FROM user_settings WHERE user_id = $1`,
 } as const;
 
@@ -4607,7 +4606,7 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
         ...(browserSteps === null ? {} : { browserSteps }),
       })),
       chatRunFiles: await read(ACCOUNT_EXPORT_QUERIES.chatRunFiles),
-      settings: (await read<Omit<UserSettingsRecord, "userId">>(ACCOUNT_EXPORT_QUERIES.settings))[0] ?? null,
+      settings: (await read<NonNullable<AccountExportData["settings"]>>(ACCOUNT_EXPORT_QUERIES.settings))[0] ?? null,
     };
     await client.query("COMMIT");
     return data;
@@ -4684,7 +4683,6 @@ export async function getUserSettingsByUserId(
       long_work_ask as "longWorkAsk",
       code_execution as "codeExecution",
       effort_auto as "effortAuto",
-      notify = 'push' as "notify",
       notify_titles as "notifyTitles",
       updated_at as "updatedAt"
     from user_settings
@@ -4722,7 +4720,7 @@ export async function upsertUserSettings(input: {
       updated_at = now()
     RETURNING user_id AS "userId", primary_model AS "primaryModel", personality,
       follow_up AS "followUp", long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", code_execution AS "codeExecution",
-      notify = 'push' AS "notify", notify_titles AS "notifyTitles", updated_at AS "updatedAt"
+      notify_titles AS "notifyTitles", updated_at AS "updatedAt"
   `;
   if (!rows[0]) throw new Error("Failed to save user settings");
   return rows[0];

@@ -1,11 +1,14 @@
 import { isRecord } from "@/lib/utils";
 
 // Notifications in this browser: its permission, its service worker (public/push/sw.js) and its
-// subscription, which the server keeps for the account (app/api/chat/push). The browser remembers whose
-// they are, so that they never go on for the next person who signs in here.
+// subscription, which the server keeps for the account (app/api/chat/push). Whose they are, only the
+// server says, so that they never go on for the next person who signs in here: what the browser
+// remembers can be missing (blocked or full storage, a sign-out that was cut short) or left over from
+// someone else.
 
 const WORKER = "/push/sw.js";
 const SCOPE = "/push/";
+/** Who turned them on here last. Only a hint, for renewing what the browser dropped by itself. */
 const OWNER_KEY = "signloop:push-owner";
 /** Signing out does not wait longer than this. */
 const FORGET_MS = 2_500;
@@ -22,7 +25,7 @@ function writeOwner(owner: string | null) {
     if (owner === null) window.localStorage.removeItem(OWNER_KEY);
     else window.localStorage.setItem(OWNER_KEY, owner);
   } catch {
-    // Without storage the setting reads as off after a reload, and can be turned on again.
+    // Then a dropped subscription is not renewed, and its owner turns them on again.
   }
 }
 
@@ -37,7 +40,7 @@ async function ownRegistration(): Promise<ServiceWorkerRegistration | null> {
 const ownSubscription = async () =>
   (await (await ownRegistration())?.pushManager?.getSubscription()) ?? null;
 
-async function request(method: "GET" | "POST" | "DELETE", body?: unknown, signal?: AbortSignal) {
+async function request(method: "GET" | "POST" | "PUT" | "DELETE", body?: unknown, signal?: AbortSignal) {
   const response = await fetch("/api/chat/push", {
     method,
     ...(body === undefined
@@ -60,6 +63,12 @@ async function serverKey(): Promise<string> {
   if (!isRecord(answer) || typeof answer.publicKey !== "string")
     throw new Error("Notifications are not available.");
   return answer.publicKey;
+}
+
+/** Whether the server keeps this subscription for whoever is signed in. */
+async function isOwn({ endpoint }: PushSubscription): Promise<boolean> {
+  const answer = await request("PUT", { endpoint });
+  return isRecord(answer) && answer.own === true;
 }
 
 const keyOf = ({ options }: PushSubscription) =>
@@ -89,8 +98,10 @@ async function subscribe(owner: string) {
     await navigator.serviceWorker.register(WORKER, { scope: SCOPE, updateViaCache: "none" }),
   );
   const old = await pushManager.getSubscription();
-  // Made for an earlier key of SignLoop's, so nothing could be sent to it.
-  if (old && keyOf(old) !== publicKey) await old.unsubscribe();
+  // One made for an earlier key of SignLoop's takes no message. One that is someone else's may still have
+  // theirs under way, so this account gets an address of its own.
+  if (old && (keyOf(old) !== publicKey || !(await isOwn(old).catch(() => false))))
+    await old.unsubscribe();
   const subscription = await pushManager.subscribe({
     userVisibleOnly: true,
     applicationServerKey: publicKey,
@@ -108,20 +119,24 @@ async function subscribe(owner: string) {
 async function endHere() {
   writeOwner(null);
   const registration = await ownRegistration();
-  await (await registration?.pushManager?.getSubscription())?.unsubscribe();
-  await registration?.unregister();
+  if (!registration) return;
+  // Either is enough, so one that fails does not keep the other from being tried.
+  const subscription = await registration.pushManager?.getSubscription().catch(() => null);
+  const ended = await Promise.allSettled([subscription?.unsubscribe(), registration.unregister()]);
+  if (ended.every(({ status }) => status === "rejected"))
+    throw new Error("Notifications could not be turned off in this browser.");
 }
 
 export type PushState = "on" | "off" | "denied" | "unsupported";
 
 /** How notifications stand for this account in this browser. */
-export async function pushState(owner: string): Promise<PushState> {
+export async function pushState(): Promise<PushState> {
   if (!canNotify()) return "unsupported";
   if (Notification.permission === "denied") return "denied";
   const subscription = await ownSubscription();
-  return subscription && readOwner() === owner && keyOf(subscription) === (await serverKey())
-    ? "on"
-    : "off";
+  if (!subscription) return "off";
+  const [own, key] = await Promise.all([isOwn(subscription), serverKey()]);
+  return own && keyOf(subscription) === key ? "on" : "off";
 }
 
 /** Called from a press, because browsers ask for the permission only then. A refusal stays here. */
@@ -161,16 +176,18 @@ export async function forgetPush(): Promise<void> {
 }
 
 /**
- * Once a page load: end notifications that belong to someone else who used this browser, and renew this
- * account's own when the browser has dropped them. Costs nothing where they were never turned on.
+ * Whenever a page learns who is signed in: end notifications that are not this account's, and renew its
+ * own when the browser has dropped them. Costs nothing where they were never turned on.
  */
 export async function tendPush(owner: string): Promise<void> {
-  const last = readOwner();
-  if (!last || !canNotify()) return;
   try {
-    if (last !== owner) await endHere();
-    else if (Notification.permission === "granted" && !(await ownSubscription()))
-      await subscribe(owner);
+    if (!canNotify() || !(await ownRegistration())) return;
+    const subscription = await ownSubscription();
+    const hinted = readOwner() === owner;
+    if (subscription) {
+      // Unanswered, they stay only where this very account turned them on. The next page asks again.
+      if (!(await isOwn(subscription).catch(() => hinted))) await endHere();
+    } else if (hinted && Notification.permission === "granted") await subscribe(owner);
   } catch {
     // Settings shows how it stands.
   }
