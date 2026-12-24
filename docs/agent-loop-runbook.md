@@ -143,3 +143,15 @@ The sweeps answer with `turns: { claimed, started, pruned, backlog }` when there
 **Drain or fence a deployment** as in procedures 3 and 4. A drained deployment finishes the segment it is running and starts no other. A fenced one loses its leases at once. Either way the new deployment goes on from the last saved step, and `POST {}` starts that at once. The old deployment's Workflow runs end at their next step. Old text never reaches the reply, because every write names the host's generation.
 
 **Watch** `runs.byStatus.waiting`, `dispatch.dueByRuntimeVersion["4"]` (above 0 for more than an hour means that no sweep gets through) and the day's units (`chat_request_budgets`, bucket `workflow`). To see why turns wait: `SELECT wait_reason, count(*), min(next_wake_at) FROM chat_runs WHERE runtime_version >= 4 AND status = 'waiting' GROUP BY 1;`. `allowance` ends after 00:00 UTC, `capacity` when a slot is free, and `handoff_off` only when the owner continues.
+
+## 7. Turns that wait for their owner, and queued messages
+
+A unified turn asks its owner before it changes a contract record, sends a request that private material may have shaped, opens an address it composed, or, if they chose that in Settings, starts long work. It needs `CHAT_TOOL_APPROVAL_SECRET` (at least 32 characters) for this. Without it, contract changes are not offered and such requests are refused. `CHAT_TASK_CONTRACTS` and `CHAT_TASK_APPROVALS` play no part. While it waits the turn is `needs_input`: it holds no lease, slot or Workflow run, and its clock stands still.
+
+**After a day** the turn ends as partly done, at the next sweep or when its owner comes back. What it asked for is not done, and a later approval changes nothing.
+
+**Rotating the secret.** Open requests signed with the old one can still be declined, but not approved. The owner adds a message, which withdraws them, and the reply asks again. Old replies without a turn that wait for an approval expire the same way.
+
+**Reading a request.** `chat_run_actions` holds one row per request: `state` is `proposed`, then `pending` (approved, not yet done), `executing` (an outside request that is being sent), and `succeeded`, `failed`, `denied`, `obsolete` or `unknown`. `unknown` means that a request was sent and its host was lost before the result was saved. It is never sent again. Never change these rows by hand: a changed row no longer matches its signature and is refused.
+
+**Queued messages** are in `chat_thread_queue`, at most five a chat. The first one becomes a turn of its own after the reply before it is saved. If it cannot, `blocked_reason` says why and `next_wake_at` when it is tried again: `quota`, `capacity` and `closed` end by themselves, `stopped`, `invalid` and `handoff_off` wait for the owner (`infinity`). The sweeps send what is due, up to eight chats at a time. Closing turn starts keeps the queue. To see what waits: `SELECT blocked_reason, count(*), min(next_wake_at) FROM chat_thread_queue WHERE position = 0 GROUP BY 1;`.
