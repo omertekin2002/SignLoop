@@ -69,6 +69,7 @@ import {
 import type { RefusedShare, SharingTurn } from "@/lib/turn-files/share";
 import { SHARING } from "@/lib/turn-files/limits";
 import { countShared, FULL } from "@/lib/turn-files/versions";
+import { isOutboundTool } from "@repo/chat-engine/outbound-policy";
 import { effortExtension } from "@/lib/turn-tools/effort-tool";
 import { encodeStep, loadSteps, withoutPictures, type StepBody } from "./bodies";
 import type { TurnContext } from "./context";
@@ -79,6 +80,7 @@ import {
   runDeferred,
   withResult,
 } from "./deferred";
+import { downloadsOf, savedSources } from "./downloads";
 import { expectedLevel, type TurnEffort } from "./effort";
 import type { EventWriter } from "./event-log";
 import { isLeaseCurrent, type CheckpointWrite, type Saved } from "./lease";
@@ -265,18 +267,20 @@ function workspaceOf(
     consent: () => pythonConsent(session.lease.userId, session.work.python, python.mode),
     onContracts: (contracts) => rememberContracts(session, contracts),
     ...use,
-    isPrivate: () => {
-      const state = session.work.checkpoint?.state;
-      return Boolean(
-        context.setup.privateThread ||
-          context.setup.focus ||
-          state?.hasPrivate ||
-          state?.contractEvidence.length ||
-          session.work.contracts.length ||
-          use.isPrivate(),
-      );
-    },
+    isPrivate: () => workspacePrivate(input) || use.isPrivate(),
   };
+}
+
+/** Private material had reached the turn by its last saved step. */
+function workspacePrivate({ session, context }: Pick<SegmentInput, "session" | "context">): boolean {
+  const state = session.work.checkpoint?.state;
+  return Boolean(
+    context.setup.privateThread ||
+      context.setup.focus ||
+      state?.hasPrivate ||
+      state?.contractEvidence.length ||
+      session.work.contracts.length,
+  );
 }
 
 /** Sharing files, in a turn that may: each shown at once, and each refused one kept as still owed. */
@@ -353,6 +357,15 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
     sharingOf(input, input.context.setup, (contracts) => {
       seen = contracts;
     }),
+    downloadsOf(session, input.context.setup, {
+      isPrivate: () => workspacePrivate(input),
+      isApproved: () => false,
+      sources: () => savedSources(session),
+      onContracts: (contracts) => {
+        rememberContracts(session, contracts);
+        seen = contracts;
+      },
+    }),
   );
   let used = false;
   for (;;) {
@@ -364,6 +377,7 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
     // The owner has written since the call was made, so it no longer has their consent.
     const withdrawn = session.inbox > work.consumedInbox;
     delete ran.answer;
+    seen = [];
     const running = withdrawn ? { result: REPLACED } : runDeferred(tools, call, {
       signal,
       deadlineAt: clock.hardAt,
@@ -392,8 +406,10 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
             isRecord(done.result) && "error" in done.result ? "error" : "complete",
         },
       });
+    const { state } = session.work.checkpoint!;
     const nextWork: TurnWork = {
       ...work,
+      usage: session.work.usage,
       ...(session.work.refusedShares ? { refusedShares: session.work.refusedShares } : {}),
       ...(session.work.refusedContent ? { refusedContent: session.work.refusedContent } : {}),
       faults: 0,
@@ -403,9 +419,10 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
         toolActivity: session.turn.toolActivity,
         files: session.turn.files,
         ...cellState(session.turn),
+        state,
         ...(answered || seen.length
           ? {
-              state: stateAfter(checkpoint.state, {
+              state: stateAfter(state, {
                 privacy: { private: answered?.privacy.private === true || seen.length > 0 },
                 contracts: [...seen, ...(answered?.contracts ?? [])],
               }),
@@ -476,6 +493,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   let read = saved.evidence.length;
   let shown = saved.shownUrls.length;
   const usage = { ...session.work.usage };
+  const pageReads = TURN_LIMITS.pageReads - usage.pageReads;
+  const downloadsBefore = usage.downloads ?? 0;
   const calls = { ...session.work.calls };
   let files: GeneratedChatFile[] = [];
   let images: { id: string; base64: string }[] = [];
@@ -483,6 +502,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   let stepHasText = false;
   let guard: ChatToolContext["egressGuard"] | undefined;
   let onContractEvidence: ChatToolContext["onContractEvidence"] | undefined;
+  let sources: ChatToolContext["sources"];
   let claimed = new Set<string>();
   const workspace = workspaceOf(input, {
     step: () => step + 1,
@@ -538,7 +558,17 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     if (!(await isLeaseCurrent(lease))) throw new TurnFencedError();
     return file && "text" in file && file.text.trim() ? file : null;
   };
-  const extraTools = deferrableTools(workspace, sharingOf(input, setup, protect, room)).map((item) => ({
+  const downloads = downloadsOf(session, setup, {
+    usage,
+    isPrivate: () => workspacePrivate(input) || guard?.hasPrivate() === true,
+    isApproved: (callId) => sending.some((call) => call.callId === callId),
+    sources: () => sources,
+    onContracts: (contracts) => {
+      rememberContracts(session, contracts);
+      protect(contracts);
+    },
+  });
+  const extraTools = deferrableTools(workspace, sharingOf(input, setup, protect, room), downloads).map((item) => ({
     ...item,
     run: ((value, call) => track(session, item.run(value, call))) as typeof item.run,
   }));
@@ -965,7 +995,10 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         : {}),
       toolBudgets: {
         searches: TURN_LIMITS.searches - usage.searches,
-        urlReads: TURN_LIMITS.pageReads - usage.pageReads,
+        // Of this segment, less the downloads it has made meanwhile.
+        get urlReads() {
+          return pageReads - ((usage.downloads ?? 0) - downloadsBefore);
+        },
         httpFetches: TURN_LIMITS.httpFetches - usage.httpFetches,
         images: TURN_LIMITS.images - usage.images,
         onUse: (call) => {
@@ -1007,7 +1040,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
           ? {
               mayStart: (name: string) => {
                 // Handing over what was made is not more work.
-                if (name === "share_files") return null;
+                // The policy for outside requests counts a download itself.
+                if (name === "share_files" || isOutboundTool(name)) return null;
                 if (name !== "create_file" && !extraTools.some((item) => item.name === name))
                   return null;
                 return mayStart();
@@ -1025,7 +1059,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
           }),
           (tools) => {
             guard = tools.egressGuard;
-            ({ onContractEvidence } = tools);
+            ({ onContractEvidence, sources } = tools);
             protect([...session.protected.values()]);
           },
         ),

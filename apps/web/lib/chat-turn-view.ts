@@ -332,6 +332,7 @@ const REFUSED_LABELS: Record<string, string> = {
   search_web: "Search not sent",
   read_url: "Page not opened",
   http_get: "Address not opened",
+  download_to_workspace: "File not downloaded",
   generate_image: "Image not requested",
   python: "Python not run",
 };
@@ -472,6 +473,7 @@ const SUMMARIES: Record<string, (n: number) => string> = {
   search_web: (n) => `searched ${counted(n, "query", "queries")}`,
   read_url: (n) => `read ${counted(n, "page", "pages")}`,
   http_get: (n) => `fetched ${counted(n, "address", "addresses")}`,
+  download_to_workspace: (n) => `downloaded ${counted(n, "file", "files")}`,
   read_contract: (n) => `read ${counted(n, "contract", "contracts")}`,
   read_file: (n) => `read ${counted(n, "file", "files")}`,
   create_file: (n) => `created ${counted(n, "file", "files")}`,

@@ -22,8 +22,9 @@ export type DeferrableTool = {
   describe?: (input: unknown) => string;
   /** Whether a call may run now, or its owner is asked first. Asked before every call. */
   consent?: () => Promise<"run" | "ask" | { error: string }>;
-  /** The most time this call can take, with everything it does before and after the work itself. */
-  needsMs: (input: unknown) => number;
+  /** The most time this call can take, with everything it does before and after the work itself.
+   * `callId` is absent for a call that was put off. */
+  needsMs: (input: unknown, callId?: string) => number;
   /** What two calls that do the same have in common. Then a call that is put off is saved with the
    * number of such calls before it in its step, because those may run on another host. */
   same?: (input: unknown) => string | null;
@@ -63,7 +64,7 @@ export function deferrableExtension(
         tools.map((item) => {
           const execute = async (input: unknown, callId: string) => {
             const call = { callId, tool: item.name, input };
-            const needsMs = item.needsMs(input);
+            const needsMs = item.needsMs(input, callId);
             if (needsMs > MAX_DEFERRED_MS) return { error: TOO_LONG_ERROR };
             const later = () => {
               if (!requestPause?.("defer")) return { error: TOO_LONG_ERROR };

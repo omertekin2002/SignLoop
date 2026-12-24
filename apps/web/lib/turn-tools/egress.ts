@@ -2,6 +2,7 @@ import type {
   OutboundPolicy,
   OutboundRequest,
 } from "@repo/chat-engine";
+import { opensAddress } from "@repo/chat-engine/outbound-policy";
 import type { RefusedRequest } from "@/lib/chat-turn-events";
 import { hasHiddenText } from "./hidden-text";
 
@@ -69,8 +70,7 @@ export function decideOutbound(
   if (!shown && hasEncodedText(text)) return "deny";
   if (approved) return "allow";
   if (request.hasPrivate || privateThread) return "approve";
-  const isAddress = tool === "read_url" || tool === "http_get";
-  return isAddress && !shown ? "approve" : "allow";
+  return opensAddress(tool) && !shown ? "approve" : "allow";
 }
 
 /** Said once for each address the model wrote itself in a chat without private material. Search leads

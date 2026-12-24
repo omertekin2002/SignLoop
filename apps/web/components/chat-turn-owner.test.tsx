@@ -290,6 +290,19 @@ describe("a reply that waits for its owner", () => {
     expect(server.commands.at(-1)!.body).toEqual({ type: "approval", operationId: op(1), approved: false });
   });
 
+  it("asks before a file is downloaded, with its address and site", async () => {
+    waiting({
+      approvals: [{ ...base, operationId: op(1), kind: "outbound", tool: "download_to_workspace", text: "https://data.example/a.csv?q=1", destination: "data.example", reason: "address" }],
+    });
+    server.onCommand = () => receipt();
+    open();
+    const card = await screen.findByRole("region", { name: "Download this file?" });
+    expect(card).toHaveTextContent("https://data.example/a.csv?q=1");
+    expect(within(card).getByText("Site")).toBeVisible();
+    await userEvent.click(within(card).getByRole("button", { name: "Download" }));
+    expect(server.commands.at(-1)!.body).toEqual({ type: "approval", operationId: op(1), approved: true });
+  });
+
   it("never offers to approve a request it cannot show", async () => {
     waiting({ approvals: [{ ...base, operationId: op(1), kind: "teleport", tool: "x" } as never] });
     open();

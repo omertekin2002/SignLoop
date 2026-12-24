@@ -11,7 +11,7 @@ type Saved = {
 };
 
 /** Tools whose activity is nothing but names of files. */
-const NAMING = new Set(["share_files", "create_file", "view_image"]);
+const NAMING = new Set(["share_files", "create_file", "view_image", "download_to_workspace"]);
 const GONE = "a file that has since been deleted";
 
 /** The parts of a saved reply that name one of these files, without them. Null when none does. */
@@ -60,7 +60,7 @@ export async function forgetNames(client: VercelPoolClient, userId: string, cont
      SELECT id, since::text AS since, (SELECT coalesce(jsonb_agg(DISTINCT lower(name)),'[]') FROM (
        SELECT f.filename AS name FROM chat_shared_files s JOIN chat_files f ON f.id=s.id WHERE s.thread_id=reached.id AND s.created_at>=reached.since
        UNION SELECT unnest(ARRAY[w.path, w.display_name, regexp_replace(w.path,'^.*/','')]) FROM chat_workspace_files w
-         WHERE w.thread_id=reached.id AND w.origin IN ('sandbox','display','log') AND w.created_at>=reached.since) AS found WHERE length(name)>2) AS names
+         WHERE w.thread_id=reached.id AND w.origin IN ('sandbox','display','log','download') AND w.created_at>=reached.since) AS found WHERE length(name)>2) AS names
      FROM reached WHERE since IS NOT NULL`,
     [userId, contractIds],
   );

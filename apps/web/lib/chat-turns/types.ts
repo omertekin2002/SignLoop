@@ -59,6 +59,8 @@ export type TurnSetup = {
     /** What the model is told about it, kept so that a new image changes no turn under way. */
     note: string;
   };
+  /** Public files can be fetched into the workspace. Only with `python`. */
+  downloads?: true;
   /** Files are shared, versioned, and checked before the reply ends. */
   files?: true;
 };
@@ -73,6 +75,8 @@ export type TurnUsage = {
   images: number;
   /** Workspace pictures the model looked at. Absent in turns without a workspace. */
   viewedImages?: number;
+  /** Files fetched into it. Each is one of `pageReads` too. */
+  downloads?: number;
 };
 export const NO_USAGE: TurnUsage = {
   modelCalls: 0,

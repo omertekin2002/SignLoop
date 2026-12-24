@@ -8,6 +8,7 @@ import {
   enterWorkerScope,
   isWorkerFenced,
   EFFORT_CONTRACT,
+  DOWNLOAD_CONTRACT,
   FILES_CONTRACT,
   OWNER_CONTRACT,
   WORKSPACE_CONTRACT,
@@ -152,7 +153,9 @@ export async function checkpointTurn(
         JSON.stringify(events),
         JSON.stringify(work),
         JSON.stringify(bodies),
-        work.setup?.files
+        work.setup?.downloads
+          ? DOWNLOAD_CONTRACT
+          : work.setup?.files
           ? FILES_CONTRACT
           : work.setup?.python
           ? WORKSPACE_CONTRACT

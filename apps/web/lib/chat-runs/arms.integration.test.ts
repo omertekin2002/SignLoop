@@ -1683,6 +1683,7 @@ database("durable arms: one case set, every arm (design §5)", () => {
       "CHAT_TASK_TURN_HANDOFF",
       "CHAT_TASK_TURN_PYTHON",
       "CHAT_TASK_TURN_FILES",
+      "CHAT_TASK_TURN_DOWNLOADS",
       "CHAT_TASK_TURN_REVIEW",
       "CHAT_TASK_TURN_PUSH",
     ])

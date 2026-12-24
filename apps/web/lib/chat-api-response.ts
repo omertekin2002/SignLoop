@@ -173,6 +173,11 @@ export const TOOL_ACTIVITY_LABELS: Record<
     complete: "Shared files",
     error: "Files not shared",
   },
+  download_to_workspace: {
+    running: "Downloading a file",
+    complete: "Downloaded a file",
+    error: "File not downloaded",
+  },
   update_plan: {
     running: "Updating the plan",
     complete: "Updated the plan",
