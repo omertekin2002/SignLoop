@@ -1737,6 +1737,30 @@ Run live `SIGNLOOP_LIVE_SANDBOX_TRIAL=workspace`. Keep a variable across 3 cells
 
 **8.6 Cell UI.** **Pass when** signed-in `code-chart` with the fake streams a code cell and output for an uploaded CSV, shows an inline chart with alt text and **Show data** only for an attached dataset, and preserves the cards across reload and a mid-cell join. Verify keyboard access, axe in both themes at 320 px and zero CSP violations.
 
+**The host's part of 8.2 to 8.6 was built 24 December 2026**, off by default, against a machine that answers as the guest's programs do (`fake.ts`). No real machine was started. The image, `sl-init`, `sl-cell`, the kernel and `manifest.ts` are the guest's part, and `lib/python-workspace/image.ts` is where they join: until `REAL_IMAGE` is set, Python is unavailable outside tests. Everything the pass criteria ask of a live machine is open. Tests: `lib/python-workspace/{session,files,uploads,schema}.integration.test.ts`, the unit tests beside them, `lib/chat-turns/python.integration.test.ts`, `components/chat-python-cell.test.tsx` and the signed-in `turn-code`. `TURN_POLICY_VERSION` is 4 and the worker contract 7. No migration was needed.
+
+How it fits together: `tools.ts` holds the three tools. `cell.ts` runs one cell: it writes the cell down, finds or starts the machine (`session.ts`, `ledger.ts`), brings its files up to date, runs it, and saves the receipt with the files it names in one transaction (`files.ts`, `store.ts`). `cleanup.ts` removes machines and objects. `chat-turns/deferred.ts` puts a cell off to a host with time for it, and an approved first cell takes the same way. The page shows cells from the turn's events and reads their code and rows from `/cells/[id]`. Where the code differs from the sections above:
+
+| Section | Difference | Reason |
+|---|---|---|
+| 5.2, 5.5 | An upload stands at `uploads/<id>.<ending>` | Some readers choose by the ending, `openpyxl` among them |
+| 5.2, 10.2 | A contract's text is never copied into the workspace's rows or into R2. Its row names the contract and the revision, and the text is read when a machine needs it | Deleting the contract then leaves no copy to find |
+| 5.4 | `restart` starts a new machine | The guest has no program that replaces only the interpreter |
+| 5.4 | After a lost host, the same code in the same step gets the first run's result. An uncertain cell answers `unknown`. Other code runs, with a note that a cell of this step had already run | §4.7 and §5.4: never twice, and the model must know |
+| 5.5 | Files may use 200 MiB a chat with all versions, and a version is not deleted to make room | "Refuse new revisions over quota until space is freed" |
+| 5.5 | R2 keys end with the object's size | Objects still being written, or waiting to be deleted, then count towards the 5 GB without another table |
+| 5.5 | Attachments up to 32 MB arrive in parts of 4 MB. Pictures keep today's way, which makes them smaller | Vercel takes at most 4.5 MB a request, and only the server may reach the bucket |
+| 5.5 | Links to `sandbox:/…` are not rewritten yet | There is nothing to link to before sharing (9.3) |
+| 5.5, 11.4 | A chart has **Show data** when the cell left a CSV of the same name beside its picture. The guest writes it for `display(figure, data=table)` | The receipt has no field for it |
+| 5.8 | A cell counts its whole time limit until its receipt says what it used | "An uncertain charge stays spent" (§4.7) |
+| 6.4 | The note does not mention `share_files` or `download_to_workspace`, and says that files stay in the workspace | They come with phases 9 and 11 |
+| 8.6 | Formulas may use a list of ordinary spreadsheet functions. Any other is refused by name | The list of saved tasks allows sums and simple arithmetic only |
+| 9.5 | A deleted contract takes every cell of a chat, and every file code made there, from the moment the contract first reached the chat | One row cannot name several sources, and any later cell may have quoted it |
+| 10.4 | The engine has a third kind of private result, "reported": a Python result is private only when it says so. Its addresses never count as shown, and it may be shortened in a long replay | With `privateResults: true`, one sum over public numbers would make every later search ask first, and 60 cells would not fit the replay |
+| 6.3 | Pictures the model looked at are left out of the saved steps | Replayed, a few would take the turn's whole room. It can look again |
+| 4.9 | `interrupt_cell` asks the machine and changes no row. The waiting host saves the result | One writer |
+| 12.2 | The ledger counts calendar months (UTC) | Vercel's 30 days from first use cannot be read from here |
+
 ### Phase 9. Deliverables (`CHAT_TASK_TURN_FILES`)
 
 **9.1 Chips, version families, follow-up edits.** Use seeded versions and internal publication fixtures until 9.3. **Pass when** "Bold the totals row" pinned to v1 after v2 exists yields v3 based on v1, including after VM expiry and for a host-created DOCX; a steer and a queued edit keep the same reference; **Version history** lists every version; a 20 MiB file downloads only after the full object verifies.
