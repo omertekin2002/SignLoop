@@ -1,5 +1,5 @@
 import { database, db, setupTaskDatabase } from "../chat-runs/test-database";
-import { afterwards, resetRoute, signIn, useModel } from "./test-route";
+import { afterwards, resetRoute, signIn, useModel as scriptModel } from "./test-route";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/chat/route";
@@ -34,12 +34,12 @@ database("following a unified turn", { timeout: 20_000 }, () => {
   setupTaskDatabase();
   const owners: TurnOwner[] = [];
   let release = () => {};
-  async function heldTurn() {
+  const heldTurn = async () => {
     const o = await turnOwner();
     owners.push(o);
     signIn(o.userId);
     const hold = new Promise<void>((resolve) => (release = resolve));
-    useModel((_call, index) =>
+    scriptModel((_call, index) =>
       index ? { text: "The whole answer.", hold } : { text: "A note.", calls: [plan("Read")] },
     );
     const reader = readLines(await POST(chatRequest(o, "What changed?")));
@@ -51,7 +51,7 @@ database("following a unified turn", { timeout: 20_000 }, () => {
       return turn;
     });
     return { o, id, reader, live };
-  }
+  };
   beforeEach(resetRoute);
   afterEach(async () => {
     release();
@@ -141,7 +141,7 @@ database("following a unified turn", { timeout: 20_000 }, () => {
     owners.push(o);
     signIn(o.userId);
     const address = "https://composed.example/?total=1";
-    useModel((_call, index) =>
+    scriptModel((_call, index) =>
       index ? { text: "I could not open it." } : { calls: [{ name: "read_url", input: { url: address } }] },
     );
     await readLines(await POST(chatRequest(o, "Look it up"))).all();

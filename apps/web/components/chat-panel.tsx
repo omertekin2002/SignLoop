@@ -1,5 +1,6 @@
 "use client";
 
+import { extractMessageText } from "@/lib/chat-message-client";
 import { promotionBody, toApiMessages } from "@/lib/chat-message-client";
 import type { ChatToolActivity } from "@/lib/chat";
 import { chatAttachmentAdapter, uploadChatFile } from "@/lib/chat-files-client";
@@ -29,7 +30,7 @@ import {
   readChatApiResponse,
   type ChatApiStreamSnapshot,
 } from "@/lib/chat-api-response";
-import { composerUsageNote, syncUsage, useUsage } from "@/lib/usage-client";
+import { composerUsageNote, syncUsage, useUsage, USAGE_QUERY_KEY } from "@/lib/usage-client";
 import {
   memo,
   useCallback,
@@ -75,6 +76,9 @@ import {
   mapWithConcurrency,
   refreshUntilTitled,
 } from "@/lib/chat-panel-helpers";
+import { ChatTurnPanel, type CarriedDraft } from "@/components/chat-turn-panel";
+import { usePrivacyAcknowledged } from "@/components/use-privacy-acknowledged";
+import type { UsageResponse } from "@/lib/inference-policy";
 import { createOperationGuard } from "@/lib/operation-guard";
 import { createSavedChatSession } from "@/lib/saved-chat-session";
 import { refreshWorkspaceList } from "@/lib/use-workspace-list";
@@ -86,10 +90,6 @@ import {
   type ChatThreadFocus,
   type ChatThreadMessage,
 } from "@/lib/workspace-query-options";
-import {
-  hasPrivacyConsent,
-  PRIVACY_CONSENT_EVENT,
-} from "@/lib/privacy-consent";
 
 /**
  * Load a saved thread into the runtime. Its questions get back the turn ids they were sent with
@@ -199,8 +199,74 @@ const NO_PENDING_APPROVALS: readonly PendingToolApproval[] = Object.freeze([]);
 export const ChatPanel = memo(function ChatPanel(props: ChatPanelProps) {
   // A temporary reset must unmount the old message subscriptions before discarding
   // their runtime. Otherwise a late render can read an index from the new empty list.
-  return <ChatSession key={props.temporary ? props.temporarySessionKey ?? 0 : "saved"} {...props} />;
+  return props.temporary ? (
+    <ChatSession key={props.temporarySessionKey ?? 0} {...props} />
+  ) : (
+    <SavedChat key="saved" {...props} />
+  );
 });
+
+/** What the composer holds, or the question the server refused to answer from this older page. */
+export function unsentDraft(runtime: AssistantRuntime): CarriedDraft {
+  const { text, attachments } = runtime.thread.composer.getState();
+  const [question, answer] = runtime.thread.getState().messages.slice(-2);
+  const refused =
+    question?.role === "user" &&
+    answer?.status?.type === "incomplete" &&
+    (answer.metadata.custom.requestError as { status?: unknown } | undefined)
+      ?.status === 400
+      ? question
+      : null;
+  return {
+    text: [refused ? extractMessageText(refused) : "", text]
+      .filter((part) => part.trim())
+      .join("\n\n"),
+    files: [...(refused?.attachments ?? []), ...attachments].flatMap(({ file }) =>
+      file ? [file] : [],
+    ),
+  };
+}
+
+const NO_DRAFT: CarriedDraft = { text: "", files: [] };
+
+/**
+ * A saved chat's messages run as unified turns for accounts that have them, and a chat with a live
+ * turn is always shown as one. Usage says so a moment after the page opens, or changes while it is
+ * open, so what was typed meanwhile moves along.
+ */
+function SavedChat(props: ChatPanelProps) {
+  const queryClient = useQueryClient();
+  const [carried, setCarried] = useState<{ turns: boolean; draft: CarriedDraft }>(
+    () => ({
+      turns: Boolean(
+        queryClient.getQueryData<UsageResponse>(USAGE_QUERY_KEY)?.turns,
+      ),
+      draft: NO_DRAFT,
+    }),
+  );
+  const toTurns = useCallback(
+    (draft: CarriedDraft) => setCarried({ turns: true, draft }),
+    [],
+  );
+  const toLegacy = useCallback(
+    (draft: CarriedDraft) => setCarried({ turns: false, draft }),
+    [],
+  );
+  return carried.turns ? (
+    <ChatTurnPanel
+      selectedThreadId={props.selectedThreadId}
+      onThreadSelected={props.onThreadSelected}
+      active={props.active}
+      focusContract={props.focusContract}
+      focusDraft={props.focusDraft}
+      copiedDraft={props.copiedDraft}
+      carried={carried.draft}
+      onLegacy={toLegacy}
+    />
+  ) : (
+    <ChatSession {...props} carried={carried.draft} onTurns={toTurns} />
+  );
+}
 
 function ChatSession({
   selectedThreadId = null,
@@ -215,7 +281,13 @@ function ChatSession({
   onContentChange,
   focusContract = null,
   focusDraft,
-}: ChatPanelProps) {
+  carried,
+  onTurns,
+}: ChatPanelProps & {
+  carried?: CarriedDraft;
+  /** Hands the saved chat over to the panel for unified turns, with what was not sent. */
+  onTurns?: (draft: CarriedDraft) => void;
+}) {
   const { loading, user } = useAuth();
   const isLoaded = !loading;
   const queryClient = useQueryClient();
@@ -226,7 +298,7 @@ function ChatSession({
   const [mode, setMode] = useState<TaskChoice | undefined>(copiedDraft?.budget);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [persistenceWarning, setPersistenceWarning] = useState(false);
-  const [privacyAcknowledged, setPrivacyAcknowledged] = useState(false);
+  const privacyAcknowledged = usePrivacyAcknowledged();
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
   const [isRestoring, setIsRestoring] = useState(false);
   const promotion = useRef<{ lastId: string; promotionId: string } | null>(null);
@@ -336,20 +408,6 @@ function ChatSession({
     restoreGuard,
   ]);
 
-  useEffect(() => {
-    if (!isLoaded) {
-      setPrivacyAcknowledged(false);
-      return;
-    }
-
-    const syncConsent = () => {
-      setPrivacyAcknowledged(hasPrivacyConsent(user?.id));
-    };
-    syncConsent();
-    window.addEventListener(PRIVACY_CONSENT_EVENT, syncConsent);
-    return () => window.removeEventListener(PRIVACY_CONSENT_EVENT, syncConsent);
-  }, [isLoaded, user?.id]);
-
   const activeThreadQuery = useQuery({
     ...chatThreadOptions(activeThreadId),
     enabled: !temporary && Boolean(activeThreadId),
@@ -378,7 +436,9 @@ function ChatSession({
       ? (activeThreadQuery.data?.focus ?? startedFocus[activeThreadId] ?? null)
       : null;
   const scopeFocus = threadFocus ?? pendingFocus;
-  const activeRun = !temporary && activeThreadId && activeThreadQuery.data?.id === activeThreadId
+  const liveTurn = !temporary && activeThreadQuery.data?.id === activeThreadId
+    ? activeThreadQuery.data?.liveTurn : undefined;
+  const activeRun = !temporary && activeThreadId && activeThreadQuery.data?.id === activeThreadId && !liveTurn
     ? activeThreadQuery.data.activeRun : undefined;
   const availableTasks = temporary ? undefined : usageQuery.data?.tasks;
   const taskAccess = !scopeFocus ? availableTasks
@@ -935,6 +995,23 @@ function ChatSession({
   useEffect(() => {
     if (!active) runtime.thread.cancelRun();
   }, [active, runtime]);
+  const usesTurns = Boolean(usageQuery.data?.turns || liveTurn);
+  useLayoutEffect(() => {
+    if (!onTurns || !usesTurns) return;
+    // A reply this page is reading would end with this panel, so wait for it.
+    const handOver = () => {
+      if (!runtime.thread.getState().isRunning) onTurns(unsentDraft(runtime));
+    };
+    handOver();
+    return runtime.thread.subscribe(handOver);
+  }, [onTurns, runtime, usesTurns]);
+  useEffect(() => {
+    if (!carried || (!carried.text && !carried.files.length)) return;
+    if (!runtime.thread.composer.getState().text)
+      runtime.thread.composer.setText(carried.text);
+    for (const file of carried.files)
+      void runtime.thread.composer.addAttachment(file).catch(() => {});
+  }, [carried, runtime]);
   useEffect(() => {
     if (!onContentChange) return;
     // Thread state changes on every streamed flush; tell the parent only when the answer flips.
@@ -1633,8 +1710,9 @@ function ChatSession({
                 else if (temporary) setPromoteError(null);
               }}
             >
-              {temporary && privacyAcknowledged && usageQuery.data?.tasks && !usageQuery.data.tasks.paused && onCopyDraft && (
+              {temporary && privacyAcknowledged && (usageQuery.data?.turns || (usageQuery.data?.tasks && !usageQuery.data.tasks.paused)) && onCopyDraft && (
                 <TemporaryTaskOffer
+                  turns={Boolean(usageQuery.data.turns)}
                   onCopy={onCopyDraft}
                   onPromote={onPromotedThread ? (draft) => void promoteTemporaryConversation(draft) : undefined}
                   promoting={isPromoting}

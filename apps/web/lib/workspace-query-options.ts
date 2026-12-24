@@ -80,6 +80,8 @@ export interface ProjectDetail {
 }
 
 export type ChatThreadMessage = {
+  /** How a unified turn ended, on the reply it left. */
+  turn?: import("@/lib/chat-turn-events").SettledTurn;
   computation?: { id: string; threadId: string };
   taskDetails?: { id: string; threadId: string; kind: "browser" };
   files?: import("@/lib/chat-files-shared").ChatFileInfo[];
@@ -118,6 +120,8 @@ export type ChatThreadFocus = {
 
 export type ChatThreadDetail = {
   activeRun?: { id: string; turnId: string };
+  /** The unified turn that works on this chat or waits, as saved when this was read. */
+  liveTurn?: import("@/lib/chat-turn-events").LiveTurn;
   savedFiles?: { id: string; name: string; revision: number; mediaType: string }[];
   id: string;
   title: string;

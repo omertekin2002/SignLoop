@@ -490,11 +490,14 @@ export function TemporaryTaskOffer({
   onPromote,
   promoting = false,
   promoteError = null,
+  turns = false,
 }: {
   onCopy: (draft: SavedDraft) => void;
   onPromote?: (draft: SavedDraft) => void;
   promoting?: boolean;
   promoteError?: string | null;
+  /** Saved chats choose nothing before sending, so the offer names no limit. */
+  turns?: boolean;
 }) {
   const text = useAuiState((s) => s.composer.text);
   const hasMessages = useAuiState((s) => s.thread.messages.length > 0);
@@ -515,8 +518,13 @@ export function TemporaryTaskOffer({
         <p className="min-w-0 flex-1 basis-60">
           {canPromote
             ? "Copy just the draft, or save the messages and web excerpts too. Files can’t move."
-            : "Background work needs a saved chat. Copy just the draft text."}
-          {" "}You can edit the draft and the {budget}-minute limit before sending.
+            : turns
+              ? "Long work needs a saved chat. Copy just the draft text."
+              : "Background work needs a saved chat. Copy just the draft text."}
+          {" "}
+          {turns
+            ? "You can edit the draft before sending."
+            : `You can edit the draft and the ${budget}-minute limit before sending.`}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -552,11 +560,11 @@ export function TemporaryTaskOffer({
     </div>
   );
   // A missed suggestion must still leave a way to request background work.
-  if (suggestion) return offer;
+  if (suggestion && !turns) return offer;
   return (
     <details className="mx-auto mb-2 max-w-3xl text-sm">
       <summary className="cursor-pointer rounded-button py-2 text-subtle-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [@media(pointer:coarse)]:min-h-11">
-        Background task options
+        {turns ? "Continue in a saved chat" : "Background task options"}
       </summary>
       {offer}
     </details>
