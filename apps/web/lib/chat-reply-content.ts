@@ -38,3 +38,31 @@ export async function finishReplyContent(input: {
       : null,
   };
 }
+
+/**
+ * Record the checked contract revision in `contractEvidence` whenever a quotation matched it, so
+ * replay invalidation and contract-deletion scrubbing catch focused replies even when the model
+ * echoed contract text without calling `read_contract`.
+ */
+export function withQuoteCheckEvidence(
+  evidence: ChatReply["contractEvidence"],
+  quoteChecks: ChatQuoteChecks | null,
+): ChatReply["contractEvidence"] {
+  if (!quoteChecks?.checks.some((check) => check.status === "found")) {
+    return evidence;
+  }
+  const existing = evidence ?? [];
+  if (
+    existing.some(
+      (item) =>
+        item.id === quoteChecks.contractId &&
+        item.revision === quoteChecks.revision,
+    )
+  ) {
+    return existing;
+  }
+  return [
+    ...existing,
+    { id: quoteChecks.contractId, revision: quoteChecks.revision },
+  ];
+}

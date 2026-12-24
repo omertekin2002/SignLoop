@@ -30,6 +30,8 @@ export type ChatTurnGeneration = Pick<
   userId: string | null;
   /** A temporary chat is never saved: no writes, plan, pause, quotation check or telemetry. */
   temporary: boolean;
+  /** The chat holds a unified turn, whose content is never traced, so neither is its replay. */
+  restricted?: boolean;
   focusContract: ChatFocusContractRecord | null;
   /** Signs approval requests. Without it the contract write tools stay off. */
   approvalSecret: string | null;
@@ -78,7 +80,7 @@ export function chatGenerationOptions(
             reply: answer,
           })
       : undefined,
-    recordTelemetry: !temporary,
+    recordTelemetry: !temporary && !turn.restricted,
     onTiming: temporary ? undefined : turn.onTiming,
     enableImageGeneration: turn.enableImageGeneration,
     userId,

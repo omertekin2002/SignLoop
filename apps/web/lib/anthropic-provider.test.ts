@@ -166,6 +166,32 @@ describe("chat through the Anthropic API", () => {
       expect(sent[0]!.body).not.toHaveProperty(field);
   });
 
+  it.each([
+    ["instant", "low"],
+    ["thinking", "medium"],
+    ["deep", "high"],
+  ] as const)("runs a unified turn's %s level at %s effort and keeps every other setting", async (level, effort) => {
+    const sent = await load(() => claudeStream("Hello there."));
+    const { generateChatReply, generateTurnSegmentStream } = await import("./chat");
+    await generateChatReply([{ role: "user", content: "Hi" }]);
+    for await (const chunk of generateTurnSegmentStream(
+      [{ role: "user", content: "Hi" }],
+      {},
+      {
+        reasoningEffort: level,
+        guardExtension: (extension) => extension,
+        onFile: () => {},
+        savePlan: async () => ({ status: "not_found" }),
+        privatePlan: false,
+      },
+    ))
+      void chunk;
+    const [plain, turn] = sent.map(({ body }) => body);
+    expect(turn).toMatchObject({ output_config: { effort } });
+    for (const field of ["model", "thinking", "cache_control", "fallbacks", "max_tokens"])
+      expect(turn![field]).toEqual(plain![field]);
+  });
+
   it("moves to the custom endpoint when Anthropic refuses the request", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const sent = await load(overloaded);

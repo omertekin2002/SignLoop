@@ -59,6 +59,12 @@ export function claudeCandidate(): ChatProviderCandidate | null {
     supportsImageInput: true,
     languageModel: claudeModel(ANTHROPIC_API_KEY),
     providerOptions: claudeOptions(),
+    // Read only by callers that choose a level (unified turns); others keep CLAUDE_EFFORT.
+    effortOptions: {
+      instant: { anthropic: { effort: "low" } },
+      thinking: { anthropic: { effort: "medium" } },
+      deep: { anthropic: { effort: "high" } },
+    },
   };
 }
 

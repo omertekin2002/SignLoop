@@ -1,0 +1,87 @@
+import type {
+  OutboundDecision,
+  OutboundPolicy,
+  OutboundRequest,
+} from "@repo/chat-engine";
+
+// Which requests a unified turn may send to outside services (plan section 10.4). The rule about
+// private material comes first; the encoded-text check is a second line that catches data hidden in
+// an otherwise public request. The engine's own check for contract wording still applies after this.
+
+export const MAX_SEARCH_CHARACTERS = 256;
+const MIN_ENCODED_RUN = 24;
+
+function entropy(text: string): number {
+  const counts = new Map<string, number>();
+  for (const character of text)
+    counts.set(character, (counts.get(character) ?? 0) + 1);
+  let bits = 0;
+  for (const count of counts.values()) {
+    const share = count / text.length;
+    bits -= share * Math.log2(share);
+  }
+  return bits;
+}
+
+/** A long run of letters and digits that reads as base64, base32 or hex rather than as a word. */
+function isEncodedRun(run: string): boolean {
+  if (/^(?=.*\d)[0-9a-f]+$/i.test(run) || /^(?=.*[2-7])[A-Z2-7]+$/.test(run))
+    return true;
+  const caseChanges = run.match(/[a-z][A-Z]/g)?.length ?? 0;
+  // Long compounds and joined words are one case with few digits; encoded bytes are not.
+  return (/\d/.test(run) || caseChanges >= 3) && entropy(run) > 3.5;
+}
+
+export function hasEncodedText(text: string): boolean {
+  let decoded = text;
+  try {
+    decoded = decodeURIComponent(text);
+  } catch {
+    // Not percent-encoded text; check it as written.
+  }
+  const runs = decoded.match(
+    new RegExp(`[A-Za-z0-9+/_-]{${MIN_ENCODED_RUN},}`, "g"),
+  );
+  return (runs ?? []).some((run) =>
+    // Joined with - or / it may be an ordinary slug or path, so its parts are checked too.
+    /^[a-z0-9]+(?:[-_/][a-z0-9]+)+$/.test(run)
+      ? run
+          .split(/[-_/]/)
+          .some((part) => part.length >= MIN_ENCODED_RUN && isEncodedRun(part))
+      : isEncodedRun(run.replace(/[-_/+]/g, "")),
+  );
+}
+
+/**
+ * Public research runs by itself: a search, a page the turn was shown, an image prompt. Once
+ * private material may have shaped a request, or the model composed the address, the owner decides.
+ */
+export function decideOutbound(
+  request: OutboundRequest,
+  privateThread: boolean,
+): OutboundDecision {
+  const { tool, text, shown, approved } = request;
+  if (!text || (tool === "search_web" && text.length > MAX_SEARCH_CHARACTERS))
+    return "deny";
+  if (!shown && hasEncodedText(text)) return "deny";
+  if (approved) return "allow";
+  if (request.hasPrivate || privateThread) return "approve";
+  const isAddress = tool === "read_url" || tool === "http_get";
+  return isAddress && !shown ? "approve" : "allow";
+}
+
+/**
+ * The policy of one turn. Approval cards for unified turns do not exist yet (plan phase 6), so a
+ * request that would need one is refused, and the model is told it cannot be sent.
+ */
+export function turnOutboundPolicy(input: {
+  privateThread: boolean;
+  /** False once this host has lost its turn. */
+  mayDispatch: () => boolean;
+}): OutboundPolicy {
+  return (request) =>
+    input.mayDispatch() &&
+    decideOutbound(request, input.privateThread) === "allow"
+      ? "allow"
+      : "deny";
+}
