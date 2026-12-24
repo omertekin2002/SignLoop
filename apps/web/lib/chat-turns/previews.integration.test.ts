@@ -46,7 +46,7 @@ database("previews of shared files", { timeout: 20_000 }, () => {
     });
   const shown = async (o: TurnOwner, id: string) => ((await (await open(o, id)).json()) as { data: FilePreview }).data;
   const rows = async (o: TurnOwner) =>
-    (await db().query<{ kind: string }>("SELECT kind FROM chat_artifact_previews WHERE thread_id=$1 ORDER BY kind", [o.threadId])).rows.map(({ kind }) => kind);
+    (await db().query<{ kind: string }>("SELECT p.kind FROM chat_artifact_previews p JOIN chat_files f ON f.id=p.version_id WHERE f.thread_id=$1 ORDER BY kind", [o.threadId])).rows.map(({ kind }) => kind);
 
   it("shows a workbook's sheets, values, formulas and bold totals, and reads it once", async () => {
     const o = await owner();
@@ -67,7 +67,7 @@ database("previews of shared files", { timeout: 20_000 }, () => {
       ],
     });
     // The second time it comes from the cache, even when the file itself is out of reach.
-    await db().query("UPDATE chat_artifact_previews SET payload=$2 WHERE thread_id=$1", [o.threadId, JSON.stringify({ kind: "text", text: "cached" })]);
+    await db().query("UPDATE chat_artifact_previews SET payload=$2 WHERE version_id IN (SELECT id FROM chat_files WHERE thread_id=$1)", [o.threadId, JSON.stringify({ kind: "text", text: "cached" })]);
     expect(await shown(o, id)).toEqual({ kind: "text", text: "cached" });
     expect(read).toHaveBeenCalledTimes(2);
   });
@@ -199,10 +199,10 @@ database("previews of shared files", { timeout: 20_000 }, () => {
 
     const kept = await add(o, "b.csv", Buffer.from("a,b"));
     await shown(o, kept);
-    await db().query("UPDATE chat_artifact_previews SET created_at=now()-interval '29 days' WHERE thread_id=$1", [o.threadId]);
+    await db().query("UPDATE chat_artifact_previews SET created_at=now()-interval '29 days' WHERE version_id IN (SELECT id FROM chat_files WHERE thread_id=$1)", [o.threadId]);
     await prunePreviews();
     expect(await rows(o)).toEqual(["preview"]);
-    await db().query("UPDATE chat_artifact_previews SET created_at=now()-interval '31 days' WHERE thread_id=$1", [o.threadId]);
+    await db().query("UPDATE chat_artifact_previews SET created_at=now()-interval '31 days' WHERE version_id IN (SELECT id FROM chat_files WHERE thread_id=$1)", [o.threadId]);
     await prunePreviews();
     expect(await rows(o)).toEqual([]);
   });
