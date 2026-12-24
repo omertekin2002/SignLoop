@@ -258,6 +258,7 @@ function readLogTail(
     ...Object.values(env),
     secrets.toolApprovalSecret,
     secrets.calendarEncryptionKey,
+    secrets.pushKey,
     env.E2E_DATABASE_URL,
     database.password,
     safeDecode(database.password),

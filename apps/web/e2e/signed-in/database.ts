@@ -179,3 +179,18 @@ export async function endAllowanceWait(runId: string): Promise<void> {
     ),
   );
 }
+
+/** A reply that waits for its owner has worked for as long as one may, so its next step is its last. */
+export async function useUpTurnTime(runId: string): Promise<void> {
+  await withE2EDatabase(async (client) => {
+    const { rowCount } = await client.query(
+      "UPDATE chat_runs SET deadline_at = frozen_at WHERE id = $1 AND status = 'needs_input'",
+      [runId],
+    );
+    if (rowCount !== 1) throw new Error("The reply does not wait for its owner");
+  });
+}
+/** What the alarm does an hour after a reply has ended: its event log goes. */
+export async function pruneTurnLog(runId: string): Promise<void> {
+  await withE2EDatabase((client) => client.query("DELETE FROM chat_turn_events WHERE run_id = $1", [runId]));
+}
