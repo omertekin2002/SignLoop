@@ -3260,11 +3260,37 @@ async function purgeSharedFiles(client: VercelPoolClient, userId: string, contra
          AND EXISTS (SELECT 1 FROM jsonb_array_elements(m.metadata_json->'${key}') AS v WHERE v->>'id'=ANY($2::text[]))`,
       [userId, ids],
     );
+  // Messages added to an earlier reply name them once more, inside its record.
   await client.query(
-    `UPDATE chat_thread_queue q SET artifact_refs=${WITHOUT_FILES("q.artifact_refs")} FROM chat_threads t
-     WHERE t.id=q.thread_id AND t.user_id=$1 AND q.artifact_refs<>'[]' AND cardinality($2::text[])>0`,
+    `UPDATE chat_messages m SET metadata_json=jsonb_set(m.metadata_json,'{turn,steers}',(
+       SELECT jsonb_agg(CASE WHEN jsonb_typeof(s->'refs')='array' THEN jsonb_set(s,'{refs}',${WITHOUT_FILES("s->'refs'")}) ELSE s END ORDER BY n)
+       FROM jsonb_array_elements(m.metadata_json#>'{turn,steers}') WITH ORDINALITY AS y(s,n)))
+     FROM chat_threads t WHERE t.id=m.thread_id AND t.user_id=$1 AND jsonb_typeof(m.metadata_json#>'{turn,steers}')='array'
+       AND EXISTS (SELECT 1 FROM jsonb_path_query(m.metadata_json,'$.turn.steers[*].refs[*].id') AS v(id) WHERE id#>>'{}'=ANY($2::text[]))`,
     [userId, ids],
   );
+  // A waiting message keeps its place. Without its file it means something else, so its owner decides.
+  await client.query(
+    `UPDATE chat_thread_queue q SET artifact_refs=${WITHOUT_FILES("q.artifact_refs")},files_json=${WITHOUT_FILES("q.files_json")},
+       blocked_reason='file_gone',next_wake_at='infinity' FROM chat_threads t
+     WHERE t.id=q.thread_id AND t.user_id=$1
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements(q.artifact_refs||q.files_json) AS v WHERE v->>'id'=ANY($2::text[]))`,
+    [userId, ids],
+  );
+  // A reply that names one depends on the contract and goes with it. This is for any that does not.
+  await client.query(
+    `UPDATE chat_turn_inbox i SET artifact_refs=${WITHOUT_FILES("i.artifact_refs")} FROM chat_runs r, chat_threads t
+     WHERE r.id=i.run_id AND t.id=r.thread_id AND t.user_id=$1
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements(i.artifact_refs) AS v WHERE v->>'id'=ANY($2::text[]))`,
+    [userId, ids],
+  );
+  for (const key of ["files", "refs"])
+    await client.query(
+      `UPDATE chat_runs r SET input_json=jsonb_set(r.input_json,'{${key}}',${WITHOUT_FILES(`r.input_json->'${key}'`)})
+       FROM chat_threads t WHERE t.id=r.thread_id AND t.user_id=$1 AND r.runtime_version>=4 AND jsonb_typeof(r.input_json->'${key}')='array'
+         AND EXISTS (SELECT 1 FROM jsonb_array_elements(r.input_json->'${key}') AS v WHERE v->>'id'=ANY($2::text[]))`,
+      [userId, ids],
+    );
 }
 
 /**

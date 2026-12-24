@@ -14,37 +14,40 @@ import { drawPdf, type RenderRefusal } from "./render";
 // days have passed.
 
 type Owner = { userId: string; threadId: string };
-type Version = FileBytes & { fileId: string; revision: number; name: string };
+type Version = FileBytes & { id: string; name: string };
 
+/** A version of a file that a reply made or changed, its owner's own first version included. Any other
+ * upload has no preview here, whatever the switches say. */
 async function ownedVersion({ userId, threadId }: Owner, id: string): Promise<Version | null> {
   await ensureSchema();
   const { rows } = await sql.query<Version>(
-    `SELECT f.file_id AS "fileId", f.revision, f.filename AS name, f.file_data AS data, f.size_bytes AS size, f.digest,
+    `SELECT f.id, f.filename AS name, f.file_data AS data, f.size_bytes AS size, f.digest,
        o.storage_key AS "storageKey", o.backend
      FROM chat_files f JOIN chat_threads t ON t.id=f.thread_id
      LEFT JOIN chat_file_objects o ON o.version_id=f.id AND o.thread_id=t.id
-     WHERE f.id=$1 AND t.id=$2 AND t.user_id=$3`,
+     WHERE f.id=$1 AND t.id=$2 AND t.user_id=$3 AND EXISTS (SELECT 1 FROM chat_files v JOIN chat_shared_files s ON s.id=v.id
+       WHERE v.thread_id=t.id AND v.file_id=f.file_id)`,
     [id, threadId, userId],
   );
   return rows[0] ?? null;
 }
 
-async function cached(threadId: string, version: Version, renderer: string, kind: string): Promise<Buffer | null> {
+async function cached(version: Version, renderer: string, kind: string): Promise<Buffer | null> {
   const { rows } = await sql.query<{ payload: Buffer }>(
-    `SELECT payload FROM chat_artifact_previews WHERE thread_id=$1 AND file_id=$2 AND revision=$3 AND renderer_version=$4 AND kind=$5`,
-    [threadId, version.fileId, version.revision, renderer, kind],
+    `SELECT payload FROM chat_artifact_previews WHERE version_id=$1 AND renderer_version=$2 AND kind=$3`,
+    [version.id, renderer, kind],
   );
   return rows[0]?.payload ?? null;
 }
 
 /** False when the file was deleted while it was being read: then nothing is kept, and nothing shown. */
-async function keep(threadId: string, { fileId, revision }: Version, renderer: string, parts: Record<string, Buffer>): Promise<boolean> {
+async function keep({ id }: Version, renderer: string, parts: Record<string, Buffer>): Promise<boolean> {
   try {
     await sql.query(
-      `INSERT INTO chat_artifact_previews(thread_id,file_id,revision,renderer_version,kind,payload)
-       SELECT $1,$2,$3,$4,k.key,decode(k.value,'base64') FROM jsonb_each_text($5::jsonb) AS k
+      `INSERT INTO chat_artifact_previews(version_id,renderer_version,kind,payload)
+       SELECT $1,$2,k.key,decode(k.value,'base64') FROM jsonb_each_text($3::jsonb) AS k
        ON CONFLICT DO NOTHING`,
-      [threadId, fileId, revision, renderer, JSON.stringify(Object.fromEntries(Object.entries(parts).map(([kind, data]) => [kind, data.toString("base64")])))],
+      [id, renderer, JSON.stringify(Object.fromEntries(Object.entries(parts).map(([kind, data]) => [kind, data.toString("base64")])))],
     );
     return true;
   } catch (error) {
@@ -70,7 +73,7 @@ export async function previewOf(owner: Owner, id: string, signal: AbortSignal): 
   if (!reader) return none("This type of file has no preview, because it could hold code. Download it only if you trust it.");
   const renderer = reader === "pdf" ? pdfRenderer() : reader === "image" ? "" : reader.renderer;
   if (renderer) {
-    const saved = await cached(owner.threadId, version, renderer, "preview");
+    const saved = await cached(version, renderer, "preview");
     if (saved) return JSON.parse(saved.toString("utf8")) as FilePreview;
   }
   const data = await loadChatBytes(version, signal);
@@ -83,12 +86,12 @@ export async function previewOf(owner: Owner, id: string, signal: AbortSignal): 
     if ("refused" in drawn) return none(REFUSALS[drawn.refused]);
     const preview: FilePreview = { kind: "pages", shown: drawn.pages.length, total: drawn.total };
     const parts = Object.fromEntries(drawn.pages.map((page, n) => [`page-${n + 1}`, page]));
-    return (await keep(owner.threadId, version, renderer, { ...parts, preview: Buffer.from(JSON.stringify(preview)) })) ? preview : null;
+    return (await keep(version, renderer, { ...parts, preview: Buffer.from(JSON.stringify(preview)) })) ? preview : null;
   }
   const preview = reader.read(data, version.name);
   const payload = Buffer.from(JSON.stringify(preview));
   if (payload.length > PREVIEWS.bytes) return none("This file is too large to show here. Download it to read it.");
-  return (await keep(owner.threadId, version, renderer, { preview: payload })) ? preview : null;
+  return (await keep(version, renderer, { preview: payload })) ? preview : null;
 }
 
 /** One drawn page, or the picture itself. */
@@ -96,7 +99,7 @@ export async function previewPage(owner: Owner, id: string, page: number, signal
   const version = await ownedVersion(owner, id);
   const reader = version && readerFor(version.name);
   if (reader === "pdf") {
-    const data = await cached(owner.threadId, version!, pdfRenderer(), `page-${page}`);
+    const data = await cached(version!, pdfRenderer(), `page-${page}`);
     return data && { data, mediaType: data[0] === 0xff ? "image/jpeg" : "image/png" };
   }
   if (reader !== "image" || page !== 1) return null;

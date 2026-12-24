@@ -23,7 +23,8 @@ import { allowPython, claimOutbound, executeWrite } from "./execute";
 import { addedMessage, readAdded } from "./inbox";
 import { APPROVED_PLAN_NOTE } from "./note";
 import { resolveCalls } from "./propose";
-import { saveWork, type SegmentInput, type TurnSession } from "./segment";
+import { recordForTurn } from "@/lib/python-workspace/contracts";
+import { adoptContracts, saveWork, type SegmentInput, type TurnSession } from "./segment";
 import type { DeferredCall, PendingCall, TurnWork } from "./types";
 
 // Goes on after the owner answered what a step asked: carries out what they approved, puts each
@@ -226,10 +227,12 @@ export async function continueAfterAnswer(
   } else {
     // The answer so far stays readable as a note above the next one.
     emit({ type: "step", step: step - 1, commentary: true });
-    for (const added of await readAdded(lease.id, consumedInbox)) {
+    const messagesAdded = await readAdded(lease.id, consumedInbox);
+    if (messagesAdded.some(({ refs }) => refs.length)) adoptContracts(session, await recordForTurn(lease));
+    for (const added of messagesAdded) {
       consumedInbox = added.seq;
       steerSteps[added.seq] = step;
-      messages.push(addedMessage(added));
+      messages.push(addedMessage(added, { python: Boolean(work.setup?.python) }));
       emit({
         type: "steer",
         id: String(added.seq),
@@ -243,6 +246,7 @@ export async function continueAfterAnswer(
   const bodies = encodeStep({ messages, evidence: [], shownUrls: [] });
   const next: TurnWork = {
     ...work,
+    contracts: session.work.contracts,
     next: "segment",
     consumedInbox,
     steerSteps,

@@ -122,7 +122,7 @@ function runAccepted(
   settings: Promise<TurnSettings>,
   scope: RequestScope,
 ): Response {
-  const { lease, input, userMessage, quota, provisionalTitle } = accepted;
+  const { lease, input, userMessage, contracts, quota, provisionalTitle } = accepted;
   const owner = { userId: lease.userId, threadId: lease.threadId };
   const ran = { ref: { ...owner, id: lease.id }, outcome: "lost" as HostOutcome };
   const naming = provisionalTitle
@@ -146,7 +146,7 @@ function runAccepted(
             lease,
             work: {
               ...newTurnWork(accepted.level),
-              contracts: input.focusContractId ? [input.focusContractId] : [],
+              contracts,
             },
             turn: {
               ...turnFromCheckpoint({
@@ -169,7 +169,7 @@ function runAccepted(
           request: input,
           loadContext: async () =>
             loadTurnContext(
-              owner,
+              lease,
               { userMessageId: userMessage.id, input },
               { settings: await settings },
             ),

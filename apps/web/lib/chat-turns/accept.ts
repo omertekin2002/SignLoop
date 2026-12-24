@@ -34,6 +34,7 @@ import {
   appendChatTurnInTransaction,
   type ChatMessageRecord,
 } from "@/lib/server-db";
+import { anyShared, recordContracts } from "@/lib/python-workspace/contracts";
 import { resolveRefs } from "@/lib/turn-files/versions";
 import { appendLocked, claimTurnSlot, openAttempt } from "./lease";
 import { TURN_ADMISSION, TURN_LEASE, TURN_LIMITS } from "./limits";
@@ -68,6 +69,8 @@ export type AcceptedTurn =
       startedAt: Date;
       level: EffortLevel;
       userMessage: ChatMessageRecord;
+      /** What the run depends on from its first moment. */
+      contracts: string[];
       /** Absent for a turn that is not charged. */
       quota?: AccountQuota;
       /** The title this first message gave the chat until a better one is written. */
@@ -215,7 +218,7 @@ export async function acceptInTransaction(
 
   const files = await readFiles(db, owner.threadId, submission.fileIds);
   const refs = turnFilesEnabled(owner.userId)
-    ? await resolveRefs(db, owner.threadId, submission.refs ?? [], { lenient: queued })
+    ? await resolveRefs(db, owner.threadId, submission.refs ?? [])
     : [];
   // A deleted contract no longer shapes the chat, but a first message keeps naming it.
   const focus = focusId && facts.contract ? focusId : null;
@@ -300,6 +303,9 @@ export async function acceptInTransaction(
       // Closed between the check above and this insert.
       throw isTurnStartsClosed(error) ? new TurnError("closed") : error;
     });
+  // The files it is about may quote contracts. From here on their deletion ends this turn too.
+  const named = [...refs, ...files].map((file) => file.id);
+  const recorded = (await anyShared(db, owner.threadId, named)) ? await recordContracts(db, { ...owner, id }) : [];
   if (inline) await openAttempt(db, id, 1);
   await appendLocked(db, id, [
     { type: "status", status: "working", label: "Working" },
@@ -322,6 +328,7 @@ export async function acceptInTransaction(
     level,
     startedAt: started[0]!.at,
     userMessage,
+    contracts: [...new Set([...(focus ? [focus] : []), ...recorded.map((contract) => contract.id)])],
     ...(charged ? { quota: charged.quota } : {}),
     provisionalTitle,
   };

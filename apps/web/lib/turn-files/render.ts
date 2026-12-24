@@ -28,12 +28,15 @@ for n in range(min(len(pdf), ${PREVIEWS.pages})):
     scale = min(3.0, ${PREVIEWS.pagePixels} / max(1.0, *page.get_size()))
     image = page.render(scale=scale).to_pil().convert("RGB")
     target = out / f"{n + 1}.jpg"
-    for quality in (85, 60, 35):
-        image.save(target, quality=quality)
-        if target.stat().st_size <= ${PREVIEWS.pageBytes}:
+    while True:
+        for quality in (85, 60, 35):
+            image.save(target, quality=quality)
+            if target.stat().st_size <= ${PREVIEWS.pageBytes}:
+                break
+        if target.stat().st_size <= ${PREVIEWS.pageBytes} or min(image.size) < 64:
             break
+        image = image.reduce(2)
     page.close()
-print(len(pdf))
 `;
 
 export type Drawn = { total: number; pages: Buffer[] };
@@ -41,7 +44,7 @@ export type RenderRefusal = "resting" | "busy" | "daily" | "failed";
 
 const MAX_AT_ONCE = 2;
 const TIME_MS = WORKSPACE.setupMs + PREVIEWS.renderSeconds * 1000 + WORKSPACE.finishMs;
-const RESERVED = { ...machineTime(WORKSPACE.idleMs), vm_cpu_ms: PREVIEWS.renderSeconds * 1000 };
+const RESERVED = { ...machineTime(WORKSPACE.idleMs), vm_cpu_ms: PREVIEWS.renderSeconds * 1000 * WORKSPACE.vcpus };
 
 /** Reserves one machine under the same monthly allowances as the workspace. */
 async function admit(name: string, owner: { userId: string; threadId: string }): Promise<RenderRefusal | null> {
@@ -81,7 +84,9 @@ async function admit(name: string, owner: { userId: string; threadId: string }):
   }
 }
 
-async function draw(machine: WorkspaceMachine, pdf: Buffer, signal: AbortSignal): Promise<Drawn & { cpuMs: number }> {
+/** All the pages it should have, or none: a part is never taken for the whole. `onUsed` is told the
+ * processor time the supervisor measured, also when nothing came of it. */
+async function draw(machine: WorkspaceMachine, pdf: Buffer, expected: number, onUsed: (cpuMs: number) => void, signal: AbortSignal): Promise<Buffer[]> {
   const image = workspaceImage();
   const run = async (command: string, args: string[] = [], timeoutMs: number = WORKSPACE.setupMs) =>
     machine.run(command, args, { timeoutMs, signal });
@@ -108,18 +113,27 @@ async function draw(machine: WorkspaceMachine, pdf: Buffer, signal: AbortSignal)
   const data = await machine.readFile(`${GUEST.receipts}/${cellId}.json`, RECEIPT_MAX_BYTES, signal);
   const receipt = data && digestOf(data) === receiptDigest(tail) ? parseReceipt(data, cellId) : null;
   if (!receipt) throw new MachineError("failed");
+  onUsed(receipt.observed.cpuMs);
+  if (receipt.observed.outcome !== "exited" || receipt.observed.kernelReplaced || receipt.reported.status !== "ok") throw new MachineError("failed");
   const pages: Buffer[] = [];
-  for (let n = 1; n <= PREVIEWS.pages; n += 1) {
+  for (let n = 1; n <= expected; n += 1) {
     const file = receipt.observed.files.find(({ path }) => path === `pages/${n}.jpg` || path === `pages/${n}.png`);
-    if (!file || file.size > PREVIEWS.pageBytes) break;
+    if (!file || file.size > PREVIEWS.pageBytes) throw new MachineError("failed");
     const page = await machine.readFile(file.outbox, file.size, signal);
     // The PDF may have broken its reader, so nothing it left is taken on trust.
-    if (!page || digestOf(page) !== file.sha256 || !readImage(page, PREVIEWS.pagePixels + 1)) break;
+    if (!page || digestOf(page) !== file.sha256 || !readImage(page, PREVIEWS.pagePixels + 1)) throw new MachineError("failed");
     pages.push(page);
   }
-  if (!pages.length) throw new MachineError("failed");
-  const total = Number(/^\s*(\d{1,6})\s*$/.exec(receipt.reported.stdout)?.[1] ?? 0);
-  return { pages, total: Math.max(total, pages.length), cpuMs: receipt.observed.cpuMs };
+  return pages;
+}
+
+async function pagesOf(pdf: Buffer): Promise<number> {
+  const { PDFDocument } = await import("pdf-lib");
+  try {
+    return (await PDFDocument.load(pdf, { updateMetadata: false })).getPageCount();
+  } catch {
+    return 0;
+  }
 }
 
 export async function drawPdf(
@@ -127,6 +141,9 @@ export async function drawPdf(
   pdf: Buffer,
   outer: AbortSignal,
 ): Promise<Drawn | { refused: RenderRefusal }> {
+  // Counted here: what the machine says of a file that may have broken its reader proves nothing.
+  const total = await pagesOf(pdf);
+  if (!total) return { refused: "failed" };
   const name = `sl-w-${randomUUID()}`;
   const refused = await admit(name, owner);
   if (refused) return { refused };
@@ -135,9 +152,8 @@ export async function drawPdf(
   let cpuMs: number = RESERVED.vm_cpu_ms;
   try {
     const provider = await workspaceMachines();
-    const drawn = await draw(await provider.create(name, signal), pdf, signal);
-    cpuMs = Math.min(cpuMs, drawn.cpuMs);
-    return { pages: drawn.pages, total: drawn.total };
+    const pages = await draw(await provider.create(name, signal), pdf, Math.min(total, PREVIEWS.pages), (used) => (cpuMs = used), signal);
+    return { pages, total };
   } catch (error) {
     console.error("PDF preview failed", { name: error instanceof MachineError ? error.kind : error instanceof Error ? error.name : "unknown" });
     return { refused: error instanceof MachineError && error.kind === "busy" ? "busy" : "failed" };
@@ -145,10 +161,15 @@ export async function drawPdf(
     // An early "not found" may be a machine still being created, so then its intent stays for the sweep.
     if (await removeWorkspaceMachine(name, false).catch(() => false))
       await runTransaction(async (db) => {
-        await db.query("DELETE FROM chat_sandbox_cleanup WHERE name=$1", [name]);
+        // Whoever removes the intent settles what was reserved. After a sweep it stays spent.
+        const { rowCount } = await db.query("DELETE FROM chat_sandbox_cleanup WHERE name=$1", [name]);
+        if (!rowCount) return;
         const used = machineTime(Math.min(WORKSPACE.idleMs, Date.now() - startedAt)).vm_mb_seconds!;
         await addUsage(db, { vm_mb_seconds: used - RESERVED.vm_mb_seconds!, vm_cpu_ms: cpuMs - RESERVED.vm_cpu_ms });
-      });
-    else await sql.query("UPDATE chat_sandbox_cleanup SET due_at=clock_timestamp() WHERE name=$1", [name]);
+      }).catch(() => console.error("PDF preview: its machine time was not settled"));
+    else
+      await sql
+        .query("UPDATE chat_sandbox_cleanup SET due_at=clock_timestamp() WHERE name=$1", [name])
+        .catch(() => console.error("PDF preview: its clean-up was not brought forward"));
   }
 }

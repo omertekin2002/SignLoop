@@ -129,24 +129,29 @@ export function readWorkbook(data: Buffer, keep = 2_000, onCell?: (cell: SeenCel
   return named.map(({ name, path, hidden }, sheet) => {
     const rows: string[][] = [];
     let row = -1;
+    /** Where a cell without a reference of its own stands: after the one before it, even a blank one. */
+    let next = 0;
     let cell: { column: number; type: string; style: number; value: string; formula: string; inline: string } | null = null;
     let formulas = 0;
     let truncated = false;
     let rule = "";
     readXml(archive.read(path), {
       open(tag) {
-        if (tag.local === "row") row = Number(attribute(tag, "r") ?? row + 2) - 1;
-        else if (tag.local === "c") {
+        if (tag.local === "row") {
+          row = Number(attribute(tag, "r") ?? row + 2) - 1;
+          next = 0;
+        } else if (tag.local === "c") {
           cells += 1;
           must(cells <= SHEET_LIMITS.cells, "The workbook has too many cells.");
           const reference = attribute(tag, "r") ?? "";
           cell = {
-            column: reference ? columnOf(reference) : (rows[row]?.length ?? 0),
+            column: reference ? columnOf(reference) : next,
             type: attribute(tag, "t") ?? "n",
             style: Number(attribute(tag, "s") ?? 0),
             value: "", formula: "", inline: "",
           };
           must(row >= 0 && row < SHEET_LIMITS.rows && cell.column >= 0 && cell.column < SHEET_LIMITS.columns, "The workbook has a cell outside its sheet.");
+          next = cell.column + 1;
         } else if (/^formula[12]?$/.test(tag.local)) rule = "";
       },
       text(value, parents) {

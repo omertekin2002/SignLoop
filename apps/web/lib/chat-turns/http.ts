@@ -22,6 +22,10 @@ const REFUSALS: Record<
     error: "Three of your replies are unfinished, counting any that wait for you. Answer or stop one first.",
   },
   invalid: { status: 400, error: "Check the message and its attached files." },
+  version_gone: {
+    status: 400,
+    error: "A file version this message is about has been deleted. Choose another, or send the message without it.",
+  },
   stale: {
     status: 409,
     error: "This reply has changed. Reload the chat to see where it stands.",

@@ -26,6 +26,8 @@ export const PREVIEWS = {
   columns: 50,
   cellCharacters: 200,
   textCharacters: 200_000,
+  /** Of a CSV: what is read to show its first rows. */
+  scanBytes: 8 * MIB,
   outlineLines: 2_000,
   /** A stored preview, or one page of it. */
   bytes: 3 * MIB,

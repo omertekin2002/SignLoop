@@ -135,11 +135,11 @@ export async function changeQueue(
         break;
       }
       case "queue_update": {
-        // Editing also clears why it was held back, so it is tried again.
+        // Editing also clears why it was held back, so it is tried again. Without the file that is gone.
         const { rowCount } = await db.query(
           `UPDATE chat_thread_queue SET text=$3,
-             blocked_reason=CASE WHEN blocked_reason='invalid' THEN NULL ELSE blocked_reason END,
-             next_wake_at=CASE WHEN blocked_reason='invalid' THEN NULL ELSE next_wake_at END
+             blocked_reason=CASE WHEN blocked_reason IN ('invalid','file_gone') THEN NULL ELSE blocked_reason END,
+             next_wake_at=CASE WHEN blocked_reason IN ('invalid','file_gone') THEN NULL ELSE next_wake_at END
            WHERE thread_id=$1 AND id=$2`,
           [threadId, command.itemId, command.text],
         );
@@ -158,6 +158,8 @@ export async function changeQueue(
       case "queue_send_now": {
         const item = before.find((queued) => queued.id === command.itemId);
         if (!item) throw new TurnError("stale");
+        // Its owner has to say first what it means without the file.
+        if (item.blocked === "file_gone") throw new TurnError("version_gone");
         if (!live) {
           await removeQueued(db, threadId, item.id);
           await insertQueued(db, threadId, item, "first");
@@ -205,6 +207,8 @@ function blockFor(error: TurnError): { reason: QueueBlock; retryAt?: string } | 
       return { reason: "closed", retryAt: inSeconds(QUEUE_RETRY_SECONDS) };
     case "invalid":
       return { reason: "invalid" };
+    case "version_gone":
+      return { reason: "file_gone" };
     default:
       return null;
   }
@@ -226,7 +230,7 @@ export async function promoteHead(
       if (await lockQueue(db, owner)) return null;
       const item = (await readQueue(db, owner.threadId))[0];
       // Read under the lock: another promotion may have sent one, and its owner stopped that.
-      if (!item || (host === "background" && item.blocked === "stopped")) return null;
+      if (!item || item.blocked === "file_gone" || (host === "background" && item.blocked === "stopped")) return null;
       head = item.id;
       const accepted = await acceptInTransaction(db, owner, item.id, submissionOf(item), {
         queued: true,
@@ -259,7 +263,7 @@ export async function promoteNext(
   try {
     await ensureSchema();
     const { rows } = await sql.query<{ stopped: boolean }>(
-      `SELECT coalesce(blocked_reason='stopped',false) AS stopped FROM chat_thread_queue
+      `SELECT coalesce(blocked_reason IN ('stopped','file_gone'),false) AS stopped FROM chat_thread_queue
        WHERE thread_id=$1 AND position=0`,
       [owner.threadId],
     );

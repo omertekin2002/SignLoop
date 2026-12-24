@@ -16,3 +16,32 @@ CREATE TABLE chat_shared_files (
 );
 CREATE INDEX chat_shared_files_thread ON chat_shared_files(thread_id);
 CREATE INDEX chat_shared_files_run ON chat_shared_files(run_id) WHERE run_id IS NOT NULL;
+
+-- Migration 046 keyed a preview by its file and revision. A revision number can be given again once a
+-- deleted contract has taken the newest version with it, and a drawing that finishes late would then
+-- stand for another file. The id of a version is never given twice. It is a cache, so nothing is moved.
+DROP TABLE chat_artifact_previews;
+CREATE TABLE chat_artifact_previews (
+  version_id uuid NOT NULL REFERENCES chat_files(id) ON DELETE CASCADE,
+  renderer_version text NOT NULL CHECK (char_length(renderer_version) BETWEEN 1 AND 80),
+  kind text NOT NULL CHECK (char_length(kind) BETWEEN 1 AND 40),
+  payload bytea NOT NULL CHECK (octet_length(payload) BETWEEN 1 AND 4194304),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  PRIMARY KEY (version_id, renderer_version, kind)
+);
+CREATE INDEX chat_artifact_previews_created ON chat_artifact_previews(created_at);
+
+-- Room taken in Vercel Blob for a shared file that is being uploaded there, one row for each version. It
+-- counts towards the month and the store before the upload starts. A host that takes over finds it and
+-- uses what is there. It goes with its clean-up intent: when the file is bound, or once the object has
+-- been deleted.
+CREATE TABLE chat_file_uploads (
+  version_id uuid PRIMARY KEY,
+  storage_deletion_id uuid NOT NULL UNIQUE REFERENCES storage_deletions(id) ON DELETE CASCADE,
+  storage_key text NOT NULL,
+  -- What the store calls the object, once all of it is there.
+  object_key text,
+  size_bytes bigint NOT NULL CHECK (size_bytes > 0),
+  digest text NOT NULL CHECK (digest ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);

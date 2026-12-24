@@ -85,11 +85,17 @@ vi.mock("@/lib/chat-runs/store", async (importOriginal) => ({
 }));
 // Only the latency comparison runs a unified turn here; its storage answers at once, as the
 // request-bound reply's does. lib/chat-turns/*.integration.test.ts use real SQL.
+vi.mock("@/lib/python-workspace/contracts", async (original) => ({
+  ...(await original<object>()),
+  contractsBehind: async () => [],
+}));
 vi.mock("@/lib/chat-turns/accept", () => ({ acceptTurn }));
 vi.mock("@/lib/chat-turns/context", () => ({
   loadTurnContext: async () => ({
     messages: [{ role: "user", content: "Write a haiku." }],
     documents: [],
+    contracts: [],
+    refs: [],
     setup: { personality: "default", primaryModel: null, imageInput: false, images: false, plan: null, focus: null, privateThread: false, approvals: false, longWorkAsk: false },
   }),
 }));
@@ -486,6 +492,7 @@ describe.each([false, true])("automatic chat titles (stream=%s)", (stream) => {
       input: { text: submission.text, files: [], level: "auto" },
       level: "instant", startedAt: new Date(), provisionalTitle: null, quota: quota(1),
       userMessage: { id: "question", threadId, role: "user", content: submission.text, position: 1, createdAt: "", model: null, provider: null },
+      contracts: [],
     }));
     generateTurnSegmentStream.mockImplementation(async function* (_messages, _options, segment) {
       yield { type: "delta", text: reply.message };

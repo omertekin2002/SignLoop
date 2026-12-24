@@ -217,6 +217,35 @@ export async function blobExists(
   }
 }
 
+/** What uploadObject would have returned for an object that is already at this key, or null. */
+export async function findObject(
+  storageKey: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  signal?.throwIfAborted();
+  const cleanKey = sanitizeStorageKey(storageKey);
+  try {
+    if (isBlobEnabled()) {
+      const { url } = await head(objectKey(cleanKey), {
+        abortSignal: AbortSignal.any([
+          AbortSignal.timeout(10_000),
+          ...(signal ? [signal] : []),
+        ]),
+      });
+      return url;
+    }
+    await fs.access(toAbsolutePath(cleanKey));
+    return cleanKey;
+  } catch (error) {
+    if (
+      error instanceof BlobNotFoundError ||
+      (error as NodeJS.ErrnoException).code === "ENOENT"
+    )
+      return null;
+    throw error;
+  }
+}
+
 export type UploadedBlob =
   | { ok: true; url: string; contentType: string; buffer: Buffer }
   | { ok: false; reason: "missing" | "too_large" };

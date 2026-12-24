@@ -28,12 +28,13 @@ import { EFFORT_NOTES, effortExtension } from "../turn-tools/effort-tool";
 import { SEARCH_FIRST_ERROR } from "../turn-tools/egress";
 import { PLAN_FIRST_ERROR } from "../turn-tools/long-work";
 import { addedPrompt } from "./inbox";
+import { checkNote } from "./verify";
 import { LONG_WORK, TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import * as note from "./note";
 import { TURN_POLICY_VERSION } from "./policy-version";
 
-/** For TURN_POLICY_VERSION 6, in a turn without a Python workspace, where it is also what versions 4
- * and 5 told. After an intended change to these inputs, raise the version and update
+/** For TURN_POLICY_VERSION 7, in a turn without a Python workspace, where it is also what versions 4
+ * to 6 told. After an intended change to these inputs, raise the version and update
  * this together. Saved tasks have their own pin (chat-runs/policy-version.test.ts). */
 const PINNED_TURN_POLICY_DIGEST =
   "86eafd73e2f0eb9e2cc6a06bc0f15cd88308bd6d3b0c3d00ab95cd8881469dd6";
@@ -43,7 +44,7 @@ const PINNED_WORKSPACE_DIGEST =
 
 /** What sharing files adds to that: one tool, a sentence of the workspace's note, and the check's words. */
 const PINNED_FILES_DIGEST =
-  "26d15d9de6eada77d806ea6512f3a131513000366e1dba1e2198708d76e6d100";
+  "576c0cedca28dd76b2105f5f494ad505c9d46f2b1724a317fd0989a71b153e27";
 
 /** The instructions and tools the model is sent, for a chat with a document and images on. */
 async function sent(workspace: ChatToolExtension[] = []) {
@@ -89,7 +90,7 @@ async function sent(workspace: ChatToolExtension[] = []) {
 }
 
 it("pins what a unified turn tells the model, its menu and its limits", async () => {
-  expect(TURN_POLICY_VERSION).toBe(6);
+  expect(TURN_POLICY_VERSION).toBe(7);
   const { instructions, tools } = await sent();
   // Contract changes are always offered, and only ever proposed. Nothing finds more tools.
   expect(tools.map(({ name }) => name)).toEqual([
@@ -100,7 +101,7 @@ it("pins what a unified turn tells the model, its menu and its limits", async ()
   expect(
     canonicalDigest({
       instructions, tools, notes: { ...note, claimNote: note.claimNote(["gap"]), recap: note.recap("done") },
-      added: addedPrompt({ text: "words" }), planFirst: PLAN_FIRST_ERROR, searchFirst: SEARCH_FIRST_ERROR, effort: EFFORT_NOTES, longWork: LONG_WORK,
+      added: addedPrompt("words"), planFirst: PLAN_FIRST_ERROR, searchFirst: SEARCH_FIRST_ERROR, effort: EFFORT_NOTES, longWork: LONG_WORK,
       limits: TURN_LIMITS, replay: TURN_REPLAY, wrapUp: WRAP_UP_AT,
     }),
   ).toBe(PINNED_TURN_POLICY_DIGEST);
@@ -142,7 +143,8 @@ it("pins what sharing files adds, and that it changes nothing else", async () =>
   const ref = { id: "0f0e0d0c-0b0a-4908-8706-050403020100", name: "a.xlsx", mediaType: "x", size: 1, version: 2 };
   expect(
     canonicalDigest({
-      changed, note: fileNotes.refNote([ref]), interim: fileNotes.interimNote(["gap"]), review: REVIEW_PROMPT, limits: { ...fileLimits },
+      changed, note: fileNotes.refNote([ref], { python: true }), withoutPython: fileNotes.refNote([ref], { python: false }), interim: fileNotes.interimNote(["gap"]),
+      details: checkNote(note.claimNote, ["claim"], [{ model: "Fixed words.", details: { file: "a.xlsx" }, owner: "" }]), review: REVIEW_PROMPT, limits: { ...fileLimits },
     }),
   ).toBe(PINNED_FILES_DIGEST);
 });

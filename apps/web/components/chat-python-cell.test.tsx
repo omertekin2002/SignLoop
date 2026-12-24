@@ -126,5 +126,5 @@ it("draws this chat's charts in an answer once, and an unknown id as words", asy
 
 it("takes saved cells only from this site, and reads quoted CSV", () => {
   expect(parseTurnCells([cell(), { ...cell(), url: "https://evil.test/x" }, { id: 1 }, null])).toHaveLength(1);
-  expect(previewCsv('a,"b ""c"""\r\n1,"x\ny"\n2,3', 1)).toEqual({ columns: ["a", 'b "c"'], rows: [["1", "x\ny"]], total: 2 });
+  expect(previewCsv('a,"b ""c"""\r\n1,"x\ny"\n2,3', 1)).toEqual({ columns: ["a", 'b "c"'], rows: [["1", "x\ny"]], total: 2, widest: 2 });
 });

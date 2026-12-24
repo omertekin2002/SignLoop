@@ -1,6 +1,7 @@
 import { sql } from "@vercel/postgres";
 import type { ChatDocument } from "@/lib/chat-files-shared";
 import type { ChatMessage } from "@/lib/chat";
+import type { ChatFileInfo } from "@/lib/chat-files-constants";
 import { chatToolApprovalSecret } from "@/lib/chat-engine-config";
 import {
   chatSystemPrompt,
@@ -19,13 +20,15 @@ import {
   type ChatMessageRecord,
 } from "@/lib/server-db";
 import { turnFilesEnabled, turnPythonEnabled } from "@/lib/chat-runs/policy";
+import { recordForFiles, type WorkspaceContract } from "@/lib/python-workspace/contracts";
 import { workspaceImage } from "@/lib/python-workspace/image";
 import { pythonNote } from "@/lib/python-workspace/note";
 import { workspaceStore } from "@/lib/python-workspace/store";
 import { OUTPUTS_NOTE, withRefs } from "@/lib/turn-files/note";
 import { addedPrompt } from "./inbox";
+import { isLeaseCurrent } from "./lease";
 import { TURN_NOTE } from "./note";
-import type { TurnInput, TurnOwner, TurnSetup } from "./types";
+import { TurnFencedError, type TurnInput, type TurnLease, type TurnOwner, type TurnSetup } from "./types";
 
 // What a turn's model calls start from: the instructions, the chat before the question, and the
 // question. The chat cannot change while the turn is live, so every segment reads the same.
@@ -34,6 +37,10 @@ export type TurnContext = {
   messages: ChatMessage[];
   documents: ChatDocument[];
   setup: TurnSetup;
+  /** What the turn depends on because of its files. Recorded on its run already. */
+  contracts: WorkspaceContract[];
+  /** Versions its owner chose with the question. */
+  refs: readonly ChatFileInfo[];
 };
 
 /** Settings and models as the request found them; a resumed turn keeps its first segment's. */
@@ -102,14 +109,14 @@ function ownerWords({ turn }: ChatMessageRecord): ChatMessage[] {
     ),
     ...(turn?.steers ?? []).flatMap((item): ChatMessage[] =>
       item.state === "applied"
-        ? [{ role: "user", content: addedPrompt(item) }]
+        ? [{ role: "user", content: addedPrompt(item.text) }]
         : [],
     ),
   ];
 }
 
 export async function loadTurnContext(
-  owner: TurnOwner,
+  owner: TurnLease,
   turn: { userMessageId: string; input: TurnInput },
   source: { setup: TurnSetup } | { settings: TurnSettings },
 ): Promise<TurnContext> {
@@ -124,12 +131,14 @@ export async function loadTurnContext(
   const at = saved?.findIndex((message) => message.id === turn.userMessageId) ?? -1;
   if (!saved || at < 0) throw new Error("The turn's question is missing");
   const earlier = saved.slice(0, at);
+  const { text, files: attached, refs = [] } = turn.input;
+  const python = Boolean(setup.python);
+  // The versions its owner chose come first among the documents, with what they attached.
+  const fileIds = [...new Set([...refs, ...attached].map((file) => file.id))];
   const question: ChatMessage = {
     role: "user",
-    content: withRefs(turn.input.text, turn.input.refs),
-    ...(turn.input.files.length
-      ? { fileIds: turn.input.files.map((file) => file.id) }
-      : {}),
+    content: withRefs(text, refs, { python }),
+    ...(fileIds.length ? { fileIds } : {}),
   };
   const conversation = [
     ...boundCanonicalChatHistory(
@@ -141,17 +150,26 @@ export async function loadTurnContext(
     ),
     question,
   ];
+  const contracts = new Map<string, WorkspaceContract>();
   const files = await loadContextFiles({
-    ...owner,
+    userId: owner.userId,
+    threadId: owner.threadId,
     conversationMessages: conversation,
     savedMessages: earlier,
-    currentFileIds: question.fileIds ?? [],
+    currentFileIds: fileIds,
+    beforeLoad: async (ids) => {
+      for (const contract of await recordForFiles(owner, ids)) contracts.set(contract.id, contract);
+    },
   });
+  // A contract deleted meanwhile ended the turn, and what was just loaded may quote it.
+  if ((!files || contracts.size) && !(await isLeaseCurrent(owner))) throw new TurnFencedError();
   if (!files) throw new Error("A file of the turn is missing");
-  const { documents, messages } = selectContextFiles(conversation, [
+  const { documents, images, messages } = selectContextFiles(conversation, [
     ...files.current,
     ...files.earlier,
   ]);
+  if (images.length && refs.length)
+    messages.at(-1)!.content = withRefs(text, refs, { python, shown: new Set(images.map(({ id }) => id)) });
   return {
     messages: [
       {
@@ -162,5 +180,7 @@ export async function loadTurnContext(
     ],
     documents,
     setup,
+    contracts: [...contracts.values()],
+    refs,
   };
 }

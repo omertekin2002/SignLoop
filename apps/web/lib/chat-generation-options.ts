@@ -23,6 +23,7 @@ export type ChatTurnGeneration = Pick<
   | "documents"
   | "beforeContractWrite"
   | "previousDownloadCount"
+  | "documentAccess"
   | "onTiming"
   | "enableImageGeneration"
 > & {
@@ -71,6 +72,7 @@ export function chatGenerationOptions(
     enableContractWrites: Boolean(userId && !temporary && approvalSecret),
     beforeContractWrite: turn.beforeContractWrite,
     previousDownloadCount: turn.previousDownloadCount,
+    ...(turn.documentAccess ? { documentAccess: turn.documentAccess } : {}),
     toolApprovalSecret: approvalSecret,
     verifyAnswer: checksReplyQuotations(turn)
       ? (answer) =>

@@ -270,7 +270,7 @@ A machine is counted before it is created: one creation, five minutes of 4 GB, a
 
 Limits of `CHAT_TASK_TURN_FILES` and `CHAT_TASK_TURN_REVIEW`, all in [limits.ts](../apps/web/lib/turn-files/limits.ts) and checked row by row by [reading.test.ts](../apps/web/lib/turn-files/reading.test.ts). Times are in milliseconds and sizes in bytes unless the name says otherwise.
 
-A shared file and the workspace version it was made from are one object in R2, so sharing takes no more room there. Without R2, shared files over 64 KiB go to Vercel Blob, one upload each. A PDF preview starts a machine of its own for some seconds and counts towards the allowances of section 10, one creation each; at most three run at once.
+A shared file and the workspace version it was made from are one object in R2, so sharing takes no more room there. Without R2, shared files over 64 KiB go to Vercel Blob, one upload each, whichever host makes it. Room is taken before the upload. A PDF preview starts a machine of its own for some seconds and counts towards the allowances of section 10, one creation each, with the processor time of both its cores; at most three run at once.
 
 | Value | Constant | What it limits |
 | ---: | --- | --- |
@@ -285,6 +285,7 @@ A shared file and the workspace version it was made from are one object in R2, s
 | 50 | `PREVIEWS.columns` | Columns of each |
 | 200 | `PREVIEWS.cellCharacters` | Characters of a cell |
 | 200,000 | `PREVIEWS.textCharacters` | Characters of a text or XML file |
+| 8,388,608 | `PREVIEWS.scanBytes` | Bytes of a CSV read to show its first rows |
 | 2,000 | `PREVIEWS.outlineLines` | Lines of a document's or presentation's outline |
 | 3,145,728 | `PREVIEWS.bytes` | One stored preview |
 | 20 | `PREVIEWS.pages` | Pages of a PDF that are drawn |

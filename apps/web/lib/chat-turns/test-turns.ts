@@ -197,9 +197,7 @@ export async function seedTurnData(
     text_content: marker,
   });
   await insertRow(db, "chat_artifact_previews", {
-    thread_id: threadId,
-    file_id: file,
-    revision: 1,
+    version_id: file,
     renderer_version: "test-1",
     kind: "text",
     payload: Buffer.from(marker),
@@ -239,7 +237,7 @@ export async function countTurnData(
       (SELECT count(*) FROM chat_python_cells WHERE thread_id=$1)::int AS "pythonCells",
       (SELECT count(*) FROM chat_file_objects WHERE thread_id=$1)::int AS "fileObjects",
       (SELECT count(*) FROM chat_workspace_files WHERE thread_id=$1)::int AS "workspaceFiles",
-      (SELECT count(*) FROM chat_artifact_previews WHERE thread_id=$1)::int AS previews,
+      (SELECT count(*) FROM chat_artifact_previews p JOIN chat_files f ON f.id=p.version_id WHERE f.thread_id=$1)::int AS previews,
       (SELECT count(*) FROM chat_thread_uploads WHERE thread_id=$1)::int AS "threadUploads",
       (SELECT count(*) FROM push_subscriptions WHERE user_id=$3)::int AS "pushSubscriptions"`,
     [owner.threadId, runId, owner.userId],

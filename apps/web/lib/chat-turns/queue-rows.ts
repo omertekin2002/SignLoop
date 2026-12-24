@@ -128,7 +128,8 @@ export async function wasTaken(db: Db, threadId: string, id: string): Promise<bo
   return Boolean(rowCount);
 }
 
-/** Says why the first message waits, and when to try again. Without a time only its owner sends it. */
+/** Says why the first message waits, and when to try again. Without a time only its owner sends it. One
+ * whose file is gone keeps saying that: no other reason is as much in its way. */
 export async function blockHead(
   db: Db,
   threadId: string,
@@ -137,7 +138,7 @@ export async function blockHead(
 ): Promise<void> {
   await db.query(
     `UPDATE chat_thread_queue SET blocked_reason=$2,next_wake_at=$3::timestamptz
-     WHERE thread_id=$1 AND position=0`,
+     WHERE thread_id=$1 AND position=0 AND blocked_reason IS DISTINCT FROM 'file_gone'`,
     [threadId, reason, retryAt ?? "infinity"],
   );
 }

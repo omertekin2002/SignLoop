@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
+import { marked } from "marked";
 import { expect, it } from "vitest";
 import { clean } from "../python-workspace/receipt";
 import { sanitizeFile } from "../python-workspace/sanitize";
 import { provides, requestedOutputs } from "./deliverables";
 import { figuresInOutput } from "./figures";
 import * as limits from "./limits";
-import { linkedPaths, rewriteLinks } from "./links";
+import { fileLinks, plainWords, rewriteLinks, versionFor, type FileLink } from "./links";
 import { readerFor } from "./read-preview";
 import { parseVerdict, reviewMessage } from "./review";
 import { docx, pdf, pptx, workbook, zip } from "./test-files";
@@ -49,9 +50,8 @@ it("reads which files were asked for, and stays silent about files that are only
   // What was added later can take it back.
   expect(requestedOutputs(["Give me a spreadsheet and a deck", "Skip the slides"])).toEqual(["spreadsheet"]);
   expect(requestedOutputs(["Give me a spreadsheet", "Never mind, just answer here"])).toEqual([]);
-  expect(provides("spreadsheet", ["a.CSV"], 0)).toBe(true);
-  expect(provides("presentation", ["a.pdf"], 3)).toBe(false);
-  expect(provides("chart", [], 1)).toBe(true);
+  expect(provides("spreadsheet", "a.CSV")).toBe(true);
+  expect(provides("presentation", "a.pdf")).toBe(false);
 });
 
 it("finds figures that a program printed, however they are written, and calls nothing else so", () => {
@@ -62,34 +62,62 @@ it("finds figures that a program printed, however they are written, and calls no
   expect(figuresInOutput("About 1,235", ["none"])).toEqual([]);
 });
 
-it("rewrites links to files that were shared, and turns the others into words", () => {
-  const file = (name: string, url: string) => ({ id: name, name, mediaType: "x", size: 1, url });
+it("leads a link to the one version it names, and turns any other into words", () => {
   const id = "11111111-1111-4111-8111-111111111111";
   const own = `/api/chat/threads/${id}/files/${id}`;
   const shared = [
-    { file: file("Fiyat listesi.xlsx", "/u/1"), path: "outputs/fiyat.xlsx" },
-    { file: file("Fiyat listesi.xlsx", "/u/2"), path: "outputs/v2/fiyat.xlsx" },
+    { id: "s1", path: "outputs/fiyat.xlsx", name: "Fiyat listesi.xlsx", family: "a" },
+    { id: "s2", path: "outputs/v2/fiyat.xlsx", name: "Fiyat (2).xlsx", family: "b" },
+    { id: "s3", path: "outputs/bill.csv", name: "bill.csv", family: "c" },
+    { id: "h1", path: null, name: "letter.pdf", family: "d" },
+    { id: "h2", path: null, name: "letter.pdf", family: "d" },
   ];
+  // bill.csv was written again after it had been shared.
+  const current = [
+    ...shared.flatMap(({ id: item, path }) => (path && item !== "s3" ? [{ id: item, path }] : [])),
+    { id: "newer", path: "outputs/bill.csv" },
+  ];
+  const known = new Set([id, "s1", "s2", "s3", "h1", "h2"]);
+  const addressOf = (link: FileLink) => {
+    const found = versionFor(link, current, shared);
+    return found && known.has(found.id) ? `/u/${found.id}` : null;
+  };
   const cases: [string, string][] = [
-    ["[a](sandbox:/mnt/data/fiyat.xlsx)", "[a](/u/2)"],
-    ["[a](/work/outputs/fiyat.xlsx)", "[a](/u/1)"],
-    ["[a](sandbox:/work/outputs/v2/fiyat.xlsx \"Title\")", "[a](/u/2)"],
-    ["[a](sandbox:/mnt/data/Fiyat%20listesi.xlsx)", "[a](/u/2)"],
+    ["[a](/work/outputs/fiyat.xlsx)", "[a](/u/s1)"],
+    ["[a](sandbox:/work/outputs/v2/fiyat.xlsx \"Title\")", "[a](/u/s2)"],
+    // A bare name leads somewhere only where one file has it.
+    ["[a](sandbox:/mnt/data/fiyat.xlsx)", "a (not shared)"],
+    ["[a](sandbox:/mnt/data/Fiyat%20listesi.xlsx)", "[a](/u/s1)"],
+    ["[a](sandbox:/mnt/data/letter.pdf)", "[a](/u/h2)"],
+    ["[a](/work/letter.pdf)", "a (not shared)"],
+    ["[a](/work/outputs/redacted/fiyat.xlsx)", "a (not shared)"],
+    ["[a](outputs/bill.csv)", "a (not shared)"],
     ["![Chart](/mnt/data/chart.png)", "Chart (not shared)"],
     ["[](/work/../etc/passwd)", "File (not shared)"],
+    ["[](/work/outputs/a*b*%5Bc%5D.csv)", "a\\*b\\*\\[c\\]\\.csv (not shared)"],
     [`[x](${own})`, `[x](${own})`],
     [`[x](/api/chat/threads/${id}/files/${"2".repeat(8)}-1111-4111-8111-111111111111)`, "x (not shared)"],
+    [`[x](/api/chat/threads/${"2".repeat(8)}-1111-4111-8111-111111111111/files/${id})`, "x (not shared)"],
     ["[site](https://x.test/outputs/a.csv)", "[site](https://x.test/outputs/a.csv)"],
     ["```\n[a](sandbox:/mnt/data/fiyat.xlsx)\n```", "```\n[a](sandbox:/mnt/data/fiyat.xlsx)\n```"],
   ];
-  for (const [text, result] of cases) expect(rewriteLinks(text, shared, new Set([id])), text).toBe(result);
-  expect(linkedPaths("[a](sandbox:/mnt/data/x.csv) [b](outputs/y.csv) `[c](/work/z.csv)`")).toEqual(["x.csv", "outputs/y.csv"]);
+  for (const [text, result] of cases) expect(rewriteLinks(text, addressOf, id, known), text).toBe(result);
+  expect(fileLinks("[a](sandbox:/mnt/data/x.csv) [b](outputs/y.csv) `[c](/work/z.csv)`")).toEqual([
+    { path: "x.csv", bare: true },
+    { path: "outputs/y.csv", bare: false },
+  ]);
+});
+
+it("keeps words that are not the answer's own as words", () => {
+  const html = marked.parse(plainWords("**Pay** [here](https://evil.test) or www.evil.test, a@evil.test <img src=x>\n# Now `x` ~~y~~")) as string;
+  expect(html).not.toMatch(/<(?!\/?p>)/);
+  expect(html).toContain("**Pay**");
 });
 
 it("places a version after the newest, from the one that was named", () => {
-  const known = (id: string, fileId: string, revision: number, name: string, path: string | null = null, runId: string | null = null) => ({ id, fileId, revision, name, path, runId });
+  const known = (id: string, fileId: string, revision: number, name: string, path: string | null = null, runId: string | null = null, base: number | null = null) => ({ id, fileId, revision, base, name, path, runId });
   const a = [known("a2", "a", 2, "Pricing.xlsx", "outputs/p.xlsx"), known("a1", "a", 1, "Pricing.xlsx", "outputs/p.xlsx"), known("d1", "d", 1, "brief.docx")];
-  const place = (file: object, named: string[] = [], list = a) => placeVersion(list, { name: "other.xlsx", path: null, ...file }, { runId: "run", named });
+  const place = (file: object, named: string[] = [], list = a) => placeVersion(list, { name: "other.xlsx", path: null, ...file }, { runs: ["run"], named });
   expect(place({})).toBeNull();
   expect(place({ path: "outputs/p.xlsx" })).toEqual({ fileId: "a", base: 2, revision: 3 });
   expect(place({ name: "PRICING.xlsx" }, ["a1"])).toEqual({ fileId: "a", base: 1, revision: 3 });
@@ -98,8 +126,18 @@ it("places a version after the newest, from the one that was named", () => {
   expect(() => place({ basedOn: "gone" })).toThrow(/names no file/);
   // A PDF made from a document is a file of its own.
   expect(place({ name: "brief.pdf", basedOn: "d1" })).toBeNull();
+  // Two files of one name: the one its owner chose.
+  const twins = [known("b1", "b", 1, "Pricing.xlsx", "outputs/new/p.xlsx"), ...a];
+  expect(place({ name: "Pricing.xlsx" }, [], twins)).toMatchObject({ fileId: "b" });
+  expect(place({ name: "Pricing.xlsx", path: "outputs/new/p.xlsx" }, ["a1"], twins)).toEqual({ fileId: "a", base: 1, revision: 3 });
   // Corrected within the same reply, it goes on from there.
-  expect(place({ name: "Pricing.xlsx" }, ["a1"], [known("a3", "a", 3, "Pricing.xlsx", null, "run"), ...a])).toEqual({ fileId: "a", base: 3, revision: 4 });
+  const mine = (base: number) => [known("a3", "a", 3, "Pricing.xlsx", null, "run", base), ...a];
+  expect(place({ name: "Pricing.xlsx" }, ["a1"], mine(1))).toEqual({ fileId: "a", base: 3, revision: 4 });
+  expect(place({ basedOn: "a3" }, ["a1"], mine(1))).toEqual({ fileId: "a", base: 3, revision: 4 });
+  // What its owner chose wins over the newest, over the model, and over work of this reply that began elsewhere.
+  expect(() => place({ basedOn: "a2" }, ["a1"])).toThrow(/chose Pricing.xlsx version 1/);
+  expect(() => place({ basedOn: "a3" }, ["a1"], mine(2))).toThrow(VersionError);
+  expect(place({ name: "Pricing.xlsx" }, ["a1"], mine(2))).toEqual({ fileId: "a", base: 1, revision: 4 });
 });
 
 it("previews within its limits, and says what it left out", () => {
@@ -119,6 +157,13 @@ it("previews within its limits, and says what it left out", () => {
   expect(grid.sheets[0]!.rows[0]![1]).toHaveLength(limits.PREVIEWS.cellCharacters);
   expect(grid.sheets[1]).toMatchObject({ name: "Secret", hidden: true });
   expect(read("a.csv", Buffer.from("a;b\n1;2"))).toMatchObject({ sheets: [{ rows: [["a", "b"], ["1", "2"]] }] });
+  expect(read("a.csv", Buffer.from("name;price\n1,5;2,5\n3,5;4,5"))).toMatchObject({ sheets: [{ columns: 2, rows: [["name", "price"], ["1,5", "2,5"], ["3,5", "4,5"]] }] });
+  expect(read("a.csv", Buffer.from("a\tb\n1\t2"))).toMatchObject({ sheets: [{ columns: 2 }] });
+  expect(read("a.csv", Buffer.from(`${"x,".repeat(200)}y\n${"z".repeat(5_000)},1`))).toMatchObject({ sheets: [{ columns: limits.PREVIEWS.columns, truncated: true }] });
+  // Cut in the middle of a character and of a record: neither is shown.
+  const long = read("a.csv", Buffer.from("ğ,1\n".repeat(limits.PREVIEWS.scanBytes / 5 + 10)));
+  expect(long).toMatchObject({ sheets: [{ truncated: true }] });
+  expect(JSON.stringify(long)).not.toContain("\ufffd");
   expect(read("a.csv", Buffer.from("a\n" + "1\n".repeat(600)))).toMatchObject({ sheets: [{ truncated: true }] });
   expect(read("a.txt", Buffer.from("x".repeat(200_001)))).toMatchObject({ truncated: true });
   // Marks that reorder text are shown, not obeyed.
