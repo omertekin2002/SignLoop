@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { asksWhatToMake, requestedOutputs, unanswered } from "./deliverables";
 import { REALISTIC_REQUESTS } from "./requests-realistic";
 import { RECHECKED_REQUESTS } from "./requests-rechecked";
+import { THIRD_REVIEW_REQUESTS } from "./requests-third-review";
 import { REVIEWED_REQUESTS, type LabelledRequest } from "./requests-reviewed";
 
 // A false hit marks a good reply as unfinished, so none is allowed. A miss only means that a missing file
@@ -10,6 +11,8 @@ const MISSED = [
   "Redo the invoice with the new VAT rate and send me the PDF.",
   // "Can I get a PDF of the judgment?" is a question about a court. Nothing tells them apart.
   "Can I get a PDF of the final wording?",
+  "Save the table as CSV, and also write up the summary in a Word document.",
+  "Listeyi CSV formatında indirebileceğim şekilde paylaş.",
   "Raporu PDF, ham verileri de Excel olarak hazırla.",
 ];
 
@@ -29,6 +32,7 @@ it.each([
   ["reviewed", REVIEWED_REQUESTS],
   ["realistic", REALISTIC_REQUESTS],
   ["rechecked", RECHECKED_REQUESTS],
+  ["third review's", THIRD_REVIEW_REQUESTS],
 ])("finds no file in the %s requests that was not asked for", (_, requests) => {
   const all = requests.map(read);
   expect(all.filter(({ wrong }) => wrong.length)).toEqual([]);
