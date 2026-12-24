@@ -6,6 +6,7 @@ import {
   currentIdentity,
   enterWorkerScope,
   isWorkerFenced,
+  OWNER_CONTRACT,
 } from "@/lib/chat-runs/runtime-fence";
 import { runTransaction } from "@/lib/chat-runs/store";
 import { isFinished } from "@/lib/chat-runs/types";
@@ -118,7 +119,8 @@ export async function checkpointTurn(
   const save = async (db: Pick<VercelPoolClient, "query">) => {
     const { rows } = await db.query<Saved>(
       `WITH saved AS (UPDATE chat_runs r SET previous_work=work_json, event_seq=event_seq+$3::integer,
-           work_json=jsonb_set($5::jsonb,'{checkpoint,throughSeq}',to_jsonb(event_seq+$3::integer)), ${RENEW}
+           work_json=jsonb_set($5::jsonb,'{checkpoint,throughSeq}',to_jsonb(event_seq+$3::integer)),
+           required_contract=greatest(required_contract,$7::integer), ${RENEW}
          WHERE ${HELD} RETURNING r.id, r.event_seq, r.lease_generation, r.inbox_seq),
        bodies AS (INSERT INTO chat_turn_bodies(run_id,body,digest)
          SELECT saved.id, b.body, b.digest FROM saved, jsonb_to_recordset($6::jsonb) AS b(body text,digest text)
@@ -132,6 +134,7 @@ export async function checkpointTurn(
         JSON.stringify(events),
         JSON.stringify(work),
         JSON.stringify(bodies),
+        work.checkpoint?.pending || work.checkpoint?.deferred ? OWNER_CONTRACT : 0,
       ],
     );
     if (!rows[0]) throw new TurnFencedError();

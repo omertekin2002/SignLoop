@@ -1,5 +1,6 @@
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import type { ModelMessage } from "ai";
+import { OWNER_CONTRACT } from "@/lib/chat-runs/runtime-fence";
 import { cancelOpenActions } from "./approvals";
 import { appendLocked } from "./lease";
 import { TURN_LIMITS } from "./limits";
@@ -29,8 +30,9 @@ export async function addMessage(
   );
   // The two count together: what was asked before this message no longer has its owner's consent.
   await db.query(
-    "UPDATE chat_runs SET inbox_seq=$2,authority_version=authority_version+1 WHERE id=$1",
-    [row.id, seq],
+    `UPDATE chat_runs SET inbox_seq=$2,authority_version=authority_version+1,
+       required_contract=greatest(required_contract,$3::integer) WHERE id=$1`,
+    [row.id, seq, OWNER_CONTRACT],
   );
   await cancelOpenActions(db, row.id);
   return appendLocked(db, row.id, [

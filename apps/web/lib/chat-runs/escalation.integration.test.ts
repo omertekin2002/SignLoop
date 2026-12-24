@@ -261,7 +261,7 @@ database("escalation: a paused reply continued as a background task", () => {
     expect(run.status).toBe("starting");
     expect(run.budget).toBe(60);
     expect(run.contract).toBe(ESCALATION_CONTRACT);
-    expect(TASK_WORKER_CONTRACT).toBe(4);
+    expect(TASK_WORKER_CONTRACT).toBe(5);
     expect(ESCALATION_CONTRACT).toBe(3);
     expect(run.input).toMatchObject({
       text: QUESTION,

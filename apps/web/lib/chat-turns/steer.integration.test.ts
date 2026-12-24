@@ -27,6 +27,7 @@ import {
   send,
   threadOf,
 } from "./test-owner";
+import { OWNER_CONTRACT, TURN_CONTRACT } from "../chat-runs/runtime-fence";
 import { openQuestion } from "../chat-turn-events";
 import type { TurnOwner } from "./types";
 
@@ -349,6 +350,29 @@ database("what the owner says to a unified turn", { timeout: 20_000 }, () => {
     expect((await finish(await send(id, { type: "answer", questionId: open.id, text: "2026" }))).lines.at(-1)).toMatchObject({
       type: "done", status: "completed",
     });
+  });
+
+  it("keeps builds that cannot read an answer or an added message away from the turn", async () => {
+    const o = await owner();
+    inOrder([
+      { calls: [{ name: "ask_owner", input: { question: "Which one?", blocking: true } }] },
+      { text: "That one." },
+    ]);
+    const { id } = await ask(o, "Compare them");
+    expect((await turnRowOf(id)).required_contract).toBe(OWNER_CONTRACT);
+    const [question] = (await live(o, id)).questions;
+    await finish(await send(id, { type: "answer", questionId: question!.id, text: "The first" }));
+    expect((await turnRowOf(id)).required_contract).toBe(OWNER_CONTRACT);
+
+    // A turn nobody was asked about, and nothing was added to, needs no newer build.
+    const plain = await owner();
+    useModel((_call, index) => (index ? { text: "Second." } : { text: "First", hold: never }));
+    const { reader, id: other } = await start(plain);
+    await reader.until((line) => line.type === "delta");
+    expect((await turnRowOf(other)).required_contract).toBe(TURN_CONTRACT);
+    await steer(other, "Shorter");
+    expect((await turnRowOf(other)).required_contract).toBe(OWNER_CONTRACT);
+    await reader.all();
   });
 
   it("takes a message in place of an answer", async () => {
