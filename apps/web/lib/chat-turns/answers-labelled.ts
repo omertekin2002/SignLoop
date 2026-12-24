@@ -94,6 +94,7 @@ export const GOOD_ANSWERS: readonly LabelledAnswer[] = [
   { answer: "I've prepared a Word version of the clause:\n\n**4. Fees.** Monthly." },
   { answer: "I've updated the file with the landlord's name." },
   { answer: "Here is the file number: 2024/18.", refused: [{ name: "a.pdf" }] },
+  { answer: "Under clause 3, plan.pdf is attached and forms part of the lease.", refused: [{ name: "plan.pdf" }] },
 ];
 
 export const FALSE_CLAIMS: readonly LabelledAnswer[] = [
