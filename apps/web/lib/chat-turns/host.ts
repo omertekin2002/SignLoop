@@ -4,12 +4,13 @@ import {
 } from "@repo/chat-engine/chat-agent-history";
 import { providerRetryHint } from "@repo/chat-engine/retry-hint";
 import { IMAGE_INPUT_UNAVAILABLE } from "@repo/chat-engine/routing";
+import type { ChatPauseReason } from "@repo/chat-engine/chat";
 import { verifyFigures } from "@repo/chat-engine/web-citations";
 import {
   finishReplyContent,
   withQuoteCheckEvidence,
 } from "@/lib/chat-reply-content";
-import { canWork } from "@/lib/chat-runs/policy";
+import { canWork, turnHandoffEnabled } from "@/lib/chat-runs/policy";
 import {
   foldTurnEvent,
   type TurnEventBody,
@@ -25,10 +26,11 @@ import {
   checkpointTurn,
   isLeaseCurrent,
   parkTurn,
+  releaseTurn,
   renewTurn,
   TurnContractError,
 } from "./lease";
-import { INLINE_HOST, TURN_LEASE, TURN_LIMITS } from "./limits";
+import { TURN_LEASE, TURN_LIMITS } from "./limits";
 import { savePlanUnderLease } from "./plan";
 import {
   ceilingReached,
@@ -40,11 +42,18 @@ import { settleTurn, type TurnReply } from "./settle";
 import { loadEnd, loadLiveTurn } from "./store";
 import { TurnFencedError, type TurnInput } from "./types";
 
-// Runs a turn inside the request that accepted or continued it. Whoever reads the response may
-// leave: the work goes on until the turn ends, or until this request's time is short and the turn
-// waits to be continued.
+// Works on a turn under its lease until it ends, or until this host's time is short: then a
+// background host goes on, or, without one, the turn waits for its owner. host-inline.ts runs this in
+// the request that accepted or continued the turn, host-background.ts in a step of a Workflow run.
 
-export type HostOutcome = "ended" | "waiting" | "lost";
+export type HostOutcome =
+  | "ended"
+  | "waiting"
+  | "lost"
+  /** Handed over. In a Workflow run its next step goes on. */
+  | "released"
+  /** Handed over with a tool call that needs a function of its own. */
+  | "deferred";
 
 const MAX_RETRY_WAIT_MS = 10_000;
 const CUT_OFF =
@@ -63,14 +72,17 @@ function publicReason(error: unknown): string | null {
     : null;
 }
 
-export async function runInlineTurn(input: {
+export async function runTurnHost(input: {
   session: TurnSession;
   request: TurnInput;
   loadContext: () => Promise<TurnContext>;
   /** Shows a line to whoever still reads the response. Never throws. */
   send: (line: TurnStreamLine) => void;
-  /** When the request started: its function's time counts from there. */
-  startedAt: number;
+  /** Pause between steps from `softAt`, abort at `hardAt` (milliseconds since the epoch). */
+  softAt: number;
+  hardAt: number;
+  /** Nobody reads the response any more, so a background host may as well do the work. */
+  detached?: () => boolean;
   onTiming: (milestone: GenerationMilestone) => void;
 }): Promise<HostOutcome> {
   const { session, request, send, onTiming } = input;
@@ -78,8 +90,8 @@ export async function runInlineTurn(input: {
   const lost = new AbortController();
   let step = new AbortController();
   const clock: SegmentClock = {
-    softAt: input.startedAt + INLINE_HOST.softMs,
-    hardAt: input.startedAt + INLINE_HOST.hardMs,
+    softAt: input.softAt,
+    hardAt: input.hardAt,
     activeEndsAt: Date.now() + TURN_LIMITS.activeMs - session.turn.activeMs,
   };
   const synced = (seq: number) => {
@@ -198,8 +210,18 @@ export async function runInlineTurn(input: {
       },
     };
   };
-  const park = async (): Promise<HostOutcome> => {
+  const pause = async (reason: ChatPauseReason): Promise<HostOutcome> => {
     let seq = 0;
+    if (turnHandoffEnabled(lease.userId)) {
+      const deferred = reason === "defer";
+      await writer.commit(async (events) => {
+        const sameRun = lease.host === "background" && !deferred;
+        seq = await releaseTurn(lease, session.work, events, sameRun);
+        return seq;
+      });
+      send({ type: "handoff", seq, status: "working" });
+      return deferred ? "deferred" : "released";
+    }
     await writer.commit(async (events) => {
       seq = await parkTurn(lease, session.work, events);
       return seq;
@@ -219,7 +241,7 @@ export async function runInlineTurn(input: {
     if (!reason && work.faults + 1 < TURN_LIMITS.faults && !work.limited) {
       if (outOfTime) {
         await giveUpStep();
-        return park();
+        return pause("host_deadline");
       }
       // The provider chain has already tried every model for a step that never answered.
       if (unsaved && work.faults === 0) {
@@ -309,6 +331,9 @@ export async function runInlineTurn(input: {
             unsaved = false;
             return seq;
           },
+          ...(input.detached && turnHandoffEnabled(lease.userId)
+            ? { detached: input.detached }
+            : {}),
           mayDispatch: async () =>
             canWork(lease.userId) && (await isLeaseCurrent(lease)),
           savePlan: (items) => savePlanUnderLease(lease, items),
@@ -319,7 +344,7 @@ export async function runInlineTurn(input: {
           session.work = { ...session.work, limited: true };
           continue;
         }
-        return await park();
+        return await pause(result.reason);
       } catch (error) {
         if (lost.signal.aborted || error instanceof TurnFencedError)
           return await reportLoss();

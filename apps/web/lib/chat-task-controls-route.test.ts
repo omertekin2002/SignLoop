@@ -9,6 +9,11 @@ const { query, recoverTasks } = vi.hoisted(() => ({
 vi.mock("@vercel/postgres", () => ({ sql: { query } }));
 vi.mock("@/lib/server-db", () => ({ ensureSchema: async () => {} }));
 vi.mock("@/lib/chat-runs/dispatch", () => ({ recoverTasks }));
+// Unified turns have their own sweep (lib/chat-turns/handoff.integration.test.ts).
+vi.mock("@/lib/chat-turns/dispatch", () => ({
+  recoverTurns: async () => ({ claimed: 0, started: 0, pruned: 0, backlog: 0, failed: false }),
+  releaseFencedTurns: async () => {},
+}));
 // The real comparison, observed: every bearer must reach it as two 32-byte digests.
 vi.mock("node:crypto", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:crypto")>();

@@ -96,7 +96,11 @@ export function endedTurnResponse(
 export function streamTurn(
   opening: TurnStreamLine,
   quota: AccountQuota | undefined,
-  work: (send: (line: TurnStreamLine) => void) => Promise<void>,
+  work: (
+    send: (line: TurnStreamLine) => void,
+    /** Whether the reader has gone. */
+    gone: () => boolean,
+  ) => Promise<void>,
 ): { response: Response; settled: Promise<void> } {
   const encoder = new TextEncoder();
   let open = true;
@@ -123,7 +127,7 @@ export function streamTurn(
       // Keeps intermediaries from closing a stream that is quiet while the model thinks.
       heartbeat = setInterval(() => write(":\n"), HEARTBEAT_MS);
       heartbeat.unref();
-      void work((value) => write(line(value)))
+      void work((value) => write(line(value)), () => !open)
         .catch((error: unknown) => {
           console.error("Turn host failed", {
             name: error instanceof Error ? error.name : "unknown",

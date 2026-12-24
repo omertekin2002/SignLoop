@@ -144,6 +144,8 @@ export type ChatSegmentOptions = Pick<
   guardExtension: (extension: ChatToolExtension) => ChatToolExtension;
   /** Receives each created file at once, instead of with the finished reply. */
   onFile: (file: GeneratedChatFile) => void;
+  /** Tools only turns have. They go through guardExtension too. */
+  extensions?: ChatToolExtension[];
   savePlan: NonNullable<Parameters<typeof chatPlanExtension>[0]["save"]>;
   privatePlan: boolean;
 };
@@ -285,6 +287,7 @@ async function* bindChatEngine(
             ? [chatDocumentExtension(documents, onFile, options.previousDownloadCount)]
             : []),
           ...(planTools ? [planTools.extension] : []),
+          ...(segment?.extensions ?? []),
         ].map(guard),
         ...(options?.enableImageGeneration
           ? {
@@ -306,6 +309,7 @@ async function* bindChatEngine(
 function segmentEngineOptions({
   guardExtension: _guard,
   onFile: _onFile,
+  extensions: _extensions,
   savePlan: _savePlan,
   privatePlan: _privatePlan,
   ...engine

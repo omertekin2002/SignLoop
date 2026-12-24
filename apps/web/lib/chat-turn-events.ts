@@ -29,9 +29,22 @@ export type TurnToolActivity = ChatToolActivity & {
   refused?: RefusedRequest;
 };
 
+/** Why a turn waits. `handoff_off`: for its owner's Continue. The others end by themselves:
+ * `allowance` when the day's background allowance is renewed, `capacity` when a slot is free. */
+export const WAIT_REASONS = ["handoff_off", "allowance", "capacity"] as const;
+export type WaitReason = (typeof WAIT_REASONS)[number];
+
 /** Events of later phases (cells, files' versions, approvals, steers) join with their first writer. */
 export type TurnEventBody =
-  | { type: "status"; status: RunStatus; label: string }
+  | {
+      type: "status";
+      status: RunStatus;
+      label: string;
+      /** With `waiting`. Absent means handoff_off. */
+      reason?: WaitReason;
+      /** When it goes on by itself, if that is known. */
+      resumeAt?: string;
+    }
   | ({ type: "effort" } & EffortEntry)
   | { type: "delta"; step: number; text: string }
   /** The step ended. Text of a step that called tools is commentary, not the answer. */
@@ -73,8 +86,10 @@ export type LiveTurn = {
   turnId: string;
   userMessageId: string;
   status: RunStatus;
-  /** Why a waiting turn waits. `interrupted`: its host is gone and nothing runs it now. */
-  waitReason?: "handoff_off" | "interrupted";
+  /** Why a waiting turn waits. `interrupted`: its host is gone and nothing will resume it by itself. */
+  waitReason?: WaitReason | "interrupted";
+  /** When an `allowance` wait ends. */
+  resumeAt?: string;
   lastSeq: number;
   segment: number;
   startedAt: string;
@@ -110,9 +125,14 @@ const TURN_IMAGE =
 export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
   switch (event.type) {
     case "status": {
-      const { waitReason: _over, ...rest } = turn;
+      const { waitReason: _over, resumeAt: _then, ...rest } = turn;
       return event.status === "waiting"
-        ? { ...rest, status: event.status, waitReason: "handoff_off" }
+        ? {
+            ...rest,
+            status: event.status,
+            waitReason: event.reason ?? "handoff_off",
+            ...(event.resumeAt ? { resumeAt: event.resumeAt } : {}),
+          }
         : { ...rest, status: event.status };
     }
     case "effort": {
@@ -185,7 +205,7 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
     case "host":
       return { ...turn, segment: event.segment };
     case "done": {
-      const { waitReason: _over, ...rest } = turn;
+      const { waitReason: _over, resumeAt: _then, ...rest } = turn;
       return { ...rest, status: event.status };
     }
     default:

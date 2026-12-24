@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
-import type { TurnEventBody } from "@/lib/chat-turn-events";
+import type { TurnEventBody, WaitReason } from "@/lib/chat-turn-events";
 import {
   currentIdentity,
   enterWorkerScope,
@@ -16,11 +16,18 @@ import {
 import { ensureSchema } from "@/lib/server-db";
 import type { StoredBody } from "./bodies";
 import { rewindTo } from "./fold";
-import { INLINE_HOST, TURN_ADMISSION, TURN_LEASE } from "./limits";
+import {
+  BACKGROUND_HOST,
+  INLINE_HOST,
+  TURN_ADMISSION,
+  TURN_DISPATCH,
+  TURN_LEASE,
+} from "./limits";
 import { lockTurn } from "./store";
 import {
   TurnError,
   TurnFencedError,
+  type TurnHost,
   type TurnLease,
   type TurnRow,
   type TurnWork,
@@ -29,8 +36,8 @@ import {
 // Who may advance a turn. A host writes only under its own generation, while its lease has not run
 // out and the turn has not ended, so a host that was stopped, replaced or cut off changes nothing.
 
-/** `$1` is the run and `$2` the generation. A request host has no Workflow run to match. */
-const HELD = `r.id=$1 AND r.lease_generation=$2 AND r.host='request' AND r.lease_until>clock_timestamp()
+/** `$1` is the run and `$2` the generation, which every takeover raises. */
+const HELD = `r.id=$1 AND r.lease_generation=$2 AND r.lease_until>clock_timestamp()
   AND r.completed_at IS NULL AND r.runtime_version>=4`;
 const RENEW = `lease_until=clock_timestamp()+${TURN_LEASE.seconds}*interval '1 second',
   recover_at=clock_timestamp()+${TURN_LEASE.seconds + TURN_LEASE.graceSeconds}*interval '1 second'`;
@@ -194,9 +201,40 @@ export async function lockHeldTurn(db: VercelPoolClient, lease: TurnLease) {
 }
 
 /**
- * Stop working on a turn without ending it. Its clock stops, its slot is free, and it stays until
- * its owner continues or stops it.
+ * Make a turn wait, under its lock. Its clock stops, or stays stopped from when its last host did.
+ * Without a time to wake at it stays until its owner continues or stops it.
  */
+export async function waitLocked(
+  db: VercelPoolClient,
+  row: TurnRow,
+  work: TurnWork,
+  wait: { reason: WaitReason; wakeAt?: Date },
+  events: readonly TurnEventBody[] = [],
+): Promise<number> {
+  const { reason, wakeAt } = wait;
+  await db.query(
+    `UPDATE chat_runs SET status='waiting',wait_reason=$3,
+       frozen_at=coalesce(frozen_at,least(lease_until,clock_timestamp()),clock_timestamp()),
+       next_wake_at=$4::timestamptz,recover_at=$4::timestamptz,delivery_until=NULL,delivery_attempts=0,
+       lease_until=NULL,slot_token=NULL,work_json=$2,state_version=state_version+1,
+       last_message='Waiting to continue' WHERE id=$1`,
+    [row.id, JSON.stringify(work), reason, wakeAt?.toISOString() ?? "infinity"],
+  );
+  return appendLocked(db, row.id, [
+    ...events,
+    {
+      type: "status",
+      status: "waiting",
+      label: "Waiting to continue",
+      reason,
+      ...(reason === "allowance" && wakeAt
+        ? { resumeAt: wakeAt.toISOString() }
+        : {}),
+    },
+  ]);
+}
+
+/** The host stops working on its turn without ending it; its owner continues or stops it. */
 export async function parkTurn(
   lease: TurnLease,
   work: TurnWork,
@@ -205,16 +243,32 @@ export async function parkTurn(
   return runTransaction(async (db) => {
     const row = await lockHeldTurn(db, lease);
     await closeAttempt(db, row, "saved", work.usage);
+    return waitLocked(db, row, work, { reason: "handoff_off" }, events);
+  });
+}
+
+/**
+ * The host stops here and a background host goes on: the next step of the same Workflow run
+ * (`sameRun`), or whichever run dispatchTurn starts. The lease ends now instead of being cleared,
+ * because the turn's clock stops where it does.
+ */
+export async function releaseTurn(
+  lease: TurnLease,
+  work: TurnWork,
+  events: readonly TurnEventBody[],
+  sameRun: boolean,
+): Promise<number> {
+  return runTransaction(async (db) => {
+    const row = await lockHeldTurn(db, lease);
+    // The next step takes over this one's slot, so another waiting turn cannot push it out halfway.
+    await closeAttempt(db, sameRun ? { ...row, slot: null } : row, "saved", work.usage);
     await db.query(
-      `UPDATE chat_runs SET status='waiting',wait_reason='handoff_off',frozen_at=clock_timestamp(),
-         next_wake_at='infinity',recover_at='infinity',lease_until=NULL,slot_token=NULL,
-         work_json=$2,state_version=state_version+1,last_message='Waiting to continue' WHERE id=$1`,
-      [row.id, JSON.stringify(work)],
+      `UPDATE chat_runs SET host='background',lease_until=clock_timestamp(),
+         recover_at=clock_timestamp()+$3::integer*interval '1 second',work_json=$2,
+         state_version=state_version+1 WHERE id=$1`,
+      [row.id, JSON.stringify(work), sameRun ? TURN_DISPATCH.claimSeconds : 0],
     );
-    return appendLocked(db, row.id, [
-      ...events,
-      { type: "status", status: "waiting", label: "Waiting to continue" },
-    ]);
+    return events.length ? appendLocked(db, row.id, events) : row.lastSeq;
   });
 }
 
@@ -223,6 +277,7 @@ export async function claimTurnSlot(
   db: VercelPoolClient,
   userId: string,
   token: string,
+  host: TurnHost = "request",
 ): Promise<AdmissionRejection | null> {
   const limits = admissionLimits(userId);
   const { rows } = await db.query<{
@@ -233,14 +288,15 @@ export async function claimTurnSlot(
     own: number;
   }>(
     `SELECT admitted, own, db_now AS now, own_slot_frees_at AS "ownFreesAt", any_slot_frees_at AS "anyFreesAt"
-     FROM claim_chat_turn_slot($1::text,$2::uuid,$3::integer,false,$4::integer,$5::integer,$6::integer)`,
+     FROM claim_chat_turn_slot($1::text,$2::uuid,$3::integer,$7::boolean,$4::integer,$5::integer,$6::integer)`,
     [
       limits.principal,
       token,
-      INLINE_HOST.slotSeconds,
+      (host === "background" ? BACKGROUND_HOST : INLINE_HOST).slotSeconds,
       TURN_ADMISSION.accountSlots,
       limits.globalConcurrency,
       TURN_ADMISSION.backgroundSlots,
+      host === "background",
     ],
   );
   const slot = rows[0]!;
@@ -274,15 +330,20 @@ export async function openAttempt(
     });
 }
 
+/** Events claimTurn writes, all after the row it was given. */
+export const CLAIM_EVENTS = 3;
+
 /**
- * Take over a turn that waits, or whose host was lost, for a new request. The caller holds its lock
+ * Take over a turn that waits, was handed over, or whose host was lost. The caller holds its lock
  * and has checked that it may run. Work done after the last checkpoint is dropped: its events stay,
- * followed by a rewind, and its tool calls stay counted, because they may have been made.
+ * followed by a rewind, and its tool calls stay counted, because they may have been made. A request
+ * takes the turn away from any Workflow run that was started for it.
  */
 export async function claimTurn(
   db: VercelPoolClient,
   row: TurnRow,
   work: TurnWork,
+  host: TurnHost,
 ): Promise<TurnLease> {
   const identity = currentIdentity();
   await enterWorkerScope(db, identity);
@@ -293,17 +354,19 @@ export async function claimTurn(
   await db.query(
     `UPDATE chat_runs SET status='working',wait_reason=NULL,
        deadline_at=deadline_at+(clock_timestamp()-coalesce(frozen_at,least(lease_until,clock_timestamp()),clock_timestamp())),
-       frozen_at=NULL,segment=$2,lease_generation=$3,slot_token=$4,next_wake_at=clock_timestamp(),${RENEW},
+       frozen_at=NULL,host=$6,delivery_until=NULL,delivery_attempts=0,
+       dispatch_key=CASE WHEN $6='request' THEN gen_random_uuid() ELSE dispatch_key END,
+       workflow_id=CASE WHEN $6='request' THEN NULL ELSE workflow_id END,segment=$2,lease_generation=$3,slot_token=$4,next_wake_at=clock_timestamp(),${RENEW},
        work_json=$5,state_version=state_version+1,last_message='Working' WHERE id=$1`,
-    [row.id, segment, generation, slot, JSON.stringify(work)],
+    [row.id, segment, generation, slot, JSON.stringify(work), host],
   );
   await openAttempt(db, row.id, generation);
   await appendLocked(db, row.id, [
     rewindTo(work.checkpoint),
-    { type: "host", host: "request", segment },
+    { type: "host", host, segment },
     { type: "status", status: "working", label: "Working" },
   ]);
-  const refused = await claimTurnSlot(db, row.userId, slot);
+  const refused = await claimTurnSlot(db, row.userId, slot, host);
   if (refused) throw new TurnError("busy", refused);
   return {
     id: row.id,
@@ -313,18 +376,21 @@ export async function claimTurn(
     generation,
     segment,
     slot,
+    host,
     identity,
   };
 }
 
-/** Calls made after the last checkpoint: they may have reached their service, so they are spent. */
+/** Calls the last host made after its last checkpoint: they may have reached their service, so they
+ * are spent. Those of earlier hosts were counted when this one took over. */
 export async function uncertainCalls(
   db: VercelPoolClient,
   row: TurnRow,
 ): Promise<Record<string, number>> {
   const { rows } = await db.query<{ tool: string; n: number }>(
     `SELECT body#>>'{activity,tool}' AS tool, count(DISTINCT body#>>'{activity,id}')::integer AS n
-     FROM chat_turn_events WHERE run_id=$1 AND kind='tool' AND seq>$2 GROUP BY 1`,
+     FROM chat_turn_events WHERE run_id=$1 AND kind='tool' AND seq>greatest($2::integer,
+       (SELECT max(seq) FROM chat_turn_events WHERE run_id=$1 AND kind='host')) GROUP BY 1`,
     [row.id, row.work.checkpoint?.throughSeq ?? 0],
   );
   return Object.fromEntries(rows.map(({ tool, n }) => [tool, n]));

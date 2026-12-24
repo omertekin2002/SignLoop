@@ -1,19 +1,25 @@
 import { sql } from "@vercel/postgres";
+import { turnHandoffEnabled } from "@/lib/chat-runs/policy";
 import { eventHeaders, missingRun } from "@/lib/chat-runs/http";
 import { ensureSchema } from "@/lib/server-db";
 import type { TurnEvent, TurnFollowLine } from "@/lib/chat-turn-events";
-import { HEARTBEAT_MS, TURN_FOLLOW } from "./limits";
+import { TURN_DUE } from "./due";
+import { HEARTBEAT_MS, TURN_DISPATCH, TURN_FOLLOW } from "./limits";
 
-// A viewer's stream of a turn that another request works on. It only reads: it holds no lease, slot
-// or transaction, and may leave between any two events.
+// A viewer's stream of a turn that something else works on. It holds no lease, slot or transaction,
+// and may leave between any two events. It reads, and starts a background host for a turn it finds due.
 
 type Batch = {
   lastSeq: number;
   finished: boolean;
-  /** The turn waits for its owner, or its host is gone. */
+  /** The turn waits, or its host is gone. */
   waiting: boolean;
+  /** It waits for a slot, which other work is about to free. */
+  soon: boolean;
   /** Its status still says it is being worked on, but its host is gone. */
   abandoned: boolean;
+  /** A background host should go on with it now. */
+  due: boolean;
   events: TurnEvent[];
 };
 
@@ -39,6 +45,7 @@ export async function readTurnEvents(
   const { rows } = await sql.query<Batch>(
     `SELECT r.event_seq AS "lastSeq", r.completed_at IS NOT NULL AS finished,
        r.status='waiting' OR s.abandoned AS waiting, s.abandoned,
+       coalesce(r.wait_reason='capacity',false) AS soon, (${TURN_DUE}) AS due,
        (SELECT coalesce(jsonb_agg(e.body || jsonb_build_object('type', e.kind, 'seq', e.seq) ORDER BY e.seq), '[]')
         FROM (SELECT seq, kind, body FROM chat_turn_events WHERE run_id=r.id AND seq>$3 ORDER BY seq LIMIT $4) e) AS events
      FROM chat_runs r JOIN chat_threads t ON t.id=r.thread_id
@@ -59,10 +66,18 @@ function isContinuous(batch: Batch, after: number): boolean {
   );
 }
 
+/** How long to leave a turn alone that has waited for `quiet` reads without news. */
+export const waitingPause = (quiet: number) =>
+  Math.min(
+    TURN_FOLLOW.maxWaitingPollMs,
+    TURN_FOLLOW.waitingPollMs * 2 ** quiet,
+  );
+
 /**
  * Stream every event after `after`, then new ones as they are saved. The stream ends with the turn,
- * with `resync` when the reader must load the turn again, or before the function's time runs out,
- * when the reader connects again from its last event.
+ * with `resync` when the reader must load the turn again, before the function's time runs out, when
+ * the reader connects again from its last event, or once a waiting turn has been quiet for a while,
+ * when the reader asks again later.
  */
 export async function followTurnResponse(
   userId: string,
@@ -84,6 +99,11 @@ export async function followTurnResponse(
       let batch: Batch | null = first;
       let wroteAt = 0;
       let abandoned = false;
+      let quiet = 0;
+      let quietSince = 0;
+      let wokenUntil = 0;
+      // Without background work a lost turn stays lost until its owner continues it.
+      const recovers = turnHandoffEnabled(userId);
       try {
         for (;;) {
           if (!batch || !isContinuous(batch, after)) {
@@ -94,10 +114,28 @@ export async function followTurnResponse(
           after = batch.events.at(-1)?.seq ?? after;
           const behind = after < batch.lastSeq;
           // A host that is lost writes no event about it.
-          if (!behind && batch.abandoned && !abandoned)
-            send({ type: "interrupted" });
-          if (!behind) abandoned = batch.abandoned;
+          const lost = batch.abandoned && !recovers;
+          if (!behind && lost && !abandoned) send({ type: "interrupted" });
+          if (!behind) abandoned = lost;
           if (batch.finished && !behind) break;
+          // The claim in there lets one viewer through per delivery window. It is never due for a
+          // turn that only its owner can continue.
+          if (batch.due && (recovers || !batch.abandoned)) {
+            await (await import("./dispatch")).dispatchTurn(id);
+            wokenUntil = Date.now() + TURN_DISPATCH.deliverySeconds * 1000;
+          }
+          const waiting =
+            batch.waiting &&
+            (!batch.abandoned || lost) &&
+            Date.now() >= wokenUntil;
+          if (!waiting || batch.events.length) {
+            quiet = 0;
+            quietSince = Date.now();
+          } else if (
+            !batch.soon &&
+            Date.now() - quietSince >= TURN_FOLLOW.waitingStreamMs
+          )
+            break;
           if (batch.events.length) wroteAt = Date.now();
           else if (Date.now() - wroteAt >= HEARTBEAT_MS) {
             // The first one also sends the headers when there is nothing to show yet.
@@ -106,7 +144,7 @@ export async function followTurnResponse(
           }
           if (!behind)
             await pause(
-              batch.waiting ? TURN_FOLLOW.waitingPollMs : TURN_FOLLOW.pollMs,
+              waiting ? waitingPause(quiet++) : TURN_FOLLOW.pollMs,
               signal,
             );
           if (signal.aborted) break;

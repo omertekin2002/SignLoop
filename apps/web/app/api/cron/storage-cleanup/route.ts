@@ -62,6 +62,19 @@ async function recoverChatTasks() {
   }
 }
 
+/** The same for unified turns, which also deletes the event logs of finished ones. Nothing to do
+ * adds nothing to the answer. */
+async function recoverChatTurns() {
+  try {
+    const { recoverTurns } = await import("@/lib/chat-turns/dispatch");
+    const { failed: _failed, ...counts } = await recoverTurns(RECOVERY_BUDGET);
+    return Object.values(counts).some(Boolean) ? { turns: counts } : {};
+  } catch {
+    console.error("Daily maintenance: chat turn recovery failed.");
+    return {};
+  }
+}
+
 /** Production keeps development machines, which claim task work as "local", fenced
  * (docs/agent-loop-runbook.md). It writes only when the fence is missing. Without its own
  * deployment ID production would claim as "local" too, so it then fences nothing. */
@@ -85,10 +98,12 @@ export async function GET(request: Request): Promise<Response> {
     return new Response("Unauthorized", { status: 401 });
   }
 
-  const recovery = recoverChatTasks().then(async (counts) => {
-    await keepLocalWorkersFenced();
-    return counts;
-  });
+  const recovery = Promise.all([recoverChatTasks(), recoverChatTurns()]).then(
+    async ([tasks, turns]) => {
+      await keepLocalWorkersFenced();
+      return { ...tasks, ...turns };
+    },
+  );
   // A storage failure still fails the call, once the sweep has finished.
   const [storage] = await Promise.allSettled([cleanStorage(), recovery]);
   if (storage.status === "rejected") throw storage.reason;

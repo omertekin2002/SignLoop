@@ -20,12 +20,19 @@ type FoldedRow = Pick<
   | "startedAt"
   | "activeMs"
   | "leaseLive"
-> & { checkpoint: Omit<TurnCheckpoint, "steps" | "state"> | null };
+> & {
+  waitReason?: TurnRow["waitReason"];
+  resumeAt?: string | null;
+  /** Background work is on, so a turn between two hosts goes on by itself. */
+  recovers?: boolean;
+  checkpoint: Omit<TurnCheckpoint, "steps" | "state"> | null;
+};
 
 export function turnFromCheckpoint(row: FoldedRow): LiveTurn {
   const saved = row.checkpoint;
   // A turn that should be running but whose host is gone waits for its owner to continue it.
-  const abandoned = row.status === "working" && !row.leaseLive;
+  const abandoned =
+    row.status === "working" && !row.leaseLive && !row.recovers;
   return {
     runId: row.id,
     turnId: row.turnId,
@@ -34,7 +41,12 @@ export function turnFromCheckpoint(row: FoldedRow): LiveTurn {
     ...(abandoned
       ? { waitReason: "interrupted" as const }
       : row.status === "waiting"
-        ? { waitReason: "handoff_off" as const }
+        ? {
+            waitReason: row.waitReason ?? ("handoff_off" as const),
+            ...(row.resumeAt
+              ? { resumeAt: new Date(row.resumeAt).toISOString() }
+              : {}),
+          }
         : {}),
     lastSeq: saved?.throughSeq ?? 0,
     segment: row.segment,
@@ -62,11 +74,12 @@ export function foldLiveTurn(
     start,
   );
   // The row says how the turn stands now; its status events say how it got there.
-  const { waitReason: _folded, ...rest } = folded;
+  const { waitReason: _folded, resumeAt: _then, ...rest } = folded;
   return {
     ...rest,
     status: start.status,
     ...(start.waitReason ? { waitReason: start.waitReason } : {}),
+    ...(start.resumeAt ? { resumeAt: start.resumeAt } : {}),
   };
 }
 

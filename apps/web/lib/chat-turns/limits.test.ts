@@ -2,10 +2,15 @@ import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 import {
+  BACKGROUND_HOST,
   EVENT_FLUSH_MS,
+  EVENT_RETENTION_SECONDS,
   HEARTBEAT_MS,
   INLINE_HOST,
+  MAX_DEFERRED_MS,
   TURN_ADMISSION,
+  TURN_DISPATCH,
+  TURN_FOLLOW,
   TURN_LEASE,
   TURN_LIMITS,
   TURN_REPLAY,
@@ -22,8 +27,13 @@ const VALUES = new Map<string, number>([
   ...flat("TURN_REPLAY", TURN_REPLAY),
   ...flat("TURN_ADMISSION", TURN_ADMISSION),
   ...flat("INLINE_HOST", INLINE_HOST),
+  ...flat("BACKGROUND_HOST", BACKGROUND_HOST),
+  ...flat("TURN_DISPATCH", TURN_DISPATCH),
+  ...flat("TURN_FOLLOW", TURN_FOLLOW),
   ...flat("TURN_LEASE", TURN_LEASE),
   ["WRAP_UP_AT", WRAP_UP_AT],
+  ["MAX_DEFERRED_MS", MAX_DEFERRED_MS],
+  ["EVENT_RETENTION_SECONDS", EVENT_RETENTION_SECONDS],
   ["EVENT_FLUSH_MS", EVENT_FLUSH_MS],
   ["HEARTBEAT_MS", HEARTBEAT_MS],
 ]);
@@ -44,5 +54,13 @@ it("leaves the request time to save and end before the function does", () => {
     expect(INLINE_HOST.hardMs + 20_000).toBeLessThanOrEqual(seconds * 1_000);
   expect(INLINE_HOST.slotSeconds).toBeGreaterThan(chatDuration);
   expect(TURN_LEASE.seconds).toBe(LEASE_SECONDS);
+  const { functionMs, softReserveMs, hardReserveMs, slotSeconds } = BACKGROUND_HOST;
+  expect(functionMs).toBe(chatDuration * 1_000);
+  expect(softReserveMs).toBeGreaterThan(hardReserveMs);
+  expect(hardReserveMs).toBeGreaterThanOrEqual(20_000);
+  expect(slotSeconds * 1_000).toBeGreaterThan(functionMs);
+  // A fresh background host has room for the longest call another host may put off.
+  expect(MAX_DEFERRED_MS).toBeLessThan(functionMs - hardReserveMs);
+  expect(TURN_FOLLOW.streamMs).toBeLessThan(chatDuration * 1_000);
   expect(TURN_LEASE.renewMs * 3).toBeLessThan(TURN_LEASE.seconds * 1_000);
 });

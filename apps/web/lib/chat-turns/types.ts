@@ -10,6 +10,7 @@ import type {
   EffortLevel,
   TurnCommentary,
   TurnToolActivity,
+  WaitReason,
 } from "@/lib/chat-turn-events";
 
 export type TurnOwner = { userId: string; threadId: string };
@@ -81,7 +82,12 @@ export type TurnCheckpoint = {
   provider: string;
   /** The last event this checkpoint includes. */
   throughSeq: number;
+  /** Calls of the last step that did not fit its host, in order. They run before the next model call
+   * and take the place of their placeholder results. */
+  deferred?: DeferredCall[];
 };
+
+export type DeferredCall = { callId: string; tool: string; input: unknown };
 
 /** chat_runs.work_json of a unified turn. */
 export type TurnWork = {
@@ -126,8 +132,12 @@ export type TurnLease = TurnOwner & {
   generation: number;
   segment: number;
   slot: string;
+  host: TurnHost;
   identity: ClaimIdentity;
 };
+
+/** Where a turn's segment runs: in the request that sent or continued it, or in a Workflow step. */
+export type TurnHost = "request" | "background";
 
 /** A turn as loaded under its lock or for its owner. */
 export type TurnRow = TurnOwner & {
@@ -143,10 +153,15 @@ export type TurnRow = TurnOwner & {
   generation: number;
   slot: string | null;
   leaseLive: boolean;
+  host: TurnHost;
+  /** The last host stopped without saying so: its lease ran out before it saved, paused or ended. */
+  lost: boolean;
+  dispatchKey: string;
+  workflowId: string | null;
   lastSeq: number;
   commandSeq: number;
   inboxSeq: number;
-  waitReason: string | null;
+  waitReason: WaitReason | null;
   startedAt: Date;
   /** Active time used, frozen while the turn waits. */
   activeMs: number;

@@ -34,6 +34,11 @@ vi.mock("./compute/cleanup", () => ({ reclaimSandboxes: vi.fn() }));
 const db = vi.hoisted(() => ({ query: vi.fn() }));
 vi.mock("@vercel/postgres", () => ({ sql: db }));
 vi.mock("@/lib/server-db", () => ({ ensureSchema: vi.fn() }));
+// Unified turns have their own sweep (lib/chat-turns/handoff.integration.test.ts).
+vi.mock("@/lib/chat-turns/dispatch", () => ({
+  recoverTurns: async () => ({ claimed: 0, started: 0, pruned: 0, backlog: 0, failed: false }),
+  releaseFencedTurns: async () => {},
+}));
 const store = vi.hoisted(() => ({
   claimDispatches: vi.fn(),
   confirmDispatch: vi.fn(),

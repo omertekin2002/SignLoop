@@ -78,6 +78,8 @@ import {
   type TurnReplyStream,
 } from "@/lib/chat-turn-client";
 import {
+  AUTO_WAIT_ANNOUNCEMENT,
+  needsContinue,
   liveTurnView,
   pendingTurnView,
   PHASE_ANNOUNCEMENTS,
@@ -1063,7 +1065,9 @@ export function ChatTurnPanel({
       return "Conversation history is loading. Sending is disabled until it finishes.";
     if (live.connection) return live.connection;
     if (shown?.turn.status === "waiting")
-      return "This reply waits for you to continue or stop it.";
+      return needsContinue(shown.turn)
+        ? "This reply waits for you to continue or stop it."
+        : "This reply goes on by itself, also if you leave. You can stop it.";
     if (shown)
       return (
         (steps
@@ -1241,6 +1245,7 @@ function TurnAnnouncer({
   const followed = useRef(false);
   const [announcement, setAnnouncement] = useState("");
   const phase = view ? turnPhase(view) : null;
+  const needsPress = !view || needsContinue(view);
   const inRequest = Boolean(reply);
   const lastStatus = last?.role === "assistant" ? last.turn?.status : undefined;
   const lastPaused = Boolean(last?.paused);
@@ -1257,7 +1262,11 @@ function TurnAnnouncer({
     }
     if (phase) {
       followed.current = true;
-      setAnnouncement(PHASE_ANNOUNCEMENTS[phase]);
+      setAnnouncement(
+        phase === "waiting" && !needsPress
+          ? AUTO_WAIT_ANNOUNCEMENT
+          : PHASE_ANNOUNCEMENTS[phase],
+      );
     } else if (inRequest) followed.current = true;
     else if (followed.current) {
       followed.current = false;
@@ -1281,7 +1290,7 @@ function TurnAnnouncer({
                   : PHASE_ANNOUNCEMENTS.completed,
       );
     }
-  }, [inRequest, lastAsks, lastBroken, lastPaused, lastStatus, phase, threadId]);
+  }, [inRequest, lastAsks, lastBroken, lastPaused, lastStatus, needsPress, phase, threadId]);
   return (
     <div role="status" aria-live="polite" className="sr-only">
       {announcement}

@@ -1,15 +1,18 @@
 import type { VercelPoolClient } from "@vercel/postgres";
 import { z } from "zod";
-import { parseContractEvidence } from "@/lib/contract-evidence";
-import { canWork, turnsEnabled } from "@/lib/chat-runs/policy";
+import {
+  canWork,
+  turnHandoffEnabled,
+  turnsEnabled,
+} from "@/lib/chat-runs/policy";
 import { canonicalDigest, runTransaction } from "@/lib/chat-runs/store";
 import { isFinished, type RunStatus } from "@/lib/chat-runs/types";
 import { isRecord } from "@/lib/utils";
-import { CONTRACT_TEXT_REVISION } from "@/lib/server-db";
 import { acceptInTransaction, type AcceptedTurn } from "./accept";
-import { claimTurn, uncertainCalls } from "./lease";
+import { claimTurn } from "./lease";
 import { LIVE_TURN_SQL, parseLiveTurn } from "./live";
 import { KEEP_WORKING_TEXT } from "./note";
+import { workToResume } from "./resume";
 import { settleInTransaction } from "./settle";
 import { findRun, lockTurn } from "./store";
 import {
@@ -101,28 +104,15 @@ export async function stopTurn(
   });
 }
 
-/** Whether every contract the saved work quotes still has the text it was read from. */
-async function evidenceIsCurrent(db: VercelPoolClient, row: TurnRow) {
-  const refs = parseContractEvidence(
-    row.work.checkpoint?.state.contractEvidence ?? [],
-  );
-  if (!refs) return false;
-  if (!refs.length) return true;
-  const { rows } = await db.query<{ id: string; revision: string }>(
-    `SELECT id, ${CONTRACT_TEXT_REVISION} AS revision FROM contracts
-     WHERE user_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR SHARE`,
-    [row.userId, refs.map(({ id }) => id)],
-  );
-  const current = new Map(rows.map((item) => [item.id, item.revision]));
-  return refs.every(({ id, revision }) => current.get(id) === revision);
-}
-
 export type Continued =
   | { kind: "claimed"; lease: TurnLease; row: TurnRow; work: TurnWork }
   /** Something already runs it: this command, an earlier one, or the first request. */
   | { kind: "running"; id: string };
 
-/** Work on a waiting turn again, or on one whose host was lost, from its last saved step. */
+/**
+ * Work on a waiting turn again, or on one whose host was lost, from its last saved step. A turn that
+ * goes on by itself in the background needs no Continue, so an old page's changes nothing.
+ */
 export async function continueTurn(
   userId: string,
   id: string,
@@ -135,30 +125,16 @@ export async function continueTurn(
     if (await wasApplied(db, row, commandId, command))
       return { kind: "running", id };
     if (isFinished(row.status)) throw new TurnError("stale");
-    if (row.leaseLive) return { kind: "running", id };
+    if (
+      row.leaseLive ||
+      (turnHandoffEnabled(userId) &&
+        !(row.status === "waiting" && row.waitReason === "handoff_off"))
+    )
+      return { kind: "running", id };
     if (!canWork(userId)) throw new TurnError("closed");
     await record(db, row, commandId, command);
-    const lostHost = row.status === "working";
-    const spent = await uncertainCalls(db, row);
-    const call = (tool: string) => spent[tool] ?? 0;
-    const { usage } = row.work;
-    let work: TurnWork = {
-      ...row.work,
-      faults: row.work.faults + (lostHost ? 1 : 0),
-      usage: {
-        ...usage,
-        modelCalls:
-          usage.modelCalls + (lostHost && row.work.next === "segment" ? 1 : 0),
-        searches: usage.searches + call("search_web"),
-        pageReads: usage.pageReads + call("read_url"),
-        httpFetches: usage.httpFetches + call("http_get"),
-        images: usage.images + call("generate_image"),
-      },
-    };
-    // Saved work that quotes a contract's old text cannot be used. Answer again from the question.
-    if (!(await evidenceIsCurrent(db, row)))
-      work = { ...work, next: "segment", checkpoint: null, setup: null };
-    return { kind: "claimed", lease: await claimTurn(db, row, work), row, work };
+    const work = await workToResume(db, row);
+    return { kind: "claimed", lease: await claimTurn(db, row, work, "request"), row, work };
   });
 }
 

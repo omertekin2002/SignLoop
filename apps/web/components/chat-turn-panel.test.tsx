@@ -476,6 +476,72 @@ describe("Stop, Continue and Keep working", () => {
     expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
   });
 
+  it.each([
+    ["allowance", /limit for background work is used up\. This reply goes on by itself after \d/],
+    ["capacity", /goes on by itself as soon as another reply has finished/],
+  ] as const)("says why a reply waits (%s) and asks for no click", async (waitReason, words) => {
+    liveChat({ status: "waiting", waitReason, resumeAt: "2099-01-01T00:04:00.000Z" });
+    open();
+    expect(await screen.findByText(words)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(button("Stop")).toBeEnabled();
+    expect(screen.getByText(/also if you leave\. You can stop it/)).toBeVisible();
+    expect(screen.getByText("Reply waiting. It goes on by itself.")).toBeInTheDocument();
+  });
+
+  describe("a waiting reply's page", () => {
+    /** The page's long pauses, in minutes. They pass at once here, or never when `stay`. */
+    function watchPauses(stay = false) {
+      const pauses: number[] = [];
+      const real = globalThis.setTimeout;
+      vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms = 0, ...rest: []) => {
+        // React Query forgets unused data after exactly five minutes.
+        const long = ms >= 60_000 && ms !== 300_000;
+        if (long) pauses.push(ms / 60_000);
+        return real(run, long && !stay ? 1 : ms, ...rest);
+      }) as typeof setTimeout);
+      return pauses;
+    }
+    const closeFollow = async (n: number) => {
+      await waitFor(() => expect(server.follows).toHaveLength(n));
+      server.follows[n - 1]!.stream.close();
+    };
+    afterEach(() => vi.mocked(globalThis.setTimeout).mockRestore());
+
+    it("asks less and less while there is no news", async () => {
+      const pauses = watchPauses();
+      liveChat({ status: "waiting", waitReason: "handoff_off" });
+      open();
+      for (let n = 1; n <= 6; n++) await closeFollow(n);
+      await waitFor(() => expect(pauses).toEqual([1, 2, 4, 8, 15, 15]));
+    });
+
+    it("loads the reply again at once when its place in the log is gone", async () => {
+      const pauses = watchPauses(true);
+      liveChat({ status: "waiting", waitReason: "handoff_off" });
+      open();
+      await waitFor(() => expect(server.follows).toHaveLength(1));
+      const { reads } = server;
+      await send(server.follows[0]!.stream, { type: "resync" });
+      await waitFor(() => expect(server.follows).toHaveLength(2));
+      expect(server.reads).toBeGreaterThan(reads);
+      expect(pauses).toEqual([]);
+    });
+
+    it("asks when the reply goes on, and at once when someone looks again", async () => {
+      const pauses = watchPauses(true);
+      liveChat({ status: "waiting", waitReason: "allowance", resumeAt: new Date(Date.now() + 90_000).toISOString() });
+      open();
+      await closeFollow(1);
+      await waitFor(() => expect(pauses).toHaveLength(1));
+      window.dispatchEvent(new Event("online"));
+      await closeFollow(2);
+      await waitFor(() => expect(pauses).toHaveLength(2));
+      // One minute comes before the 90 seconds. Another look, and it starts from one again.
+      expect(pauses).toEqual([1, 1]);
+    });
+  });
+
   it("says why Continue did not work, on the reply", async () => {
     liveChat({ status: "waiting", waitReason: "interrupted" });
     server.onCommand = () => json({ error: "This reply can't continue right now. Try again later.", code: "closed" }, 409);

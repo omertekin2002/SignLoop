@@ -279,7 +279,7 @@ export async function acceptInTransaction(
   if ("reason" in charged) throw new TurnError("quota", charged);
   return {
     kind: "accepted",
-    lease: { ...owner, id, turnId, generation: 1, segment: 1, slot, identity },
+    lease: { ...owner, id, turnId, generation: 1, segment: 1, slot, host: "request", identity },
     input,
     level,
     startedAt: started[0]!.at,
