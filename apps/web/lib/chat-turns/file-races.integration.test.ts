@@ -1129,6 +1129,13 @@ database("races of shared files", { timeout: 20_000 }, () => {
     expect((await last(o)).turn).toMatchObject({ status: "partial", checks: { open: ["it says that a file is attached, and there is none"] } });
   });
 
+  it("does not take a link that leads nowhere for a file", async () => {
+    const o = await owner();
+    inOrder([{ calls: [python(text("outputs/a.csv", "a\n=1")), share("outputs/a.csv")] }, { text: "[Here](/work/outputs/a.csv)" }]);
+    await ask(o, "Go");
+    expect((await last(o)).turn).toMatchObject({ status: "partial", checks: { open: ["a file it links to is not attached"] } });
+  });
+
   it("counts a chart on the page as handed over, and names one lack once", async () => {
     const o = await owner();
     inOrder([{ calls: [python('display(Image.new("RGB", (40, 30)))')] }, { text: "The chart is attached." }]);

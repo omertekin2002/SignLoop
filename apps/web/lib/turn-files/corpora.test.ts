@@ -48,9 +48,13 @@ it("reads the words around a file's name", () => {
     "Can you give me a chart of accounts clause?",
     "Write a contract for building a deck",
     "Bir grafik tasarım teklifi hazırla",
+    "I need a PDF. Is that what clause 4 says?",
+    "I need a deck.",
+    "I want a PDF of the lease from the landlord.",
     "Write an email with the PDF attached",
   ])
     expect(requestedOutputs([text]), text).toEqual([]);
+  expect(requestedOutputs(["I need a PDF of the final terms."])).toEqual(["pdf"]);
   expect(requestedOutputs(["Make two charts and a PDF"]).sort()).toEqual(["chart", "chart", "pdf"]);
 });
 
