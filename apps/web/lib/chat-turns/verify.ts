@@ -13,7 +13,6 @@ import {
   asksWhatToMake,
   deliverableLabel,
   mentions,
-  provides,
   requestedOutputs,
   sentencesOf,
   unanswered,

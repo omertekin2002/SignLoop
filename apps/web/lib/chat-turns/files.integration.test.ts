@@ -102,7 +102,7 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     expect(reply.turn).not.toHaveProperty("checks");
     const row = await turnRowOf(id);
     expect(row.required_contract).toBe(WORKSPACE_CONTRACT);
-    expect(JSON.stringify(row.work_json)).not.toMatch(/refusedShares|"files":true/);
+    expect(JSON.stringify(row.work_json)).not.toMatch(/refusedContent|"files":true/);
     expect((await db().query("SELECT 1 FROM chat_shared_files WHERE thread_id=$1", [o.threadId])).rowCount).toBe(0);
   });
 
@@ -400,8 +400,8 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     expect(said).toContain("a spreadsheet would run as a formula");
     expect(said.match(/There is no such file/g)).toHaveLength(2);
     expect(lines.some((line) => line.type === "file")).toBe(false);
-    // Refused files stay owed.
-    expect(lines.at(-1)).toMatchObject({ status: "partial" });
+    // The answer says so, and nobody had ordered a file: nothing is owed.
+    expect(lines.at(-1)).toMatchObject({ status: "completed" });
   });
 
   it("shares at most ten files a reply, and the same bytes only once", async () => {

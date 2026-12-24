@@ -22,7 +22,6 @@ it.each([
   const child = spawnSync(process.execPath, ["--max-old-space-size=160", join(folder, "child.mjs"), kind], {
     encoding: "utf8",
     timeout: 20_000,
-    env: { PATH: process.env.PATH, NODE_ENV: "test" } as unknown as NodeJS.ProcessEnv,
   });
   expect({ status: child.status, signal: child.signal }, child.stderr.slice(0, 500)).toEqual({ status: 0, signal: null });
   const result = JSON.parse(child.stdout.trim().split("\n").at(-1)!) as { bytes: number; text: number | string; upload: unknown; preview: unknown };
