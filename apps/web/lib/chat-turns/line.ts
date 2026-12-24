@@ -1,6 +1,6 @@
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import type { TurnCell } from "@/lib/chat-cells";
-import { parseChatDownloads } from "@/lib/chat-files-constants";
+import { parseChatFileInfos, type ChatFileInfo } from "@/lib/chat-files-constants";
 import type { TurnWork } from "./types";
 import { readActions, type TurnAction } from "./approvals";
 
@@ -35,14 +35,14 @@ export async function currentChoices(db: Db, runId: string): Promise<string[]> {
   return rows.map(({ id }) => id);
 }
 
-/** What the next turn takes over from the work of the one it goes on from. */
-export async function owedBy(db: Db, runId: string): Promise<Pick<TurnWork, "refusedShares" | "refusedContent">> {
+/** Files the turn this one goes on from was refused, which stay refused. */
+export async function refusedBefore(db: Db, runId: string): Promise<Pick<TurnWork, "refusedContent">> {
   const { rows } = await db.query<{ work: TurnWork }>("SELECT work_json AS work FROM chat_runs WHERE id=$1", [runId]);
-  const { refusedShares, refusedContent } = rows[0]?.work ?? {};
-  return {
-    ...(refusedShares?.length ? { refusedShares } : {}),
-    ...(refusedContent?.length ? { refusedContent } : {}),
-  };
+  const { refusedContent, consumedInbox } = rows[0]?.work ?? { consumedInbox: 0 };
+  // The new turn has no added messages yet: what was still owed at the end is owed from its start.
+  return refusedContent?.length
+    ? { refusedContent: refusedContent.map((item) => ({ ...item, inbox: item.inbox === consumedInbox ? 0 : -1 })) }
+    : {};
 }
 
 /** What happened in the turns before this one of its line, oldest first. */
@@ -50,11 +50,13 @@ export type Earlier = {
   runs: string[];
   requests: string[];
   actions: TurnAction[];
-  /** Files that their replies delivered. */
-  files: { name: string; family: string }[];
+  /** Files on their replies. One whose reply ended without a check says so (`check`). */
+  files: (ChatFileInfo & { family: string })[];
+  /** Python cells they ran. */
+  cells: number;
   charts: number;
 };
-export const NOTHING_EARLIER: Earlier = { runs: [], requests: [], actions: [], files: [], charts: 0 };
+export const NOTHING_EARLIER: Earlier = { runs: [], requests: [], actions: [], files: [], cells: 0, charts: 0 };
 
 export async function earlierInLine(runId: string): Promise<Earlier> {
   const { rows } = await sql.query<{
@@ -72,7 +74,7 @@ export async function earlierInLine(runId: string): Promise<Earlier> {
      FROM line LEFT JOIN chat_messages m ON m.id=line.assistant_message_id WHERE line.back>0 ORDER BY line.back DESC`,
     [runId],
   );
-  const files = rows.flatMap((row) => parseChatDownloads(row.files)).filter(({ check }) => check !== "unchecked");
+  const files = rows.flatMap((row) => parseChatFileInfos(row.files));
   const { rows: families } = files.length
     ? await sql.query<{ id: string; family: string }>("SELECT id::text AS id, file_id::text AS family FROM chat_files WHERE id=ANY($1::uuid[])", [
         files.map(({ id }) => id),
@@ -84,7 +86,8 @@ export async function earlierInLine(runId: string): Promise<Earlier> {
     requests: rows.flatMap(({ text, added }) => [text, ...added]),
     actions: (await Promise.all(rows.map(({ id }) => readActions(sql, id)))).flat(),
     // One that has been deleted since delivers nothing.
-    files: files.flatMap(({ id, name }) => (familyOf.has(id) ? [{ name, family: familyOf.get(id)! }] : [])),
+    files: files.flatMap((file) => (familyOf.has(file.id) ? [{ ...file, family: familyOf.get(file.id)! }] : [])),
+    cells: rows.reduce((sum, { cells }) => sum + (cells?.length ?? 0), 0),
     charts: rows.reduce(
       (sum, { cells, picture }) =>
         sum + (picture ? 1 : 0) + (cells ?? []).flatMap(({ displays = [] }) => displays.filter(({ kind }) => kind === "image")).length,

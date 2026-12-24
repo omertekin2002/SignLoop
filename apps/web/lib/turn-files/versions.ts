@@ -117,6 +117,8 @@ export type NewVersion = {
   active: boolean;
   /** The version it was changed from, as its maker says. */
   basedOn?: string;
+  /** The version these very bytes were refused for before (RefusedContent). */
+  madeFrom?: string;
   /** Inline bytes, or an object already saved under this id. */
   content: { data: Buffer } | { size: number; digest: string };
 };
@@ -126,15 +128,7 @@ export const FULL = `This chat has reached its limit of ${SHARING.perThread} sha
 /** Why a file cannot become a version, in words the model can act on. */
 export class VersionError extends Error {}
 /** It was made from a version it may not follow. Saying otherwise does not change that. */
-export class BaseError extends VersionError {
-  constructor(
-    message: string,
-    /** Its owner had chosen another version. Otherwise the maker may have named the wrong one by mistake. */
-    readonly chosen: boolean,
-  ) {
-    super(message);
-  }
-}
+export class BaseError extends VersionError {}
 
 const endingOf = (name: string) => extname(name).toLowerCase();
 const sameName = (a: string, b: string) =>
@@ -159,7 +153,7 @@ type Known = {
  */
 export function placeVersion(
   known: readonly Known[],
-  file: { name: string; path: string | null; basedOn?: string },
+  file: { name: string; path: string | null; basedOn?: string; madeFrom?: string },
   /** This reply, with those it goes on from, and what its owner has chosen last of each file. */
   about: { runs: readonly string[]; named: readonly string[] },
 ): { fileId: string; base: number; revision: number } | null {
@@ -180,25 +174,29 @@ export function placeVersion(
     return Boolean(at);
   };
   const from = (base: Known) => ({ fileId: base.fileId, base: base.revision, revision: newest(base.fileId).revision + 1 });
-  if (file.basedOn) {
-    const base = known.find(({ id }) => id === file.basedOn);
+  // Bytes that were refused for their base were made from it, whatever is said of them now: by a link,
+  // another name or another base. Only where nobody chose may the maker have named the wrong one.
+  const first = known.find(({ id }) => id === file.madeFrom);
+  const madeFrom = first && (!file.basedOn || chosen(first.fileId).length) ? first.id : undefined;
+  const again = madeFrom && madeFrom !== file.basedOn ? " This is the content that was refused before. Another name or basedOn does not change what it was made from." : "";
+  const basedOn = madeFrom ?? file.basedOn;
+  if (basedOn) {
+    const base = known.find(({ id }) => id === basedOn);
     if (!base)
       throw new VersionError("basedOn names no file of this chat. Use the id a file was shared or attached with, or leave it out.");
     // A file of another type is a new file, whatever it was made from.
-    if (!alike.includes(base)) return null;
+    if (!alike.includes(base) && !madeFrom) return null;
     const wanted = chosen(base.fileId);
     if (wanted.length && !follows(base))
       throw new BaseError(
-        `The user chose ${wanted.map(({ name, revision, id }) => `${name} version ${revision} (id ${id})`).join(" or ")} for this. Work from that version, not from version ${base.revision}, and share the result with its id as basedOn.`,
-        true,
+        `The user chose ${wanted.map(({ name, revision, id }) => `${name} version ${revision} (id ${id})`).join(" or ")} for this. Work from that version, not from version ${base.revision}, and share the result with its id as basedOn.${again}`,
       );
     const head = newest(base.fileId);
     if (!wanted.length && base.id !== head.id && !own(base))
       throw new BaseError(
         `${base.name} has a newer version ${head.revision} (id ${head.id}), and the user did not ask to go back. Start from that one and share again.`,
-        false,
       );
-    return from(base);
+    return alike.includes(base) ? from(base) : null;
   }
   const atPath = alike.filter(({ path }) => path !== null && path === file.path);
   const byName = alike.filter(({ name }) => sameName(name, file.name));
