@@ -10,7 +10,7 @@ import {
 
 // Retiring a deployment (docs/agent-loop-runbook.md): the operator's controls in
 // chat_task_controls (migration 040), the release of what they refuse, and the drain report
-// (migration 041). Operators reach these only through /api/internal/chat-task-controls or psql.
+// (migrations 041 and 044). Operators reach these only through /api/internal/chat-task-controls or psql.
 
 const deployment = z.string().regex(DEPLOYMENT_ID);
 
@@ -30,7 +30,10 @@ export const TaskControlsChangeSchema = z.strictObject({
 export type TaskControlsChange = z.infer<typeof TaskControlsChangeSchema>;
 
 export type TaskControls = {
+  /** Kinds 1-3. */
   startsOpen: boolean;
+  /** Unified turns (kind 4), from set_chat_turn_controls (migration 044). */
+  turnStartsOpen: boolean;
   minWorkerContract: number;
   drainingDeployments: string[];
   fencedDeployments: string[];
@@ -48,6 +51,7 @@ export type TaskDrainReport = {
     stopping: number;
     waitingOnOwner: number;
     byRequiredContract: Record<string, number>;
+    byRuntimeVersion: Record<string, number>;
     parked: number;
   };
   effects: {
@@ -60,7 +64,12 @@ export type TaskDrainReport = {
   readGroupsUnfolded: number;
   delegationsOpen: number;
   sandboxCleanup: { pending: number; overdue: number };
-  dispatch: { starting: number; due: number };
+  dispatch: {
+    starting: number;
+    /** Kinds 1-3: what the recovery sweep would claim now. */
+    due: number;
+    dueByRuntimeVersion: Record<string, number>;
+  };
   workers: {
     contract: number;
     /** null: claimed by code from before migration 040. */

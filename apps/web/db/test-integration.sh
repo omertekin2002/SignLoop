@@ -2,8 +2,10 @@
 set -euo pipefail
 # Homebrew Postgres aborts at startup when no locale is set; the database encoding is pinned by initdb.
 export LC_ALL=C
+# A suite folder with no suite yet adds nothing.
+shopt -s nullglob
 cd "$(dirname "$0")/.."
-suites=(lib/server-db.integration.test.ts lib/auth-identity.integration.test.ts lib/contract-notes.integration.test.ts lib/clarify-decisions.integration.test.ts lib/contract-revisions.integration.test.ts lib/chat-runs/*.integration.test.ts)
+suites=(lib/server-db.integration.test.ts lib/auth-identity.integration.test.ts lib/contract-notes.integration.test.ts lib/clarify-decisions.integration.test.ts lib/contract-revisions.integration.test.ts lib/chat-runs/*.integration.test.ts lib/chat-turns/*.integration.test.ts lib/python-workspace/*.integration.test.ts)
 # A caller-provided empty database (CI's PostgreSQL service container) replaces the temporary
 # cluster. The suites still refuse anything but localhost/signloop_test and apply the migrations.
 if [[ -n "${SIGNLOOP_TEST_DATABASE_URL:-}" ]]; then
