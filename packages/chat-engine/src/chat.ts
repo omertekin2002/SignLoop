@@ -259,8 +259,13 @@ export type ChatToolExtension = {
   createTools?: (context: ChatToolContext) => ToolSet;
   /** Activity detail for a call to one of `toolNames`. */
   describeInput?: (toolName: string, input: unknown) => string;
-  /** Replayed arguments and results of these tools seed the egress guard. */
-  privateResults?: boolean;
+  /**
+   * Replayed arguments and results of these tools seed the egress guard, and a call makes the turn
+   * private. "reported" is for tools whose results are only sometimes private: a result says so with
+   * `private: true` as its first field, and a running call tells the guard itself. In both cases
+   * addresses in the results never count as shown.
+   */
+  privateResults?: boolean | "reported";
 };
 
 /** search_web's provider settings, and how its results reach the model. */
@@ -544,6 +549,32 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   );
 }
 
+/** Calls of "reported" tools whose replayed result says that it is private, also once it was shortened. */
+function reportedPrivateCalls(
+  messages: readonly ChatMessage[],
+  reportedToolNames: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const calls = new Set<string>();
+  if (!reportedToolNames.size) return calls;
+  for (const message of messages)
+    for (const replayed of message.agentMessages ?? []) {
+      if (replayed.role !== "tool") continue;
+      for (const part of replayed.content) {
+        if (part.type !== "tool-result" || !reportedToolNames.has(part.toolName)) continue;
+        const { output } = part;
+        const isPrivate =
+          output.type === "json"
+            ? isRecord(output.value) && output.value.private === true
+            : output.type === "text"
+              ? output.value.includes('"private":true')
+              : output.type === "content" &&
+                output.value.some((item) => item.type === "text" && item.text.includes('"private":true'));
+        if (isPrivate) calls.add(part.toolCallId);
+      }
+    }
+  return calls;
+}
+
 function collectStrings(value: unknown, into: string[]): string[] {
   if (typeof value === "string") into.push(value);
   else if (Array.isArray(value))
@@ -557,19 +588,24 @@ function collectStrings(value: unknown, into: string[]): string[] {
 export function* replayedPrivateText(
   messages: readonly ChatMessage[],
   privateToolNames: ReadonlySet<string>,
+  /** Further calls that count as private, by id. */
+  privateCalls: ReadonlySet<string> = new Set(),
 ): Generator<string> {
   for (const message of messages)
     for (const replayed of message.agentMessages ?? []) {
       if (replayed.role === "assistant" && Array.isArray(replayed.content)) {
         for (const part of replayed.content)
-          if (part.type === "tool-call" && privateToolNames.has(part.toolName))
+          if (
+            part.type === "tool-call" &&
+            (privateToolNames.has(part.toolName) || privateCalls.has(part.toolCallId))
+          )
             yield* collectStrings(part.input, []);
       }
       if (replayed.role !== "tool") continue;
       for (const part of replayed.content) {
         if (
           part.type !== "tool-result" ||
-          !privateToolNames.has(part.toolName)
+          !(privateToolNames.has(part.toolName) || privateCalls.has(part.toolCallId))
         )
           continue;
         const output = part.output;
@@ -861,13 +897,23 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     extensionFor.has(name);
   const privateToolNames = new Set(
     extensions
-      .filter((extension) => extension.privateResults)
+      .filter((extension) => extension.privateResults === true)
+      .flatMap((extension) => extension.toolNames),
+  );
+  const reportedToolNames = new Set(
+    extensions
+      .filter((extension) => extension.privateResults === "reported")
       .flatMap((extension) => extension.toolNames),
   );
   const toolNoteEntries: ToolNoteEntry[] = [];
   const tools: ToolSet = {};
   const egressGuard = createContractEgressGuard(
-    () => replayedPrivateText(messages, privateToolNames),
+    () =>
+      replayedPrivateText(
+        messages,
+        privateToolNames,
+        reportedPrivateCalls(messages, reportedToolNames),
+      ),
     () => replayedPrivatePhrases(messages, privateToolNames),
   );
   const onEvidence = (text: string) => {
@@ -883,7 +929,10 @@ export async function* generateChatReplyStream<TTool extends string = string>(
   const hasPrivate = () =>
     privateCalled || contractEvidence.size > 0 || egressGuard.hasPrivate();
   if (shownUrls)
-    for (const text of publicTexts(messages, privateToolNames))
+    for (const text of publicTexts(
+      messages,
+      new Set([...privateToolNames, ...reportedToolNames]),
+    ))
       shownUrls.learn(text);
   const onPublicEvidence = (text: string) => {
     onEvidence(text);
