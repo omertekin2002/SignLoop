@@ -169,26 +169,33 @@ database("workspace files", () => {
 
   it("takes no path but a plain one of the workspace's own from a receipt", async () => {
     const turn = await suite.turn();
-    const hostile = [
-      "../etc/passwd", "/etc/passwd", "a/../../b", "uploads/forged", "Uploads/forged", "contracts/x.txt", "sources/1",
-      "scratch/a", ".display/c9/1.png", "a\nb", "S\u0327irket.txt", "x".repeat(256), "a//b", ".",
-    ];
+    const reserved = ["uploads/forged", "Uploads/forged", "contracts/x.txt", "sources/1", "scratch/a", ".display/c9/1.png"];
+    const broken = ["../etc/passwd", "/etc/passwd", "a/../../b", "a\nb", "S\u0327irket.txt", "x".repeat(256), "a//b", "."];
+    let paths_: string[] = reserved;
     fakeControl.forge = (receipt: Receipt) => {
       const [file] = receipt.observed.files;
       return {
         ...receipt,
         observed: {
           ...receipt.observed,
-          files: [file, ...hostile.map((path) => ({ ...file!, path }))],
-          removed: ["uploads/x", "../y"],
-          unsynced: [{ path: "../z", size: 1, reason: "symlink" }],
+          files: [file, ...paths_.map((path) => ({ ...file!, path }))],
+          removed: ["uploads/x"],
+          unsynced: [{ path: "../z", size: 1, reason: "not_regular" }],
+          unsyncedCount: 1,
         },
       };
     };
-    const { result } = await hostOf(turn).run('Path("good.txt").write_text("a")');
+    const host = hostOf(turn);
+    const { result } = await host.run('Path("good.txt").write_text("a")');
     expect(result.status).toBe("ok");
     expect(await paths(turn.owner.threadId)).toEqual(["good.txt"]);
-    expect(String(result.files)).not.toMatch(/passwd|forged|scratch/);
+    expect(String(result.files)).not.toMatch(/forged|scratch/);
+    // Root's program never writes these, so a receipt with one is not its receipt.
+    for (const [index, path] of broken.entries()) {
+      paths_ = [path];
+      expect((await host.run(`Path("${index}.txt").write_text("a")`, { step: index + 2 })).result, path).toMatchObject({ status: "unknown" });
+    }
+    expect(await paths(turn.owner.threadId)).toEqual(["good.txt"]);
   });
 
   it("treats a receipt that breaks the protocol as no receipt", async () => {
@@ -196,7 +203,7 @@ database("workspace files", () => {
       (receipt) => ({ ...receipt, cellId: "c999" }),
       (receipt) => ({ ...receipt, extra: 1 }),
       (receipt) => ({ ...receipt, reported: { ...receipt.reported, value: "x".repeat(5_000) } }),
-      (receipt) => ({ ...receipt, reported: { ...receipt.reported, displays: Array(9).fill({ kind: "image", path: "x" }) } }),
+      (receipt) => ({ ...receipt, reported: { ...receipt.reported, displays: Array(9).fill({ kind: "image", path: ".display/c4/1.png" }) } }),
       (receipt) => ({ ...receipt, observed: { ...receipt.observed, files: [{ path: "a", size: 1, sha256: "a".repeat(64), outbox: "/etc/shadow", change: "added" }] } }),
     ];
     const turn = await suite.turn();
@@ -214,10 +221,46 @@ database("workspace files", () => {
     const host = hostOf(turn);
     const large = await host.run(`Path("huge.bin").write_bytes(b"x" * ${65 * MIB})`);
     expect(large.result.files).toContain("huge.bin (65.0 MB) — not saved");
-    expect(large.result.note).toContain("at most 64 MB");
+    expect(large.result.note).toContain("huge.bin is larger than 64 MB");
     const many = await host.run('for i in range(3000): Path(f"many/{i}.txt").write_text(str(i))', { step: 2 });
-    expect(many.result.note).toContain("2936 files were not saved");
+    expect(many.result.note).toMatch(/^2937 files were not saved\. .*the next cell saves more of them/);
     expect(await paths(turn.owner.threadId)).toHaveLength(FILES.savedPerCell);
+    await host.run("x = 1", { step: 3 });
+    expect(await paths(turn.owner.threadId)).toHaveLength(2 * FILES.savedPerCell);
+  });
+
+  it("tries a file again that a passing fault kept from being saved, and never puts the older one over it", async () => {
+    const turn = await suite.turn();
+    const host = hostOf(turn);
+    await host.run('Path("a.txt").write_text("first")');
+    const write = fakeObjects.set.bind(fakeObjects);
+    const broken = vi.spyOn(fakeObjects, "set").mockImplementation(() => {
+      throw new Error("The store does not answer");
+    });
+    const failed = await host.run('Path("a.txt").write_bytes(b"x" * 100000)', { step: 2 });
+    expect(failed.result.files).toContain("not saved");
+    expect(failed.result.note).toContain("next cell tries again");
+    broken.mockImplementation(write);
+    // Nothing changes in this cell, and yet the file is saved with it.
+    const { result } = await host.run('print(Path("a.txt").read_text())', { step: 3 });
+    expect(result.stdout).toContain("xxx");
+    expect(result.files).toContain("a.txt");
+    const [first, second] = (await filesOf(turn.owner.threadId)).filter(({ path }) => path === "a.txt");
+    expect([first!.inline_data?.toString(), second!.object_id]).toEqual(["first", expect.any(String)]);
+    expect((await host.run("x = 1", { step: 4 })).result.files).toBeUndefined();
+  });
+
+  it("says why files could not be put in place, however many there are", async () => {
+    const turn = await suite.turn();
+    await db().query(
+      `INSERT INTO chat_workspace_files(thread_id,path,display_name,revision,origin,inline_data,media_type,size_bytes,digest,private)
+       SELECT $1,'a-folder-with-a-long-name/'||n||'.txt',n::text,1,'sandbox','x','text/plain',1,encode(sha256('x'),'hex'),false FROM generate_series(1,300) AS n`,
+      [turn.owner.threadId],
+    );
+    fakeControl.refuseStaged = "not_contained";
+    const { result } = await hostOf(turn).run("x = 1");
+    expect(result.status).toBe("ok");
+    expect(result.note).toMatch(/300 saved files could not be put into the workspace: .*code put a link in its folder's place/);
   });
 
   it("restores 3,000 files over two cells and names what was still missing in the first", async () => {

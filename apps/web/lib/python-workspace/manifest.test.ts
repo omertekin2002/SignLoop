@@ -14,17 +14,12 @@ import {
   receiptDigest,
   receiptSchema,
   stageRequestSchema,
-  workspacePathOk,
   type Attestation,
 } from "./guest-protocol";
-import {
-  attestationProblems,
-  isImage,
-  KNOWN_IMAGES,
-  pythonNote,
-  RETIRED_IMAGES,
-  SANDBOX_IMAGE,
-} from "./manifest";
+import { attestationProblems, isImage, SANDBOX_IMAGE } from "./manifest";
+import { FILES, WORKSPACE, CELLS } from "./limits";
+import { PROGRAMS, pythonNote } from "./note";
+import { isWorkspacePath } from "./paths";
 
 const FOLDER = fileURLToPath(new URL("../../sandbox-image", import.meta.url));
 const read = (name: string) => readFileSync(path.join(FOLDER, name));
@@ -59,8 +54,8 @@ describe("the workspace image's manifest", () => {
     expect(release.image).toMatch(/^signloop-python@sha256:[0-9a-f]{64}$/);
     expect(release.manifestSha256).toBe(manifest.manifestSha256);
     expect(SANDBOX_IMAGE.ref).toBe(release.image);
-    expect(KNOWN_IMAGES).toContain(release.image);
-    expect(RETIRED_IMAGES).not.toContain(release.image);
+    expect(SANDBOX_IMAGE.known).toContain(release.image);
+    expect(new Set(SANDBOX_IMAGE.known).size).toBe(SANDBOX_IMAGE.known.length);
   });
 
   it("describes the files here: change one, and the image must be built again", () => {
@@ -114,19 +109,21 @@ describe("the workspace image's manifest", () => {
       ).toBe(true);
   });
 
-  it("tells the model what is installed, and whether files are kept", () => {
-    const note = pythonNote({ durable: true });
-    for (const name of manifest.direct)
-      expect(note).toContain(name.split("==")[0]);
-    expect(note).toMatch(/^python runs Python 3\.14 /);
-    expect(note).toContain("survive restarts");
-    expect(pythonNote({ durable: false })).not.toContain("survive restarts");
-    expect(pythonNote({ durable: false })).toContain(
-      "Only files you share are saved.",
-    );
+  it("tells the model what is installed, and names no program the jail does not have", () => {
+    const note = pythonNote(SANDBOX_IMAGE, true);
+    expect(SANDBOX_IMAGE.python).toBe("3.14");
+    expect(SANDBOX_IMAGE.packages).toHaveLength(52);
+    for (const name of [...SANDBOX_IMAGE.packages, ...PROGRAMS])
+      expect(note).toContain(name);
+    const allowed = lines("allowed-executables.txt");
+    for (const name of PROGRAMS) expect(allowed).toContain(`/usr/bin/${name}`);
+    // They come with later phases.
+    expect(note).not.toMatch(/share_files|download_to_workspace/);
   });
 });
 
+const problems = (given: Attestation) =>
+  attestationProblems(SANDBOX_IMAGE.attestation, given);
 const attested = (): Attestation =>
   attestationSchema.parse({
     ...SANDBOX_IMAGE.attestation,
@@ -135,7 +132,7 @@ const attested = (): Attestation =>
 
 describe("attestation", () => {
   it("accepts a machine of this image", () => {
-    expect(attestationProblems(attested())).toEqual([]);
+    expect(problems(attested())).toEqual([]);
     expect(initLineSchema.parse({ ok: true, attestation: attested() }).ok).toBe(
       true,
     );
@@ -143,19 +140,19 @@ describe("attestation", () => {
 
   it("names each field that differs", () => {
     const base = attested();
-    expect(
-      attestationProblems({ ...base, manifestSha256: "0".repeat(64) }),
-    ).toEqual(["manifestSha256"]);
+    expect(problems({ ...base, manifestSha256: "0".repeat(64) })).toEqual([
+      "manifestSha256",
+    ]);
     for (const probe of Object.keys(base.probes))
       expect(
-        attestationProblems({
+        problems({
           ...base,
           probes: { ...base.probes, [probe]: "ALLOWED" },
         }),
         probe,
       ).toEqual(["probes"]);
     expect(
-      attestationProblems({
+      problems({
         ...base,
         seccomp: 0,
         interfaces: ["eth0", "lo"],
@@ -184,6 +181,15 @@ describe("the guest protocol", () => {
     for (const [key, value] of Object.entries(GUEST_LIMITS))
       if (key in limits)
         expect(limits[key as keyof typeof limits], key).toBe(value);
+    // The server counts on the same sizes, and leaves the supervisor time to end a cell.
+    expect(GUEST_LIMITS).toMatchObject({
+      codeBytes: CELLS.codeBytes,
+      maxWallMs: CELLS.maxSeconds * 1000,
+      fileBytes: FILES.fileBytes,
+      cellFiles: FILES.savedPerCell,
+      stagedFiles: FILES.stagedPerCell,
+    });
+    expect(limits.interruptGraceMs).toBeLessThan(WORKSPACE.finishMs / 2);
     expect(limits.nproc).toBe(manifest.attestation.limits.pidsMax);
   });
 
@@ -208,7 +214,7 @@ describe("the guest protocol", () => {
       ".display/c1/1.png",
       "a/b/c",
     ])
-      expect(workspacePathOk(good), good).toBe(true);
+      expect(isWorkspacePath(good), good).toBe(true);
     for (const bad of [
       "",
       "/a",
@@ -223,7 +229,7 @@ describe("the guest protocol", () => {
       "a/".repeat(600) + "a",
       "\ud800",
     ])
-      expect(workspacePathOk(bad), JSON.stringify(bad.slice(0, 20))).toBe(
+      expect(isWorkspacePath(bad), JSON.stringify(bad.slice(0, 20))).toBe(
         false,
       );
   });
@@ -251,6 +257,7 @@ describe("the guest protocol", () => {
       ],
       removed: [],
       unsynced: [{ path: "outputs/link", size: 0, reason: "not_regular" }],
+      unsyncedCount: 1,
     },
     reported: {
       status: "ok",
@@ -286,13 +293,15 @@ describe("the guest protocol", () => {
       readOnly: true,
     };
     expect(
-      stageRequestSchema.safeParse({ files: [file], remove: [] }).success,
+      stageRequestSchema.safeParse({ files: [file], remove: [], resend: [] })
+        .success,
     ).toBe(true);
     for (const staged of ["/sl/inbox/../ctl/x", "/etc/passwd", "/sl/inbox/.x"])
       expect(
         stageRequestSchema.safeParse({
           files: [{ ...file, staged }],
           remove: [],
+          resend: [],
         }).success,
         staged,
       ).toBe(false);

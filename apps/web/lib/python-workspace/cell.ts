@@ -21,17 +21,19 @@ import {
 import {
   cellIdOf,
   GUEST,
-  GUEST_CAPS,
-  initSchema,
+  GUEST_LIMITS,
+  initLineSchema,
+  RECEIPT_MAX_BYTES,
   receiptDigest,
-  stageSchema,
+  stageLineSchema,
   type Receipt,
   type StageRequest,
 } from "./guest-protocol";
-import { attestationHolds, workspaceImage, type WorkspaceImage } from "./image";
+import { imageProblems, workspaceImage, type WorkspaceImage } from "./image";
+import { askToStop } from "./interrupt";
 import { restingText, takeDailyCell, type WorkspaceRefusal } from "./ledger";
 import { CELLS, FILES, WORKSPACE } from "./limits";
-import { MachineError, workspaceMachines, type MachineProvider, type WorkspaceMachine } from "./machine";
+import { lastLine, MachineError, workspaceMachines, type MachineProvider, type WorkspaceMachine } from "./machine";
 import { isTextType, mediaTypeOf } from "./media";
 import { originOfWritten } from "./paths";
 import { readImage } from "./png";
@@ -225,9 +227,10 @@ async function start(
     const machine = await provider.create(session.name, signal);
     if (!(await advanceSession(session, "creating", "attesting"))) throw new MachineError("failed");
     const { tail } = await machine.run(GUEST.init, [], { timeoutMs: WORKSPACE.setupMs, signal });
-    const init = initSchema.safeParse(jsonLine(tail));
-    if (!init.success || !attestationHolds(image, init.data.attestation)) {
-      console.error("sandbox_attestation_failed", { image: image.ref.slice(-12) });
+    const init = initLineSchema.safeParse(lastLine(tail));
+    const problems = !init.success ? ["answer"] : init.data.ok ? imageProblems(image, init.data.attestation) : ["start"];
+    if (problems.length) {
+      console.error("sandbox_attestation_failed", { image: image.ref.slice(-12), problems });
       throw new MachineError("policy");
     }
     if (!(await advanceSession(session, "attesting", "ready"))) throw new MachineError("failed");
@@ -245,14 +248,6 @@ async function start(
     return busy
       ? { blocked: REFUSALS.busy(), owner: OWNER_REFUSALS.busy() }
       : { blocked: UNAVAILABLE, owner: "Python could not be started." };
-  }
-}
-
-function jsonLine(tail: string): unknown {
-  try {
-    return JSON.parse(tail.trimEnd().split("\n").at(-1) ?? "");
-  } catch {
-    return null;
   }
 }
 
@@ -383,6 +378,15 @@ async function take(
 }
 
 const mark = (digest: string) => digest.slice(0, 12);
+/** In place of a digest: a cell left this file, but it could not be saved. The machine has it alone,
+ * so nothing older may replace it, and the machine is asked to name it again. */
+const UNSAVED = "!";
+
+const STAGE_FAILURES: Record<string, string> = {
+  not_contained: "code put a link in its folder's place",
+  conflict: "code put a folder in its place",
+  no_space: "the workspace is full",
+};
 
 /** Brings the machine's files up to the chat's. Returns what it now has and what could not come. */
 async function stage(
@@ -396,13 +400,41 @@ async function stage(
   const first = ({ origin, id }: WorkspaceFile) =>
     attached.some((ref) => ref.endsWith(id)) || origin === "contract" ? 0 : origin === "upload" ? 1 : 2;
   const missing: string[] = [];
+  const resend = Object.keys(synced).filter((path) => synced[path] === UNSAVED);
   const due = files
-    .filter((file) => synced[file.path] !== mark(file.digest))
+    .filter((file) => synced[file.path] !== UNSAVED && synced[file.path] !== mark(file.digest))
     .sort((a, b) => first(a) - first(b));
-  missing.push(...due.splice(FILES.stagedPerCell).map(({ path }) => path));
-  // Files code deleted, or a contract or version that is no longer the chat's.
-  const remove = Object.keys(synced).filter((path) => !wanted.has(path));
-  const request: StageRequest = { files: [], remove };
+  missing.push(...due.splice(FILES.stagedPerCell).map(({ path }) => clean(path)));
+  // Files code deleted, or a contract or version that is no longer the chat's. All of them go before
+  // the next cell can read one.
+  const remove = Object.keys(synced).filter((path) => synced[path] !== UNSAVED && !wanted.has(path));
+  const send = async (request: StageRequest) => {
+    await machine.writeFiles(
+      [{ path: `${GUEST.inbox}/stage.json`, content: Buffer.from(JSON.stringify(request)) }],
+      signal,
+    );
+    const { tail } = await machine.run(GUEST.stage, [], {
+      timeoutMs: WORKSPACE.setupMs,
+      signal,
+      // One line that may name every file of the request.
+      tailCharacters: 16 * 1024 * 1024,
+    });
+    const answer = stageLineSchema.safeParse(lastLine(tail));
+    if (!answer.success) throw new MachineError("failed");
+    const failed = new Map(answer.data.ok ? [] : answer.data.failed.map(({ path, reason }) => [path, reason]));
+    for (const path of request.remove) if (!failed.has(path)) delete synced[path];
+    for (const path of request.resend) delete synced[path];
+    for (const { path, sha256 } of request.files) {
+      const reason = failed.get(path);
+      if (!reason) synced[path] = mark(sha256);
+      else missing.push(clean(path) + (STAGE_FAILURES[reason] ? ` (${STAGE_FAILURES[reason]})` : ""));
+    }
+  };
+  for (let from = 0; from < remove.length || from < resend.length; from += GUEST_LIMITS.stagedFiles) {
+    const part = (paths: string[]) => paths.slice(from, from + GUEST_LIMITS.stagedFiles);
+    await send({ files: [], remove: part(remove), resend: part(resend) });
+  }
+  const placed: StageRequest["files"] = [];
   for (let from = 0; from < due.length; from += 16) {
     signal.throwIfAborted();
     const loaded = await Promise.all(
@@ -411,12 +443,12 @@ async function stage(
     const writes: { path: string; content: Buffer }[] = [];
     for (const { file, data } of loaded) {
       if (!data) {
-        missing.push(file.path);
+        missing.push(clean(file.path));
         continue;
       }
-      const staged = `${GUEST.inbox}/f${request.files.length}`;
+      const staged = `${GUEST.inbox}/f${placed.length}`;
       writes.push({ path: staged, content: data });
-      request.files.push({
+      placed.push({
         path: file.path,
         staged,
         sha256: file.digest,
@@ -425,20 +457,7 @@ async function stage(
     }
     if (writes.length) await machine.writeFiles(writes, signal);
   }
-  if (!request.files.length && !remove.length) return { synced, missing };
-  await machine.writeFiles(
-    [{ path: `${GUEST.inbox}/stage.json`, content: Buffer.from(JSON.stringify(request)) }],
-    signal,
-  );
-  const { tail } = await machine.run(GUEST.stage, [], { timeoutMs: WORKSPACE.setupMs, signal });
-  const answer = stageSchema.safeParse(jsonLine(tail));
-  if (!answer.success) throw new MachineError("failed");
-  const failed = new Set(answer.data.ok ? [] : answer.data.failed.map(({ path }) => path));
-  for (const path of remove) if (!failed.has(path)) delete synced[path];
-  for (const { path, sha256 } of request.files) {
-    if (failed.has(path)) missing.push(path);
-    else synced[path] = mark(sha256);
-  }
+  if (placed.length) await send({ files: placed, remove: [], resend: [] });
   return { synced, missing };
 }
 
@@ -489,10 +508,12 @@ async function readReceipt(
   cellId: string,
   signal: AbortSignal,
 ): Promise<{ receipt: Receipt; digest: string } | null> {
-  const data = await machine.readFile(`${GUEST.receipts}/${cellId}.json`, GUEST_CAPS.receiptBytes, signal);
+  const data = await machine.readFile(`${GUEST.receipts}/${cellId}.json`, RECEIPT_MAX_BYTES, signal);
   const receipt = data && parseReceipt(data, cellId);
   return receipt ? { receipt, digest: digestOf(data) } : null;
 }
+
+const STOP_MS = 8_000;
 
 /** Runs the code and returns its receipt, or null when nobody can say what happened. */
 async function execute(
@@ -507,12 +528,11 @@ async function execute(
   const giveUp = new AbortController();
   const timer = setTimeout(() => giveUp.abort(new MachineError("failed")), wallMs + WORKSPACE.finishMs);
   // Giving up on the answer does not stop the code, so a stopped reply asks root to do that, and
-  // still waits a moment for the receipt.
+  // still waits for the receipt: code that does not stop is ended after three seconds.
+  const over = new AbortController();
   const interrupt = () => {
-    machine
-      .run(GUEST.interrupt, [cellId, String(epoch)], { timeoutMs: 5_000, signal: AbortSignal.timeout(5_000) })
-      .catch(() => {});
-    setTimeout(() => giveUp.abort(new MachineError("failed")), 6_000).unref();
+    void askToStop(machine, { seq: cell.seq, epoch }, AbortSignal.any([over.signal, AbortSignal.timeout(STOP_MS)]));
+    setTimeout(() => giveUp.abort(new MachineError("failed")), STOP_MS).unref();
   };
   const live = liveOutput(cell.id, context.emit);
   try {
@@ -533,6 +553,7 @@ async function execute(
     return null;
   } finally {
     clearTimeout(timer);
+    over.abort();
     context.signal.removeEventListener("abort", interrupt);
     live.end();
   }
@@ -547,8 +568,19 @@ type Collected = {
   removed: string[];
   notes: string[];
   images: Map<string, { width: number; height: number }>;
-  tables: Map<string, number>;
   texts: string[];
+  /** Files a passing fault kept from being saved. */
+  retry: string[];
+};
+
+const UNSYNCED: Record<Receipt["observed"]["unsynced"][number]["reason"], string> = {
+  too_large: "is larger than 64 MB",
+  too_many: `is one more than the ${FILES.savedPerCell} a cell saves: the next cell saves more of them`,
+  budget: "is more than one cell can save: keep less than 512 MB in /work",
+  too_deep: "lies in too many folders",
+  invalid_path: "has a name that cannot be kept",
+  not_regular: "is a link or no plain file",
+  hard_link: "is a second name of another file",
 };
 
 /** Copies the files the receipt lists out of the machine and into storage, checked byte for byte. */
@@ -561,7 +593,7 @@ async function collect(
 ): Promise<Collected> {
   const store = workspaceStore();
   const out: Collected = {
-    files: [], changes: [], removed: [], notes: [], images: new Map(), tables: new Map(), texts: [],
+    files: [], changes: [], removed: [], notes: [], images: new Map(), texts: [], retry: [],
   };
   const current = new Map(known.map((file) => [file.path, file]));
   const lost: string[] = [];
@@ -582,22 +614,24 @@ async function collect(
   });
   // What the owner is shown comes first when there is not room for everything.
   fresh.sort((a, b) => Number(b.origin === "display") - Number(a.origin === "display"));
-  const fitting = fresh.filter((file) => file.size <= FILES.fileBytes);
-  const tooMany = fitting.splice(FILES.savedPerCell);
-  for (const file of [...fresh.filter((item) => item.size > FILES.fileBytes), ...tooMany]) {
-    lost.push(file.path);
-    change(file.path, file.change, file.size, false);
-  }
-  for (const { path, size } of observed.unsynced) {
-    if (originOfWritten(path) !== "sandbox") continue;
-    lost.push(path);
-    change(path, "modified", size, false);
+  // The program names at most 64 of them, none above 64 MB, and says why it left others out.
+  for (const { path, size, reason } of observed.unsynced)
+    if (reason === "invalid_path" || originOfWritten(path) === "sandbox")
+      out.changes.push({ path: clean(path), change: "modified", size, saved: false });
+  if (observed.unsyncedCount) {
+    const reasons = [...new Set(observed.unsynced.map(({ reason }) => reason))];
+    const named = (reason: (typeof reasons)[number]) =>
+      clean(observed.unsynced.find((file) => file.reason === reason)!.path).slice(0, 120);
+    out.notes.push(
+      `${observed.unsyncedCount === 1 ? "One file was" : `${observed.unsyncedCount} files were`} not saved. ${reasons
+        .map((reason) => `${named(reason)} ${UNSYNCED[reason]}`)
+        .join("; ")}.`,
+    );
   }
   const space = store
-    ? await reserveSpace(threadId, fitting)
-    : { taken: fitting.map((file) => ({ ...file, object: null })), refused: [] };
+    ? await reserveSpace(threadId, fresh)
+    : { taken: fresh.map((file) => ({ ...file, object: null })), refused: [] };
   for (const file of space.refused) {
-    lost.push(file.path);
     change(file.path, file.change, file.size, false);
   }
   if (space.refused.length)
@@ -618,8 +652,6 @@ async function collect(
     const mediaType = mediaTypeOf(file.path, data);
     const image = file.origin === "display" ? readImage(data, CELLS.imagePixels) : null;
     if (image) out.images.set(file.path, image);
-    if (file.origin === "display" && mediaType === "text/csv")
-      out.tables.set(file.path, Math.max(0, countLines(data.toString("utf8")) - 1));
     if (file.origin === "sandbox" && isTextType(mediaType))
       out.texts.push(data.subarray(0, 64 * 1024).toString("utf8"));
     let content: NewFile["content"] = null;
@@ -650,9 +682,10 @@ async function collect(
   }
   out.removed = observed.removed.filter((path) => originOfWritten(path) === "sandbox" && current.has(path));
   out.changes.push(...out.removed.map((path): CellFile => ({ path: clean(path), change: "deleted", saved: true })));
+  out.retry = lost;
   if (lost.length)
     out.notes.push(
-      `${lost.length === 1 ? "One file was" : `${lost.length} files were`} not saved and will be gone when Python restarts: a file may be at most 64 MB, and a cell saves at most ${FILES.savedPerCell}.`,
+      `${lost.length === 1 ? "One file" : `${lost.length} files`} could not be saved just now. The next cell tries again; until then they are only in the running workspace.`,
     );
   if (!store && out.files.some(({ origin }) => origin === "sandbox"))
     out.notes.push("Files are not saved here: they disappear when Python restarts.");
@@ -668,13 +701,13 @@ function describeDisplays(
   label: string | undefined,
 ): StoredDisplay[] {
   const saved = new Map(collected.files.filter(({ content }) => content).map((file) => [file.path, file]));
-  const counts = { image: 0, table: 0 };
   const dataUrl = (path: string) => {
     const data = saved.get(path.replace(/\.[^./]+$/, ".csv"));
     return data?.mediaType === "text/csv" ? { dataUrl: fileUrl(threadId, data.id) } : {};
   };
   return reported.displays.flatMap((item): StoredDisplay[] => {
-    counts[item.kind] += 1;
+    // The number of its file, which charts and tables of a cell share.
+    const n = item.path.split("/").at(-1)!.split(".")[0]!;
     if (item.kind === "image") {
       const file = saved.get(item.path);
       const image = collected.images.get(item.path);
@@ -683,30 +716,30 @@ function describeDisplays(
       return [
         {
           kind: "image",
-          id: `fig:${seq}-${counts.image}`,
+          id: `fig:${seq}-${n}`,
           url: fileUrl(threadId, file.id),
           width: image.width,
           height: image.height,
-          alt: `${label ? `${label}: chart` : "Chart"} ${counts.image} of Python cell ${seq}. ${
+          alt: `${label ? `${label}: chart` : "Chart"} ${n} of Python cell ${seq}. ${
             "dataUrl" in data ? "Its values are attached as a table." : "No table of its values is attached."
           }`,
           ...data,
         },
       ];
     }
-    const columns = (item.columns ?? []).map(clean);
-    const rows = (item.rows ?? []).map((row) => row.map(clean));
-    const total = collected.tables.get(item.path);
+    const columns = item.columns.map(clean);
+    const rows = item.rows.map((row) => row.map(clean));
+    const data = dataUrl(item.path);
     return [
       {
         kind: "table",
-        id: `tbl:${seq}-${counts.table}`,
+        id: `tbl:${seq}-${n}`,
         rows: rows.length,
         columns: columns.length,
-        truncated: item.truncated === true,
+        truncated: item.truncated,
         preview: { columns, rows },
-        ...dataUrl(item.path),
-        ...(total === undefined ? {} : { totalRows: total }),
+        ...data,
+        ...("dataUrl" in data ? { totalRows: item.totalRows } : {}),
       },
     ];
   });
@@ -779,10 +812,12 @@ async function commit(
     if (collected.removed.length) await removeFiles(db, threadId, collected.removed, { cellId: cell.id });
     const synced = { ...staged.synced };
     for (const file of collected.files) if (file.content) synced[file.path] = mark(file.digest);
+    for (const path of collected.retry) synced[path] = UNSAVED;
     for (const path of observed.removed) delete synced[path];
     await requireWorkspaceWorker(db, run);
     await releaseSession(db, taken.session, {
-      epoch: receipt.epoch,
+      // The next cell runs in a new interpreter if this one was replaced.
+      epoch: receipt.epoch + (observed.kernelReplaced ? 1 : 0),
       synced,
       cpuMs: observed.cpuMs,
       reservedCpuMs: taken.reservedCpuMs,
@@ -922,8 +957,7 @@ async function recover(
 export async function runCell(request: CellRequest, context: CellContext): Promise<CellAnswer> {
   const { lease, emit } = context;
   const image = workspaceImage();
-  const provider = image ? await workspaceMachines() : null;
-  if (!image || !provider) return refusal(UNAVAILABLE);
+  const provider = await workspaceMachines();
   const written = await journal(request, context);
   if (written.kind === "refused") return refusal(written.error);
   const { cell } = written;
@@ -998,20 +1032,25 @@ export async function runCell(request: CellRequest, context: CellContext): Promi
     if ("blocked" in claim) return await blocked(claim, "refused");
     taken = claim;
     announce(taken.startedAt);
-    if (extendMs) await machine.extend(extendMs, context.signal);
     const setup = AbortSignal.any([context.signal, AbortSignal.timeout(WORKSPACE.setupMs)]);
-    const staged = await stage(machine, taken, request.attach, setup);
-    await machine.writeFiles(
-      [{ path: `${GUEST.inbox}/${cellIdOf(cell.seq)}.py`, content: Buffer.from(request.code) }],
-      setup,
-    );
+    // Three things that do not wait for each other. The code lies outside the jail until it is run.
+    const [staged] = await Promise.all([
+      stage(machine, taken, request.attach, setup),
+      machine.writeFiles(
+        [{ path: `${GUEST.inbox}/${cellIdOf(cell.seq)}.py`, content: Buffer.from(request.code) }],
+        setup,
+      ),
+      extendMs ? machine.extend(extendMs, setup) : undefined,
+    ]);
     const done = await execute(machine, request, cell, taken.row.epoch, context);
+    // Python had ended between two cells, and a new one was started for this.
+    if (done && done.receipt.epoch !== taken.row.epoch) taken.restarted = true;
     const notes: string[] = [];
     if (written.earlier)
       notes.push("An earlier attempt of this step was cut off after it had already run a cell. Its files are there.");
     if (taken.restarted) notes.push(await restartNote(lease.threadId, cell.seq));
     if (staged.missing.length)
-      notes.push(`${staged.missing.length} saved files could not be put into the workspace: ${staged.missing.slice(0, 10).map(clean).join(", ")}.`);
+      notes.push(`${staged.missing.length} saved files could not be put into the workspace: ${staged.missing.slice(0, 10).join(", ")}.`);
     if (taken.restarted) emit({ type: "workspace", state: "restarted" });
     const saved = done && (await commit(context, request, cell, taken, staged, machine, done, notes));
     if (saved) {

@@ -12,6 +12,7 @@ const sdk = vi.hoisted(() => ({
 }));
 vi.mock("@vercel/sandbox", () => ({ Sandbox: { create: sdk.create, get: sdk.get }, APIError: sdk.APIError }));
 import { FAKE_IMAGE, workspaceImage } from "./image";
+import { fakeProvider } from "./fake";
 import { realMachines, workspaceMachines } from "./machine";
 
 const name = "sl-w-0b0a0908-0706-4504-8302-010000000000";
@@ -55,6 +56,7 @@ it("asks for exactly this machine: no network, ports, environment, storage or ow
 it("refuses a machine that differs in any setting, when it is made and whenever it is found again", async () => {
   const wrong: [string, Record<string, unknown>, Record<string, unknown>?][] = [
     ["name", { name: name.replace("0b", "0c") }], ["image", { image: "other@sha256:" + "1".repeat(64) }], ["no image", { image: undefined }],
+    ["another repository of the same ending", { image: "acme/app/not-" + FAKE_IMAGE.ref.split("/").at(-1) }],
     ["architecture", { architecture: "arm64" }], ["persistent", { persistent: true }], ["network", { networkPolicy: "allow-all" }],
     ["session network", {}, { networkPolicy: { allow: ["a.test"] } }], ["private network", { networkId: "net" }], ["credentials", { credentials: {} }],
     ["mounts", { mounts: { "/a": {} } }], ["routes", { routes: [{ port: 80 }] }], ["session routes", {}, { routes: [{ port: 80 }] }], ["processors", { vcpus: 4 }],
@@ -66,6 +68,17 @@ it("refuses a machine that differs in any setting, when it is made and whenever 
     sdk.get.mockResolvedValue(sandbox);
     await expect(machines.create(name, signal), what).rejects.toMatchObject({ kind: "policy" });
     await expect(machines.attach(name, signal), what).rejects.toMatchObject({ kind: "policy" });
+  }
+});
+
+it("knows its image under the full path the service puts in front of it", async () => {
+  const image = { ...FAKE_IMAGE, ref: "signloop-python@sha256:" + "f".repeat(64), known: ["signloop-python@sha256:" + "f".repeat(64)] };
+  const real = realMachines(image);
+  sdk.create.mockResolvedValue(machine({ image: `acme/app/${image.ref}` }).sandbox);
+  await expect(real.create(name, signal)).resolves.toMatchObject({ name });
+  for (const other of [`acme/app/not-${image.ref}`, `acme/app/${image.ref}0`, `acme/app/${image.ref.replace("ff", "fe")}`]) {
+    sdk.create.mockResolvedValue(machine({ image: other }).sandbox);
+    await expect(real.create(name, signal), other).rejects.toMatchObject({ kind: "policy" });
   }
 });
 
@@ -109,6 +122,7 @@ it("runs root's programs through the pinned session, with an empty environment, 
   expect(tail).toHaveLength(4_096);
   expect(tail.endsWith("SL-RECEIPT abc\n")).toBe(true);
   expect(heard.join("")).toMatch(/^şx/);
+  expect((await made.run("/opt/sl/bin/sl-stage", [], { timeoutMs: 5, signal, tailCharacters: 20_000 })).tail).toMatch(/^şx{10000}\nSL-RECEIPT abc\n$/);
   // Never the machine's own methods, which may start it again, nor a change of its settings.
   for (const method of [sandbox.runCommand, sandbox.readFile, sandbox.update, session.update]) expect(method).not.toHaveBeenCalled();
 });
@@ -152,7 +166,7 @@ it("takes the stand-in only beside a local database, away from Vercel", async ()
   for (const [key, value] of [["VERCEL_ENV", "production"], ["VERCEL_ENV", "preview"], ["VERCEL", "1"], ["POSTGRES_URL", "postgresql://db.example.test/db"], ["SIGNLOOP_SANDBOX_FAKE", "1"]] as const) {
     vi.stubEnv(key, value);
     expect(workspaceImage(), key).not.toBe(FAKE_IMAGE);
-    expect(await workspaceMachines()).toBeNull();
+    expect(await workspaceMachines()).not.toBe(fakeProvider);
     vi.stubEnv(key, key === "POSTGRES_URL" ? "postgresql://localhost/db" : key === "SIGNLOOP_SANDBOX_FAKE" ? "local" : "");
   }
 });

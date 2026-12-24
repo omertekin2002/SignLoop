@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { GUEST, type Receipt, type StageRequest } from "./guest-protocol";
+import { GUEST, GUEST_LIMITS, stageRequestSchema, type Attestation, type Receipt, type StageLine } from "./guest-protocol";
 import { FAKE_IMAGE } from "./image";
 import { WORKSPACE } from "./limits";
 import { MachineError, type MachineProvider, type RunOptions, type WorkspaceMachine } from "./machine";
@@ -19,6 +19,8 @@ type FakeMachine = {
   epoch: number;
   values: Map<string, Value>;
   work: Map<string, Buffer>;
+  /** The digests of the files a receipt or the host has named. */
+  known: Map<string, string>;
   /** Everything outside /work: the inbox, the receipts and the outbox. */
   root: Map<string, Buffer>;
   ready: boolean;
@@ -33,7 +35,10 @@ type FakeControl = {
   before?: (command: string, name: string, args: string[]) => Promise<void> | void;
   /** Awaited after a program has done its work and before its caller hears of it. */
   after?: (command: string, name: string, args: string[]) => Promise<void> | void;
-  attestation?: Record<string, unknown>;
+  /** What a machine says instead, in these fields. */
+  attestation?: Partial<Attestation>;
+  /** Every staged file is refused for this. */
+  refuseStaged?: Extract<StageLine, { ok: false }>["failed"][number]["reason"];
   failCreate?: "busy" | "policy" | "failed";
   /** Changes a receipt before it is written, as a hostile or broken guest might. */
   forge?: (receipt: Receipt) => unknown;
@@ -51,7 +56,7 @@ export function resetFake() {
   for (const { running } of fakeControl.machines.values()) running?.stop.abort();
   fakeControl.machines.clear();
   fakeControl.log.length = 0;
-  for (const key of ["before", "after", "attestation", "failCreate", "forge"] as const)
+  for (const key of ["before", "after", "attestation", "refuseStaged", "failCreate", "forge"] as const)
     delete fakeControl[key];
   fakeControl.now = () => Date.now();
 }
@@ -138,7 +143,7 @@ async function runCell(
   stop: AbortSignal,
 ): Promise<Receipt> {
   const startedAt = new Date();
-  const before = new Map([...machine.work].map(([path, data]) => [path, sha256(data)]));
+  const { epoch, known } = machine;
   const displays: Receipt["reported"]["displays"] = [];
   let stdout = "";
   let stderr = "";
@@ -276,6 +281,7 @@ async function runCell(
               path,
               columns: found.columns.slice(0, 30),
               rows: found.rows.slice(0, 50).map((row) => row.slice(0, 30)),
+              totalRows: found.rows.length,
               truncated: found.rows.length > 50 || found.columns.length > 30,
             });
           }
@@ -295,7 +301,7 @@ async function runCell(
         machine.epoch += 1;
         machine.values.clear();
       }
-      error = { name: outcome === "oom" ? "Killed" : "KeyboardInterrupt", message: "", traceback: "KeyboardInterrupt" };
+      error = { name: outcome === "oom" ? "PythonStopped" : "KeyboardInterrupt", message: "", traceback: "KeyboardInterrupt" };
     } else if (caught instanceof Raised)
       error = {
         name: caught.kind,
@@ -308,21 +314,26 @@ async function runCell(
   const files: Receipt["observed"]["files"] = [];
   const unsynced: Receipt["observed"]["unsynced"] = [];
   for (const [path, data] of machine.work) {
-    if (before.get(path) === sha256(data) || !originOfWritten(path)) continue;
-    if (data.length > 64 * 1024 * 1024) {
-      unsynced.push({ path, size: data.length, reason: "too_large" });
+    if (!originOfWritten(path)) continue;
+    const digest = sha256(data);
+    if (known.get(path) === digest) continue;
+    if (data.length > GUEST_LIMITS.fileBytes || files.length === GUEST_LIMITS.cellFiles) {
+      unsynced.push({ path, size: data.length, reason: data.length > GUEST_LIMITS.fileBytes ? "too_large" : "too_many" });
       continue;
     }
-    const outbox = `${GUEST.outbox}/${randomUUID()}`;
+    const outbox = `${GUEST.outbox}/${randomUUID().replaceAll("-", "")}`;
     machine.root.set(outbox, Buffer.from(data));
-    files.push({ path, size: data.length, sha256: sha256(data), outbox, change: before.has(path) ? "modified" : "added" });
+    files.push({ path, size: data.length, sha256: digest, outbox, change: known.has(path) ? "modified" : "added" });
+    known.set(path, digest);
   }
+  const removed = [...known.keys()].filter((path) => !machine.work.has(path)).slice(0, GUEST_LIMITS.removed);
+  for (const path of removed) known.delete(path);
   const finishedAt = new Date();
-  const cut = (text: string) => Buffer.from(text).subarray(0, 64 * 1024).toString("utf8").replace(/\ufffd$/, "");
+  const cut = (text: string, bytes: number) => Buffer.from(text).subarray(0, bytes).toString("utf8").replace(/\ufffd$/, "");
   return {
     v: 1,
     cellId,
-    epoch: machine.epoch,
+    epoch,
     observed: {
       startedAt: startedAt.toISOString(),
       finishedAt: finishedAt.toISOString(),
@@ -332,10 +343,11 @@ async function runCell(
       outcome,
       kernelReplaced: replaced,
       files,
-      removed: [...before.keys()].filter((path) => !machine.work.has(path)),
-      unsynced,
+      removed,
+      unsynced: unsynced.slice(0, GUEST_LIMITS.unsynced),
+      unsyncedCount: unsynced.length,
     },
-    reported: { status: error ? "error" : "ok", stdout: cut(stdout), stderr: cut(stderr), value, error, displays },
+    reported: { status: error ? "error" : "ok", stdout: cut(stdout, GUEST_LIMITS.stdoutBytes), stderr: cut(stderr, GUEST_LIMITS.stderrBytes), value, error, displays },
   };
 }
 
@@ -348,23 +360,37 @@ async function program(machine: FakeMachine, command: string, args: string[], op
   switch (command) {
     case GUEST.init:
       machine.ready = true;
-      return print({ ok: true, attestation: fakeControl.attestation ?? FAKE_IMAGE.attestation });
+      return print({ ok: true, attestation: { ...FAKE_IMAGE.attestation, machine: { memoryMaxBytes: 3 * 1024 ** 3 }, ...fakeControl.attestation } });
     case GUEST.stage: {
-      const request = JSON.parse(machine.root.get(`${GUEST.inbox}/stage.json`)!.toString()) as StageRequest;
-      const failed: { path: string; reason: string }[] = [];
-      for (const path of request.remove) machine.work.delete(path);
+      const request = stageRequestSchema.parse(JSON.parse(machine.root.get(`${GUEST.inbox}/stage.json`)!.toString()));
+      const failed: Extract<StageLine, { ok: false }>["failed"] = [];
+      for (const path of request.resend) machine.known.delete(path);
+      for (const path of request.remove) {
+        machine.work.delete(path);
+        machine.known.delete(path);
+      }
       for (const file of request.files) {
         const data = machine.root.get(file.staged);
-        if (!data || sha256(data) !== file.sha256) failed.push({ path: file.path, reason: "digest" });
-        else machine.work.set(file.path, Buffer.from(data));
+        if (fakeControl.refuseStaged) failed.push({ path: file.path, reason: fakeControl.refuseStaged });
+        else if (!data || sha256(data) !== file.sha256) failed.push({ path: file.path, reason: "digest" });
+        else {
+          machine.work.set(file.path, Buffer.from(data));
+          if (originOfWritten(file.path)) machine.known.set(file.path, file.sha256);
+        }
         machine.root.delete(file.staged);
       }
       return print(failed.length ? { ok: false, failed } : { ok: true });
     }
     case GUEST.interrupt: {
       const [cellId, epoch] = args;
-      if (machine.running?.cellId === cellId && machine.epoch === Number(epoch)) machine.running!.stop.abort();
-      return print({ ok: true });
+      const { running } = machine;
+      const receipt = () => machine.root.get(`${GUEST.receipts}/${cellId}.json`);
+      if (running?.cellId === cellId && machine.epoch >= Number(epoch)) {
+        running!.stop.abort();
+        for (let wait = 0; wait < 200 && !receipt(); wait += 1) await delay(5);
+      }
+      const data = receipt();
+      return print(data ? { ok: true, receipt: sha256(data) } : { ok: false, reason: "not_running" });
     }
     case GUEST.cell: {
       const [cellId, wall] = args as [string, string];
@@ -443,6 +469,7 @@ export const fakeProvider: MachineProvider = {
       epoch: 1,
       values: new Map(),
       work: new Map(),
+      known: new Map(),
       root: new Map(),
       ready: false,
       running: null,

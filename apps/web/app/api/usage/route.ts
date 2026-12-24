@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUserId } from "@/lib/api-auth";
 import { taskAccess, taskCalendarEnabled, turnPythonEnabled, turnsEnabled } from "@/lib/chat-runs/policy";
-import { workspaceImage } from "@/lib/python-workspace/image";
 import { getInferenceQuota, getUserSettingsByUserId } from "@/lib/server-db";
 import {
   INFERENCE_POLICY,
@@ -56,7 +55,7 @@ export async function GET() {
         ...(open ? {} : { paused: "closed" as const }),
         ...(settings?.followUp === "queue" ? { followUp: "queue" as const } : {}),
         ...(turnPythonEnabled(authed.userId)
-          ? { python: workspaceImage() ? (settings?.codeExecution ?? "auto") : "unavailable" }
+          ? { python: settings?.codeExecution ?? "auto" }
           : {}),
       };
     }

@@ -2,6 +2,7 @@ import { Writable } from "node:stream";
 import type { Sandbox, Session } from "@vercel/sandbox";
 import { WORKSPACE } from "./limits";
 import { workspaceImage, type WorkspaceImage } from "./image";
+import { isImage } from "./manifest";
 import { fakeEnabled } from "./switches";
 
 // One workspace machine as the host sees it: files in and out, and root's four programs. The real one
@@ -17,6 +18,8 @@ export type RunOptions = {
   signal: AbortSignal;
   onStdout?: (text: string) => void;
   onStderr?: (text: string) => void;
+  /** How much of the end of its output is returned. */
+  tailCharacters?: number;
 };
 
 export type WorkspaceMachine = {
@@ -57,8 +60,7 @@ export function workspacePolicyHolds(
   const tags = machine.tags ?? {};
   return (
     machine.name === name &&
-    machine.image !== undefined &&
-    known.includes(machine.image) &&
+    known.some((image) => isImage(machine.image, image)) &&
     machine.architecture === "amd64" &&
     machine.persistent === false &&
     machine.networkPolicy === "deny-all" &&
@@ -79,12 +81,21 @@ export function workspacePolicyHolds(
 
 const TAIL_CHARACTERS = 4_096;
 
-function sink(onText?: (text: string) => void) {
+/** The JSON of a program's last line, or null. */
+export function lastLine(tail: string): unknown {
+  try {
+    return JSON.parse(tail.trimEnd().split("\n").at(-1) ?? "");
+  } catch {
+    return null;
+  }
+}
+
+function sink(onText?: (text: string) => void, tailCharacters = TAIL_CHARACTERS) {
   const decoder = new TextDecoder();
   let tail = "";
   const take = (text: string) => {
     if (!text) return;
-    tail = (tail + text).slice(-TAIL_CHARACTERS);
+    tail = (tail + text).slice(-tailCharacters);
     onText?.(text);
   };
   const stream = new Writable({
@@ -127,8 +138,8 @@ function wrap(name: string, session: Session): WorkspaceMachine {
       }
       return Buffer.concat(parts);
     },
-    async run(command, args, { timeoutMs, signal, onStdout, onStderr }) {
-      const out = sink(onStdout);
+    async run(command, args, { timeoutMs, signal, onStdout, onStderr, tailCharacters }) {
+      const out = sink(onStdout, tailCharacters);
       const err = sink(onStderr);
       const { exitCode } = await session.runCommand({
         cmd: command,
@@ -207,7 +218,7 @@ function realProvider(image: WorkspaceImage): MachineProvider {
   };
 }
 
-/** Stops and deletes a machine. Works without an image: a build that has none still cleans up. */
+/** Deletes a machine, which also stops it. Works without an image: a build that has none still cleans up. */
 async function removeMachine(name: string, acceptAbsent: boolean): Promise<boolean> {
   if (!machineName.test(name)) return false;
   try {
@@ -219,23 +230,17 @@ async function removeMachine(name: string, acceptAbsent: boolean): Promise<boole
       return acceptAbsent && error instanceof APIError && error.response.status === 404;
     }
     if (machine.name !== name) return false;
-    try {
-      await machine.stop({ signal: AbortSignal.timeout(5_000) });
-    } catch {
-      // One that has ended, or never quite started, can still be deleted.
-    }
-    await machine.delete({ deleteOrphanSnapshots: true, signal: AbortSignal.timeout(5_000) });
+    // About two seconds. A failure leaves the clean-up intent, and the sweep tries again.
+    await machine.delete({ deleteOrphanSnapshots: true, signal: AbortSignal.timeout(10_000) });
     return true;
   } catch {
     return false;
   }
 }
 
-/** Null when this deployment has no machine image. */
-export async function workspaceMachines(): Promise<MachineProvider | null> {
+export async function workspaceMachines(): Promise<MachineProvider> {
   if (fakeEnabled()) return (await import("./fake")).fakeProvider;
-  const image = workspaceImage();
-  return image ? realProvider(image) : null;
+  return realProvider(workspaceImage());
 }
 
 export async function removeWorkspaceMachine(name: string, acceptAbsent: boolean) {

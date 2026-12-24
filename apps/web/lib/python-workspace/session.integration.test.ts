@@ -7,6 +7,7 @@ import { turnRowOf } from "../chat-turns/test-host";
 import { deleteChatThreadForUser } from "../server-db";
 import { reclaimWorkspaces } from "./cleanup";
 import { GUEST } from "./guest-protocol";
+import { interruptCell } from "./interrupt";
 import { addUsage, monthlyLevel, monthlyUsage, nextMonth } from "./ledger";
 import { CELLS, MONTHLY, WORKSPACES } from "./limits";
 import {
@@ -70,14 +71,14 @@ database("workspace sessions and cells", () => {
 
   it("puts files in only after the machine has proved itself, and gives one up that cannot", async () => {
     const turn = await suite.turn();
-    fakeControl.attestation = { manifestSha256: "b".repeat(64), fake: true };
+    fakeControl.attestation = { manifestSha256: "b".repeat(64), seccomp: 0 };
     const { result } = await hostOf(turn).run("x = 1");
     expect(result.error).toContain("isn't available");
     expect(ran(GUEST.stage) + ran(GUEST.cell)).toBe(0);
     expect(fakeControl.machines.size).toBe(0);
     expect(await sessionsOf(turn.owner.threadId)).toMatchObject([{ state: "gone" }]);
     expect(await cellsOf(turn.owner.threadId)).toMatchObject([{ status: "unavailable", elapsed_ms: 0 }]);
-    expect(console.error).toHaveBeenCalledWith("sandbox_attestation_failed", expect.anything());
+    expect(console.error).toHaveBeenCalledWith("sandbox_attestation_failed", { image: expect.any(String), problems: ["seccomp", "manifestSha256"] });
   });
 
   it("keeps the intent when a creation fails, because the machine may still appear", async () => {
@@ -200,6 +201,45 @@ database("workspace sessions and cells", () => {
     const next = hostOf(await suite.turn(turn.owner));
     expect((await next.run('print(Path("a.txt").read_text())')).result.stdout).toContain("kept");
     expect(ran("create")).toBe(1);
+  });
+
+  it("stops a cell that runs in a new Python, and one that had not begun when it was asked to", async () => {
+    const turn = await suite.turn();
+    const host = hostOf(turn);
+    await host.run("bytearray(10**11)");
+    expect(await sessionsOf(turn.owner.threadId)).toMatchObject([{ kernel_epoch: 2 }]);
+    const press = async (callId: string) =>
+      interruptCell(turn.owner, (await db().query("SELECT run_id FROM chat_python_cells WHERE tool_call_id=$1", [callId])).rows[0].run_id, callId);
+    const running = host.run("time.sleep(4)", { step: 2, callId: "call_two" });
+    await vi.waitFor(() => expect(ran(GUEST.cell)).toBe(2), { timeout: 5_000 });
+    expect(await press("call_two")).toBe(true);
+    expect((await running).result).toMatchObject({ status: "interrupted" });
+
+    // Its files are still being put in place when the owner presses Stop cell.
+    let begin = () => {};
+    const held = new Promise<void>((resolve) => (begin = resolve));
+    fakeControl.before = async (command) => {
+      if (command === GUEST.cell) await held;
+    };
+    const late = host.run("time.sleep(4)", { step: 3, callId: "call_three" });
+    await vi.waitFor(async () => expect((await cellsOf(turn.owner.threadId)).at(-1)!.status).toBe("running"), { timeout: 5_000 });
+    const pressed = press("call_three");
+    await vi.waitFor(() => expect(ran(GUEST.interrupt)).toBeGreaterThan(1), { timeout: 5_000 });
+    begin();
+    expect(await pressed).toBe(true);
+    expect((await late).result).toMatchObject({ status: "interrupted" });
+    expect(await press("call_three")).toBe(false);
+  });
+
+  it("notices that Python had ended between two cells", async () => {
+    const host = hostOf(await suite.turn());
+    await host.run("x = 1");
+    const [machine] = fakeControl.machines.values();
+    machine!.epoch += 1;
+    machine!.values.clear();
+    const { result } = await host.run("y = 1", { step: 2 });
+    expect(result).toMatchObject({ status: "ok", sessionRestarted: true, note: expect.stringContaining("variables") });
+    expect((await host.run("y", { step: 3 })).result.sessionRestarted).toBeUndefined();
   });
 
   it("goes on after memory and time ran out, and says that variables are gone", async () => {

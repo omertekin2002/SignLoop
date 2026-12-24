@@ -35,7 +35,7 @@ const PINNED_TURN_POLICY_DIGEST =
   "86eafd73e2f0eb9e2cc6a06bc0f15cd88308bd6d3b0c3d00ab95cd8881469dd6";
 /** What a workspace adds: its three tools, their words and its limits, with the test image's packages. */
 const PINNED_WORKSPACE_DIGEST =
-  "128f0a4e362627771a97799023a9c32fb583f807a138220ff374af2b68cb6d1a";
+  "bb7cc206e0d2651e0408ec28fb0bdd58ef638a87d15340cbd54b865ef40a1811";
 
 /** The instructions and tools the model is sent, for a chat with a document and images on. */
 async function sent(workspace: ChatToolExtension[] = []) {

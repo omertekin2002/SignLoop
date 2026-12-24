@@ -61,7 +61,7 @@ database("Python in a unified turn", { timeout: 20_000 }, () => {
     expect(lines.at(-1)).toMatchObject({ type: "done", status: "completed" });
     const said = promptText(model.doStreamCalls[1]!);
     expect(said).toContain("fig:1-1 chart 720×420");
-    expect(said).toContain("tbl:1-1 table 2×2");
+    expect(said).toContain("tbl:1-2 table 2×2");
 
     // The call is in the log before its cell, and the cell's end before the step's.
     const kinds = (await eventsOf(id)).map(({ kind, body }) => (kind === "cell" ? `cell ${body.phase}` : kind));
@@ -74,7 +74,7 @@ database("Python in a unified turn", { timeout: 20_000 }, () => {
       cell: 1, status: "ok", label: "Totals by month", step: 0,
       displays: [
         { kind: "image", id: "fig:1-1", width: 720, height: 420, alt: expect.stringContaining("attached as a table"), dataUrl: expect.any(String) },
-        { kind: "table", id: "tbl:1-1", rows: 2, columns: 2, totalRows: 2 },
+        { kind: "table", id: "tbl:1-2", rows: 2, columns: 2, totalRows: 2 },
       ],
     });
     expect(JSON.stringify(reply.turn)).not.toMatch(/read_csv|"Feb"/);

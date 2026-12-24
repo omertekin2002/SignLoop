@@ -25,16 +25,18 @@ export const python = (code: string, more: Partial<CellRequest> = {}): CellReque
 
 export type LiveTurn = { owner: TurnOwner; lease: TurnLease };
 
-export function workspaceSuite() {
+/** `real` leaves the stand-in out: the live suite starts machines of the service. */
+export function workspaceSuite({ real = false } = {}) {
   const owners: TurnOwner[] = [];
   beforeEach(() => {
-    vi.stubEnv("SIGNLOOP_SANDBOX_FAKE", "local");
+    vi.stubEnv("SIGNLOOP_SANDBOX_FAKE", real ? "" : "local");
     vi.stubEnv("SIGNLOOP_SANDBOX_FAKE_STORE", "");
     vi.stubEnv("VERCEL", "");
     vi.stubEnv("VERCEL_ENV", "");
     vi.stubEnv("POSTGRES_URL", "postgresql://localhost/signloop_test");
     resetFake();
     fakeObjects.clear();
+    if (real) return;
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(console, "warn").mockImplementation(() => {});
   });
@@ -88,10 +90,10 @@ export function hostOf(turn: LiveTurn) {
   const events: CellEvent[] = [];
   return {
     events,
-    async run(request: CellRequest | string, more: { step?: number; signal?: AbortSignal; isPrivate?: boolean; deadlineAt?: number } = {}) {
+    async run(request: CellRequest | string, more: { step?: number; signal?: AbortSignal; isPrivate?: boolean; deadlineAt?: number; callId?: string } = {}) {
       const answer = await runCell(typeof request === "string" ? python(request) : request, {
         lease: turn.lease,
-        callId: "call_" + randomUUID(),
+        callId: more.callId ?? "call_" + randomUUID(),
         step: more.step ?? 1,
         signal: more.signal ?? new AbortController().signal,
         deadlineAt: more.deadlineAt ?? Date.now() + 250_000,

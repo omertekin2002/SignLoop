@@ -1,6 +1,6 @@
 import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
 import type { CellDisplay, CellFile, CellStatus } from "@/lib/chat-cells";
-import { GUEST_CAPS, receiptSchema, type Receipt } from "./guest-protocol";
+import { GUEST_LIMITS, RECEIPT_MAX_BYTES, receiptSchema, type Receipt } from "./guest-protocol";
 import { CELLS } from "./limits";
 
 // A cell's receipt on this side: checked again field by field, cleaned, and put into the words the
@@ -16,7 +16,7 @@ const cleanLine = (text: string) => clean(text).replace(/\s+/g, " ").trim();
 
 /** The receipt, or null for anything that is not exactly one for this cell. */
 export function parseReceipt(data: Buffer, cellId: string): Receipt | null {
-  if (data.length > GUEST_CAPS.receiptBytes) return null;
+  if (data.length > RECEIPT_MAX_BYTES) return null;
   let value: unknown;
   try {
     value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
@@ -27,15 +27,16 @@ export function parseReceipt(data: Buffer, cellId: string): Receipt | null {
   if (!parsed.success || parsed.data.cellId !== cellId) return null;
   const { displays } = parsed.data.reported;
   const count = (kind: string) => displays.filter((item) => item.kind === kind).length;
-  return count("image") <= GUEST_CAPS.images && count("table") <= GUEST_CAPS.tables
+  return count("image") <= GUEST_LIMITS.images && count("table") <= GUEST_LIMITS.tables
     ? parsed.data
     : null;
 }
 
 export function statusOf({ observed, reported }: Receipt): CellStatus {
   if (observed.outcome === "interrupted" && !observed.kernelReplaced) return "interrupted";
-  if (observed.outcome === "oom" || observed.outcome === "killed" || observed.kernelReplaced)
-    return "restarted";
+  if (observed.kernelReplaced) return "restarted";
+  // Only a program the code had started was ended. Python and its variables are still there.
+  if (observed.outcome === "oom") return "error";
   if (observed.outcome === "timeout") return "timeout";
   return reported.status;
 }
@@ -49,7 +50,10 @@ const REASONS: Partial<Record<Receipt["observed"]["outcome"], string>> = {
 
 /** One line for the owner, and what the model reads with the last frames of the traceback. */
 export function errorOf({ observed, reported }: Receipt): { line: string; detail: string } | null {
-  const reason = REASONS[observed.outcome] ?? (observed.kernelReplaced ? "Python ended and was restarted." : null);
+  const reason =
+    observed.outcome === "oom" && !observed.kernelReplaced
+      ? "A program the code started used more memory than the workspace has and was ended. Python and its variables are still there."
+      : (REASONS[observed.outcome] ?? null);
   const { error } = reported;
   if (!error) return reason ? { line: reason, detail: reason } : null;
   const line = cleanLine(`${error.name}: ${error.message}`).replace(/: $/, "").slice(0, 300);

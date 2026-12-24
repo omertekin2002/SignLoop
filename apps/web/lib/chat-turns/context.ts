@@ -68,11 +68,10 @@ async function newSetup(
     getChatThreadPlanForUser(owner.userId, owner.threadId),
     isPrivateThread(owner),
   ]);
-  const image = turnPythonEnabled(owner.userId) ? workspaceImage() : null;
   return {
     ...settings,
-    ...(image && codeExecution !== "off"
-      ? { python: { mode: codeExecution, note: pythonNote(image, workspaceStore() !== null) } }
+    ...(turnPythonEnabled(owner.userId) && codeExecution !== "off"
+      ? { python: { mode: codeExecution, note: pythonNote(workspaceImage(), workspaceStore() !== null) } }
       : {}),
     focus: focus?.contract ?? null,
     plan: plan ?? null,
