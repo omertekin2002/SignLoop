@@ -4,7 +4,7 @@ import { runTransaction } from "@/lib/chat-runs/store";
 import { CONTRACT_TEXT_REVISION, consumeUploadIntent } from "@/lib/server-db";
 import { lockWorkspaceAdmission } from "./ledger";
 import { FILES } from "./limits";
-import { contractPath, uploadPath } from "./paths";
+import { uploadPath } from "./paths";
 import { digestOf, KEY_BYTES, objectKey, readVerified, workspaceStore } from "./store";
 
 // The files of a chat's workspace (chat_workspace_files). Each version is a row that never changes.
@@ -111,41 +111,6 @@ export async function linkUploads(db: Db, threadId: string) {
     );
 }
 
-export type AttachedContract = { id: string; revision: string; title: string; phrases: string[] };
-
-/**
- * Names the owner's contracts in the workspace at the text they have now. Null when one is not
- * theirs. The caller holds the owner's and the thread's locks, which contract deletion needs too.
- */
-export async function linkContracts(
-  db: Db,
-  owner: { userId: string; threadId: string },
-  ids: readonly string[],
-): Promise<AttachedContract[] | null> {
-  const found: AttachedContract[] = [];
-  for (const id of new Set(ids)) {
-    const { rows } = await db.query<{ revision: string; title: string; size: number; digest: string; party: string | null; place: string | null }>(
-      `SELECT ${CONTRACT_TEXT_REVISION} AS revision, title, octet_length(coalesce(text_content,''))::integer AS size,
-         encode(digest(convert_to(coalesce(text_content,''),'UTF8'),'sha256'),'hex') AS digest,
-         confirmed_party AS party, confirmed_jurisdiction AS place
-       FROM contracts WHERE id=$1 AND user_id=$2 FOR SHARE`,
-      [id, owner.userId],
-    );
-    const contract = rows[0];
-    if (!contract || !contract.size || contract.size > FILES.fileBytes) return null;
-    const { revision, title, size, digest, party, place } = contract;
-    await db.query(
-      `INSERT INTO chat_workspace_files(thread_id,path,display_name,revision,origin,source_contract_id,source_revision,media_type,size_bytes,digest,private)
-       SELECT $1,$2,left($3,180),coalesce(max(revision),0)+1,'contract',$4,$5,'text/plain',$6,$7,true
-       FROM chat_workspace_files WHERE thread_id=$1 AND path=$2
-       HAVING coalesce((array_agg(source_revision ORDER BY revision DESC))[1],'')<>$5`,
-      [owner.threadId, contractPath(id), title || "Contract", id, revision, size, digest],
-    );
-    found.push({ id, revision, title, phrases: [title, party ?? "", place ?? ""].filter(Boolean) });
-  }
-  return found;
-}
-
 /** A file read from a machine, ready to become a version. */
 export type NewFile = {
   id: string;
@@ -164,8 +129,12 @@ export type SpaceLeft = { thread: number; total: number; files: number };
 
 async function spaceLeft(db: Db, threadId: string): Promise<SpaceLeft> {
   const { rows } = await db.query<{ own: number; files: number; total: number }>(
-    `SELECT (SELECT coalesce(sum(size_bytes),0) FROM chat_workspace_files WHERE thread_id=$1
-         AND num_nonnulls(inline_data,object_id)=1)::float8 AS own,
+    // An attachment counts where it is kept, not again where the workspace names it.
+    `SELECT ((SELECT coalesce(sum(size_bytes),0) FROM chat_workspace_files WHERE thread_id=$1
+           AND num_nonnulls(inline_data,object_id)=1)
+         + (SELECT coalesce(sum(size_bytes),0) FROM chat_files WHERE thread_id=$1)
+         + (SELECT coalesce(sum(${KEY_BYTES("d.storage_key")}),0) FROM chat_thread_uploads u
+             JOIN storage_deletions d ON d.id=u.storage_deletion_id WHERE u.thread_id=$1))::float8 AS own,
        (SELECT count(DISTINCT path) FROM chat_workspace_files WHERE thread_id=$1)::integer AS files,
        ((SELECT coalesce(sum(size_bytes),0) FROM chat_file_objects WHERE backend='r2')
          + (SELECT coalesce(sum(${KEY_BYTES("storage_key")}),0) FROM storage_deletions WHERE backend='r2'))::float8 AS total`,
@@ -184,14 +153,20 @@ export const NO_SPACE = "no_space";
 
 /**
  * Decides which files there is room for, and reserves an object key for each large one with a
- * clean-up intent. The intent counts against the total from this moment, so two chats cannot both
- * take the last of it. Whatever is not saved afterwards is deleted by that intent.
+ * clean-up intent. The intent counts against the total from this moment, and against its chat while
+ * it is bound to it (chat_thread_uploads), so nobody else can take the same room. Whatever is not
+ * saved afterwards is deleted by that intent. `staged`: the file is stored a second time until it is
+ * whole, so there must be room for both.
  */
 export async function reserveSpace<T extends Candidate>(
   threadId: string,
   files: readonly T[],
+  staged?: (object: { key: string; intent: string }, size: number) => string[],
 ): Promise<{ taken: (T & { object: { key: string; intent: string } | null })[]; refused: T[] }> {
   return runTransaction(async (db) => {
+    // Its chat first: the lock after it is the whole service's.
+    const thread = await db.query("SELECT 1 FROM chat_threads WHERE id=$1 FOR KEY SHARE", [threadId]);
+    if (!thread.rowCount) return { taken: [], refused: [...files] };
     await lockWorkspaceAdmission(db);
     const left = await spaceLeft(db, threadId);
     const { rows } = await db.query<{ path: string }>(
@@ -205,7 +180,7 @@ export async function reserveSpace<T extends Candidate>(
       const large = file.size > FILES.inlineBytes;
       if (
         file.size > left.thread ||
-        (large && file.size > left.total) ||
+        (large && file.size * (staged ? 2 : 1) > left.total) ||
         (!known.has(file.path) && left.files < 1)
       ) {
         refused.push(file);
@@ -213,21 +188,34 @@ export async function reserveSpace<T extends Candidate>(
       }
       left.thread -= file.size;
       if (!known.has(file.path)) left.files -= 1;
-      if (large) left.total -= file.size;
-      taken.push({ ...file, object: large ? await reserveObject(db, file.size) : null });
+      if (large) left.total -= file.size * (staged ? 2 : 1);
+      const object = large ? await reserveObject(db, threadId, file.size) : null;
+      if (object && staged)
+        await db.query(
+          "INSERT INTO storage_deletions(storage_key,backend,available_at) SELECT key,'r2',now()+interval '1 hour' FROM unnest($1::text[]) AS key",
+          [staged(object, file.size)],
+        );
+      taken.push({ ...file, object });
     }
     return { taken, refused };
   });
 }
 
-async function reserveObject(db: Db, size: number) {
+async function reserveObject(db: Db, threadId: string, size: number) {
   const key = objectKey(size);
   const { rows } = await db.query<{ id: string }>(
     "INSERT INTO storage_deletions(storage_key,backend,available_at) VALUES ($1,'r2',now()+interval '1 hour') RETURNING id",
     [key],
   );
-  return { key, intent: rows[0]!.id };
+  const intent = rows[0]!.id;
+  await db.query("INSERT INTO chat_thread_uploads(storage_deletion_id,thread_id) VALUES ($1,$2)", [intent, threadId]);
+  return { key, intent };
 }
+
+/** Room that will not be used after all is the chat's again. The intents stay: they delete whatever
+ * was written, and count against the total until they have. */
+export const releaseSpace = (intents: readonly string[]) =>
+  sql.query("DELETE FROM chat_thread_uploads WHERE storage_deletion_id=ANY($1::uuid[])", [intents]);
 
 /** Adds versions in the caller's transaction, which holds the thread's lock. */
 export async function insertFiles(

@@ -108,8 +108,13 @@ function checkXlsx(data: Buffer): string {
     .join("\n\n");
 }
 
-/** A spreadsheet would run these as formulas, whatever stands before them. */
+/** A spreadsheet would run these as formulas, whatever stands before them. Text that starts like one is
+ * written with one apostrophe as the very first character of its cell, as the image's kernel does
+ * (csv_cell in sandbox-image/jail/kernel.py): a cell that starts with it is text to every spreadsheet.
+ * An apostrophe after a space or a sign protects nothing. */
 const RISKY_CELL = /^[\s\p{Cf}\p{Zs}"']*[=+\-@\t\r]/u;
+/** Numbers as people and Python write them: `-1.5e3`, `+90 555 123`, `-12 %`, `-inf`, `-1/3`, `-1j`. */
+const NUMBER_CELL = /^[+-]?(?:[\d.,][\d., ]*(?:e[+-]?\d+)?j?%?|inf(?:inity)?|\d+\/\d+)$/i;
 function checkCsv(data: Buffer): string {
   const text = plainText(data);
   must(text !== null, "CSV must be UTF-8 text.");
@@ -117,8 +122,8 @@ function checkCsv(data: Buffer): string {
   let cell = "";
   const check = () => {
     const plain = cell.normalize("NFKC");
-    must(!RISKY_CELL.test(plain) || /^\s*[+-]?[\d.,]+(?:e[+-]?\d+)?\s*%?\s*$/i.test(plain) || /^\s*-+\s*$/.test(plain),
-      "A cell starts with =, +, - or @, which a spreadsheet would run as a formula. Put a letter or space-free text before it.");
+    must(cell.startsWith("'") || !RISKY_CELL.test(plain) || NUMBER_CELL.test(plain.trim()) || /^\s*-+\s*$/.test(plain),
+      "A cell starts with =, +, - or @, which a spreadsheet would run as a formula. Put an apostrophe (') before it.");
     cell = "";
   };
   for (const character of text.replace(/^\ufeff/, "")) {

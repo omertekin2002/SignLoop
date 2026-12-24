@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { strToU8, zipSync, type Zippable } from "fflate";
 import { PDFDocument, PDFName, PDFString } from "pdf-lib";
 import { expect, it } from "vitest";
@@ -156,4 +157,38 @@ it("checks text formats for what a program would run", async () => {
   expect(await sanitizeFile("a.html", Buffer.from("<p>ok</p>"))).toMatchObject({ ok: true, active: true });
   expect(await refused("a.pdf", "not a pdf")).toMatch(/does not match/);
   expect(await refused("a\u202efdp.txt", "x")).toMatch(/direction/);
+});
+
+/** What csv_cell and csv.writer of sandbox-image/jail/kernel.py wrote for these values. The first test
+ * below fails when those rules change: then run them again on the values and replace the lines. */
+const KERNEL_RULES = [
+  'NUMBER = re.compile(r"[+-]?[0-9][0-9., ]*%?|[+-]?[0-9]*[.]?[0-9]+(?:[eE][+-]?[0-9]+)?")',
+  `if text[:1] in ("=", "+", "-", "@") and not isinstance(value, numbers.Number) and not NUMBER.fullmatch(text):
+        return "'" + text
+    return text`,
+  'writer = csv.writer(line, lineterminator="\\n")',
+  "writer.writerow([csv_cell(v) for v in row])",
+];
+const KERNEL_CELLS = {
+  protected: ["'@studio", "'=1+1", "'+A1", "'-x", "'-", "'--", `"'=HYPERLINK(""http://x"",""y"")"`, `"'=a,b"`, `"'=1\n=2"`, `"'-1 day, 0:00:00"`],
+  numbers: ["+90 555 123", '"-5 000,5"', "+3", "-1.5e3", "12%", "-12 %", "-inf", "-Infinity", "-1j", "-1E+5", "-1/3", "+1.2.3", "-.5", '"-1,"'],
+  plain: ["", "Şirket", '"line\n=2"'],
+  // The kernel leaves these as they are, and the owner's spreadsheet may see a formula in them.
+  refused: [" =1", "\t=1", "\u200b=1", "＝1", "a;=b", "'=a;=b"],
+};
+
+it("reads a table as the image's kernel writes it", async () => {
+  const kernel = readFileSync(new URL("../../sandbox-image/jail/kernel.py", import.meta.url), "utf8");
+  for (const rule of KERNEL_RULES) expect(kernel).toContain(rule);
+  const verdict = async (cell: string) => (await sanitizeFile("t.csv", Buffer.from(`a,b\n${cell},z\n`))).ok;
+  for (const cell of [...KERNEL_CELLS.protected, ...KERNEL_CELLS.numbers, ...KERNEL_CELLS.plain]) expect(await verdict(cell), cell).toBe(true);
+  for (const cell of KERNEL_CELLS.refused) expect(await verdict(cell), cell).toBe(false);
+});
+
+it("takes an apostrophe as protection only at the very start of a cell, and stays fast on long ones", async () => {
+  for (const cell of [" '=1", "\"\"=1", "-'=1", "-1+cmd", "-1 000+A1", "-inf+1", "-1/3/A1"])
+    expect((await sanitizeFile("t.csv", Buffer.from(`a\n${cell}\n`))).ok, cell).toBe(false);
+  const begun = Date.now();
+  expect((await sanitizeFile("t.csv", Buffer.from(`-1${" ".repeat(200_000)}x`))).ok).toBe(false);
+  expect(Date.now() - begun).toBeLessThan(2_000);
 });

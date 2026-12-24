@@ -55,6 +55,7 @@ import {
 import { guardTools } from "@/lib/turn-tools/grants";
 import { deferrableTools } from "@/lib/turn-tools/deferrable";
 import type { CellAnswer } from "@/lib/python-workspace/cell";
+import { recordForTurn } from "@/lib/python-workspace/contracts";
 import { workspaceSeeds } from "@/lib/python-workspace/files";
 import { CELLS } from "@/lib/python-workspace/limits";
 import {
@@ -254,6 +255,7 @@ function workspaceOf(
     note: python.note,
     emit,
     consent: () => pythonConsent(session.lease.userId, session.work.python, python.mode),
+    onContracts: (contracts) => rememberContracts(session, contracts),
     ...use,
     isPrivate: () => {
       const state = session.work.checkpoint?.state;
@@ -372,9 +374,8 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
         ...(answered ? { state: stateAfter(checkpoint.state, answered) } : {}),
         deferred,
       },
-      ...(answered?.contracts.length
-        ? { contracts: withContracts(work.contracts, answered) }
-        : {}),
+      // With those the call was told of, also when it has no answer.
+      contracts: session.work.contracts,
     };
     await saveWork(input, nextWork, bodies);
     session.work = nextWork;
@@ -385,9 +386,14 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
   }
 }
 
-const withContracts = (contracts: readonly string[], { contracts: read }: CellAnswer) => [
-  ...new Set([...contracts, ...read.map(({ id }) => id)]),
-];
+/** The turn's run names these already. What the host saves next replaces that, so it must too. */
+function rememberContracts(session: TurnSession, contracts: readonly { id: string }[]) {
+  session.work = {
+    ...session.work,
+    contracts: [...new Set([...session.work.contracts, ...contracts.map(({ id }) => id)])],
+  };
+}
+
 /** A cell saw contracts, or anything private: later requests to outside services must know. */
 function stateAfter(
   state: NonNullable<TurnWork["checkpoint"]>["state"],
@@ -732,7 +738,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         model: done.model,
         provider: done.provider,
         ...(deferred.length
-          ? { deferred: inCallOrder(deferred, done.messages) }
+          ? { deferred: inCallOrder(deferred, done.messages, extraTools) }
           : {}),
         ...(asked.pending ? { pending: asked.pending } : {}),
         // The statement that saves this sets the number its events reached.
@@ -955,6 +961,15 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
               withGuard(
                 workspaceExtension({
                   lease,
+                  // Files and pictures may quote what the workspace has seen, as a cell may.
+                  recordForTurn: async () => {
+                    const contracts = await recordForTurn(lease);
+                    rememberContracts(session, contracts);
+                    for (const { id, revision, phrases } of contracts) {
+                      onContractEvidence?.({ id, revision });
+                      for (const phrase of phrases) guard?.addPrivatePhrase(phrase);
+                    }
+                  },
                   images: takesPictures(setup.primaryModel, setup.imageInput),
                   takeView: () => {
                     const seen = usage.viewedImages ?? 0;

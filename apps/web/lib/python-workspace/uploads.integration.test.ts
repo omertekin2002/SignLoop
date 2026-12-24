@@ -11,6 +11,7 @@ import { GET as fileRoute } from "@/app/api/chat/threads/[id]/workspace/[version
 import type { TurnOwner } from "../chat-turns/types";
 import { flushWorkspaceObjects } from "./cleanup";
 import { FILES } from "./limits";
+import { KEY_BYTES } from "./store";
 import { cellsOf, fakeObjects, filesOf, hostOf, workspaceSuite } from "./test-workspace";
 
 // Attachments in parts, and what the owner's own routes give out, against real SQL.
@@ -54,10 +55,24 @@ database("workspace routes", () => {
     expect((await post(o, { name: "Büyük tablo.csv", size: data.length, uploadId })).status).toBe(409);
     // Only the file itself stays once the parts are swept.
     await flushWorkspaceObjects();
+    expect(fakeObjects.size).toBeGreaterThan(1);
+    const { rowCount } = await db().query("UPDATE storage_deletions SET available_at=now() WHERE storage_key LIKE $1 AND available_at>now()+interval '9 minutes'", [`up/${uploadId}/%`]);
+    expect(rowCount).toBe(fakeObjects.size - 1);
+    await flushWorkspaceObjects();
     expect(fakeObjects.size).toBe(1);
     const turn = await suite.turn(o);
     const { result } = await hostOf(turn).run(`data = pd.read_csv("uploads/${body.file!.id}.csv")`);
     expect(result.status).toBe("ok");
+  });
+
+  it("counts an upload's parts and the file itself against the service's space while it is open", async () => {
+    const o = await suite.owner();
+    signIn(o.userId);
+    const size = 10 * MIB;
+    const used = async () => (await db().query<{ n: number }>(`SELECT coalesce(sum(${KEY_BYTES("storage_key")}),0)::float8 AS n FROM storage_deletions WHERE backend='r2'`)).rows[0]!.n;
+    const before = await used();
+    expect((await post(o, { name: "a.csv", size })).status).toBe(200);
+    expect((await used()) - before).toBe(2 * size);
   });
 
   it("keeps a small file inline, and reads the text of tables, documents and archives", async () => {
@@ -81,6 +96,9 @@ database("workspace routes", () => {
     expect((await send(o, "a.csv", Buffer.from([0, 1, 2, 3]))).status).toBe(422);
     expect((await send(o, "a.xml", Buffer.from('<!DOCTYPE a [<!ENTITY b SYSTEM "file:///etc/passwd">]><a>&b;</a>'))).status).toBe(422);
     const { body } = await post(o, { name: "a.csv", size: 10 });
+    // More than it asked room for, in one part or in a further one.
+    expect((await put(o, String(body.uploadId), 0, new Uint8Array(FILES.inlineBytes + 2))).status).toBe(400);
+    expect((await put(o, String(body.uploadId), 1, new Uint8Array(1))).status).toBe(400);
     expect((await post(o, { name: "a.csv", size: 10, uploadId: String(body.uploadId) })).status).toBe(409);
     expect((await put(o, String(body.uploadId), 0, new Uint8Array(FILES.uploadPartBytes + 1))).status).toBe(413);
     expect((await db().query("SELECT 1 FROM chat_files WHERE thread_id=$1", [o.threadId])).rowCount).toBe(0);

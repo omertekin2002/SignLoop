@@ -214,7 +214,7 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 
 Limits of `CHAT_TASK_TURN_PYTHON`, all in [limits.ts](../apps/web/lib/python-workspace/limits.ts) and checked row by row by [limits.test.ts](../apps/web/lib/python-workspace/limits.test.ts). Times are in milliseconds and sizes in bytes unless the name says otherwise.
 
-A machine is counted before it is created: one creation, five minutes of 4 GB, and each cell's own time limit as processor time. The receipt of a cell gives back processor time it did not use, and removing a machine gives back the time it had left. Machines of saved tasks and browser pages use the same allowances and are counted from their daily budget. At 420 GB-hours, about 105 hours of one machine fit in a month. The count begins again on the first of a month (UTC). Vercel counts 30 days from the first use, so its own limit can come sooner.
+A machine is counted before it is created: one creation, five minutes of 4 GB, and each cell's own time limit on both processors as processor time. The receipt of a cell settles the difference with what it used, also when another host reads it; without a receipt the charge stays. Removing a machine gives back the time it had left. Machines of saved tasks and browser pages use the same allowances and are counted from their daily budget. At 420 GB-hours, about 105 hours of one machine fit in a month. The count begins again on the first of a month (UTC). Vercel counts 30 days from the first use, so its own limit can come sooner.
 
 | Value | Constant | What it limits |
 | ---: | --- | --- |
@@ -245,7 +245,7 @@ A machine is counted before it is created: one creation, five minutes of 4 GB, a
 | 100 | `WORKSPACES.createdPerOwnerDay` | New machines of one owner in a UTC day |
 | 65,536 | `FILES.inlineBytes` | Kept in PostgreSQL. Larger files go to R2 |
 | 67,108,864 | `FILES.fileBytes` | One file |
-| 209,715,200 | `FILES.threadBytes` | All versions of all files of a chat |
+| 209,715,200 | `FILES.threadBytes` | All versions of all files of a chat, its attachments and what is still being saved |
 | 5,368,709,120 | `FILES.totalBytes` | Everything in R2, objects waiting to be deleted included |
 | 5,000 | `FILES.perThread` | Files of a chat |
 | 2,000 | `FILES.stagedPerCell` | Files brought to a machine before one cell |

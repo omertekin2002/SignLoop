@@ -24,10 +24,13 @@ export type DeferrableTool = {
   consent?: () => Promise<"run" | "ask" | { error: string }>;
   /** The most time this call can take, with everything it does before and after the work itself. */
   needsMs: (input: unknown) => number;
+  /** What two calls that do the same have in common. Then a call that is put off is saved with the
+   * number of such calls before it in its step, because those may run on another host. */
+  same?: (input: unknown) => string | null;
   /** Must have stopped by `deadlineAt`. A call may run again if its host is lost. */
   run: (
     input: unknown,
-    context: { callId: string; signal: AbortSignal; deadlineAt: number },
+    context: { callId: string; signal: AbortSignal; deadlineAt: number; occurrence?: number },
   ) => Promise<unknown>;
 };
 
@@ -135,6 +138,7 @@ export async function runDeferred(
         callId: call.callId,
         signal,
         deadlineAt,
+        ...(call.occurrence === undefined ? {} : { occurrence: call.occurrence }),
       }) };
   } catch (error) {
     // The host was stopped or ran out of time; that is not the call's own failure.
@@ -146,19 +150,32 @@ export async function runDeferred(
   }
 }
 
-/** The calls of one step start together, so they defer in any order. Run them as the model wrote them. */
+/** The calls of one step start together, so they defer in any order. Run them as the model wrote them,
+ * each knowing how many calls like it the step made before. `messages` is that step. */
 export function inCallOrder(
   calls: readonly DeferredCall[],
   messages: readonly ModelMessage[],
+  tools: readonly Pick<DeferrableTool, "name" | "same">[],
 ): DeferredCall[] {
-  const order = messages.flatMap(({ role, content }) =>
+  const made = messages.flatMap(({ role, content }) =>
     role === "assistant" && Array.isArray(content)
-      ? content.flatMap((part) => (part.type === "tool-call" ? [part.toolCallId] : []))
+      ? content.flatMap((part) =>
+          part.type === "tool-call" ? [{ callId: part.toolCallId, tool: part.toolName, input: part.input as unknown }] : [])
       : [],
   );
-  return [...calls].sort(
-    (a, b) => order.indexOf(a.callId) - order.indexOf(b.callId),
-  );
+  const place = (callId: string) => made.findIndex((call) => call.callId === callId);
+  return [...calls]
+    .sort((a, b) => place(a.callId) - place(b.callId))
+    .map((call) => {
+      const same = tools.find(({ name }) => name === call.tool)?.same;
+      const key = same?.(call.input) ?? null;
+      if (!same || key === null) return call;
+      const before = made.slice(0, Math.max(0, place(call.callId)));
+      return {
+        ...call,
+        occurrence: before.filter(({ tool, input }) => tool === call.tool && same(input) === key).length,
+      };
+    });
 }
 
 /** `messages` with the call's result in place of its placeholder. */

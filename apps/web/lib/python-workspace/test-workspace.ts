@@ -90,7 +90,7 @@ export function hostOf(turn: LiveTurn) {
   const events: CellEvent[] = [];
   return {
     events,
-    async run(request: CellRequest | string, more: { step?: number; signal?: AbortSignal; isPrivate?: boolean; deadlineAt?: number; callId?: string } = {}) {
+    async run(request: CellRequest | string, more: { step?: number; signal?: AbortSignal; isPrivate?: boolean; deadlineAt?: number; callId?: string; occurrence?: number } = {}) {
       const answer = await runCell(typeof request === "string" ? python(request) : request, {
         lease: turn.lease,
         callId: more.callId ?? "call_" + randomUUID(),
@@ -99,6 +99,7 @@ export function hostOf(turn: LiveTurn) {
         deadlineAt: more.deadlineAt ?? Date.now() + 250_000,
         isPrivate: more.isPrivate ?? false,
         claimed,
+        occurrence: more.occurrence,
         emit: (event) => events.push(event),
       });
       return { ...answer, result: answer.result as unknown as Record<string, never> & { [key: string]: unknown } };
