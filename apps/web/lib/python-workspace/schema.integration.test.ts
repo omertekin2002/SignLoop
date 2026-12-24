@@ -289,7 +289,7 @@ database("workspace schema", () => {
   });
 
   it("stores no preview for a version that is gone", async () => {
-    const { threadId, file: version } = await workspace();
+    const { file: version } = await workspace();
     const preview = () =>
       insertRow(db(), "chat_artifact_previews", {
         version_id: version,

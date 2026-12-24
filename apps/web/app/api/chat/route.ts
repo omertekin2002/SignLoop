@@ -1293,7 +1293,8 @@ export async function POST(req: Request) {
         currentFileIds: latestUserMessage?.fileIds ?? [],
         // A file an earlier turn made may quote contracts, whether or not turns are on now.
         beforeLoad: async (ids) => {
-          fileEvidence = mergeContractEvidence(fileEvidence, await contractsBehind({ userId, threadId }, ids));
+          const behind = await contractsBehind({ userId, threadId }, ids);
+          if (behind.length) fileEvidence = mergeContractEvidence(fileEvidence, behind);
         },
       });
       if (!loaded)
@@ -1474,7 +1475,9 @@ export async function POST(req: Request) {
             input.reply.toolActivity,
           )
         : input.reply.toolActivity;
-      const readEvidence = mergeContractEvidence(input.reply.contractEvidence, fileEvidence);
+      const readEvidence = fileEvidence
+        ? mergeContractEvidence(input.reply.contractEvidence, fileEvidence)
+        : input.reply.contractEvidence;
       const mergedEvidence = withQuoteCheckEvidence(
         pendingAssistantMessage
           ? mergeContractEvidence(
