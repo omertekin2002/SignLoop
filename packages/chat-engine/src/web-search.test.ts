@@ -111,6 +111,9 @@ describe("searchWeb", () => {
     configure({ FIRECRAWL_API_KEY: "fc-key", GEMINI_API_KEY: "g" });
     vi.stubGlobal("fetch", vi.fn(async () => json({ error: "Insufficient credits" }, 402)));
     await expect(searchWeb("contract law", { config })).rejects.toThrow("firecrawl search failed");
+    await expect(searchWeb("contract law", { config })).rejects.toMatchObject({
+      publicMessage: expect.stringContaining("allowance is used up"),
+    });
     expect(geminiGroundedSearch).not.toHaveBeenCalled();
     vi.mocked(geminiGroundedSearch).mockResolvedValue({
       brief: "Brief", metadata: { query: "contract law", sources: [] },

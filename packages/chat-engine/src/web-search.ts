@@ -241,7 +241,9 @@ export async function searchWeb(
       `${provider} search failed: ${message}`,
       /timed? ?out|TimeoutError/i.test(message)
         ? "Web search timed out. Please try again."
-        : "Web search failed. Try a different query, or explain that verification was unavailable.",
+        : /responded with 402$/.test(message)
+          ? "The web search allowance is used up, so searching again will not help now. Use what you have and tell the user that search is unavailable."
+          : "Web search failed. Try a different query, or explain that verification was unavailable.",
       { cause: error },
     );
   }

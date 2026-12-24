@@ -32,8 +32,9 @@ export function webSearchConfig(): WebSearchConfig {
     firecrawlApiKey: process.env.FIRECRAWL_API_KEY,
     geminiApiKey: process.env.GEMINI_API_KEY,
     geminiModel: process.env.GEMINI_SEARCH_MODEL,
-    // The search account has a monthly allowance, which one day of long research can use up.
-    geminiFallback: true,
+    // Only by the owner's choice: a free Gemini key lets Google use what is searched for
+    // (docs/provider-data-and-plan.md).
+    geminiFallback: process.env.WEB_SEARCH_FALLBACK === "gemini",
   };
 }
 
