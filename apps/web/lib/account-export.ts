@@ -1,11 +1,13 @@
 import { ExportArchive } from "@/lib/export-archive";
 import { readObject } from "@/lib/object-storage";
+import { readWorkspaceFile } from "@/lib/python-workspace/files";
 import {
   getChatFileForUser,
   getChatImageForUser,
   getChatRunFileForUser,
   getChatRunScreenshotForUser,
   isVerifiedChatRunScreenshot,
+  type AccountExportCell,
   type AccountExportData,
 } from "@/lib/server-db";
 
@@ -16,7 +18,17 @@ export function exportFileName(exportedAt: Date): string {
   return `${EXPORT_ROOT}-${exportedAt.toISOString().slice(0, 10)}.zip`;
 }
 
-function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurns: boolean, hasQueue: boolean): string {
+/** A chat's cells as one Python file: what ran, in order, each under how it ended. */
+export function notebookOf(cells: readonly Pick<AccountExportCell, "cell" | "description" | "status" | "code">[]): string {
+  return cells
+    .map(({ cell, description, status, code }) => {
+      const name = description?.replace(/\s+/g, " ").trim();
+      return `# %% Cell ${cell}${name ? `: ${name}` : ""} (${status})\n${code.trimEnd()}\n`;
+    })
+    .join("\n");
+}
+
+function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurns: boolean, hasQueue: boolean, hasWorkspace: boolean): string {
   const lines = [
     "SignLoop data export",
     `Exported: ${exportedAt.toISOString()}`,
@@ -67,6 +79,16 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurn
           "                 not been sent yet, each with its thinking level (null means Auto).",
         ]
       : []),
+    ...(hasWorkspace
+      ? [
+          '                 "workspace" is a chat\'s Python workspace. "cells" has a "path" to cells.json:',
+          "                 the code SignLoop ran, how each cell ended and what it printed. \"notebook\"",
+          '                 has the same code as one Python file. "files" lists every version of the',
+          "                 files it made or used, and \"archived\" where it is in this archive. A version",
+          "                 without it was not kept. Inspect",
+          "                 code before running it.",
+        ]
+      : []),
     "calendar.json    Your connected Google Calendar account and permission, if present.",
     "                 Credentials and sign-in details are excluded.",
     "settings.json    Your model, personality and chat settings (null if you never changed them).",
@@ -74,6 +96,9 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurn
     "files/contracts/<contract id>/   Original contract uploads.",
     "files/projects/<project id>/     Original project reference documents.",
     "files/chats/<chat id>/           Files and generated images from saved chats.",
+    ...(hasWorkspace
+      ? ["files/chats/<chat id>/workspace/   Files of its Python workspace, charts and logs included."]
+      : []),
     "files/chats/<chat id>/tasks/<task id>/   Every file version a background task saved.",
     "files/chats/<chat id>/tasks/<task id>/screenshots/   Its browser screenshots, by source id.",
     "",
@@ -174,6 +199,10 @@ export function createAccountExport(input: {
   const runs = groupBy(data.chatRuns, "threadId");
   const turns = groupBy(data.chatTurns ?? [], "threadId");
   const queue = groupBy(data.chatQueue ?? [], "threadId");
+  const workspaceFiles = groupBy(data.workspaceFiles ?? [], "threadId");
+  const cells = groupBy(data.pythonCells ?? [], "threadId");
+  const written = (thread: string, name: string, text: () => string) =>
+    archive.addFile(["files", "chats", thread, "workspace"], name, async () => Buffer.from(text()));
   const instructions = groupBy(data.chatRunInstructions, "runId");
   const progress = groupBy(data.chatRunProgress, "runId");
   const actions = groupBy(data.chatRunActions, "runId");
@@ -219,6 +248,30 @@ export function createAccountExport(input: {
             path: archive.addFile(["files", "chats", thread.id], "queued.json", async () =>
               Buffer.from(JSON.stringify(queue.get(thread.id), null, 2)),
             ),
+          },
+        }
+      : {}),
+    ...(cells.has(thread.id) || workspaceFiles.has(thread.id)
+      ? {
+          workspace: {
+            ...(cells.has(thread.id)
+              ? {
+                  cells: { path: written(thread.id, "cells.json", () => JSON.stringify(cells.get(thread.id), null, 2)) },
+                  notebook: { path: written(thread.id, "notebook.py", () => notebookOf(cells.get(thread.id)!)) },
+                }
+              : {}),
+            files: (workspaceFiles.get(thread.id) ?? []).map(({ id, saved, ...file }) => ({
+              ...file,
+              ...(saved
+                ? {
+                    archived: archive.addFile(
+                      ["files", "chats", thread.id, "workspace", ...file.path.split("/").slice(0, -1)],
+                      file.path.split("/").at(-1)!,
+                      () => readWorkspaceFile(id, signal),
+                    ),
+                  }
+                : {}),
+            })),
           },
         }
       : {}),
@@ -279,6 +332,6 @@ export function createAccountExport(input: {
       ...(data.calendarConnection ? { "calendar.json": data.calendarConnection } : {}),
       "settings.json": data.settings,
     },
-    readme: (missing) => readme(exportedAt, missing, unlinked, Boolean(data.chatTurns?.length), Boolean(data.chatQueue?.length)),
+    readme: (missing) => readme(exportedAt, missing, unlinked, Boolean(data.chatTurns?.length), Boolean(data.chatQueue?.length), Boolean(data.pythonCells?.length || data.workspaceFiles?.length)),
   });
 }
