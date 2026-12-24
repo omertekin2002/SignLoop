@@ -900,6 +900,41 @@ describe("outboundPolicy", () => {
     expect(asked).toContain(true);
   });
 
+  it("answers a refused call with the policy's own words", async () => {
+    const model = scripted([search("c1"), answer()]);
+    await generateChatReply(
+      [QUESTION],
+      engine(model, { tools, outboundPolicy: () => ({ deny: "Write a plan first." }) }),
+    );
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(JSON.stringify(prompt(model, 1))).toContain("Write a plan first.");
+    expect(JSON.stringify(prompt(model, 1))).not.toContain(OUTBOUND_DENIED_ERROR);
+  });
+
+  it("does not ask the owner about a request that contract wording rules out", async () => {
+    const clause = "the supplier shall pay a penalty of nine percent each month";
+    const model = scripted([call("c1", "work", { id: "1" }), search("c2", clause), answer()]);
+    const reply = await generateChatReply(
+      [QUESTION],
+      engine(model, {
+        tools: {
+          ...tools,
+          extensions: [
+            workTool((_input, { egressGuard }) => {
+              egressGuard.addContractText(clause);
+              return { clause };
+            }),
+          ],
+        },
+        ...secret,
+        outboundPolicy: () => "approve",
+      }),
+    );
+    expect(reply.pendingApprovals).toBeUndefined();
+    expect(mocks.search).not.toHaveBeenCalled();
+    expect(JSON.stringify(prompt(model, 2))).toContain(CONTRACT_EGRESS_ERROR);
+  });
+
   it("keeps the caller's own approval rules", async () => {
     for (const toolApproval of [
       { search_web: "user-approval" as const },

@@ -24,7 +24,8 @@ export type OutboundRequest = {
   approved: boolean;
 };
 
-export type OutboundDecision = "allow" | "deny" | "approve";
+/** `{ deny }` answers the call with that text instead of OUTBOUND_DENIED_ERROR. */
+export type OutboundDecision = "allow" | "deny" | "approve" | { deny: string };
 export type OutboundPolicy = (request: OutboundRequest) => OutboundDecision;
 
 export const OUTBOUND_DENIED_ERROR =
