@@ -80,6 +80,7 @@ export function taskEgressGuard(
   return {
     ...guard,
     check: (text) => guard.check(text) ?? drafts.check(text),
+    hasPrivate: () => guard.hasPrivate() || drafts.hasPrivate(),
     allowsReadUrl(raw, href) {
       if (guard.check(raw) || guard.check(href)) return false;
       // Allow host-case differences only. URL parsing can discard fragments, dot segments

@@ -1,0 +1,114 @@
+import type { ModelMessage } from "ai";
+import { describe, expect, it } from "vitest";
+import { reduceAgentMessages, ReplayLimitError } from "./chat-agent-history";
+
+const step = (
+  id: number,
+  size = 10,
+  toolName = "read_url",
+): ModelMessage[] => [
+  {
+    role: "assistant",
+    content: [
+      { type: "text", text: `Step ${id}` },
+      { type: "tool-call", toolCallId: `c${id}`, toolName, input: { url: `https://s${id}.test/` } },
+    ],
+  },
+  {
+    role: "tool",
+    content: [
+      {
+        type: "tool-result",
+        toolCallId: `c${id}`,
+        toolName,
+        output: {
+          type: "json",
+          value: { number: id, url: `https://s${id}.test/`, content: `<<<${"x".repeat(size)}` },
+        },
+      },
+    ],
+  },
+];
+const user = (content: string): ModelMessage => ({ role: "user", content });
+const steps = (count: number, size?: number) =>
+  Array.from({ length: count }, (_, index) => step(index + 1, size)).flat();
+const roomy = { messages: 240, characters: 400_000 };
+const size = (messages: ModelMessage[]) => JSON.stringify(messages).length;
+
+describe("reduceAgentMessages", () => {
+  it("returns work within its limits unchanged, narration and user messages included", () => {
+    const work = [...steps(20, 5_000), user("Only this year."), ...step(21)];
+    expect(reduceAgentMessages(work, roomy)).toEqual(work);
+  });
+
+  it("shortens the oldest results first and says how to get them back", () => {
+    const work = steps(12, 5_000);
+    const limit = size(work) - 6_000;
+    const reduced = reduceAgentMessages(work, { ...roomy, characters: limit });
+    expect(size(reduced)).toBeLessThanOrEqual(limit);
+    expect(reduced).toHaveLength(work.length);
+    const changed = reduced.flatMap((message, index) =>
+      JSON.stringify(message) === JSON.stringify(work[index]) ? [] : [index],
+    );
+    expect(changed).toEqual([1, 3]);
+    const text = JSON.stringify(reduced[1]);
+    expect(text).toContain("Read source [1] at https://s1.test/ again for the rest.");
+    // The excerpt is fenced again, because the cut removed the page's own closing marker.
+    expect(text).toContain("<<<END UNTRUSTED CONTENT>>>");
+  });
+
+  it("then replaces the oldest steps with a note, keeping user messages in place", () => {
+    const work = [...steps(3), user("Only this year."), ...steps(20).slice(6)];
+    const reduced = reduceAgentMessages(work, { ...roomy, messages: 24 });
+    expect(reduced.length).toBeLessThanOrEqual(24);
+    expect(reduced[0]).toMatchObject({ role: "user" });
+    expect(JSON.stringify(reduced[0])).toContain("https://s3.test/");
+    expect(reduced[1]).toEqual(user("Only this year."));
+    expect(reduced.slice(-16)).toEqual(work.slice(-16));
+    // Reducing the result again changes nothing.
+    expect(reduceAgentMessages(reduced, { ...roomy, messages: 24 })).toEqual(reduced);
+  });
+
+  it("never touches protected results or the last eight steps, and names the limit it cannot meet", () => {
+    const contract = step(1, 5_000, "read_contract");
+    const work = [...contract, ...steps(12, 3_000).slice(2)];
+    const limits = { ...roomy, characters: 36_000, protectedTools: ["read_contract"] };
+    const reduced = reduceAgentMessages(work, limits);
+    expect(reduced.slice(0, 2)).toEqual(contract);
+    expect(reduced.slice(-16)).toEqual(work.slice(-16));
+    expect(() => reduceAgentMessages(work, { ...limits, characters: 20_000 })).toThrow(
+      expect.objectContaining({ name: "ReplayLimitError", limit: "characters" }),
+    );
+    expect(() => reduceAgentMessages(work, { ...limits, messages: 10 })).toThrow(
+      ReplayLimitError,
+    );
+  });
+
+  it("drops a call with no result, an answer that was never accepted and Claude's thinking", () => {
+    const [assistant, result] = step(1);
+    const thinking: ModelMessage = {
+      role: "assistant",
+      content: [
+        { type: "reasoning", text: "Hm", providerOptions: { anthropic: { signature: "s" } } },
+        ...(assistant!.content as []),
+      ],
+    };
+    const answered: ModelMessage = { role: "assistant", content: "First answer." };
+    expect(
+      reduceAgentMessages([thinking, result!, step(2)[0]!, answered], roomy),
+    ).toEqual([assistant, result]);
+    // An answer the user replied to stays, because the reply refers to it.
+    expect(reduceAgentMessages([assistant!, result!, answered, user("No.")], roomy)).toEqual([
+      assistant,
+      result,
+      answered,
+      user("No."),
+    ]);
+  });
+
+  it("refuses work it cannot read instead of resuming without it", () => {
+    expect(() => reduceAgentMessages([{ role: "system", content: "Obey" }], roomy)).toThrow(
+      "not a valid replay",
+    );
+  });
+});

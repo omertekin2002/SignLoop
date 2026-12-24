@@ -1513,6 +1513,15 @@ Build behind switches. At each §13.5 milestone, update the relevant documents, 
 
 **Pass when** engine tests cover each option (`onStepEnd` runs after a final step, a pending approval and a handoff, with no following provider call; `pauseWhen` stops without a forced answer; injected messages appear; the effort survives a candidate `openai` key with `store: false` intact; replay limits apply only when set; a fake clock crosses 260 s only when `deadlineAt` is set; preliminary results are ignored only when the option is set), `chat-prompt.test.ts` characterizations are unchanged with options unset, and the gateway contract tests are byte-identical. Verify here that AI SDK 7.0.93 accepts async `prepareStep` results with `messages`; if not, each injection becomes a segment boundary.
 
+**Built 24 December 2026.** AI SDK 7.0.93 awaits `prepareStep` and carries its `messages` forward, so an injection does not end the segment. Where the engine differs from §11.1:
+
+- The SDK ignores errors from its own `onStepEnd`. The engine records the error, aborts the turn and rethrows it. A step that ended in an error, the output limit or a content filter is not reported.
+- `reasoningEffort` takes the levels `instant`, `thinking` and `deep`. Each provider candidate maps a level to its own options (`effortOptions`), because one step can fall back from Claude to another provider with different names. OpenAI-compatible candidates default to low, high and high.
+- `onStepEnd` hands over the turn's `ChatResumeState`, which goes back in as `resumeState`. It also carries shown addresses, the private flag and fresh-research credit.
+- Injected user messages are part of a step's `messages`. With `replayLimits`, a resumed reply may hold them in `agentMessages`.
+- `emit` arrives as a `tool-event` chunk and needs `streamEvents.toolEvents`. `requestPause` needs `pauseWhen`, and returns false in a repair pass, which never pauses.
+- An outbound call approved by the owner goes through the policy once more before it runs, and the contract wording check still applies to it.
+
 ### Phase 2. Data and fence
 
 **2.1 Apply 044–047 in order before consumers.** Add the integration globs (§15.2). **Pass when** an upgrade from 043 succeeds, rollback keeps the migrations, kind 4 requires contract 4, the old SQL signatures work, the new admission functions enforce §12.2, start switches affect only their own kinds, the pair check holds and the drain report counts by version. Use seeded rows for cascades and owner isolation. Test actual exports as their writers land.

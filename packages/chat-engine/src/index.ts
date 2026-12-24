@@ -16,16 +16,22 @@ export {
   generateChatReply,
   generateChatReplyStream,
   type ChatEngineOptions,
+  type BudgetedCall,
   type ChatMessage,
+  type ChatPauseReason,
   type ChatReply,
   type ChatReplyStreamChunk,
+  type ChatResumeState,
   type ChatRole,
+  type ChatStep,
+  type ChatStepEffort,
   type ChatToolActivity,
   type ChatToolApprovalRequest,
   type ChatToolApprovalResponse,
   type ChatToolContext,
   type ChatToolExtension,
   type ChatToolsConfig,
+  type ChatTurnRef,
   type ContractEvidence,
   type CoreChatToolName,
   type WebSearchToolConfig,
@@ -99,6 +105,9 @@ export {
   compactAgentMessages,
   parseAgentMessages,
   parseWebSources,
+  reduceAgentMessages,
+  ReplayLimitError,
+  type ReplayLimits,
   MAX_AGENT_STATE_CHARACTERS,
   MAX_SOURCE_CATALOG_CHARACTERS,
   MAX_SOURCE_COUNT,
@@ -129,5 +138,17 @@ export {
   ResearchUnavailableError,
   type ResearchMode,
 } from "./research-policy";
-export { TEXT_REASONING_EFFORT } from "./reasoning-policy";
+export {
+  DEFAULT_OPENAI_EFFORTS,
+  TEXT_REASONING_EFFORT,
+  type EffortLevel,
+} from "./reasoning-policy";
+export {
+  OUTBOUND_DENIED_ERROR,
+  OUTBOUND_TOOL_NAMES,
+  type OutboundDecision,
+  type OutboundPolicy,
+  type OutboundRequest,
+  type OutboundToolName,
+} from "./outbound-policy";
 export { buildAuthoritativeUtcTimeContext } from "./chat-time";

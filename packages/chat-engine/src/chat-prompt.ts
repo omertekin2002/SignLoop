@@ -6,7 +6,11 @@
 
 import type { ModelMessage } from "ai";
 import type { ChatMessage } from "./chat";
-import { compactAgentMessages } from "./chat-agent-history";
+import {
+  compactAgentMessages,
+  reduceAgentMessages,
+  type ReplayLimits,
+} from "./chat-agent-history";
 import { buildAuthoritativeUtcTimeContext } from "./chat-time";
 import { ResearchUnavailableError } from "./research-policy";
 
@@ -165,9 +169,13 @@ export function mergeAgentMessages(
  * assistant turn being resumed (awaiting approval, paused for time, or carrying approval
  * responses), its exchanges and responses are sent without its text and are also returned as
  * `resumedAgentPrefix`, the history the resumed turn continues from. User images become file
- * parts after the text.
+ * parts after the text. With `replayLimits`, a resumed turn replays its full work within those limits
+ * (see reduceAgentMessages); earlier turns keep the compacted form.
  */
-export function toModelMessages(nonSystemMessages: readonly ChatMessage[]): {
+export function toModelMessages(
+  nonSystemMessages: readonly ChatMessage[],
+  options: { replayLimits?: ReplayLimits } = {},
+): {
   messages: ModelMessage[];
   resumedAgentPrefix: ModelMessage[];
 } {
@@ -175,9 +183,16 @@ export function toModelMessages(nonSystemMessages: readonly ChatMessage[]): {
   const messages: ModelMessage[] = nonSystemMessages.flatMap(
     (message, index): ModelMessage[] => {
       if (message.role === "assistant") {
-        const replayed = message.agentMessages?.length
-          ? (compactAgentMessages(message.agentMessages) ?? [])
-          : [];
+        const isResumingTurn =
+          index === nonSystemMessages.length - 1 &&
+          (message.awaitingApproval === true ||
+            message.pausedForTime === true ||
+            Boolean(message.approvalResponses?.length));
+        const replayed = !message.agentMessages?.length
+          ? []
+          : isResumingTurn && options.replayLimits
+            ? reduceAgentMessages(message.agentMessages, options.replayLimits)
+            : (compactAgentMessages(message.agentMessages) ?? []);
         const approvalParts = (message.approvalResponses ?? []).map(
           (response) => ({
             type: "tool-approval-response" as const,
@@ -191,11 +206,6 @@ export function toModelMessages(nonSystemMessages: readonly ChatMessage[]): {
               { role: "tool", content: approvalParts },
             ])
           : replayed;
-        const isResumingTurn =
-          index === nonSystemMessages.length - 1 &&
-          (message.awaitingApproval === true ||
-            message.pausedForTime === true ||
-            approvalParts.length > 0);
         if (isResumingTurn) {
           resumedAgentPrefix = withResponses;
           return withResponses;

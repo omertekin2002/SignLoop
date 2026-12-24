@@ -17,15 +17,25 @@ export class SourceCatalogFullError extends Error {
   }
 }
 
-/** Retire inherited sources without reusing their numbers or evicting this turn's evidence. */
-export function createChatSourceCatalog(inherited: readonly WebSearchSource[]) {
+/**
+ * Retire inherited sources without reusing their numbers or evicting this turn's evidence.
+ * `alreadyRead` lists the inherited numbers an earlier segment of this same turn read.
+ */
+export function createChatSourceCatalog(
+  inherited: readonly WebSearchSource[],
+  alreadyRead: readonly number[] = [],
+) {
   const sources = inherited.map((source, index) => ({
     ...source,
     number: sourceCitationNumber(source, index),
   }));
   const highestNumber = Math.max(0, ...sources.map((source) => source.number));
   let nextNumber = highestNumber + 1;
-  const readThisTurn = new Set<number>();
+  const readThisTurn = new Set<number>(
+    alreadyRead.filter((number) =>
+      sources.some((source) => source.number === number),
+    ),
+  );
   const fits = (catalog: readonly WebSearchSource[]) =>
     catalog.length <= MAX_SOURCE_COUNT &&
     JSON.stringify(catalog).length <= MAX_SOURCE_CATALOG_CHARACTERS;

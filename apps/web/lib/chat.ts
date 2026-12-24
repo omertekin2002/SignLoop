@@ -60,7 +60,10 @@ export type ChatReply = EngineChatReply<ChatToolName> & {
   files?: GeneratedChatFile[];
 };
 export type ChatReplyStreamChunk =
-  | Exclude<EngineChatReplyStreamChunk<ChatToolName>, { type: "done" }>
+  | Exclude<
+      EngineChatReplyStreamChunk<ChatToolName>,
+      { type: "done" | "step" | "tool-event" }
+    >
   | { type: "done"; reply: ChatReply };
 
 export type ChatGenerationOptions = {
@@ -219,6 +222,9 @@ export async function* generateChatReplyStream(
       },
     },
   )) {
+    // Sent only to callers that ask for them, which this reply does not.
+    if (chunk.type === "step" || chunk.type === "tool-event")
+      throw new Error("Unexpected chat stream chunk.");
     yield chunk.type === "done" && files.length
       ? { ...chunk, reply: { ...chunk.reply, files } }
       : chunk;
