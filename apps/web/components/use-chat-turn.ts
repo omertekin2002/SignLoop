@@ -94,6 +94,8 @@ export function useChatTurn(input: {
   const [streaming, setStreaming] = useState(false);
   const [connection, setConnection] = useState("");
   const [round, setRound] = useState(0);
+  /** A turn whose chat was deleted: its cached detail still holds it. */
+  const [goneRun, setGoneRun] = useState<string | null>(null);
   const current = useRef<ShownTurn | null>(null);
   /** The state on screen may be ahead of what is saved, or over: load before following. */
   const unconfirmed = useRef(false);
@@ -225,6 +227,7 @@ export function useChatTurn(input: {
         return true;
       }
       unconfirmed.current = false;
+      if (!thread) setGoneRun(runId);
       show(null);
       callbacks.current.onEnded(threadId);
       return false;
@@ -321,8 +324,15 @@ export function useChatTurn(input: {
     else setRound((value) => value + 1);
   }, []);
 
+  // The chat's detail can hold the turn a render before the state above does, or still hold one that
+  // was just taken off it. A question without its reply for that moment would also shorten the
+  // message list, and the message library throws while it draws a message that has gone.
+  const saved =
+    threadId && snapshot && snapshot.runId !== goneRun
+      ? { threadId, turn: snapshot, at: snapshotAt }
+      : null;
   return {
-    shown: shown && shown.threadId === threadId ? shown : null,
+    shown: shown && shown.threadId === threadId ? shown : saved,
     streaming,
     connection,
     attach,

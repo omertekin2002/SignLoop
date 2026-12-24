@@ -456,6 +456,29 @@ describe("Stop, Continue and Keep working", () => {
     expect(server.commands).toMatchObject([{ type: "stop" }]);
   });
 
+  it("still stops a message whose answer was lost after the server accepted it", async () => {
+    server.chat();
+    let fail = () => {};
+    server.onChat = (body) => {
+      server.accept(body);
+      return new Promise((_resolve, reject) => {
+        fail = () => reject(new TypeError("network"));
+      });
+    };
+    server.onCommand = () => {
+      server.settle(settled("Stopped before an answer was written.", { status: "cancelled" }));
+      return json({ ok: true, seq: 3, status: "cancelled" });
+    };
+    open();
+    await ask("Read it all");
+    await waitFor(() => expect(server.sent).toHaveLength(1));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    expect(server.commands).toHaveLength(0);
+    await act(async () => fail());
+    expect(await screen.findByText("Stopped before an answer was written.")).toBeVisible();
+    expect(server.commands).toMatchObject([{ type: "stop", runId: ids.run }]);
+  });
+
   it("continues a waiting reply once, in place", async () => {
     const turn = { status: "waiting", waitReason: "handoff_off", activeMs: 150_000, toolActivity: [call("a")], lastSeq: 9 } satisfies Partial<LiveTurn>;
     liveChat(turn);
