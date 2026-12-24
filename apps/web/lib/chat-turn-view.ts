@@ -1,6 +1,7 @@
 import { TOOL_ACTIVITY_LABELS } from "@/lib/chat-api-response";
 import { isFinished, isRunStatus, type RunStatus } from "@/lib/chat-runs/types";
 import {
+  EFFORT_LEVELS,
   openRequest,
   REFUSED_REQUESTS,
   type OwnerQuestion,
@@ -9,6 +10,7 @@ import {
 import type { TurnApproval, TurnEffect } from "@/lib/chat-approval";
 import type {
   EffortEntry,
+  EffortOffer,
   EffortLevel,
   LiveTurn,
   RefusedRequest,
@@ -38,6 +40,7 @@ export type TurnView = {
   effortTrail: EffortEntry[];
   plan: ChatPlan | null;
   continuation?: SettledTurn["continuation"];
+  effortOffer?: EffortOffer;
   steers: TurnSteer[];
   questions: OwnerQuestion[];
   approvals: TurnApproval[];
@@ -146,6 +149,7 @@ export function savedTurnView(message: {
     effects: turn.effects ?? [],
     ...(turn.revised ? { revised: true } : {}),
     ...(turn.continuation ? { continuation: turn.continuation } : {}),
+    ...(turn.effortOffer ? { effortOffer: turn.effortOffer } : {}),
   };
 }
 
@@ -384,6 +388,13 @@ function toolRow(activity: TurnToolActivity, asking = false): TurnRow {
   };
 }
 
+/** "Thinking harder · Comparing three texts". Without a reason a provider changed it, not the model. */
+function levelText(from: EffortLevel, { level, reason }: EffortEntry): string {
+  if (!reason) return `Changed to ${LEVEL_LABELS[level]}`;
+  const harder = EFFORT_LEVELS.indexOf(level) > EFFORT_LEVELS.indexOf(from);
+  return `${harder ? "Thinking harder" : "Thinking less"} · ${reason}`;
+}
+
 /** The steps in order: each step's note, then its calls, with a divider where the level changed. */
 export function turnRows(view: TurnView): TurnRow[] {
   const rows: { step: number; order: number; row: TurnRow }[] = [];
@@ -396,7 +407,7 @@ export function turnRows(view: TurnView): TurnRow[] {
         row: {
           kind: "level",
           id: `level-${index}`,
-          text: `Changed to ${LEVEL_LABELS[entry.level]}`,
+          text: levelText(previous.level, entry),
         },
       });
   });
@@ -467,3 +478,14 @@ export function canKeepWorking(view: TurnView, now: number): boolean {
   const offer = view.continuation;
   return Boolean(offer && !offer.usedBy && Date.parse(offer.expiresAt) > now);
 }
+
+/** "Think longer" can still be pressed on this reply. */
+export function canThinkLonger(view: TurnView, now: number): boolean {
+  const offer = view.effortOffer;
+  return Boolean(
+    offer && !offer.usedBy && !offer.declined && Date.parse(offer.expiresAt) > now,
+  );
+}
+
+export const offerText = ({ to, reason }: EffortOffer): string =>
+  `SignLoop suggests ${LEVEL_LABELS[to]} for this: ${reason.replace(/[\s.]+$/, "")}.`;

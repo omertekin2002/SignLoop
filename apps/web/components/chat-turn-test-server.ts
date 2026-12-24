@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import type { LiveTurn, TurnToolActivity } from "@/lib/chat-turn-events";
+import type { EffortChoice, LiveTurn, TurnToolActivity } from "@/lib/chat-turn-events";
 import type { ChatThreadDetail, ChatThreadMessage } from "@/lib/workspace-query-options";
 
 // A scripted server for the component tests of unified turns: the test decides what the chat holds
@@ -104,7 +104,9 @@ export function createTurnServer() {
       const chat = threads[id] ?? server.chat({}, id);
       const question = message(`q-${turnId}`, chat.messages.length + 1, "user", text, { turnId });
       const turn = liveTurn({ turnId, userMessageId: question.id, model: "", ...change });
-      server.chat({ ...chat, messages: [...chat.messages, question], liveTurn: turn, activeRun: { id: turn.runId, turnId } }, id);
+      const choice = (body.level ?? chat.effort?.choice ?? "auto") as EffortChoice;
+      const effort = { choice, level: choice === "auto" ? (chat.effort?.level ?? "instant") : choice };
+      server.chat({ ...chat, messages: [...chat.messages, question], liveTurn: turn, activeRun: { id: turn.runId, turnId }, effort }, id);
       return {
         type: "turn", run: { id: turn.runId, threadId: id, turnId }, seq: 1, userMessage: question,
       };

@@ -22,6 +22,38 @@ import { getSettingsErrorMessage, type SettingsResponse } from "@/lib/settings";
 
 type ChatPreferences = NonNullable<SettingsResponse["chat"]>;
 
+function Check({
+  label,
+  description,
+  checked,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  description: string;
+  checked: boolean;
+  disabled: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="flex items-start gap-3 text-sm [@media(pointer:coarse)]:min-h-11">
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+        className="mt-0.5 size-4 shrink-0 accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+      />
+      <span>
+        {label}
+        <span className="block text-caption text-muted-foreground">
+          {description}
+        </span>
+      </span>
+    </label>
+  );
+}
+
 /** How a reply at work deals with its owner. Only shown to accounts whose replies can do this. */
 export function ChatPreferencesCard({ chat }: { chat: ChatPreferences }) {
   const queryClient = useQueryClient();
@@ -53,11 +85,18 @@ export function ChatPreferencesCard({ chat }: { chat: ChatPreferences }) {
           Chat
         </CardTitle>
         <CardDescription>
-          What happens while SignLoop works on a reply, and what it asks you
-          first.
+          How SignLoop works on a reply, what happens meanwhile, and what it
+          asks you first.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
+        <Check
+          checked={chat.effortAuto}
+          disabled={save.isPending}
+          onChange={(effortAuto) => save.mutate({ effortAuto })}
+          label="Think longer automatically"
+          description="On Auto, SignLoop raises its thinking level when your question needs it. When this is off, it answers first and offers to think longer."
+        />
         <div className="grid min-w-0 gap-2">
           <label htmlFor="follow-up" className="text-[13px] font-medium text-subtle-foreground">
             A message you send meanwhile
@@ -85,23 +124,13 @@ export function ChatPreferencesCard({ chat }: { chat: ChatPreferences }) {
           <legend className="text-[13px] font-medium text-subtle-foreground">
             Ask before
           </legend>
-          <label className="flex items-start gap-3 text-sm [@media(pointer:coarse)]:min-h-11">
-            <input
-              type="checkbox"
-              checked={chat.longWorkAsk}
-              disabled={save.isPending}
-              onChange={(event) =>
-                save.mutate({ longWorkAsk: event.target.checked })
-              }
-              className="mt-0.5 size-4 shrink-0 accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
-            />
-            <span>
-              Starting long work
-              <span className="block text-caption text-muted-foreground">
-                SignLoop shows its plan first and waits for you to start it.
-              </span>
-            </span>
-          </label>
+          <Check
+            checked={chat.longWorkAsk}
+            disabled={save.isPending}
+            onChange={(longWorkAsk) => save.mutate({ longWorkAsk })}
+            label="Starting long work"
+            description="SignLoop shows its plan first and waits for you to start it."
+          />
           <p className="text-sm text-subtle-foreground">
             It always asks before it changes a contract’s decisions, notes,
             party or jurisdiction, and before it sends a request that could

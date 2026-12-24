@@ -15,8 +15,8 @@ import { Button } from "@/components/ui/button";
 import { pasteChatFiles } from "@/lib/chat-clipboard";
 import type { ChatPlan } from "@/lib/chat-plan";
 
-// The composer of a chat whose messages run as unified turns. There is nothing to choose before
-// sending. It stays open while a reply is worked on, so the next message can be written meanwhile.
+// The composer of a chat whose messages run as unified turns. Nothing has to be chosen before
+// sending; how hard the reply thinks can be. It stays open while a reply is worked on, so the next message can be written meanwhile.
 
 /** Why the last message, or Stop, did not go through. */
 export type ComposerProblem = { message: string; status?: number; code?: string };
@@ -74,6 +74,7 @@ export function TurnComposer({
   onAdd,
   review,
   queue,
+  effort,
   stopping,
   onStop,
   problem,
@@ -96,6 +97,7 @@ export function TurnComposer({
   /** The reply waits for its owner: what for, and the way there. */
   review: { text: string; open: () => void } | null;
   queue: ReactNode;
+  effort: ReactNode;
   stopping: boolean;
   onStop: () => void;
   problem: ComposerProblem | null;
@@ -196,7 +198,7 @@ export function TurnComposer({
           submitMode="enter"
           rows={1}
         />
-        <div className="mt-2 flex items-center gap-2">
+        <div className="mt-2 flex flex-wrap items-center gap-2">
           {user ? (
             <AttachFiles
               accept={accept}
@@ -213,58 +215,61 @@ export function TurnComposer({
               Sign in to attach files
             </a>
           )}
-          <span className="flex-1" />
-          {running && ready && other ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              className={`px-2 ${COARSE}`}
-              onClick={() => onAdd(other.mode)}
-            >
-              {other.label}
-            </Button>
-          ) : null}
-          {running ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="icon"
-              className={`size-9 shrink-0 ${COARSE} [@media(pointer:coarse)]:min-w-11`}
-              disabled={stopping}
-              onClick={onStop}
-            >
-              <Square className="size-4 fill-current" aria-hidden="true" />
-              <span className="sr-only">
-                {stopping ? "Stopping…" : "Stop"}
-              </span>
-            </Button>
-          ) : null}
-          {running ? (
-            ready && mode ? (
+          {effort}
+          {/* On the narrowest screens these take a line of their own. */}
+          <div className="ml-auto flex items-center gap-2">
+            {running && ready && other ? (
               <Button
                 type="button"
-                size="icon"
-                title={ADD_LABELS[mode]}
-                className={`size-9 shrink-0 ${COARSE} [@media(pointer:coarse)]:min-w-11 [&_svg]:size-[18px]`}
-                onClick={() => onAdd(mode)}
+                variant="ghost"
+                size="sm"
+                className={`px-2 ${COARSE}`}
+                onClick={() => onAdd(other.mode)}
               >
-                {mode === "queue" ? <ListPlus /> : <ArrowUp />}
-                <span className="sr-only">{ADD_LABELS[mode]}</span>
+                {other.label}
               </Button>
-            ) : null
-          ) : (
-            <ComposerPrimitive.Send asChild disabled={disabled || !canSend}>
+            ) : null}
+            {running ? (
               <Button
                 type="button"
+                variant="secondary"
                 size="icon"
-                className={`size-9 shrink-0 ${COARSE} [@media(pointer:coarse)]:min-w-11 [&_svg]:size-[18px]`}
+                className={`size-9 shrink-0 ${COARSE} [@media(pointer:coarse)]:min-w-11`}
+                disabled={stopping}
+                onClick={onStop}
               >
-                <ArrowUp />
-                <span className="sr-only">Send message</span>
+                <Square className="size-4 fill-current" aria-hidden="true" />
+                <span className="sr-only">
+                  {stopping ? "Stopping…" : "Stop"}
+                </span>
               </Button>
-            </ComposerPrimitive.Send>
-          )}
+            ) : null}
+            {running ? (
+              ready && mode ? (
+                <Button
+                  type="button"
+                  size="icon"
+                  title={ADD_LABELS[mode]}
+                  className={`size-9 shrink-0 ${COARSE} [@media(pointer:coarse)]:min-w-11 [&_svg]:size-[18px]`}
+                  onClick={() => onAdd(mode)}
+                >
+                  {mode === "queue" ? <ListPlus /> : <ArrowUp />}
+                  <span className="sr-only">{ADD_LABELS[mode]}</span>
+                </Button>
+              ) : null
+            ) : (
+              <ComposerPrimitive.Send asChild disabled={disabled || !canSend}>
+                <Button
+                  type="button"
+                  size="icon"
+                  className={`size-9 shrink-0 ${COARSE} [@media(pointer:coarse)]:min-w-11 [&_svg]:size-[18px]`}
+                >
+                  <ArrowUp />
+                  <span className="sr-only">Send message</span>
+                </Button>
+              </ComposerPrimitive.Send>
+            )}
+          </div>
         </div>
       </div>
       <div className="mx-auto mt-3 max-w-3xl text-center text-caption text-muted-foreground">

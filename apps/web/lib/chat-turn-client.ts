@@ -5,6 +5,7 @@ import {
   type RunStatus,
 } from "@/lib/chat-runs/types";
 import type {
+  EffortChoice,
   LiveTurn,
   TurnFollowLine,
   TurnStreamLine,
@@ -152,6 +153,7 @@ export type TurnMessage = {
   text: string;
   fileIds: readonly string[];
   focusContractId?: string | null;
+  level: EffortChoice;
 };
 
 /** Send a new saved message. Rejects with a TurnRequestError when the server refused it. */
@@ -159,7 +161,7 @@ export async function sendTurn(
   message: TurnMessage,
   signal: AbortSignal,
 ): Promise<OpenedReply> {
-  const { threadId, turnId, text, fileIds, focusContractId } = message;
+  const { threadId, turnId, text, fileIds, focusContractId, level } = message;
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -168,6 +170,7 @@ export async function sendTurn(
       stream: true,
       threadId,
       turnId,
+      level,
       ...(focusContractId ? { focusContractId } : {}),
       messages: [
         {
@@ -213,6 +216,7 @@ export async function* turnEvents(
 /** See turnCommandSchema (lib/chat-turns/commands.ts). */
 export type TurnCommandBody =
   | { type: "stop" | "continue_inline" | "keep_working" }
+  | { type: "accept_effort" | "decline_effort"; offerId: string }
   | { type: "steer"; text: string }
   | { type: "approval"; operationId: string; approved: boolean }
   | { type: "answer"; questionId: string; text: string }
@@ -230,7 +234,7 @@ export type TurnCommandResult =
 
 /** See queueCommandSchema (lib/chat-turns/queue.ts). */
 export type QueueCommandBody =
-  | { type: "queue"; text: string; files?: readonly string[] }
+  | { type: "queue"; text: string; files?: readonly string[]; level?: EffortChoice }
   | { type: "queue_update"; itemId: string; text: string }
   | { type: "queue_delete" | "queue_send_now"; itemId: string };
 

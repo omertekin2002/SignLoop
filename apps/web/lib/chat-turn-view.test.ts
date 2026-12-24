@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { TurnToolActivity } from "./chat-turn-events";
 import {
   canKeepWorking,
+  canThinkLonger,
+  offerText,
   formatWorked,
   modelAndLevel,
   modelName,
@@ -72,6 +74,13 @@ describe("the steps", () => {
     ]);
   });
 
+  it("gives the reason of a change the model made, up and down", () => {
+    const entry = (step: number, level: "instant" | "thinking" | "deep", reason?: string) =>
+      ({ step, level, model: "m", by: "model" as const, ...(reason ? { reason } : {}) });
+    const rows = turnRows(view({ effortTrail: [entry(0, "instant"), entry(1, "deep", "Many sources"), entry(2, "thinking", "Simpler now")] }));
+    expect(rows).toMatchObject([{ kind: "level", text: "Thinking harder · Many sources" }, { text: "Thinking less · Simpler now" }]);
+  });
+
   it("names a tool this page does not know, and never calls it a search", () => {
     const [activity] = parseTurnActivity([{ id: "a", tool: "quantum_probe", query: "x", status: "complete" }]);
     expect(turnRows(view({ toolActivity: [activity!] }))[0]).toMatchObject({ label: "Used quantum_probe", target: "x" });
@@ -114,4 +123,16 @@ it("shows a saved reply only with a turn that ended, and offers Keep working onc
   expect(canKeepWorking(turn("partial", { expiresAt })!, 1_001)).toBe(false);
   expect(canKeepWorking(turn("partial", { expiresAt, usedBy: "x" })!, 0)).toBe(false);
   expect(canKeepWorking(turn("completed")!, 0)).toBe(false);
+});
+
+it("offers Think longer once, until it expires or is declined", () => {
+  const offer = (change = {}) => view({
+    effortOffer: { id: "o", from: "instant", to: "thinking", reason: "Three texts to compare. ", expiresAt: new Date(1_000).toISOString(), ...change },
+  });
+  expect(offerText(offer().effortOffer!)).toBe("SignLoop suggests Thinking for this: Three texts to compare.");
+  expect(canThinkLonger(offer(), 999)).toBe(true);
+  expect(canThinkLonger(offer(), 1_001)).toBe(false);
+  expect(canThinkLonger(offer({ usedBy: "x" }), 0)).toBe(false);
+  expect(canThinkLonger(offer({ declined: true }), 0)).toBe(false);
+  expect(canThinkLonger(view(), 0)).toBe(false);
 });

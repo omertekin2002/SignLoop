@@ -13,6 +13,7 @@ import {
   ChatTurnNotice,
   useMessageTurn,
 } from "@/components/chat-turn-activity";
+import { EffortOfferCard } from "@/components/chat-effort-offer";
 import {
   TurnEffects,
   TurnExchange,
@@ -672,6 +673,7 @@ const TurnNotice = () => {
     <>
       <TurnEffects view={turn} />
       <TurnRequests view={turn} />
+      <EffortOfferCard view={turn} />
       <ChatTurnNotice view={turn} />
     </>
   ) : null;
