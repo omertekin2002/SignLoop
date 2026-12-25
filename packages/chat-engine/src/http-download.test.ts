@@ -54,6 +54,15 @@ const routes: Record<string, (request: IncomingMessage, response: ServerResponse
     const timer = setInterval(() => response.write("a"), 20);
     response.on("close", () => clearInterval(timer));
   },
+  "/tiny": (_, response) => {
+    const socket = response.socket!;
+    const chunks = Buffer.from("1\r\nx\r\n".repeat(50_000));
+    socket.write("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n");
+    let left = 40;
+    const more = () => void (left-- ? socket.write(chunks, () => setImmediate(more)) : socket.end("0\r\n\r\n"));
+    more();
+  },
+  "/codings": encoded(Array(6).fill("gzip").join(","), Array.from({ length: 6 }).reduce<Buffer>((body) => gzipSync(body), text)),
   "/missing": (_, response) => response.writeHead(404).end("<h1>Not here</h1>"),
   "/empty": (_, response) => response.writeHead(200).end(),
 };
@@ -154,3 +163,22 @@ it("does not take an error page or an empty answer for the file", async () => {
   await expect(get(at("data.test", "/missing"))).rejects.toMatchObject({ publicMessage: expect.stringContaining("404") });
   await expect(get(at("data.test", "/empty"))).rejects.toMatchObject({ publicMessage: expect.stringContaining("without any content") });
 });
+
+it("undoes only a few codings, since each takes memory of its own", async () => {
+  await expect(get(at("data.test", "/codings"))).rejects.toMatchObject({ publicMessage: expect.stringContaining("encoding") });
+});
+
+it("holds a body of tiny chunks in about its own size", async () => {
+  const alloc = vi.spyOn(Buffer, "concat");
+  const before = process.memoryUsage();
+  let most = 0;
+  const watch = setInterval(() => (most = Math.max(most, process.memoryUsage().arrayBuffers - before.arrayBuffers)), 5);
+  const got = await get(at("data.test", "/tiny"), { maxBytes: 4_000_000, timeoutMs: 15_000 });
+  clearInterval(watch);
+  expect(got.data).toHaveLength(2_000_000);
+  expect(got.data.equals(Buffer.alloc(2_000_000, "x"))).toBe(true);
+  // Never two million pieces to be joined at the end.
+  expect(alloc.mock.calls.some(([list]) => list.length > 100_000)).toBe(false);
+  alloc.mockRestore();
+  expect(most).toBeLessThan(200_000_000);
+}, 20_000);

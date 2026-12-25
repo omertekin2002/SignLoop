@@ -18,6 +18,7 @@ import { request, type Dispatcher } from "undici/index.js";
 // signal, so the read never settles. This sends the GET through undici's core request API instead
 // and decodes the body here, while keeping the caller's dispatcher (and its DNS guard).
 
+const MAX_CODINGS = 5;
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 // Lenient like browsers: tolerate a truncated final block rather than failing the whole read.
 const LENIENT = {
@@ -160,11 +161,14 @@ export async function requestPublicHttp(
   }
   let decoders: Decoder[];
   try {
-    // Codings are listed in the order they were applied, so undo them in reverse.
-    decoders = (responseHeaders.get("content-encoding") ?? "")
+    const codings = (responseHeaders.get("content-encoding") ?? "")
       .split(",")
       .map((coding) => coding.trim().toLowerCase())
-      .filter((coding) => coding && coding !== "identity")
+      .filter((coding) => coding && coding !== "identity");
+    // Each takes memory of its own, and a header has room for thousands.
+    if (codings.length > MAX_CODINGS) throw new UnsupportedContentEncodingError(`${codings.length} codings`);
+    // Codings are listed in the order they were applied, so undo them in reverse.
+    decoders = codings
       .reverse()
       .map((coding) => createDecoder(coding, options.whole === true));
   } catch (error) {
