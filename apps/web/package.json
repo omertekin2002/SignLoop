@@ -7,7 +7,7 @@
     "dev": "next dev --port 3000",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint --max-warnings 0",
+    "lint": "eslint --cache --cache-location node_modules/.cache/eslint/.eslintcache --max-warnings 0",
     "check-types": "WORKFLOW_NEXT_PRIVATE_BUILT=1 next typegen && node ../../node_modules/typescript-native/bin/tsc --noEmit",
     "check-types:tsc": "WORKFLOW_NEXT_PRIVATE_BUILT=1 next typegen && tsc --noEmit",
     "test": "vitest run",

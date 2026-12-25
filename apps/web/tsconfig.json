@@ -4,11 +4,7 @@
     "paths": {
       "@/*": ["./*"]
     },
-    "plugins": [
-      {
-        "name": "next"
-      }
-    ]
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/tsconfig.tsbuildinfo"
   },
   "include": [
     "**/*.d.ts",
@@ -19,6 +15,15 @@
     ".next/types/**/*.ts"
   ],
   "exclude": [
-    "node_modules"
+    "node_modules",
+    "playwright-report",
+    "test-results",
+    "tmp",
+    "uploads",
+    "coverage",
+    "public/visuals",
+    "sandbox-image/jail",
+    "sandbox-image/tests",
+    "evals/agent/baselines"
   ]
 }

@@ -1,4 +1,7 @@
 {
   "extends": "@repo/typescript-config/source-package.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.cache/tsc/tsconfig.tsbuildinfo"
+  },
   "include": ["src/**/*.ts", "vitest.config.ts"]
 }

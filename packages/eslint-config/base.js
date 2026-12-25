@@ -17,6 +17,8 @@ export const config = [
     plugins: {
       turbo: turboPlugin,
     },
+    // Holds a key made from turbo.json, so a changed env list invalidates ESLint's cached results.
+    settings: turboPlugin.configs["flat/recommended"].settings,
     rules: {
       "turbo/no-undeclared-env-vars": "warn",
       // Allow the conventional `_`-prefix to mark a binding as deliberately unused. The main use
