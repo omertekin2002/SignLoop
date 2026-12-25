@@ -1,6 +1,7 @@
 import type { LanguageModel } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 import { withAbort } from "./bounded-response";
+import { DEFAULT_OPENAI_EFFORTS, type EffortLevel } from "./reasoning-policy";
 import {
   safeProviderFailureMetadata,
   type SafeProviderFailure,
@@ -48,6 +49,12 @@ export type ChatProviderCandidate = {
    * serves, e.g. `{ google: { thinkingConfig: { thinkingLevel: "high" } } }`.
    */
   providerOptions?: ChatProviderOptions;
+  /**
+   * Provider options for each effort level, used only when ChatEngineOptions.reasoningEffort is
+   * set. An OpenAI-compatible candidate defaults to DEFAULT_OPENAI_EFFORTS. A level that maps to
+   * nothing leaves the step unchanged and is reported as null.
+   */
+  effortOptions?: Partial<Record<EffortLevel, ChatProviderOptions>>;
   /** Return false to end the chain on this error instead of trying the next candidate. */
   shouldFallback?: (error: unknown) => boolean;
 } & (
@@ -236,10 +243,36 @@ export function createLanguageModel(
   }).responses(candidate.model);
 }
 
+function effortOptionsFor(
+  candidate: ChatProviderCandidate,
+  level: EffortLevel,
+): ChatProviderOptions | undefined {
+  return (
+    candidate.effortOptions?.[level] ??
+    (candidate.kind === "openai-responses"
+      ? { openai: { reasoningEffort: DEFAULT_OPENAI_EFFORTS[level] } }
+      : undefined)
+  );
+}
+
 function withCandidateOptions<T extends { providerOptions?: ChatProviderOptions }>(
   options: T,
   candidate: ChatProviderCandidate,
+  effort?: EffortLevel,
 ): T {
+  if (effort) {
+    // Merged setting by setting, so choosing an effort keeps `store: false`, thinking and
+    // fallback settings that a whole-key replacement would drop.
+    const providerOptions: ChatProviderOptions = {};
+    for (const layer of [
+      options.providerOptions,
+      candidate.providerOptions,
+      effortOptionsFor(candidate, effort),
+    ])
+      for (const [key, value] of Object.entries(layer ?? {}))
+        providerOptions[key] = { ...providerOptions[key], ...value };
+    return { ...options, providerOptions };
+  }
   return candidate.providerOptions
     ? {
         ...options,
@@ -279,6 +312,7 @@ export function createRoutedModel(
   const models = candidates.map(createLanguageModel);
   const failures: SafeProviderFailure[] = [];
   let index = 0;
+  let effort: EffortLevel | undefined;
   const base = models[0]!;
   async function attempt<T>(
     signal: AbortSignal | undefined,
@@ -317,6 +351,13 @@ export function createRoutedModel(
       provider: candidates[index]!.provider,
       model: candidates[index]!.model,
     }),
+    /** Applies to every later step until changed; steps run one at a time. */
+    setEffort: (level: EffortLevel) => {
+      effort = level;
+    },
+    /** The level the serving candidate applied, or null when it has no setting for it. */
+    servedEffort: (): EffortLevel | null =>
+      effort && effortOptionsFor(candidates[index]!, effort) ? effort : null,
     model: {
       specificationVersion: base.specificationVersion,
       provider: base.provider,
@@ -324,13 +365,13 @@ export function createRoutedModel(
       supportedUrls: base.supportedUrls,
       doGenerate: (callOptions: GenerateOptions) =>
         attempt(callOptions.abortSignal, (model, candidate) =>
-          model.doGenerate(withCandidateOptions(callOptions, candidate)),
+          model.doGenerate(withCandidateOptions(callOptions, candidate, effort)),
         ),
       doStream: (callOptions: StreamOptions) =>
         attempt(callOptions.abortSignal, (model, candidate) =>
           openStreamWithDeadline(
             model,
-            withCandidateOptions(callOptions, candidate),
+            withCandidateOptions(callOptions, candidate, effort),
             candidate.firstChunkTimeoutMs ?? firstChunkTimeoutMs,
             candidate.streamIdleTimeoutMs === undefined
               ? streamIdleTimeoutMs

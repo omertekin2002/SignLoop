@@ -2,12 +2,22 @@ import {
   ToolLoopAgent,
   tool,
   type ModelMessage,
+  type StepResult,
   type TelemetryOptions,
   type ToolLoopAgentSettings,
   type ToolSet,
 } from "ai";
 import { z } from "zod";
-import { TEXT_REASONING_EFFORT } from "./reasoning-policy";
+import { TEXT_REASONING_EFFORT, type EffortLevel } from "./reasoning-policy";
+import {
+  createShownUrls,
+  isOutboundTool,
+  OUTBOUND_DENIED_ERROR,
+  OUTBOUND_TOOL_NAMES,
+  outboundText,
+  type OutboundPolicy,
+  type OutboundToolName,
+} from "./outbound-policy";
 import type { SafeProviderFailure } from "./provider-failure";
 import type { WebSearchMetadata, WebSearchSource } from "./gemini-search";
 import { searchWeb, type WebSearchConfig } from "./web-search";
@@ -39,7 +49,7 @@ import {
 import { verifyFigures, type FigureVerification } from "./web-citations";
 import { isRecord } from "./utils";
 import { withAbort } from "./bounded-response";
-import { compactAgentMessages } from "./chat-agent-history";
+import { compactAgentMessages, type ReplayLimits } from "./chat-agent-history";
 import {
   createChatSourceCatalog,
   SOURCE_CATALOG_FULL_MESSAGE,
@@ -196,6 +206,17 @@ export function describeToolInput(
   }
 }
 
+/** Why a caller that can resume a turn stopped it between steps. */
+export type ChatPauseReason =
+  | "host_deadline"
+  | "detached"
+  | "defer"
+  | "owner"
+  | "ceiling";
+
+/** The caller's identity for a turn that may run in several segments. */
+export type ChatTurnRef = { id: string; segment: number };
+
 /** What the engine hands an extension's tools for one turn. */
 export type ChatToolContext = {
   signal: AbortSignal;
@@ -205,6 +226,21 @@ export type ChatToolContext = {
   onEvidence: (text: string) => void;
   /** A document revision the answer depends on; returned as ChatReply.contractEvidence. */
   onContractEvidence: (reference: ContractEvidence) => void;
+  /** ChatEngineOptions.deadlineAt, when set: start nothing that cannot finish before it. */
+  deadlineAt?: number;
+  /** ChatEngineOptions.turn, when set. */
+  turn?: ChatTurnRef;
+  /**
+   * Reports progress of a running call as a `tool-event` chunk, always after the call's own `tool`
+   * chunk and before its result. Present only with streamEvents.toolEvents.
+   */
+  emit?: (toolCallId: string, event: unknown) => void;
+  /**
+   * Asks for the turn to pause once this step's results are in, before the next model call. Returns
+   * false when this pass cannot pause, so the tool must answer the call itself. Present only with
+   * pauseWhen.
+   */
+  requestPause?: (reason: ChatPauseReason) => boolean;
 };
 
 /** Application tools added to the engine's own, such as SignLoop's contract tools. */
@@ -273,12 +309,78 @@ export type ChatReply<TTool extends string = string> = {
    * later request resumes from (see ChatMessage.pausedForTime).
    */
   paused?: "out_of_time";
+  /** With `paused`, why ChatEngineOptions.pauseWhen or a tool stopped the turn. */
+  pauseReason?: ChatPauseReason;
+  /** The effort of every step, with ChatEngineOptions.reasoningEffort. */
+  effort?: ChatStepEffort[];
 };
+
+/** Who answered a step, and at which level; null when that candidate has no setting for it. */
+export type ChatStepEffort = {
+  step: number;
+  provider: string;
+  model: string;
+  level: EffortLevel | null;
+};
+
+/**
+ * What a later segment of the same turn needs besides its messages: stable citation numbers and the
+ * evidence its answer is checked against. Plain JSON.
+ */
+export type ChatResumeState = {
+  webSearch: WebSearchMetadata | null;
+  readSources: number[];
+  figureEvidence: string[];
+  contractEvidence: ContractEvidence[];
+  /** Fresh source text was read, which strict research needs before an answer. */
+  freshResearch: boolean;
+  /** With outboundPolicy: private material reached the turn, and the addresses it was shown. */
+  hasPrivate?: boolean;
+  shownUrls?: string[];
+};
+
+/** One finished step, as ChatEngineOptions.onStepEnd receives it. */
+export type ChatStep<TTool extends string = string> = {
+  /** Counted from 0 within this call, across the answer and any repair pass. */
+  step: number;
+  /** This step belongs to the repair pass that verifyAnswer started. */
+  repair: boolean;
+  /**
+   * What this step added to the turn, in order: verifyAnswer's feedback (a repair pass's first step),
+   * results of calls approved before a resume, messages from injectMessages, the model's message and
+   * its tool results. Append with mergeAgentMessages.
+   */
+  messages: ModelMessage[];
+  /** The step's own text: narration when it called tools, otherwise the answer. */
+  text: string;
+  finishReason: string;
+  toolCalls: number;
+  pendingApprovals: ChatToolApprovalRequest<TTool>[];
+  usage: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cacheReadTokens?: number;
+  };
+  provider: string;
+  model: string;
+  effort?: ChatStepEffort;
+  /** The turn's state after this step, for ChatEngineOptions.resumeState. */
+  state: ChatResumeState;
+};
+
+/** A tool call that spends one of ChatEngineOptions.toolBudgets. */
+export type BudgetedCall = "search" | "url_read" | "http_fetch" | "image";
+
 export type ChatReplyStreamChunk<TTool extends string = string> =
   | { type: "delta"; text: string }
   | { type: "revision"; text: string }
   | { type: "tool"; activity: ChatToolActivity<TTool> }
   | { type: "approval"; request: ChatToolApprovalRequest<TTool> }
+  /** Only with ChatEngineOptions.streamEvents.stepBoundaries. */
+  | { type: "step"; step: number; phase: "start" }
+  | { type: "step"; step: number; phase: "end"; toolCalls: number }
+  /** Only with ChatEngineOptions.streamEvents.toolEvents; see ChatToolContext.emit. */
+  | { type: "tool-event"; toolCallId: string; event: unknown }
   | { type: "done"; reply: ChatReply<TTool> };
 
 export type ChatEngineOptions = {
@@ -366,6 +468,70 @@ export type ChatEngineOptions = {
   selectTools?: (available: readonly string[]) => readonly string[];
   /** Treat contract clause references such as Section 4.1 as identifiers. */
   ignoreContractSectionNumbers?: boolean;
+
+  // Everything below is for callers that run one turn in several resumable segments. Each option is
+  // opt-in, and unset leaves behavior unchanged.
+
+  /**
+   * Awaited after every finished step and before the next model call, including the last step and
+   * one that asks for approval: the point to save the turn. A step that failed, was cut off or was
+   * aborted is not reported. The caller has taken every chunk before it. Throwing ends the turn with
+   * that error, and no further model call is made.
+   */
+  onStepEnd?: (step: ChatStep) => Promise<void> | void;
+  /**
+   * Checked between steps that would continue. A reason stops the loop there: the reply ends with
+   * `paused: "out_of_time"` and `pauseReason`. A repair pass never pauses.
+   */
+  pauseWhen?: () => ChatPauseReason | undefined;
+  /** User messages to append before a step's model call. They stay for every later step. */
+  injectMessages?: () => Promise<ModelMessage[]> | ModelMessage[];
+  /** Ends the turn at this time (milliseconds since the epoch) in place of the 260-second limit. */
+  deadlineAt?: number;
+  /**
+   * The effort level, or a function called with each step's number (see ChatStep.step). Each
+   * candidate maps it to its own setting (ChatProviderCandidate.effortOptions), merged setting by
+   * setting over the engine's and the candidate's other options.
+   */
+  reasoningEffort?: EffortLevel | ((step: number) => EffortLevel);
+  /**
+   * Replays a resumed reply's work in full within these limits, instead of the compacted excerpts
+   * (see reduceAgentMessages); its agentMessages may then hold injected user messages. Results of
+   * privateResults extensions are never shortened. A reply that pauses again returns its full work.
+   */
+  replayLimits?: Pick<ReplayLimits, "messages" | "characters">;
+  /** State of the turn's earlier segments, from ChatStep.state. */
+  resumeState?: ChatResumeState;
+  /** Calls this segment may still make, in place of the per-reply limits. */
+  toolBudgets?: {
+    searches?: number;
+    urlReads?: number;
+    httpFetches?: number;
+    images?: number;
+    /** Called as each call spends its budget, before the request is made. */
+    onUse?: (call: BudgetedCall) => void;
+  };
+  /** Extra chunk kinds; a caller that asks for one must handle it. */
+  streamEvents?: { stepBoundaries?: boolean; toolEvents?: boolean };
+  /** Passed to extension tools. */
+  turn?: ChatTurnRef;
+  /**
+   * Decides every search, page read, HTTP request and image prompt before it is sent. "deny"
+   * answers the call with an error; "approve" asks the owner through the tool approval flow, and
+   * the policy is asked again, with `approved` set, before the approved call runs. The contract
+   * wording check still applies to whatever it allows. Set experimental_toolApprovalSecret too, so
+   * an approval read back from storage is verified.
+   */
+  outboundPolicy?: OutboundPolicy;
+  /** Check image prompts for contract wording, as selectTools already does. */
+  guardImagePrompts?: boolean;
+  /**
+   * The provider-run tools the turn accepts. A call to any other ends the turn with an error. This
+   * is an alarm: by the time it is seen the provider has already run the tool.
+   */
+  allowedProviderTools?: readonly string[];
+  /** Skip the interim results of a tool that streams its output, so only the final one counts. */
+  ignorePreliminaryResults?: boolean;
 };
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -473,6 +639,142 @@ export function* replayedPrivatePhrases(
     }
 }
 
+/** Tool calls the owner approved on the reply being resumed. */
+function approvedCallIds(messages: readonly ChatMessage[]): Set<string> {
+  const last = messages.at(-1);
+  const approved = new Set(
+    (last?.approvalResponses ?? [])
+      .filter((response) => response.approved)
+      .map((response) => response.approvalId),
+  );
+  return new Set(
+    (last?.agentMessages ?? []).flatMap((message) =>
+      message.role === "assistant" && Array.isArray(message.content)
+        ? message.content.flatMap((part) =>
+            part.type === "tool-approval-request" &&
+            approved.has(part.approvalId)
+              ? [part.toolCallId]
+              : [],
+          )
+        : [],
+    ),
+  );
+}
+
+/** Text whose links count as shown: the user's messages and the results of public tools. */
+function* publicTexts(
+  messages: readonly ChatMessage[],
+  privateToolNames: ReadonlySet<string>,
+): Generator<string> {
+  for (const message of messages) {
+    if (message.role === "user") yield message.content;
+    for (const source of message.webSources ?? []) yield source.url;
+    for (const replayed of message.agentMessages ?? []) {
+      if (replayed.role === "user") yield* collectStrings(replayed.content, []);
+      if (replayed.role !== "tool") continue;
+      for (const part of replayed.content)
+        if (part.type === "tool-result" && !privateToolNames.has(part.toolName))
+          yield* collectStrings(part.output, []);
+    }
+  }
+}
+
+type ToolApproval = ToolLoopAgentSettings<never, ToolSet>["toolApproval"];
+
+/** The caller's approval settings, plus the calls an outbound policy sends to the owner. */
+function withOutboundApproval(
+  base: ToolApproval,
+  needsOwner: (
+    tool: OutboundToolName,
+    input: unknown,
+    toolCallId: string,
+  ) => boolean,
+): ToolApproval {
+  if (typeof base === "function")
+    return (request) => {
+      const { toolName, input, toolCallId } = request.toolCall;
+      return isOutboundTool(toolName) && needsOwner(toolName, input, toolCallId)
+        ? "user-approval"
+        : base(request);
+    };
+  return {
+    ...base,
+    ...Object.fromEntries(
+      OUTBOUND_TOOL_NAMES.map((tool) => {
+        const own = base?.[tool];
+        const decide: Extract<typeof own, (...args: never[]) => unknown> = (
+          input,
+          call,
+        ) =>
+          needsOwner(tool, input, call.toolCallId)
+            ? "user-approval"
+            : typeof own === "function"
+              ? own(input, call)
+              : own;
+        return [tool, decide];
+      }),
+    ),
+  };
+}
+
+type ToolEvent = { type: "tool-event"; toolCallId: string; event: unknown };
+
+/** Interleaves what running tools report with the agent's stream. */
+function createToolEventQueue() {
+  const queued: ToolEvent[] = [];
+  let wake = () => {};
+  return {
+    emit: (toolCallId: string, event: unknown) => {
+      queued.push({ type: "tool-event", toolCallId, event });
+      wake();
+    },
+    /** `started` says whether a call was already reported; its events wait until then. */
+    async *merge<T>(
+      stream: AsyncIterable<T>,
+      started: (toolCallId: string) => boolean,
+    ): AsyncGenerator<T | ToolEvent, void, void> {
+      const ready = () => {
+        const index = queued.findIndex((item) => started(item.toolCallId));
+        return index < 0 ? undefined : queued.splice(index, 1)[0];
+      };
+      const parts = stream[Symbol.asyncIterator]();
+      let next: Promise<IteratorResult<T>> | undefined;
+      try {
+        for (;;) {
+          for (let event = ready(); event; event = ready()) yield event;
+          const woken = new Promise<undefined>((resolve) => {
+            wake = () => resolve(undefined);
+          });
+          next ??= parts.next();
+          const result = await Promise.race([next, woken]);
+          if (!result) continue;
+          next = undefined;
+          // A result must not overtake what its call reported before it.
+          for (let event = ready(); event; event = ready()) yield event;
+          if (result.done) return;
+          yield result.value;
+        }
+      } finally {
+        next?.catch(() => {});
+        void Promise.resolve(parts.return?.()).catch(() => {});
+      }
+    },
+  };
+}
+
+const abortAt = (deadlineAt: number) => {
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () =>
+      controller.abort(
+        new DOMException("The turn reached its deadline", "TimeoutError"),
+      ),
+    Math.max(0, deadlineAt - Date.now()),
+  );
+  timer.unref();
+  return { signal: controller.signal, clear: () => clearTimeout(timer) };
+};
+
 /** Stream one agentic turn: tool progress, answer deltas, then the complete reply. */
 export async function* generateChatReplyStream<TTool extends string = string>(
   messages: readonly ChatMessage[],
@@ -480,12 +782,14 @@ export async function* generateChatReplyStream<TTool extends string = string>(
 ): AsyncGenerator<ChatReplyStreamChunk<TTool>, void, void> {
   if (!messages.length) throw new Error("No chat messages were provided");
   const controller = new AbortController();
+  options.signal?.throwIfAborted();
+  const deadline =
+    options.deadlineAt === undefined ? undefined : abortAt(options.deadlineAt);
   const signal = AbortSignal.any([
     controller.signal,
-    AbortSignal.timeout(GENERATION_TIMEOUT_MS),
+    deadline?.signal ?? AbortSignal.timeout(GENERATION_TIMEOUT_MS),
     ...(options.signal ? [options.signal] : []),
   ]);
-  signal.throwIfAborted();
   const startedAt = Date.now();
   const pauseAfterMs = options.pauseAfterMs;
   const outOfTime = () =>
@@ -502,6 +806,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     onProviderFailure: options.onProviderFailure,
     createExhaustedError: options.createExhaustedError,
   });
+  const resume = options.resumeState;
   // Carry the source catalog with saved tool exchanges so follow-up citations retain their IDs.
   // Inherited sources are retired to make room, so only this turn's own reads can fill it; once
   // they do, hasSourceRoom stops searches and reads whose results would be discarded.
@@ -511,12 +816,17 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     addSource,
     hasRoom: hasSourceRoom,
   } = createChatSourceCatalog(
-    [...messages].reverse().find((message) => message.webSources?.length)
-      ?.webSources ?? [],
+    resume?.webSearch?.sources ??
+      [...messages].reverse().find((message) => message.webSources?.length)
+        ?.webSources ??
+      [],
+    resume?.readSources,
   );
-  const evidence: string[] = [];
-  const queries: string[] = [];
-  let successfulSearches = 0;
+  const evidence: string[] = [...(resume?.figureEvidence ?? [])];
+  const queries: string[] = [...(resume?.webSearch?.attemptedQueries ?? [])];
+  let successfulSearches = resume?.webSearch?.successfulSearches ?? 0;
+  const budgets = options.toolBudgets;
+  const maxSearches = budgets?.searches ?? MAX_SEARCHES;
   let searches = 0;
   const cache = new Map<string, Promise<unknown>>();
   const activities = new Map<string, ChatToolActivity<TTool>>();
@@ -530,12 +840,13 @@ export async function* generateChatReplyStream<TTool extends string = string>(
   for (const message of messages) {
     for (const ref of message.contractEvidence ?? []) rememberContract(ref);
   }
+  for (const ref of resume?.contractEvidence ?? []) rememberContract(ref);
   const config = options.tools ?? {};
   const researchMode = options.researchMode ?? "auto";
   const strictResearch = researchMode === "always";
   const research = researchMode !== "never";
   // Fresh page text or 2xx API bodies from this turn; only strict research consults it.
-  const researchEvidence: string[] = [];
+  const researchEvidence: string[] = resume?.freshResearch ? ["resumed"] : [];
   const onResearchEvidence = (text: string) => {
     researchEvidence.push(text);
   };
@@ -560,6 +871,45 @@ export async function* generateChatReplyStream<TTool extends string = string>(
   const onEvidence = (text: string) => {
     evidence.push(text);
   };
+  // Calls the owner approved before a resume. The SDK runs them before the first model step, and
+  // a later call may reuse an id, so the set is emptied when that step is prepared.
+  const restoredCalls = approvedCallIds(messages);
+  const restoredEventCalls = new Set(restoredCalls);
+  const outboundPolicy = options.outboundPolicy;
+  const shownUrls = outboundPolicy ? createShownUrls(resume?.shownUrls) : null;
+  let privateCalled = resume?.hasPrivate === true;
+  const hasPrivate = () =>
+    privateCalled || contractEvidence.size > 0 || egressGuard.hasPrivate();
+  if (shownUrls)
+    for (const text of publicTexts(messages, privateToolNames))
+      shownUrls.learn(text);
+  const onPublicEvidence = (text: string) => {
+    onEvidence(text);
+    shownUrls?.learn(text);
+  };
+  const decideOutbound = (
+    tool: OutboundToolName,
+    input: unknown,
+    approved: boolean,
+  ) => {
+    const text = outboundText(tool, input);
+    const decision = outboundPolicy!({
+      tool,
+      text,
+      shown:
+        (tool === "read_url" || tool === "http_get") && shownUrls!.has(text),
+      shownUrls: shownUrls!.urls,
+      hasPrivate: hasPrivate(),
+      approved,
+    });
+    return decision === "allow" || (decision === "approve" && approved)
+      ? "allow"
+      : decision === "approve"
+        ? "approve"
+        : "deny";
+  };
+  // Decided when the model makes the call, before its step's other tools can add private text.
+  const outboundDecisions = new Map<string, "allow" | "approve" | "deny">();
   if (research && config.webSearch) {
     const { fenceResults, ...searchConfig } = config.webSearch;
     toolNoteEntries.push({ names: ["search_web"], note: options.selectTools ? SELECTED_RESEARCH_NOTES.search_web : TOOL_NOTES.search_web });
@@ -576,12 +926,13 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         const existing = cache.get(key);
         if (existing) return existing;
         if (!hasSourceRoom()) return { error: SOURCE_CATALOG_FULL_MESSAGE };
-        if (searches >= MAX_SEARCHES)
+        if (searches >= maxSearches)
           return {
             error:
               "Search budget exhausted. Answer using existing evidence and disclose remaining uncertainty.",
           };
         searches++;
+        budgets?.onUse?.("search");
         const pending = (async () => {
           try {
             const result = await searchWeb(query, {
@@ -590,6 +941,8 @@ export async function* generateChatReplyStream<TTool extends string = string>(
             });
             queries.push(result.query);
             successfulSearches += 1;
+            shownUrls?.learn(JSON.stringify(result.results));
+            if (result.brief) shownUrls?.learn(result.brief);
             // Results are not passed through addSource: a page becomes a numbered, citable source
             // only once read_url or http_get has actually fetched it.
             return {
@@ -628,9 +981,11 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       config: config.urlReader,
       addSource,
       hasSourceRoom,
-      onEvidence,
+      onEvidence: onPublicEvidence,
       onResearchEvidence,
       egressGuard,
+      maxCalls: budgets?.urlReads,
+      onUse: () => budgets?.onUse?.("url_read"),
     });
     if (options.selectTools && created.read_url)
       created.read_url.description = "Read a public web page or PDF by address. The page becomes a numbered source you can cite as [n].";
@@ -643,15 +998,23 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       config: config.httpFetch,
       addSource,
       hasSourceRoom,
-      onEvidence,
+      onEvidence: onPublicEvidence,
       onResearchEvidence,
       egressGuard,
+      maxCalls: budgets?.httpFetches,
+      onUse: () => budgets?.onUse?.("http_fetch"),
     });
     if (options.selectTools && created.http_get)
       created.http_get.description = "Read the raw body of a public API or data endpoint with HTTP GET. Provide a full URL including query parameters. The response becomes a numbered source you can cite as [n].";
     toolNoteEntries.push({ names: Object.keys(created), note: options.selectTools ? SELECTED_RESEARCH_NOTES.http_get : TOOL_NOTES.http_get });
     Object.assign(tools, created);
   }
+  // Only the first pass may pause; a repair pass is not started once time is short.
+  let pauseArmed = false;
+  let pauseRequested: ChatPauseReason | undefined;
+  const toolEvents = options.streamEvents?.toolEvents
+    ? createToolEventQueue()
+    : null;
   for (const extension of extensions) {
     if (!extension.createTools) continue;
     const created = extension.createTools({
@@ -659,6 +1022,20 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       egressGuard,
       onEvidence,
       onContractEvidence: rememberContract,
+      ...(options.deadlineAt !== undefined
+        ? { deadlineAt: options.deadlineAt }
+        : {}),
+      ...(options.turn ? { turn: options.turn } : {}),
+      ...(toolEvents ? { emit: toolEvents.emit } : {}),
+      ...(options.pauseWhen
+        ? {
+            requestPause: (reason: ChatPauseReason) => {
+              if (!pauseArmed) return false;
+              pauseRequested ??= reason;
+              return true;
+            },
+          }
+        : {}),
     });
     toolNoteEntries.push({
       names: Object.keys(created),
@@ -698,13 +1075,16 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     part.toolName === HOSTED_IMAGE_TOOL &&
     (!selectTools || consumerOffered.has("generate_image"));
   // generate_image and hosted image calls draw on one allowance per reply.
-  const imageBudget = createImageBudget();
+  const imageBudget = createImageBudget(budgets?.images, () =>
+    budgets?.onUse?.("image"),
+  );
   if (config.imageGeneration) {
     const { userId, ...imageConfig } = config.imageGeneration;
     const created = createImageTool({
       signal,
       config: imageConfig,
-      egressGuard: selectTools ? egressGuard : undefined,
+      egressGuard:
+        selectTools || options.guardImagePrompts ? egressGuard : undefined,
       userId,
       onImage: (toolCallId, markdown) =>
         generatedImages.set(toolCallId, markdown),
@@ -726,6 +1106,16 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       execute: (input, executeOptions) => {
         if (selectTools && !mayDispatch(name))
           throw new Error(TOOL_NOT_OFFERED_ERROR);
+        if (outboundPolicy && isOutboundTool(name)) {
+          const { toolCallId } = executeOptions;
+          const decision = restoredCalls.has(toolCallId)
+            ? decideOutbound(name, input, true)
+            : outboundDecisions.get(toolCallId);
+          outboundDecisions.delete(toolCallId);
+          if (decision !== "allow")
+            return Promise.resolve({ error: OUTBOUND_DENIED_ERROR });
+        }
+        if (privateToolNames.has(name)) privateCalled = true;
         const result = execute(input, executeOptions);
         return isPromiseLike(result) ? withAbort(result, signal) : result;
       },
@@ -754,9 +1144,155 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       stepBudget = Math.max(stepBudget, Math.floor(requested));
     return stepBudget;
   };
-  // Only the first pass may pause for time; a repair pass is not started once time is short.
-  let pauseArmed = false;
   let stoppedForTime = false;
+  let pauseReason: ChatPauseReason | undefined;
+  const toolApproval = outboundPolicy
+    ? withOutboundApproval(options.toolApproval, (tool, input, toolCallId) => {
+        const decision = decideOutbound(
+          tool,
+          input,
+          restoredCalls.has(toolCallId),
+        );
+        outboundDecisions.set(toolCallId, decision);
+        return decision === "approve";
+      })
+    : options.toolApproval;
+
+  // Steps are counted across passes, for callers that save the turn after each one.
+  let stepCount = 0;
+  let inRepair = false;
+  let stepFailure: { error: unknown } | undefined;
+  // Steps whose chunks the caller has taken. The SDK ends a step while they can still be queued.
+  let stepsRead = 0;
+  let onStepRead = () => {};
+  const efforts: ChatStepEffort[] = [];
+  // Messages the current step's prompt gained since the last step ended.
+  let stepPrefix: ModelMessage[] = [];
+  // What the check asked a repair pass to fix, saved with that pass's first step.
+  let repairRequest: ModelMessage[] = [];
+  // The turn's own work in order, including injected messages, which the SDK's record leaves out.
+  let work: ModelMessage[] = [];
+  let passWork: ModelMessage[] = [];
+  let injectedAny = false;
+  const webSearchState = (): WebSearchMetadata => ({
+    query: queries[0] ?? "",
+    attemptedQueries: [...queries],
+    successfulSearches,
+    sources: [...sources],
+  });
+  const resumeSnapshot = (): ChatResumeState => ({
+    webSearch: queries.length || sources.length ? webSearchState() : null,
+    readSources: [...readThisTurn],
+    figureEvidence: [...evidence],
+    contractEvidence: [...contractEvidence.values()],
+    freshResearch: researchEvidence.length > 0,
+    ...(shownUrls
+      ? { hasPrivate: hasPrivate(), shownUrls: [...shownUrls.urls] }
+      : {}),
+  });
+  /** Settings a step gains from the segment options, over what the step already plans. */
+  const extendStep = async (step: {
+    stepNumber: number;
+    messages: ModelMessage[];
+    responseMessages: readonly ModelMessage[];
+  }): Promise<{ messages?: ModelMessage[] }> => {
+    // The first step's prompt already holds the results of calls approved before the resume.
+    stepPrefix =
+      step.stepNumber === 0
+        ? [...repairRequest, ...step.responseMessages]
+        : [];
+    const effort = options.reasoningEffort;
+    if (effort)
+      routed.setEffort(typeof effort === "function" ? effort(stepCount) : effort);
+    const injected = await withAbort(
+      Promise.resolve(options.injectMessages?.() ?? []),
+      signal,
+    );
+    if (!injected.length) return {};
+    if (injected.some((message) => message.role !== "user"))
+      throw new TypeError("injectMessages may only add user messages");
+    injectedAny = true;
+    stepPrefix.push(...injected);
+    if (shownUrls)
+      for (const text of collectStrings(injected, [])) shownUrls.learn(text);
+    return { messages: [...step.messages, ...injected] };
+  };
+  const extendsSteps = Boolean(
+    options.onStepEnd ||
+      options.injectMessages ||
+      options.reasoningEffort ||
+      options.replayLimits ||
+      options.streamEvents?.stepBoundaries,
+  );
+  const finishStep = async (step: StepResult<ToolSet>) => {
+    const number = stepCount++;
+    // The turn ends with an error after a step like this, so there is nothing to resume from.
+    if (
+      signal.aborted ||
+      ["error", "length", "content-filter"].includes(step.finishReason)
+    )
+      return;
+    try {
+      while (stepsRead <= number)
+        await withAbort(
+          new Promise<void>((resolve) => {
+            onStepRead = resolve;
+          }),
+          signal,
+        );
+    } catch {
+      // The turn ended while its reader was behind; the stream reports why.
+      return;
+    }
+    const added = mergeAgentMessages(stepPrefix, step.response.messages);
+    work = mergeAgentMessages(work, added);
+    passWork = mergeAgentMessages(passWork, added);
+    const selected = routed.selected();
+    const effort = options.reasoningEffort
+      ? { step: number, ...selected, level: routed.servedEffort() }
+      : undefined;
+    if (effort) efforts.push(effort);
+    if (!options.onStepEnd) return;
+    try {
+      await withAbort(
+        Promise.resolve(
+          options.onStepEnd({
+            step: number,
+            repair: inRepair,
+            messages: added,
+            text: step.text,
+            finishReason: step.finishReason,
+            toolCalls: step.toolCalls.length,
+            pendingApprovals: step.content.flatMap((part) =>
+              part.type === "tool-approval-request" && !part.isAutomatic
+                ? [
+                    {
+                      approvalId: part.approvalId,
+                      tool: part.toolCall.toolName,
+                      input: part.toolCall.input,
+                    },
+                  ]
+                : [],
+            ),
+            usage: {
+              inputTokens: step.usage.inputTokens,
+              outputTokens: step.usage.outputTokens,
+              cacheReadTokens: step.usage.inputTokenDetails?.cacheReadTokens,
+            },
+            ...selected,
+            ...(effort ? { effort } : {}),
+            state: resumeSnapshot(),
+          }),
+        ),
+        signal,
+      );
+    } catch (error) {
+      if (signal.aborted) return;
+      // The SDK ignores errors from this callback, so end the turn here.
+      stepFailure = { error };
+      controller.abort(error);
+    }
+  };
   type SelectedStep = {
     activeTools: string[];
     toolChoice?: "none" | "required";
@@ -778,7 +1314,9 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         Boolean(
           tools[name]?.needsApproval ||
             typeof options.toolApproval === "function" ||
-            (options.toolApproval && Object.hasOwn(options.toolApproval, name)),
+            (options.toolApproval &&
+              Object.hasOwn(options.toolApproval, name)) ||
+            (outboundPolicy && isOutboundTool(name)),
         ),
     });
     offeredOnStep = last ? new Set() : active;
@@ -812,6 +1350,25 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       // Restored approved calls stream before the first start-step and belong to step 0.
       consumerOffered = offeredOnStep;
     }
+    const planStep = (stepNumber: number) => {
+      if (selectTools) {
+        if (stepNumber === 0 && firstStep) {
+          const planned = firstStep;
+          firstStep = undefined;
+          return planned;
+        }
+        return planSelectedStep(stepNumber, instructionsFor);
+      }
+      if (stepNumber >= currentStepBudget() - 1)
+        return { toolChoice: "none" as const };
+      // Until fresh evidence arrives, strict research may only call the research tools.
+      if (strictResearch && !researchEvidence.length)
+        return {
+          toolChoice: "required" as const,
+          activeTools: researchTools,
+        };
+      return {};
+    };
     return new ToolLoopAgent({
       model: routed.model,
       instructions: firstStep?.instructions ?? instructionsFor(toolNotes),
@@ -819,7 +1376,10 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       stopWhen: [
         ({ steps }) => steps.length >= currentStepBudget(),
         () => {
-          if (!pauseArmed || !outOfTime()) return false;
+          if (stepFailure) return true;
+          if (!pauseArmed) return false;
+          pauseReason = pauseRequested ?? options.pauseWhen?.();
+          if (!pauseReason && !outOfTime()) return false;
           stoppedForTime = true;
           return true;
         },
@@ -831,33 +1391,20 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       maxRetries: 0,
       providerOptions: chatStepProviderOptions(),
       telemetry: options.telemetry,
-      ...(options.toolApproval !== undefined
-        ? { toolApproval: options.toolApproval }
-        : {}),
+      ...(toolApproval !== undefined ? { toolApproval } : {}),
       ...(options.experimental_toolApprovalSecret !== undefined
         ? {
             experimental_toolApprovalSecret:
               options.experimental_toolApprovalSecret,
           }
         : {}),
-      prepareStep: ({ stepNumber }) => {
-        if (selectTools) {
-          if (stepNumber === 0 && firstStep) {
-            const planned = firstStep;
-            firstStep = undefined;
-            return planned;
-          }
-          return planSelectedStep(stepNumber, instructionsFor);
-        }
-        if (stepNumber >= currentStepBudget() - 1)
-          return { toolChoice: "none" as const };
-        // Until fresh evidence arrives, strict research may only call the research tools.
-        if (strictResearch && !researchEvidence.length)
-          return {
-            toolChoice: "required" as const,
-            activeTools: researchTools,
-          };
-        return {};
+      ...(extendsSteps ? { onStepEnd: finishStep } : {}),
+      prepareStep: (step) => {
+        restoredCalls.clear();
+        const planned = planStep(step.stepNumber);
+        return extendsSteps
+          ? extendStep(step).then((extra) => ({ ...planned, ...extra }))
+          : planned;
       },
     });
   };
@@ -867,9 +1414,21 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       (message) => message.role !== "system",
     );
     const { messages: initialMessages, resumedAgentPrefix } =
-      toModelMessages(nonSystemMessages);
+      toModelMessages(
+        nonSystemMessages,
+        options.replayLimits
+          ? {
+              replayLimits: {
+                messages: options.replayLimits.messages,
+                characters: options.replayLimits.characters,
+                protectedTools: [...privateToolNames],
+              },
+            }
+          : {},
+      );
     if (resumedAgentPrefix.length) {
       agentMessages.push(...resumedAgentPrefix);
+      work.push(...resumedAgentPrefix);
     }
     const runAgentPass = async function* (
       passMessages: ModelMessage[],
@@ -901,8 +1460,54 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         abortSignal: signal,
       };
       const result = await createAgent(availableTools).stream(streamOptions);
+      passWork = [];
       let consumerStep = -1;
-      for await (const part of result.fullStream) {
+      // The step whose parts are being handled, counted as ChatStep.step.
+      let shownStep = stepCount - 1;
+      let stepToolCalls = 0;
+      for await (const part of toolEvents
+        ? toolEvents.merge(
+            result.fullStream,
+            (id) => activities.has(id) || restoredEventCalls.has(id),
+          )
+        : result.fullStream) {
+        if (part.type === "tool-event") {
+          yield part;
+          continue;
+        }
+        if (part.type === "start-step") {
+          shownStep += 1;
+          stepToolCalls = 0;
+          if (options.streamEvents?.stepBoundaries)
+            yield { type: "step", step: shownStep, phase: "start" };
+        }
+        if (
+          part.type === "finish-step" &&
+          options.streamEvents?.stepBoundaries
+        )
+          yield {
+            type: "step",
+            step: shownStep,
+            phase: "end",
+            toolCalls: stepToolCalls,
+          };
+        if (part.type === "finish-step") {
+          stepsRead = shownStep + 1;
+          onStepRead();
+        }
+        if (
+          options.allowedProviderTools &&
+          part.type === "tool-call" &&
+          part.providerExecuted === true &&
+          !options.allowedProviderTools.includes(part.toolName)
+        )
+          throw new Error("The provider ran a tool this turn does not allow");
+        if (
+          options.ignorePreliminaryResults &&
+          part.type === "tool-result" &&
+          part.preliminary
+        )
+          continue;
         if (part.type === "start-step" && selectTools) {
           consumerStep += 1;
           consumerOffered = offeredBySteps[consumerStep] ?? consumerOffered;
@@ -930,6 +1535,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
           if (streamDeltas) yield { type: "delta", text };
         }
         if (part.type === "tool-call") {
+          stepToolCalls += 1;
           // A hosted image call is reported as generate_image; it carries no prompt.
           const toolName = isHostedImage(part)
             ? ("generate_image" as TTool)
@@ -1029,7 +1635,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
           pausedForTime =
             !pausedForApproval &&
             stoppedForTime &&
-            part.finishReason === "tool-calls";
+            (part.finishReason === "tool-calls" || pauseReason !== undefined);
           if (
             part.finishReason !== "stop" &&
             !pausedForApproval &&
@@ -1051,7 +1657,8 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       agentMessages.splice(0, agentMessages.length, ...merged);
       return {
         answer: passAnswer,
-        passMessages: fullPassMessages,
+        // The SDK's record leaves out injected messages, which later passes still need.
+        passMessages: injectedAny ? passWork : fullPassMessages,
         pendingApprovals,
         pausedForTime,
       };
@@ -1090,12 +1697,14 @@ export async function* generateChatReplyStream<TTool extends string = string>(
                 ];
           // Filter the actual implementations as well as the schemas the model can see.
           const repairTools = options.repairTools;
+          inRepair = true;
+          repairRequest = [{ role: "user", content: feedback.trim() }];
           const repairPass =
             yield *
             runAgentPass(
               mergeAgentMessages(initialMessages, [
                 ...repairHistory,
-                { role: "user", content: feedback.trim() },
+                ...repairRequest,
               ]),
               false,
               repairTools
@@ -1122,15 +1731,13 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         message: answer.trim(),
         provider: selected.provider,
         model: selected.model,
-        webSearch: sources.length
-          ? {
-              query: queries[0] ?? "",
-              attemptedQueries: queries,
-              successfulSearches,
-              sources,
-            }
-          : null,
-        agentMessages: compactAgentMessages(agentMessages),
+        webSearch: sources.length ? webSearchState() : null,
+        agentMessages:
+          options.replayLimits && (paused || pendingApprovals.length)
+            ? work
+            : compactAgentMessages(
+                agentMessages.filter((message) => message.role !== "user"),
+              ),
         contractEvidence: [...contractEvidence.values()],
         toolActivity: [...activities.values()],
         readSources: [...readThisTurn],
@@ -1139,11 +1746,18 @@ export async function* generateChatReplyStream<TTool extends string = string>(
         }),
         ...(pendingApprovals.length ? { pendingApprovals } : {}),
         ...(paused && !pendingApprovals.length
-          ? { paused: "out_of_time" as const }
+          ? {
+              paused: "out_of_time" as const,
+              ...(pauseReason ? { pauseReason } : {}),
+            }
           : {}),
+        ...(options.reasoningEffort ? { effort: efforts } : {}),
       },
     };
+  } catch (error) {
+    throw stepFailure ? stepFailure.error : error;
   } finally {
+    deadline?.clear();
     controller.abort();
   }
 }
