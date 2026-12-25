@@ -53,12 +53,17 @@ test("a second device shows a chat at work, then a new reply until it is opened"
   await news.click();
   await expect(page.getByText("The report is done.")).toBeVisible();
   await expect(page).toHaveTitle("SignLoop");
+  // The page tells the server a moment after the end of the reply is in view, so no device shows it any
+  // more. The open sidebar would cover the reply here, so it stays closed until then.
+  await expect
+    .poll(async () => {
+      const list = await page.request.get("/api/chat/threads/activity");
+      const { data } = (await list.json()) as { data: { threads: { id: string }[] } };
+      return data.threads.map(({ id }) => id);
+    })
+    .not.toContain(threadId);
   await button(page, /^Open sidebar/).click();
   await expect(news).toHaveCount(0);
-  // The server knows too, so no device shows it any more.
-  const list = await page.request.get("/api/chat/threads/activity");
-  const { data } = (await list.json()) as { data: { threads: { id: string }[] } };
-  expect(data.threads.map(({ id }) => id)).not.toContain(threadId);
 });
 
 test("a reply at its limit goes on once, from whichever device asks first", async ({ turns }) => {
