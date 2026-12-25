@@ -416,7 +416,7 @@ database("notifications", { timeout: 20_000 }, () => {
       await gate.query("SELECT 1 FROM push_subscriptions WHERE endpoint=$1 FOR UPDATE", [(await subscriptions(o.userId))[0]]);
       const both = Promise.all([1, 2].map(() => pushRoute.POST(pushRequest("POST", browser().subscription))));
       await vi.waitFor(async () => {
-        const { rows } = await db().query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE cardinality(pg_blocking_pids(pid))>0");
+        const { rows } = await db().query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid))>0");
         expect(rows[0].n).toBe(2);
       });
       await gate.query("ROLLBACK");

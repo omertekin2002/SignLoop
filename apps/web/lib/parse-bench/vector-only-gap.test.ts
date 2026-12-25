@@ -1,5 +1,5 @@
 import { getDocumentProxy, getResolvedPDFJS } from "unpdf";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { parseDocument } from "@/lib/document-parser";
 import { classifyUnreadPage } from "@/lib/pdf-rasters";
 import {
@@ -12,8 +12,13 @@ import { getExtractionWarning } from "@/lib/upload-pipeline";
 const { scannedPage, vectorOnlyPages } = MIXED_PDF_LAYOUT;
 
 describe("vector-only PDF pages (known gap)", () => {
+  let mixedPdfBytes: Uint8Array;
+
+  beforeAll(async () => {
+    mixedPdfBytes = await buildMixedPdf();
+  }, 30_000);
+
   it("builds vector-only pages with no text layer and no image, around a scanned page", async () => {
-    const bytes = await buildMixedPdf();
     const { OPS } = await getResolvedPDFJS();
     const imageOps = new Set<number>([
       OPS.paintImageXObject,
@@ -21,7 +26,7 @@ describe("vector-only PDF pages (known gap)", () => {
       OPS.paintImageMaskXObject,
       OPS.paintImageXObjectRepeat,
     ]);
-    const pdf = await getDocumentProxy(new Uint8Array(bytes));
+    const pdf = await getDocumentProxy(new Uint8Array(mixedPdfBytes));
     try {
       expect(pdf.numPages).toBe(MIXED_PDF_LAYOUT.pages);
       for (let number = 1; number <= pdf.numPages; number++) {
@@ -53,7 +58,7 @@ describe("vector-only PDF pages (known gap)", () => {
 
   it("flags the vector-only pages as sparse and does not OCR them, while the scanned page is read", async () => {
     const outcome = await parseDocument(
-      Buffer.from(await buildMixedPdf()),
+      Buffer.from(mixedPdfBytes),
       PDF_MIME_TYPE,
       AbortSignal.timeout(60_000),
     );

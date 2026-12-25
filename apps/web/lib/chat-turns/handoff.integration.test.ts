@@ -9,6 +9,15 @@ import {
 } from "./test-background";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+vi.mock("./limits", async (original) => {
+  const limits = await original<typeof import("./limits")>();
+  return {
+    ...limits,
+    EVENT_FLUSH_MS: 20,
+    TURN_LEASE: { ...limits.TURN_LEASE, watchMs: 50 },
+    TURN_FOLLOW: { ...limits.TURN_FOLLOW, pollMs: 50 },
+  };
+});
 import { z } from "zod";
 import { POST } from "@/app/api/chat/route";
 import { GET } from "@/app/api/chat/runs/[id]/events/route";
@@ -26,7 +35,7 @@ import {
   turnStartOptions,
 } from "./dispatch";
 import { advanceTurn, segmentClock } from "./host-background";
-import { BACKGROUND_HOST, INLINE_HOST, MAX_DEFERRED_MS, TURN_LIMITS } from "./limits";
+import { BACKGROUND_HOST, INLINE_HOST, MAX_DEFERRED_MS, TURN_FOLLOW, TURN_LIMITS } from "./limits";
 import { loadLiveTurn } from "./store";
 import {
   accountState,
@@ -570,8 +579,8 @@ database("a unified turn in the background", { timeout: 20_000 }, () => {
     const follow = async () =>
       readLines(await GET(new Request(`http://localhost/api/chat/runs/${id}/events?after=${live.lastSeq}`), params(id)));
     const readers = [await follow(), await follow()];
-    await new Promise((resolve) => setTimeout(resolve, 2_500));
-    // Two readers, three looks each, one start.
+    await new Promise((resolve) => setTimeout(resolve, TURN_FOLLOW.pollMs * 4));
+    // Two readers, several looks each, one start.
     expect(workflowMocks.start).toHaveBeenCalledTimes(1);
     resetWorkflow();
     await loseHost(id);

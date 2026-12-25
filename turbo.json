@@ -150,6 +150,9 @@
         "!.env*.example"
       ]
     },
+    "check-types:tsc": {
+      "dependsOn": ["^check-types:tsc"]
+    },
     "test": {
       "dependsOn": ["^test"],
       "env": ["SIGNLOOP_TEST_DATABASE_URL"]

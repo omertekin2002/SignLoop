@@ -255,8 +255,9 @@ export const MIXED_PDF_LAYOUT = Object.freeze({
   vectorOnlyPages: Object.freeze([5, 6]),
 });
 
-/** Digital pages around one scanned page and two vector-only pages. */
-export async function buildMixedPdf(): Promise<Uint8Array> {
+let mixedPdf: Promise<Uint8Array> | undefined;
+
+async function createMixedPdf(): Promise<Uint8Array> {
   const document = await newPdf();
   const font = await document.embedFont(StandardFonts.Helvetica);
   for (let page = 1; page <= MIXED_PDF_LAYOUT.pages; page++) {
@@ -266,6 +267,15 @@ export async function buildMixedPdf(): Promise<Uint8Array> {
     } else addTextPage(document, font, page);
   }
   return savePdf(document);
+}
+
+/**
+ * Digital pages around one scanned page and two vector-only pages. Built once per process, because
+ * two benchmark entries use it; each caller gets its own copy.
+ */
+export async function buildMixedPdf(): Promise<Uint8Array> {
+  mixedPdf ??= createMixedPdf();
+  return (await mixedPdf).slice();
 }
 
 export const LARGE_DOCX_PARAGRAPHS = 6_000;

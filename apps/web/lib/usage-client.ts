@@ -219,6 +219,8 @@ export async function fetchUsage(signal?: AbortSignal): Promise<UsageResponse> {
 // database has not rolled over yet (client clock ahead), poll gently until it does.
 const RESET_REFETCH_DELAY_MS = 2_000;
 const STALE_WINDOW_POLL_MS = 30_000;
+// A setTimeout delay larger than a signed 32-bit integer overflows to 1 ms in Node and browsers.
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export function useUsage(enabled = true) {
   const query = useQuery({
@@ -232,7 +234,7 @@ export function useUsage(enabled = true) {
       if (awayIn(0)) return false;
       const untilReset = Date.parse(resetAt) - Date.now();
       return untilReset > 0
-        ? untilReset + RESET_REFETCH_DELAY_MS
+        ? Math.min(untilReset + RESET_REFETCH_DELAY_MS, MAX_TIMER_MS)
         : STALE_WINDOW_POLL_MS;
     },
   });
