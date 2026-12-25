@@ -106,9 +106,6 @@ export const nextConfig = (phase) => ({
             key: "Permissions-Policy",
             value: "camera=(), geolocation=(), microphone=()",
           },
-          // Enforced: a visual's sealed frame (lib/visuals/frame.ts) holds a page the model wrote, and
-          // could otherwise still leave for another address with text in it. SignLoop frames nothing else.
-          { key: "Content-Security-Policy", value: FRAME_POLICY },
           // Report-only until production reports are clean; lib/content-security-policy.js.
           {
             key: "Content-Security-Policy-Report-Only",
@@ -117,6 +114,13 @@ export const nextConfig = (phase) => ({
             }),
           },
         ],
+      },
+      {
+        // Enforced on every page: a visual's sealed frame (lib/visuals/frame.ts) holds a page the model
+        // wrote, and could otherwise still leave for another address with text in it. SignLoop frames
+        // nothing else. Not on the API, where files are sent with a stricter policy of their own.
+        source: "/((?!api/).*)",
+        headers: [{ key: "Content-Security-Policy", value: FRAME_POLICY }],
       },
     ];
   },

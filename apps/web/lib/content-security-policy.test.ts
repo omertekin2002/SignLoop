@@ -46,8 +46,7 @@ describe("contentSecurityPolicy", () => {
 describe("next.config.js headers", () => {
   const headersFor = async (phase: string) => {
     const rules = await nextConfig(phase).headers!();
-    expect(rules).toHaveLength(1);
-    expect(rules[0]!.source).toBe("/:path*");
+    expect(rules.map(({ source }) => source)).toEqual(["/:path*", "/((?!api/).*)"]);
     return Object.fromEntries(rules[0]!.headers.map(({ key, value }) => [key, value]));
   };
 
@@ -57,7 +56,9 @@ describe("next.config.js headers", () => {
       contentSecurityPolicy({ dev: false }),
     );
     // A visual's sealed frame depends on it (lib/visuals/frame.ts): without it, it could go elsewhere.
-    expect(headers["Content-Security-Policy"]).toBe(FRAME_POLICY);
+    expect(headers).not.toHaveProperty("Content-Security-Policy");
+    const [, pages] = await nextConfig("phase-production-build").headers!();
+    expect(pages!.headers).toEqual([{ key: "Content-Security-Policy", value: FRAME_POLICY }]);
     expect(FRAME_POLICY).toBe("frame-src 'none'");
   });
 

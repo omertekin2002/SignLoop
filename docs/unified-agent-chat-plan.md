@@ -1888,7 +1888,7 @@ Asked for by the owner and built on 25 December 2026, off by default (`CHAT_TASK
 
 1. The frame has `sandbox="allow-scripts"` and nothing else, so its origin is opaque: no cookies, storage, API, forms, windows or downloads.
 2. The page's own policy allows inline scripts and styles and `data:` pictures, and no request of any kind.
-3. A frame may still navigate itself, and no policy inside it stops that. SignLoop's pages therefore send `Content-Security-Policy: frame-src 'none'`, enforced.
+3. A frame may still navigate itself, and no policy inside it stops that. SignLoop's pages therefore send `Content-Security-Policy: frame-src 'none'`, enforced. The API does not, because files are sent with a stricter policy of their own.
 4. Its first script (`lib/visuals/bootstrap.ts`) removes what policies do not cover in every browser: peer connections, and `<link>` lookups, which can carry data in a host name. No script can make an element that loads or nests, and markup set by script is parsed in an inert document and filtered. It takes every function it uses before a page runs, because the page may replace them. Trusted Types back this where they exist.
 5. The app believes nothing the frame says except a height, within limits, and that it broke.
 
