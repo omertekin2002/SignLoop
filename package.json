@@ -7,6 +7,7 @@
     "lint": "turbo run lint",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
     "check-types": "turbo run check-types",
+    "check-types:tsc": "turbo run check-types:tsc",
     "test": "turbo run test",
     "db:migrate": "bun --filter web db:migrate"
   },
@@ -15,7 +16,8 @@
     "pg": "^8.23.0",
     "prettier": "^3.9.5",
     "turbo": "^2.10.4",
-    "typescript": "5.9.2"
+    "typescript": "5.9.2",
+    "typescript-native": "npm:typescript@7.1.2"
   },
   "engines": {
     "node": ">=22.19.0"

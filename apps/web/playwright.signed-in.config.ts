@@ -1,4 +1,4 @@
-import { defineConfig, devices } from "@playwright/test";
+import { defineConfig, devices, type Project } from "@playwright/test";
 import { E2E_PORT } from "./e2e/placeholder-env";
 import {
   AUTH_STATE_PATH,
@@ -12,6 +12,52 @@ import {
 // Playwright runs outside Turbo, so CI needs no turbo.json entry.
 // eslint-disable-next-line turbo/no-undeclared-env-vars
 const isCI = Boolean(process.env.CI);
+
+// CI runs the suite as three jobs, each with its own runner, database, servers, stub model and WorkOS
+// session, so nothing but the test user is shared. E2E_SIGNED_IN_PART names the part to run; without
+// it the whole suite runs in order. Every spec project belongs to exactly one part, and
+// projectsOfPart() refuses to load the config otherwise, so a new project cannot be left out of CI.
+const PARTS = {
+  // "workspace" expects an account without contracts, chats or used quota, so it runs first here.
+  workspace: ["workspace", "csp", "contract-notes", "print-brief", "account-export", "saved-tasks"],
+  contracts: [
+    "project-context",
+    "saved-chat",
+    "contract-analysis",
+    "contract-chat",
+    "clarify-decisions",
+    "draft-comparison",
+    "contract-performance",
+  ],
+  turns: ["turns"],
+};
+// Each part signs in and out by itself, and starts the 3103 server only if one of its specs needs it.
+const SHARED = ["sign-in", "sign-out", "task-server", "task-server-teardown", "turn-server"];
+
+function projectsOfPart(projects: Project[], part: string | undefined): Project[] {
+  const assigned = [...SHARED, ...Object.values(PARTS).flat()].sort();
+  const names = projects.map(({ name }) => name ?? "").sort();
+  if (assigned.join() !== names.join()) {
+    throw new Error("Every signed-in project must be in exactly one part of PARTS, or in SHARED");
+  }
+  if (!part) return projects;
+  if (!Object.hasOwn(PARTS, part)) {
+    throw new Error(`E2E_SIGNED_IN_PART must be one of ${Object.keys(PARTS).join(", ")}`);
+  }
+  const kept = new Set(["sign-in", "sign-out", ...PARTS[part as keyof typeof PARTS]]);
+  if (kept.has("turns")) kept.add("turn-server");
+  if (kept.has("saved-tasks") || kept.has("turns")) kept.add("task-server").add("task-server-teardown");
+  return projects
+    .filter(({ name }) => kept.has(name ?? ""))
+    .map((project) => ({
+      ...project,
+      // Dependencies on another part only keep the order of a whole run.
+      dependencies: project.dependencies
+        ?.filter((name) => kept.has(name))
+        // A spec whose only dependency was "workspace" still needs the session.
+        .concat(project.dependencies.includes("workspace") && !kept.has("workspace") ? ["sign-in"] : []),
+    }));
+}
 
 // Signed-in end-to-end tests against the production build: a real WorkOS sign-in through AuthKit's
 // hosted page, then the workspace backed by an empty local PostgreSQL. Run `bun run build` first.
@@ -37,7 +83,7 @@ export default defineConfig({
     trace: isCI ? "off" : "retain-on-failure",
     screenshot: "only-on-failure",
   },
-  projects: [
+  projects: projectsOfPart([
     {
       name: "sign-in",
       testMatch: "sign-in.setup.ts",
@@ -175,10 +221,10 @@ export default defineConfig({
     },
     {
       // After the saved-task specs, which test the page without unified turns: starts the 3103
-      // server again with CHAT_TASK_TURNS on.
+      // server again with CHAT_TASK_TURNS on. It needs the storage state task-server saved.
       name: "turn-server",
       testMatch: "turn-server.setup.ts",
-      dependencies: ["saved-tasks"],
+      dependencies: ["task-server", "saved-tasks"],
       timeout: 120_000,
       use: {
         baseURL: TASK_ORIGIN,
@@ -217,7 +263,8 @@ export default defineConfig({
       ],
       use: { storageState: AUTH_STATE_PATH },
     },
-  ],
+    // eslint-disable-next-line turbo/no-undeclared-env-vars
+  ], process.env.E2E_SIGNED_IN_PART),
   webServer: {
     command: `bunx next start --hostname 127.0.0.1 --port ${E2E_PORT}`,
     url: `${SIGNED_IN_ORIGIN}/privacy`,
