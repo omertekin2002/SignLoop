@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { runMigrations } from "../db/migrations.js";
+import { isTestDatabasePremigrated, resolveTestDatabaseUrl } from "./test-database-url";
 import { contractSourceRevision } from "./analysis-sources";
 import { questionDecisionKey, unstatedDecisionKey } from "./clarify-keys";
 import { createAccountExport } from "./account-export";
@@ -72,18 +73,16 @@ const QUESTION_KEY = questionDecisionKey(QUESTION);
 
 describe.skipIf(!connectionString)("clarify decisions database integration", () => {
   beforeAll(async () => {
-    const url = new URL(connectionString!);
-    if (url.hostname !== "localhost" || url.pathname !== "/signloop_test")
-      throw new Error(
-        "Integration tests require the disposable local signloop_test database",
-      );
-    pool.current = new Pool({ connectionString, max: 8 });
-    const client = await pool.current.connect();
-    try {
-      await runMigrations(client);
-      await runMigrations(client);
-    } finally {
-      client.release();
+    const resolvedConnectionString = resolveTestDatabaseUrl(connectionString);
+    pool.current = new Pool({ connectionString: resolvedConnectionString, max: 8 });
+    if (!isTestDatabasePremigrated()) {
+      const client = await pool.current.connect();
+      try {
+        await runMigrations(client);
+        await runMigrations(client);
+      } finally {
+        client.release();
+      }
     }
     vi.stubEnv("SKIP_SCHEMA_BOOTSTRAP", "1");
   });
@@ -491,7 +490,8 @@ describe.skipIf(!connectionString)("clarify decisions database integration", () 
             (
               await pool.current!.query(
                 `SELECT count(*)::integer AS count FROM pg_stat_activity
-                 WHERE wait_event_type = 'Lock'
+                 WHERE datname = current_database()
+                   AND wait_event_type = 'Lock'
                    AND query LIKE '%FROM contracts WHERE id = $1 AND user_id = $2 FOR SHARE%'
                    AND query NOT LIKE '%pg_stat_activity%'`,
               )

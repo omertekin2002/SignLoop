@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { runMigrations } from "../db/migrations.js";
+import { isTestDatabasePremigrated, resolveTestDatabaseUrl } from "./test-database-url";
 
 // Opt in only against a disposable database, never the configured application database.
 const connectionString = process.env.SIGNLOOP_TEST_DATABASE_URL;
@@ -48,19 +49,17 @@ describe.skipIf(!connectionString)(
   "authentication identity database integration",
   () => {
     beforeAll(async () => {
-      const url = new URL(connectionString!);
-      if (url.hostname !== "localhost" || url.pathname !== "/signloop_test")
-        throw new Error(
-          "Integration tests require the disposable local signloop_test database",
-        );
-      pool.current = new Pool({ connectionString, max: 8 });
+      const resolvedConnectionString = resolveTestDatabaseUrl(connectionString);
+      pool.current = new Pool({ connectionString: resolvedConnectionString, max: 8 });
       connect.mockImplementation(() => pool.current!.connect());
-      const client = await pool.current.connect();
-      try {
-        await runMigrations(client);
-        await runMigrations(client);
-      } finally {
-        client.release();
+      if (!isTestDatabasePremigrated()) {
+        const client = await pool.current.connect();
+        try {
+          await runMigrations(client);
+          await runMigrations(client);
+        } finally {
+          client.release();
+        }
       }
       vi.stubEnv("SKIP_SCHEMA_BOOTSTRAP", "1");
     });

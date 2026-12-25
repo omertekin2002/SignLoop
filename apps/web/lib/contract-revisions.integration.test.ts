@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { runMigrations } from "../db/migrations.js";
+import { isTestDatabasePremigrated, resolveTestDatabaseUrl } from "./test-database-url";
 import { createAccountExport } from "./account-export";
 import { json, unzip } from "./test-unzip";
 import { EarlierDraftNotFoundError, ProjectNotFoundError } from "./errors";
@@ -51,18 +52,16 @@ if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
 
 describe.skipIf(!connectionString)("contract revision links database integration", () => {
   beforeAll(async () => {
-    const url = new URL(connectionString!);
-    if (url.hostname !== "localhost" || url.pathname !== "/signloop_test")
-      throw new Error(
-        "Integration tests require the disposable local signloop_test database",
-      );
-    pool.current = new Pool({ connectionString, max: 8 });
-    const client = await pool.current.connect();
-    try {
-      await runMigrations(client);
-      await runMigrations(client);
-    } finally {
-      client.release();
+    const resolvedConnectionString = resolveTestDatabaseUrl(connectionString);
+    pool.current = new Pool({ connectionString: resolvedConnectionString, max: 8 });
+    if (!isTestDatabasePremigrated()) {
+      const client = await pool.current.connect();
+      try {
+        await runMigrations(client);
+        await runMigrations(client);
+      } finally {
+        client.release();
+      }
     }
     vi.stubEnv("SKIP_SCHEMA_BOOTSTRAP", "1");
   });
@@ -333,7 +332,7 @@ describe.skipIf(!connectionString)("contract revision links database integration
             (
               await pool.current!.query(
                 `SELECT count(*)::integer AS count FROM pg_stat_activity
-                 WHERE wait_event_type = 'Lock' AND query LIKE '%revision_of%' AND query NOT LIKE '%pg_stat_activity%'`,
+                 WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%revision_of%' AND query NOT LIKE '%pg_stat_activity%'`,
               )
             ).rows[0]!.count,
           { timeout: 5000, interval: 20 },
@@ -384,7 +383,7 @@ describe.skipIf(!connectionString)("contract revision links database integration
             (
               await pool.current!.query(
                 `SELECT count(*)::integer AS count FROM pg_stat_activity
-                 WHERE wait_event_type = 'Lock' AND query LIKE '%project_lock%' AND query NOT LIKE '%pg_stat_activity%'`,
+                 WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%project_lock%' AND query NOT LIKE '%pg_stat_activity%'`,
               )
             ).rows[0]!.count,
           { timeout: 5000, interval: 20 },
