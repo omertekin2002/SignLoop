@@ -37,7 +37,6 @@ function newClient() {
 }
 
 function renderNotes(queryClient = newClient()) {
-  // Controlled editor drafts live in React Query's cache, whose notifications flush between ticks.
   const user = userEvent.setup();
   const view = render(
     <QueryClientProvider client={queryClient}>

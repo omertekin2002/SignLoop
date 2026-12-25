@@ -173,7 +173,7 @@ export function ChatVisual({ visual }: { visual: TurnVisual }) {
     enabled: near,
     staleTime: Infinity,
     // One of a reply under way is announced a moment before it is saved.
-    retry: (attempt, error) => !(error instanceof Gone) && attempt < 3,
+    retry: 3,
     retryDelay: (attempt) => 500 * 2 ** attempt,
   });
   const library = useQuery({

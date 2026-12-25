@@ -76,7 +76,10 @@ jobs:
         run: bun run check-types
 
       # Turbo runs these tasks in every workspace that defines them, including apps/gateway.
+      # SIGNLOOP_BENCH measures the chat route's first words over the full number of paired turns.
       - name: Test
+        env:
+          SIGNLOOP_BENCH: "1"
         run: bun run test
 
       # apps/gateway has no build task. The task recovery test starts this web build twice.

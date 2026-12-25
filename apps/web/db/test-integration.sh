@@ -2,6 +2,8 @@
 set -euo pipefail
 # Homebrew Postgres aborts at startup when no locale is set; the database encoding is pinned by initdb.
 export LC_ALL=C
+# Vitest prefers this variable to --maxWorkers, which decides here how many workers share a database.
+unset VITEST_MAX_WORKERS
 # A suite folder with no suite yet adds nothing.
 shopt -s nullglob
 cd "$(dirname "$0")/.."

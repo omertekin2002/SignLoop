@@ -55,7 +55,7 @@ const perturbations = loadAgentPerturbations();
 const cases = new Map<string, LoadedAgentCase>();
 const oracleRuns = new Map<string, Promise<AgentRun>>();
 
-// Each run re-imports the chat route with its mocks, so a run takes a few seconds on a cold cache.
+// The first run imports the chat route with its mocks, which takes a few seconds on a cold cache.
 const RUN_TIMEOUT_MS = 60_000;
 
 /** The trace of a case's oracle run under the baseline profile. */

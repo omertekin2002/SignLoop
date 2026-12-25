@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { marked, type Tokens } from "marked";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BriefSource } from "@/components/download-brief";
 import { usePrintBrief } from "@/components/print-brief";
 import { renderAnalysisBriefMarkdown } from "@/lib/analysis-brief";
@@ -99,8 +99,8 @@ function PrintBrief(props: BriefSource) {
 
 // The brief gives the analysis time in the viewer's local zone, so these tests set the zone instead
 // of inheriting the host's. Kiritimati (UTC+14) puts ANALYSIS.createdAt on the next calendar day,
-// which a run in UTC could not tell apart from formatting in UTC. Worker threads cannot change the
-// process timezone via TZ, so we also default Intl.DateTimeFormat's omitted timeZone to TIME_ZONE.
+// which a run in UTC could not tell apart from formatting in UTC. A worker thread cannot change the zone
+// through TZ, so a formatter made without a zone gets this one.
 const TIME_ZONE = "Pacific/Kiritimati";
 const RealDateTimeFormat = Intl.DateTimeFormat;
 
@@ -126,14 +126,6 @@ function headingsOf(element: HTMLElement): string[] {
 describe("usePrintBrief", () => {
   const fetchMock = vi.fn();
   const printMock = vi.fn();
-
-  beforeAll(() => {
-    vi.stubEnv("TZ", TIME_ZONE);
-  });
-
-  afterAll(() => {
-    vi.unstubAllEnvs();
-  });
 
   beforeEach(() => {
     fetchMock.mockReset();

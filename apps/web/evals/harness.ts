@@ -128,6 +128,7 @@ type CachedReplayModules = {
   finalizeAnalysisResult: typeof import("@/lib/analysis-sources").finalizeAnalysisResult;
 };
 
+// Loaded once, under REPLAY_ENVIRONMENT, which every run stubs alike. They keep no state between runs.
 let cachedReplayModules: CachedReplayModules | null = null;
 
 /**

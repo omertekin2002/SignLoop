@@ -1,11 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
-const maxWorkers = (() => {
-  const fromEnv = Number(process.env.VITEST_MAX_WORKERS);
-  return Number.isInteger(fromEnv) && fromEnv >= 1 ? fromEnv : 3;
-})();
-
 export default defineConfig({
   resolve: {
     alias: {
@@ -18,6 +13,7 @@ export default defineConfig({
     include: ["tests/**/*.test.ts"],
     restoreMocks: true,
     pool: "threads",
-    maxWorkers,
+    // `--maxWorkers` and VITEST_MAX_WORKERS replace this.
+    maxWorkers: 3,
   },
 });

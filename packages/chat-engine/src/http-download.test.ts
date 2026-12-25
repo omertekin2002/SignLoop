@@ -1,6 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo, LookupFunction } from "node:net";
-import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
+import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
+import { brotliCompressSync, createGzip, deflateSync, gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 // Real sockets and the real address check. Only two things are played: what a name resolves to, and that
@@ -26,34 +28,26 @@ const encoded = (coding: string, body: Buffer) => (_: IncomingMessage, response:
   response.writeHead(200, { "content-encoding": coding });
   response.end(body);
 };
-const encodedLazy = (coding: string, makeBody: () => Buffer) => {
-  let body: Buffer | undefined;
-  return (_: IncomingMessage, response: ServerResponse) => {
-    body ??= makeBody();
-    response.writeHead(200, { "content-encoding": coding });
-    response.end(body);
-  };
-};
-let cachedBombGzip: Buffer | undefined;
-const bombGzip = () => {
-  if (!cachedBombGzip) {
-    // 80 concatenated 1 MB gzip members decompress to 80 MB without allocating an 80 MB buffer.
-    const oneMb = gzipSync(Buffer.alloc(1_000_000));
-    cachedBombGzip = Buffer.concat(Array.from({ length: 80 }, () => oneMb));
-  }
-  return cachedBombGzip;
-};
+// 80 MB of zeros in one gzip member, made only for the tests that ask for it and never held whole.
+let bombs: Promise<Record<string, Buffer>> | undefined;
+const makeBombs = () =>
+  (bombs ??= buffer(Readable.from(Array<Buffer>(80).fill(Buffer.alloc(1_000_000))).pipe(createGzip())).then((gzip) => ({
+    gzip,
+    br: brotliCompressSync(gzip),
+  })));
+const bomb = (coding: string, name: "gzip" | "br") => (request: IncomingMessage, response: ServerResponse) =>
+  void makeBombs().then((made) => encoded(coding, made[name]!)(request, response));
 const routes: Record<string, (request: IncomingMessage, response: ServerResponse) => void> = {
   "/a.csv": (_, response) => {
     response.writeHead(200, { "content-type": "text/csv", "content-disposition": 'attachment; filename="b.csv"' });
     response.end(text);
   },
-  "/gzip": encodedLazy("gzip", () => gzipSync(text)),
-  "/bomb": encodedLazy("gzip", bombGzip),
-  "/bomb-br": encodedLazy("gzip, br", () => brotliCompressSync(bombGzip())),
-  "/cut-gzip": encodedLazy("gzip", () => gzipSync(text).subarray(0, -9)),
-  "/cut-br": encodedLazy("br", () => brotliCompressSync(text).subarray(0, -10)),
-  "/cut-deflate": encodedLazy("deflate", () => deflateSync(text).subarray(0, -10)),
+  "/gzip": encoded("gzip", gzipSync(text)),
+  "/bomb": bomb("gzip", "gzip"),
+  "/bomb-br": bomb("gzip, br", "br"),
+  "/cut-gzip": encoded("gzip", gzipSync(text).subarray(0, -9)),
+  "/cut-br": encoded("br", brotliCompressSync(text).subarray(0, -10)),
+  "/cut-deflate": encoded("deflate", deflateSync(text).subarray(0, -10)),
   "/declared": (_, response) => {
     response.writeHead(200, { "content-length": "999999999" });
     response.write("a");
@@ -155,6 +149,7 @@ it("looks at the address of each new connection, so a name that changes leads no
 });
 
 it.each(["/declared", "/endless", "/bomb", "/bomb-br"])("gives up on %s at the size limit", async (path) => {
+  if (path.startsWith("/bomb")) await makeBombs();
   const before = process.memoryUsage().arrayBuffers;
   await expect(get(at("data.test", path))).rejects.toMatchObject({ publicMessage: expect.stringContaining("larger than") });
   expect(process.memoryUsage().arrayBuffers - before).toBeLessThan(40_000_000);

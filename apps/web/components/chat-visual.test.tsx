@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ChatVisual, ChatVisualsContext, collectVisuals, TurnVisuals, VisualReference } from "./chat-visual";
 
 vi.mock("next-themes", () => ({ useTheme: () => ({ resolvedTheme: "dark" }) }));
@@ -19,6 +19,7 @@ beforeEach(() => {
   sessionStorage.clear();
   serve({ data: page });
 });
+afterEach(() => vi.restoreAllMocks());
 
 it("shows the page in a sealed frame that can only ask for a height", async () => {
   show(<ChatVisual visual={visual} />);
@@ -67,10 +68,29 @@ it("refuses a stored page in which the browser finds what the server did not", a
   expect(screen.queryByTitle(visual.title)).toBeNull();
 });
 
-it("says when it was deleted", { timeout: 10_000 }, async () => {
+// Its three further questions wait 500, 1,000 and 2,000 ms.
+const shortenPauses = (...pauses: number[]) => {
+  const real = globalThis.setTimeout;
+  vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms = 0, ...rest: []) =>
+    real(run, pauses.includes(ms) ? 5 : ms, ...rest)) as typeof setTimeout);
+};
+
+it("says when it was deleted, after asking again", async () => {
+  shortenPauses(500, 1_000, 2_000);
   serve({ error: "gone" }, 404);
   show(<ChatVisual visual={visual} />);
-  expect(await screen.findByText("This visual is no longer available.", {}, { timeout: 8_000 })).toBeVisible();
+  expect(await screen.findByText("This visual is no longer available.", {}, { timeout: 5_000 })).toBeVisible();
+  expect(fetch).toHaveBeenCalledTimes(4);
+});
+
+it("waits for one that was announced before it was saved", async () => {
+  // Not 1,000 ms: that is also how long Testing Library waits.
+  shortenPauses(500);
+  serve({ data: page });
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ error: "gone" }, { status: 404 }));
+  show(<ChatVisual visual={visual} />);
+  expect(await frame()).toBeVisible();
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it("is placed where the answer names it, and after the steps when it does not", async () => {
