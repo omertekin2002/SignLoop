@@ -12,6 +12,7 @@
   },
   "devDependencies": {
     "@types/pg": "^8.23.1",
+    "@typescript/native-preview": "^7.0.0-dev.20260707.2",
     "pg": "^8.23.0",
     "prettier": "^3.9.5",
     "turbo": "^2.10.4",
