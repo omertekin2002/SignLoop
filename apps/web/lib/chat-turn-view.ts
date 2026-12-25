@@ -1,0 +1,382 @@
+import { TOOL_ACTIVITY_LABELS } from "@/lib/chat-api-response";
+import { isFinished, isRunStatus, type RunStatus } from "@/lib/chat-runs/types";
+import type {
+  EffortEntry,
+  EffortLevel,
+  LiveTurn,
+  RefusedRequest,
+  SettledTurn,
+  TurnCommentary,
+  TurnToolActivity,
+} from "@/lib/chat-turn-events";
+import type { ChatPlan } from "@/lib/chat-plan";
+import { isRecord } from "@/lib/utils";
+
+// What a reply shows about how it was made, live or saved, and the words for it.
+
+export type TurnView = {
+  runId: string;
+  status: RunStatus;
+  waitReason?: LiveTurn["waitReason"];
+  /** Time worked, and when that was true: the clock runs on from there while it works. */
+  activeMs: number;
+  measuredAt: number;
+  level: EffortLevel | null;
+  model: string;
+  /** The answer has started to appear. */
+  answering: boolean;
+  commentary: TurnCommentary[];
+  toolActivity: TurnToolActivity[];
+  effortTrail: EffortEntry[];
+  plan: ChatPlan | null;
+  continuation?: SettledTurn["continuation"];
+};
+
+export function liveTurnView(turn: LiveTurn, measuredAt: number): TurnView {
+  return {
+    runId: turn.runId,
+    status: turn.status,
+    ...(turn.waitReason ? { waitReason: turn.waitReason } : {}),
+    activeMs: turn.activeMs,
+    measuredAt,
+    level: turn.model ? turn.level : null,
+    model: turn.model,
+    answering: Boolean(turn.answerText.trim()),
+    commentary: turn.commentary,
+    toolActivity: turn.toolActivity,
+    effortTrail: turn.effortTrail,
+    plan: turn.plan,
+  };
+}
+
+/** A message whose turn the server has not named yet. */
+export const pendingTurnView = (): TurnView => ({
+  runId: "",
+  status: "starting",
+  activeMs: 0,
+  measuredAt: Date.now(),
+  level: null,
+  model: "",
+  answering: false,
+  commentary: [],
+  toolActivity: [],
+  effortTrail: [],
+  plan: null,
+});
+
+const isRefusal = (value: unknown): value is RefusedRequest =>
+  value === "private" || value === "address" || value === "unsafe";
+
+/** Tool calls as saved. Unlike parseToolActivity it keeps the name of a tool this page doesn't know. */
+export function parseTurnActivity(value: unknown): TurnToolActivity[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item): TurnToolActivity[] =>
+    isRecord(item) &&
+    typeof item.id === "string" &&
+    typeof item.query === "string" &&
+    (item.status === "running" ||
+      item.status === "complete" ||
+      item.status === "error")
+      ? [
+          {
+            id: item.id,
+            query: item.query,
+            status: item.status,
+            ...(typeof item.tool === "string"
+              ? { tool: item.tool as TurnToolActivity["tool"] }
+              : {}),
+            ...(Number.isSafeInteger(item.step)
+              ? { step: item.step as number }
+              : {}),
+            ...(isRefusal(item.refused) ? { refused: item.refused } : {}),
+          },
+        ]
+      : [],
+  );
+}
+
+export function savedTurnView(message: {
+  turn?: SettledTurn;
+  model?: string | null;
+  content: string;
+  toolActivity?: unknown;
+}): TurnView | null {
+  const { turn } = message;
+  if (!turn || !isRunStatus(turn.status) || !isFinished(turn.status))
+    return null;
+  const trail = Array.isArray(turn.effortTrail) ? turn.effortTrail : [];
+  return {
+    runId: turn.runId,
+    status: turn.status,
+    activeMs: turn.workedMs,
+    measuredAt: 0,
+    level: trail.at(-1)?.level ?? null,
+    model: message.model ?? trail.at(-1)?.model ?? "",
+    answering: Boolean(message.content.trim()),
+    commentary: Array.isArray(turn.commentary) ? turn.commentary : [],
+    toolActivity: parseTurnActivity(message.toolActivity),
+    effortTrail: trail,
+    plan: null,
+    ...(turn.continuation ? { continuation: turn.continuation } : {}),
+  };
+}
+
+export const LEVEL_LABELS: Record<EffortLevel, string> = {
+  instant: "Instant",
+  thinking: "Thinking",
+  deep: "Deep",
+};
+
+/** "claude-opus-5-6" as "Opus 5.6". Other names stay as the provider writes them. */
+export function modelName(model: string): string {
+  const claude = /^(?:anthropic\/)?claude-([a-z]+)-(\d+)[-.](\d{1,2})(?:-\d{8})?$/i.exec(model);
+  if (claude)
+    return `${claude[1]![0]!.toUpperCase()}${claude[1]!.slice(1).toLowerCase()} ${claude[2]}.${claude[3]}`;
+  return model.replace(/:free$/i, "");
+}
+
+/** "Opus 5.6 · Instant", or nothing before a model has answered. */
+export function modelAndLevel(view: Pick<TurnView, "model" | "level">): string {
+  return [
+    view.model && modelName(view.model),
+    view.level && LEVEL_LABELS[view.level],
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+export function formatWorked(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return minutes < 60
+    ? `${minutes}m ${two(seconds % 60)}s`
+    : `${Math.floor(minutes / 60)}h ${two(minutes % 60)}m`;
+}
+
+/** The parts of a reply's life that are worth a word, and one announcement each. */
+export type TurnPhase =
+  | "thinking"
+  | "answering"
+  | "working"
+  | "checking"
+  | "waiting"
+  | "needs_input"
+  | "stopping"
+  | "completed"
+  | "partial"
+  | "blocked"
+  | "failed"
+  | "stopped";
+
+export function turnPhase(view: TurnView): TurnPhase {
+  switch (view.status) {
+    case "completed":
+    case "partial":
+    case "blocked":
+    case "failed":
+    case "needs_input":
+    case "stopping":
+      return view.status;
+    case "cancelled":
+      return "stopped";
+    case "waiting":
+    case "paused":
+      return "waiting";
+    case "verifying":
+      return "checking";
+    default:
+      // Once it has used a tool it is working, also while its answer appears.
+      if (view.toolActivity.length) return "working";
+      return view.answering ? "answering" : "thinking";
+  }
+}
+
+/** The header's words, or null when the reply speaks for itself. `time` is the time worked. */
+export function phaseLabel(view: TurnView, time: string): string | null {
+  switch (turnPhase(view)) {
+    case "thinking":
+      return "Thinking…";
+    case "answering":
+      return null;
+    case "working":
+      return `Working · ${time}`;
+    case "checking":
+      return "Checking the result";
+    case "waiting":
+      return "Waiting to continue";
+    case "needs_input":
+      return "Needs your answer";
+    case "stopping":
+      return "Stopping…";
+    case "completed":
+      return view.toolActivity.length ? `Worked for ${time}` : null;
+    case "partial":
+      return "Partly done";
+    case "blocked":
+      return "Couldn't finish";
+    case "failed":
+      return "Something went wrong";
+    case "stopped":
+      return `Stopped after ${time}`;
+  }
+}
+
+export const PHASE_ANNOUNCEMENTS: Record<TurnPhase, string> = {
+  thinking: "Generating reply",
+  answering: "Generating reply",
+  working: "Working on your reply",
+  checking: "Checking the result",
+  waiting: "Reply paused. Choose Continue to resume.",
+  needs_input: "SignLoop needs your answer",
+  stopping: "Stopping the reply",
+  completed: "Reply ready",
+  partial: "Reply partly done",
+  blocked: "Reply could not be finished",
+  failed: "Reply failed",
+  stopped: "Reply stopped",
+};
+
+const REFUSED_LABELS: Record<string, string> = {
+  search_web: "Search not sent",
+  read_url: "Page not opened",
+  http_get: "Address not opened",
+  generate_image: "Image not requested",
+};
+const REFUSED_REASONS: Record<RefusedRequest, string> = {
+  private: "This request could carry text from your files or contracts.",
+  address:
+    "SignLoop only opens addresses from your messages or from its search results.",
+  unsafe: "This request did not pass a safety check.",
+};
+
+export type TurnRow =
+  | {
+      kind: "tool";
+      id: string;
+      /** What it did, in words that already say how it went. */
+      label: string;
+      target: string;
+      status: "running" | "done" | "failed" | "refused";
+      statusLabel: string;
+      reason?: string;
+    }
+  | { kind: "note"; id: string; text: string }
+  | { kind: "level"; id: string; text: string };
+
+const STATUS_LABELS = {
+  running: "Running",
+  done: "Done",
+  failed: "Failed",
+  refused: "Not sent",
+} as const;
+
+function toolRow(activity: TurnToolActivity): TurnRow {
+  const { tool, refused, query, id } = activity;
+  const status = refused
+    ? "refused"
+    : activity.status === "complete"
+      ? "done"
+      : activity.status === "error"
+        ? "failed"
+        : "running";
+  const labels =
+    tool && Object.hasOwn(TOOL_ACTIVITY_LABELS, tool)
+      ? TOOL_ACTIVITY_LABELS[tool]
+      : null;
+  const name = tool ?? "a tool";
+  const label = refused
+    ? (REFUSED_LABELS[tool ?? ""] ?? "Request not sent")
+    : (labels?.[activity.status] ??
+      (activity.status === "running" ? `Using ${name}` : `Used ${name}`));
+  return {
+    kind: "tool",
+    id,
+    label,
+    target: query,
+    status,
+    statusLabel: STATUS_LABELS[status],
+    ...(refused ? { reason: REFUSED_REASONS[refused] } : {}),
+  };
+}
+
+/** The steps in order: each step's note, then its calls, with a divider where the level changed. */
+export function turnRows(view: TurnView): TurnRow[] {
+  const rows: { step: number; order: number; row: TurnRow }[] = [];
+  view.effortTrail.forEach((entry, index) => {
+    const previous = view.effortTrail[index - 1];
+    if (previous && previous.level !== entry.level)
+      rows.push({
+        step: entry.step,
+        order: 0,
+        row: {
+          kind: "level",
+          id: `level-${index}`,
+          text: `Changed to ${LEVEL_LABELS[entry.level]}`,
+        },
+      });
+  });
+  view.commentary.forEach((note, index) =>
+    rows.push({
+      step: note.step,
+      order: 1,
+      row: { kind: "note", id: `note-${note.step}-${index}`, text: note.text },
+    }),
+  );
+  let step = 0;
+  for (const activity of view.toolActivity) {
+    // A call saved without its step stays after the calls before it.
+    step = activity.step ?? step;
+    rows.push({ step, order: 2, row: toolRow(activity) });
+  }
+  return rows
+    .sort((a, b) => a.step - b.step || a.order - b.order)
+    .map(({ row }) => row);
+}
+
+const counted = (n: number, one: string, many: string) =>
+  `${n} ${n === 1 ? one : many}`;
+const SUMMARIES: Record<string, (n: number) => string> = {
+  search_web: (n) => `searched ${counted(n, "query", "queries")}`,
+  read_url: (n) => `read ${counted(n, "page", "pages")}`,
+  http_get: (n) => `fetched ${counted(n, "address", "addresses")}`,
+  read_contract: (n) => `read ${counted(n, "contract", "contracts")}`,
+  read_file: (n) => `read ${counted(n, "file", "files")}`,
+  create_file: (n) => `created ${counted(n, "file", "files")}`,
+  generate_image: (n) => `made ${counted(n, "image", "images")}`,
+};
+
+/** A short reply's steps in one line: "Searched 1 query, read 2 pages". */
+export function summarizeSteps(activity: readonly TurnToolActivity[]): string {
+  const done = new Map<string, number>();
+  const others: string[] = [];
+  for (const item of activity) {
+    if (item.status === "complete" && item.tool && Object.hasOwn(SUMMARIES, item.tool))
+      done.set(item.tool, (done.get(item.tool) ?? 0) + 1);
+    else {
+      const row = toolRow(item);
+      if (row.kind === "tool" && !others.includes(row.label))
+        others.push(row.label);
+    }
+  }
+  const parts = [
+    ...[...done].map(([tool, n]) => SUMMARIES[tool]!(n)),
+    ...others.map((label, index) =>
+      done.size || index ? label[0]!.toLowerCase() + label.slice(1) : label,
+    ),
+  ];
+  const text = parts.join(", ");
+  return text ? text[0]!.toUpperCase() + text.slice(1) : "";
+}
+
+/** Up to this many calls stay one line; more open into a list while they run. */
+export const COMPACT_STEPS = 2;
+/** Of a running list, how many of the latest steps show. */
+export const VISIBLE_STEPS = 5;
+
+/** "Keep working" can still be used on this reply. */
+export function canKeepWorking(view: TurnView, now: number): boolean {
+  const offer = view.continuation;
+  return Boolean(offer && !offer.usedBy && Date.parse(offer.expiresAt) > now);
+}

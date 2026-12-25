@@ -134,13 +134,15 @@ export function createTaskServerSecrets(): TaskServerSecrets {
  * operator, dispatch and cron routes have no secret. No worker
  * identity is set: the task-controls migration fences no deployment by default, so the default
  * identity works on this disposable database. Workflow runs on the local world in `worldDir`,
- * served by this process (the settings tests/workflows/built-task.test.ts uses).
+ * served by this process (the settings tests/workflows/built-task.test.ts uses). Unified turns are on
+ * only when the turn specs start the server again (turn-server.setup.ts).
  */
 export function taskServerEnv(
   env: SignedInEnv,
   ownerId: string,
   worldDir: string,
   secrets: TaskServerSecrets,
+  options: { turns?: boolean } = {},
 ): Record<string, string> {
   return {
     ...signedInServerEnv(env),
@@ -170,7 +172,7 @@ export function taskServerEnv(
     CHAT_TASK_PARTIAL_DELIVERY: "0",
     CHAT_TASK_LONG_JOBS: "0",
     CHAT_TASK_ESCALATION: "1",
-    CHAT_TASK_TURNS: "0",
+    CHAT_TASK_TURNS: options.turns ? "1" : "0",
     CHAT_TASK_DISPATCH_SECRET: "",
     CHAT_TASK_OPERATOR_SECRET: "",
     CRON_SECRET: "",

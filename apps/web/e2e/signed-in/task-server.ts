@@ -47,7 +47,10 @@ export function taskServerRecorded(): boolean {
  * attempt recorded (a retried setup project, a crashed run) is stopped first; a port that still
  * accepts connections is refused.
  */
-export async function startTaskServer(ownerId: string): Promise<void> {
+export async function startTaskServer(
+  ownerId: string,
+  options: { turns?: boolean } = {},
+): Promise<void> {
   await stopTaskServer();
   if (await acceptsConnection(TASK_PORT)) {
     throw new Error(`Port ${TASK_PORT} is in use; stop the earlier task server`);
@@ -73,7 +76,7 @@ export async function startTaskServer(ownerId: string): Promise<void> {
           // taskServerEnv also sets NODE_ENV; the type needs it named here.
           env: {
             ...processEnvWithoutE2E(),
-            ...taskServerEnv(env, ownerId, worldDir, secrets),
+            ...taskServerEnv(env, ownerId, worldDir, secrets, options),
             NODE_ENV: "production",
           },
           // Its own process group, so a stop reaches every process it starts.

@@ -1,0 +1,1292 @@
+"use client";
+
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  AssistantRuntimeProvider,
+  ThreadPrimitive,
+  useExternalStoreRuntime,
+  type AppendMessage,
+  type ThreadMessageLike,
+} from "@assistant-ui/react";
+import {
+  replaceEqualDeep,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useAuth } from "@workos-inc/authkit-nextjs/components";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import {
+  ChatApprovalContext,
+  ChatIntro,
+  ChatMessage,
+  ChatScopeLine,
+  ChatStarters,
+  ChatViewport,
+  contractsToRefresh,
+  mergeStoredTurn,
+  ThreadLoading,
+  ThreadUnavailable,
+  toRuntimeMessages,
+  turnMessageId,
+  type ChatApprovalContextValue,
+  type PausedTurnAction,
+} from "@/components/chat-message";
+import {
+  TurnActionsContext,
+  type TurnActions,
+} from "@/components/chat-turn-activity";
+import {
+  TurnComposer,
+  type ComposerProblem,
+} from "@/components/chat-turn-composer";
+import { ChatTaskCard } from "@/components/chat-task-card";
+import {
+  announceTurnChange,
+  useChatTurn,
+  useTurnChanges,
+} from "@/components/use-chat-turn";
+import { usePrivacyAcknowledged } from "@/components/use-privacy-acknowledged";
+import {
+  createChatImageUrls,
+  readChatApiResponse,
+  type ChatApiStreamSnapshot,
+} from "@/lib/chat-api-response";
+import { chatAttachmentAdapter, uploadChatFile } from "@/lib/chat-files-client";
+import { isChatImage } from "@/lib/chat-files-constants";
+import {
+  ATTACHMENT_UPLOAD_CONCURRENCY,
+  mapWithConcurrency,
+} from "@/lib/chat-panel-helpers";
+import { planProgress } from "@/lib/chat-plan";
+import { chatRequestFailure } from "@/lib/chat-request-error";
+import {
+  openedTurn,
+  openReply,
+  sendTurn,
+  sendTurnCommand,
+  TurnRequestError,
+  type TurnCommandType,
+  type TurnReplyStream,
+} from "@/lib/chat-turn-client";
+import {
+  liveTurnView,
+  pendingTurnView,
+  PHASE_ANNOUNCEMENTS,
+  turnPhase,
+  type TurnView,
+} from "@/lib/chat-turn-view";
+import { contractChatDraft } from "@/lib/clarify-ask";
+import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
+import { composerUsageNote, syncUsage, useUsage } from "@/lib/usage-client";
+import { refreshWorkspaceList } from "@/lib/use-workspace-list";
+import {
+  chatThreadOptions,
+  type ChatThreadDetail,
+  type ChatThreadFocus,
+  type ChatThreadMessage,
+} from "@/lib/workspace-query-options";
+
+// A saved chat whose messages run as unified turns: one composer with nothing to choose, and the
+// true state of the reply on every page that shows the chat. What is on screen comes from the
+// chat's cached detail and the live turn (use-chat-turn.ts), never from the runtime itself.
+
+/** What the composer holds when one saved-chat panel takes over from the other. */
+export type CarriedDraft = { text: string; files: File[] };
+
+type Pending = {
+  /** Where it was sent from: null in a new chat, whose thread is made on the way. */
+  from: string | null;
+  threadId: string | null;
+  id: string;
+  text: string;
+  files: File[];
+  /** Files the chat already holds, when a question is asked again. */
+  saved: ChatThreadMessage["files"];
+  /** Known once it is about to be sent. */
+  turnId?: string;
+};
+/** A reply that lives only in its own request: turns are paused, or an older reply goes on. */
+type RequestReply = {
+  threadId: string;
+  snapshot: ChatApiStreamSnapshot | null;
+  /** It takes the place of the chat's last message instead of following a new one. */
+  replaces: boolean;
+};
+
+// A message that was refused after its owner had gone to another chat waits here for its chat to be
+// opened again. Text and files stay in this page's memory only.
+const returned = new Map<string, { draft: CarriedDraft; problem: ComposerProblem }>();
+const NEW_CHAT = "new";
+// Sending the same message again is safe: it keeps its turn id until the server has answered.
+const LOST_SEND: ComposerProblem = {
+  message:
+    "SignLoop could not be reached. Your message is still here, so you can send it again.",
+};
+const TITLE_REFRESH_MS = 5_000;
+const DOUBLE_CLICK_MS = 600;
+
+/** Keep older pages the reader has loaded when the chat's latest messages are read again. */
+export function mergeThread(previous: unknown, next: unknown): ChatThreadDetail {
+  const before = previous as ChatThreadDetail | undefined;
+  const after = next as ChatThreadDetail;
+  const first = after.messages[0];
+  if (!before || !first || !before.messages.some(({ id }) => id === first.id))
+    return replaceEqualDeep(before, after) as ChatThreadDetail;
+  const older = before.messages.filter(({ position }) => position < first.position);
+  return replaceEqualDeep(before, {
+    ...after,
+    messages: [...older, ...after.messages],
+    hasMore: older.length ? before.hasMore : after.hasMore,
+  }) as ChatThreadDetail;
+}
+const turnThreadOptions = (id: string | null) => ({
+  ...chatThreadOptions(id),
+  staleTime: 0,
+  structuralSharing: mergeThread,
+});
+
+// One function for every render: the runtime converts all messages again when it changes.
+const asIs = (message: ThreadMessageLike) => message;
+
+const textOf = (message: AppendMessage) =>
+  message.content
+    .flatMap((part) => (part.type === "text" ? [part.text] : []))
+    .join("\n")
+    .trim();
+
+const questionMessage = (pending: Pending): ThreadMessageLike => ({
+  id: pending.id,
+  role: "user",
+  content: pending.text,
+  attachments: [
+    ...pending.files.map((file, index) => ({
+      id: `${pending.id}:${index}`,
+      type: isChatImage(file.type) ? ("image" as const) : ("document" as const),
+      name: file.name,
+      contentType: file.type,
+      file,
+      content: [],
+      status: { type: "complete" as const },
+    })),
+    ...(pending.saved ?? []).map((file) => ({
+      id: file.id,
+      type: isChatImage(file.mediaType)
+        ? ("image" as const)
+        : ("document" as const),
+      name: file.name,
+      contentType: file.mediaType,
+      content: [{ type: "text" as const, text: file.url ?? "" }],
+      status: { type: "complete" as const },
+    })),
+  ],
+});
+
+const liveMessage = (
+  id: string,
+  text: string,
+  custom: Record<string, unknown>,
+  running = true,
+): ThreadMessageLike => ({
+  id,
+  role: "assistant",
+  content: text,
+  status: running
+    ? { type: "running" }
+    : { type: "complete", reason: "stop" },
+  metadata: { custom },
+});
+
+export type ChatTurnPanelProps = {
+  selectedThreadId?: string | null;
+  onThreadSelected?: (threadId: string | null) => void;
+  active?: boolean;
+  focusContract?: ChatThreadFocus | null;
+  focusDraft?: string | null;
+  copiedDraft?: { text: string };
+  carried: CarriedDraft;
+  /** Turns are off for this account and nothing here needs this panel any more. */
+  onLegacy: (draft: CarriedDraft) => void;
+};
+
+export function ChatTurnPanel({
+  selectedThreadId = null,
+  onThreadSelected,
+  active = true,
+  focusContract = null,
+  focusDraft,
+  copiedDraft,
+  carried,
+  onLegacy,
+}: ChatTurnPanelProps) {
+  const threadId = selectedThreadId;
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+  const usage = useUsage(Boolean(user)).data;
+  const privacyAcknowledged = usePrivacyAcknowledged();
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [attachmentAdapter] = useState(() => chatAttachmentAdapter());
+  const [imageUrls] = useState(createChatImageUrls);
+  useEffect(() => () => imageUrls.release(), [imageUrls]);
+
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [reply, setReply] = useState<RequestReply | null>(null);
+  const [unsaved, setUnsaved] = useState(false);
+  const [problem, setProblem] = useState<ComposerProblem | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const [busyAction, setBusyAction] = useState<TurnActions["busy"]>(null);
+  const [actionFailure, setActionFailure] =
+    useState<TurnActions["failure"]>(null);
+  const [busyApproval, setBusyApproval] =
+    useState<ChatApprovalContextValue["busyApproval"]>(null);
+  const [errorApproval, setErrorApproval] =
+    useState<ChatApprovalContextValue["errorApproval"]>(null);
+  const [busyContinue, setBusyContinue] = useState(false);
+  const [continueError, setContinueError] = useState<string | null>(null);
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  /** The contract of chats started here, until the server's detail carries it. */
+  const [startedFocus, setStartedFocus] = useState<
+    Record<string, ChatThreadFocus>
+  >({});
+
+  const thread = useQuery({
+    ...turnThreadOptions(threadId),
+    enabled: Boolean(threadId),
+    refetchOnMount: "always",
+    refetchOnWindowFocus: "always",
+  });
+  const detail = thread.data?.id === threadId ? thread.data : undefined;
+
+  const load = useCallback(
+    async (id: string) => {
+      // A read that began earlier may hold an older state.
+      await queryClient.cancelQueries({ queryKey: ["chat-thread", id] });
+      return queryClient.fetchQuery({ ...turnThreadOptions(id), retry: false });
+    },
+    [queryClient],
+  );
+  const refreshList = useCallback(
+    () =>
+      void refreshWorkspaceList(
+        queryClient,
+        "chat-threads",
+        "/chat/threads",
+      ).catch(() => {}),
+    [queryClient],
+  );
+  const onEnded = useCallback(
+    (id: string) => {
+      // What was refused only because of this reply can be sent now.
+      setProblem((now) => (now?.code === "conflict" ? null : now));
+      void syncUsage(queryClient);
+      refreshList();
+      announceTurnChange(id);
+      // The first reply's chat gets a better title a little later.
+      setTimeout(refreshList, TITLE_REFRESH_MS);
+    },
+    [queryClient, refreshList],
+  );
+  const live = useChatTurn({
+    threadId,
+    snapshot: detail?.liveTurn,
+    snapshotAt: thread.dataUpdatedAt,
+    active,
+    load,
+    onEnded,
+  });
+  useTurnChanges((id) => {
+    if (id === threadId && !live.streaming)
+      void queryClient.invalidateQueries({ queryKey: ["chat-thread", id] });
+  });
+
+  // Where the reader is now, for work that outlives a render or the panel.
+  const place = useRef({ threadId, active, mounted: true });
+  useLayoutEffect(() => {
+    place.current = { threadId, active, mounted: true };
+  }, [threadId, active]);
+  useEffect(
+    () => () => {
+      place.current.mounted = false;
+    },
+    [],
+  );
+  const isHere = (id: string | null) =>
+    place.current.mounted && place.current.threadId === id;
+
+  /** The message being sent, or the request-bound reply being read. One at a time. */
+  const request = useRef<{
+    controller: AbortController;
+    threadId: string | null;
+    /** `sent`: the server may have accepted it, so only Stop can end it. */
+    phase: "preparing" | "sent" | "reply";
+    stopped: boolean;
+  } | null>(null);
+  const uploads = useRef(new WeakMap<File, { threadId: string; id: string }>());
+  /** A send whose outcome is unknown. The same message is sent again under the same turn id. */
+  const uncertain = useRef<{ key: string; turnId: string } | null>(null);
+  const commandIds = useRef(new Map<string, string>());
+  const commandedAt = useRef(new Map<string, number>());
+
+  // A request-bound reply belongs to the page that reads it, so leaving ends it, as it always did.
+  const endRequestReply = useCallback(() => {
+    if (request.current?.phase === "reply") request.current.controller.abort();
+  }, []);
+  useEffect(() => {
+    if (!active) endRequestReply();
+  }, [active, endRequestReply]);
+  useEffect(() => {
+    if (request.current && request.current.threadId !== threadId)
+      endRequestReply();
+    setProblem(null);
+    setActionFailure(null);
+    setErrorApproval(null);
+    setContinueError(null);
+    setStopping(false);
+    setUnsaved(false);
+  }, [endRequestReply, threadId]);
+  useEffect(() => endRequestReply, [endRequestReply]);
+
+  const savedMessages = detail?.messages;
+  const saved = useMemo(
+    () => toRuntimeMessages(savedMessages ?? []),
+    [savedMessages],
+  );
+  // The saved reply wins over the live one the moment the chat holds it.
+  const shown =
+    live.shown &&
+    !savedMessages?.some(({ turn }) => turn?.runId === live.shown!.turn.runId)
+      ? live.shown
+      : null;
+  const pendingHere =
+    pending &&
+    (pending.threadId === threadId ||
+      (threadId === null && pending.from === null))
+      ? pending
+      : null;
+  const replyHere = reply?.threadId === threadId ? reply : null;
+  const replyStarted = Boolean(replyHere?.snapshot);
+  const replyDone = Boolean(replyHere?.snapshot?.done);
+  const view = useMemo<TurnView | null>(
+    () =>
+      pendingHere
+        ? replyStarted
+          ? null
+          : pendingTurnView()
+        : shown
+          ? liveTurnView(shown.turn, shown.at)
+          : null,
+    [pendingHere, replyStarted, shown],
+  );
+  const messages = useMemo<ThreadMessageLike[]>(() => {
+    const snapshot = replyHere?.snapshot;
+    const answer = snapshot
+      ? liveMessage(
+          "reply",
+          snapshot.message,
+          {
+            provider: snapshot.provider ?? null,
+            model: snapshot.model ?? null,
+            toolActivity: snapshot.toolActivity ?? [],
+            files: snapshot.files ?? [],
+            quoteChecks: snapshot.quoteChecks ?? null,
+            pendingApprovals: snapshot.pendingApprovals ?? [],
+            ...(snapshot.paused ? { paused: snapshot.paused } : {}),
+          },
+          !snapshot.done,
+        )
+      : null;
+    if (replyHere?.replaces)
+      return [...saved.slice(0, -1), answer ?? liveMessage("reply", "", {})];
+    if (pendingHere) {
+      // A question asked again keeps its place, without the reply that was cut off.
+      const asked = pendingHere.turnId
+        ? (savedMessages?.findIndex(
+            ({ role, turnId }) =>
+              role === "user" && turnId === pendingHere.turnId,
+          ) ?? -1)
+        : -1;
+      return [
+        ...(asked < 0
+          ? [...saved, questionMessage(pendingHere)]
+          : toRuntimeMessages(
+              savedMessages!
+                .slice(0, asked + 1)
+                .map((message, index) =>
+                  index === asked
+                    ? { ...message, interrupted: undefined }
+                    : message,
+                ),
+            )),
+        answer ?? liveMessage("reply", "", { turnView: view }),
+      ];
+    }
+    if (!shown) return saved;
+    return [
+      ...saved,
+      liveMessage(turnMessageId(shown.turn.runId), shown.turn.answerText, {
+        turnView: view,
+        files: shown.turn.files,
+      }),
+    ];
+  }, [pendingHere, replyHere, saved, savedMessages, shown, view]);
+  const isRunning =
+    Boolean(shown) || (Boolean(pendingHere || replyHere) && !replyDone);
+
+  const giveBack = useRef<(draft: CarriedDraft) => void>(() => {});
+  /** Put a message that was not accepted back where its owner can send it again. */
+  const returnDraft = (
+    sent: Pick<Pending, "from" | "threadId" | "text" | "files">,
+    why: ComposerProblem,
+  ) => {
+    const draft = { text: sent.text, files: sent.files };
+    if (isHere(sent.threadId) || isHere(sent.from)) {
+      giveBack.current(draft);
+      setProblem(why);
+      inputRef.current?.focus();
+    } else returned.set(sent.threadId ?? NEW_CHAT, { draft, problem: why });
+  };
+
+  /** Show a turn this page's request opened, and follow it while its chat stays on screen. */
+  const followOpened = async (
+    id: string,
+    stream: TurnReplyStream,
+    controller: AbortController,
+  ) => {
+    const { opening } = stream;
+    const question = opening.userMessage as ChatThreadMessage | undefined;
+    const key = { queryKey: ["chat-thread", id] };
+    await queryClient.cancelQueries(key);
+    // A repeat of a request the server already had: the chat itself says how it stands.
+    if (!question && !opening.liveTurn) {
+      controller.abort();
+      await load(id);
+      return;
+    }
+    const turn = openedTurn(opening, question?.id ?? "");
+    queryClient.setQueryData<ChatThreadDetail>(["chat-thread", id], (previous) => {
+      const base = previous ?? {
+        id,
+        title: "Chat",
+        hasMore: false,
+        messages: [],
+        focus: startedFocus[id] ?? null,
+      };
+      return {
+        ...base,
+        messages: question
+          ? mergeStoredTurn(base.messages, [question])
+          : base.messages,
+        activeRun: { id: turn.runId, turnId: turn.turnId },
+        liveTurn: turn,
+      };
+    });
+    void syncUsage(
+      queryClient,
+      opening.quota as Parameters<typeof syncUsage>[1],
+    );
+    refreshList();
+    announceTurnChange(id);
+    if (isHere(id) && place.current.active)
+      void live.attach(id, stream, turn, controller);
+    else controller.abort();
+  };
+
+  /** Read a reply that lives in its own request, then show the chat as the server saved it. */
+  const readRequestReply = async (
+    id: string,
+    response: Response,
+    controller: AbortController,
+    replaces: boolean,
+  ): Promise<{ unsaved: boolean }> => {
+    let last: ChatApiStreamSnapshot | undefined;
+    try {
+      for await (const snapshot of readChatApiResponse(
+        response,
+        controller.signal,
+        imageUrls,
+      )) {
+        last = snapshot;
+        if (isHere(id)) setReply({ threadId: id, snapshot, replaces });
+      }
+    } finally {
+      void syncUsage(queryClient, last?.quota);
+      refreshList();
+    }
+    const done = last?.done ? last : undefined;
+    if (done?.persisted === false) {
+      if (isHere(id)) setUnsaved(true);
+      return { unsaved: true };
+    }
+    const stored = done?.storedMessages;
+    if (stored?.length) {
+      await queryClient.cancelQueries({ queryKey: ["chat-thread", id] });
+      queryClient.setQueryData<ChatThreadDetail>(
+        ["chat-thread", id],
+        (previous) => ({
+          id,
+          title: "Chat",
+          hasMore: false,
+          ...previous,
+          messages: mergeStoredTurn(previous?.messages ?? [], stored),
+          ...(done?.plan !== undefined ? { plan: done.plan } : {}),
+        }),
+      );
+    } else await load(id);
+    return { unsaved: false };
+  };
+
+  const createThread = async (signal: AbortSignal) => {
+    const response = await fetch("/api/chat/threads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+      signal,
+    });
+    const payload = (await response.json().catch(() => null)) as {
+      data?: { id?: string };
+    } | null;
+    if (!response.ok || !payload?.data?.id)
+      throw new TurnRequestError(
+        chatRequestFailure(
+          payload,
+          response.status,
+          response.headers.get("Retry-After"),
+        ),
+      );
+    return payload.data.id;
+  };
+
+  /** After a lost answer: whether the server has this turn, live or saved. */
+  const holdsTurn = (found: ChatThreadDetail | null, turnId: string) =>
+    found?.liveTurn?.turnId === turnId ||
+    Boolean(found?.messages.some((message) => message.turnId === turnId));
+
+  const send = async (
+    question: {
+      text: string;
+      files: File[];
+      saved?: ChatThreadMessage["files"];
+      /** Asks again: the question is in the chat, so a refusal gives no text back. */
+      again?: { turnId?: string };
+    },
+  ) => {
+    const from = threadId;
+    const sent: Pending = {
+      from,
+      threadId: from,
+      id: `sending:${crypto.randomUUID()}`,
+      text: question.text || "Please read the attached files.",
+      files: question.files,
+      saved: question.saved,
+    };
+    const draft = { ...sent, text: question.again ? "" : question.text };
+    if (request.current || isRunning || unsaved) {
+      giveBack.current(draft);
+      if (!isRunning && request.current)
+        setProblem({
+          message: "Another message is still being sent. Try again in a moment.",
+        });
+      return;
+    }
+    const controller = new AbortController();
+    const own: NonNullable<(typeof request)["current"]> = {
+      controller,
+      threadId: from,
+      phase: "preparing",
+      stopped: false,
+    };
+    request.current = own;
+    setProblem(null);
+    setStopping(false);
+    setPending(sent);
+    const { signal } = controller;
+    let turnId = "";
+    let stopSent = false;
+    /** The question and its reply are nowhere but here. */
+    let keep = false;
+    try {
+      const focus =
+        (from ? (detail?.focus ?? startedFocus[from]) : focusContract) ?? null;
+      const id = from ?? (await createThread(signal));
+      own.threadId = id;
+      sent.threadId = id;
+      draft.threadId = id;
+      if (!from) {
+        if (focus) setStartedFocus((all) => ({ ...all, [id]: focus }));
+        setPending({ ...sent });
+        // An owner who has gone elsewhere meanwhile stays there; the message is still sent.
+        if (isHere(null) && place.current.active) {
+          // Said here too: the answer may arrive before the page has rendered again.
+          place.current.threadId = id;
+          onThreadSelected?.(id);
+        }
+        refreshList();
+      }
+      const fileIds = await mapWithConcurrency(
+        question.files,
+        ATTACHMENT_UPLOAD_CONCURRENCY,
+        async (file) => {
+          const known = uploads.current.get(file);
+          if (known?.threadId === id) return known.id;
+          const { id: fileId } = await uploadChatFile(file, id, signal);
+          uploads.current.set(file, { threadId: id, id: fileId });
+          return fileId;
+        },
+      );
+      const ids = [...(question.saved ?? []).map((file) => file.id), ...fileIds];
+      const key = JSON.stringify([id, sent.text, ids]);
+      turnId =
+        question.again?.turnId ??
+        (uncertain.current?.key === key
+          ? uncertain.current.turnId
+          : crypto.randomUUID());
+      uncertain.current = { key, turnId };
+      sent.turnId = turnId;
+      setPending({ ...sent });
+      own.phase = "sent";
+      const opened = await sendTurn(
+        {
+          threadId: id,
+          turnId,
+          text: sent.text,
+          fileIds: ids,
+          focusContractId: focus?.title === null ? null : focus?.contractId,
+        },
+        signal,
+      );
+      uncertain.current = null;
+      if (opened.kind === "turn") {
+        const { id: runId } = opened.opening.run;
+        await followOpened(id, opened, controller);
+        // Stop was pressed before the turn had a name.
+        if (own.stopped) {
+          stopSent = true;
+          void command("stop", runId, id);
+        }
+      } else {
+        own.phase = "reply";
+        if (own.stopped || !isHere(id) || !place.current.active)
+          controller.abort();
+        try {
+          ({ unsaved: keep } = await readRequestReply(
+            id,
+            opened.response,
+            controller,
+            false,
+          ));
+        } catch (error) {
+          await settleBrokenReply(id, turnId);
+          if (!signal.aborted && isHere(id))
+            setProblem({
+              message:
+                error instanceof Error && error.message
+                  ? error.message
+                  : "The reply was cut off. Send your question again.",
+            });
+        }
+      }
+    } catch (error) {
+      if (error instanceof TurnRequestError) {
+        uncertain.current = null;
+        void syncUsage(queryClient, error.failure.quota);
+        // Another tab or device started a reply here: show it.
+        if (error.failure.status === 409 && sent.threadId)
+          void load(sent.threadId).catch(() => {});
+        returnDraft(draft, error.failure);
+      } else if (own.phase === "preparing") {
+        returnDraft(
+          draft,
+          own.stopped
+            ? { message: "The message was not sent." }
+            : error instanceof Error && !signal.aborted && error.name === "Error"
+              ? { message: error.message }
+              : LOST_SEND,
+        );
+      } else {
+        const found = await load(sent.threadId!).catch(() => null);
+        if (!holdsTurn(found, turnId)) returnDraft(draft, LOST_SEND);
+        else if (own.stopped && found?.liveTurn?.turnId === turnId) {
+          // Stop was pressed before the turn had a name, and only this read tells it.
+          stopSent = true;
+          void command("stop", found.liveTurn.runId, sent.threadId!);
+        }
+      }
+    } finally {
+      if (request.current === own) request.current = null;
+      if (!stopSent) setStopping(false);
+      if (!keep) {
+        setPending((now) => (now?.id === sent.id ? null : now));
+        setReply((now) => (now?.threadId === sent.threadId ? null : now));
+      }
+    }
+  };
+
+  /** The server saves what a cut-off reply had shown a moment later. */
+  const settleBrokenReply = async (id: string, turnId: string | null) => {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (!place.current.mounted) return;
+      const found = await load(id).catch(() => null);
+      if (turnId ? holdsTurn(found, turnId) : found) return;
+    }
+  };
+
+  /** Let an older reply go on: one paused for time, or one waiting for an approval. */
+  const resumeReply = async (action: PausedTurnAction) => {
+    const id = threadId;
+    if (!id || request.current || isRunning) return;
+    const paused = detail?.messages.at(-1);
+    const controller = new AbortController();
+    const own = { controller, threadId: id, phase: "reply" as const, stopped: false };
+    request.current = own;
+    if (action.kind === "approval") {
+      setBusyApproval({
+        approvalId: action.request.approvalId,
+        decision: action.approved ? "approve" : "deny",
+      });
+      setErrorApproval(null);
+    } else {
+      setBusyContinue(true);
+      setContinueError(null);
+    }
+    const contracts = contractsToRefresh(paused?.pendingApprovals, action);
+    let admitted = false;
+    let keep = false;
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          threadId: id,
+          ...(action.kind === "approval"
+            ? {
+                approval: {
+                  approvalId: action.request.approvalId,
+                  approved: action.approved,
+                },
+              }
+            : { continue: true }),
+          stream: true,
+        }),
+        signal: controller.signal,
+      });
+      const opened = await openReply(response, controller.signal);
+      if (opened.kind !== "reply") throw new Error("Unexpected reply");
+      admitted = true;
+      setReply({ threadId: id, snapshot: null, replaces: true });
+      ({ unsaved: keep } = await readRequestReply(
+        id,
+        opened.response,
+        controller,
+        true,
+      ));
+    } catch (error) {
+      if (error instanceof TurnRequestError)
+        void syncUsage(queryClient, error.failure.quota);
+      if (admitted) await settleBrokenReply(id, null);
+      if (!controller.signal.aborted && isHere(id)) {
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : "Could not continue the reply. Please try again.";
+        if (action.kind === "approval")
+          setErrorApproval({ approvalId: action.request.approvalId, message });
+        else setContinueError(message);
+      }
+    } finally {
+      if (request.current === own) request.current = null;
+      if (!keep) setReply((now) => (now?.threadId === id ? null : now));
+      setBusyApproval(null);
+      setBusyContinue(false);
+      // A write can succeed even if the reply about it is cut off.
+      if (admitted && contracts.length)
+        void invalidateAfterWrite(
+          queryClient,
+          ["contracts"],
+          ...contracts.flatMap((contract) => [
+            ["contract", contract],
+            ["clarify-decisions", contract],
+            ["contract-notes", contract],
+          ]),
+        );
+    }
+  };
+
+  /** Give a turn a command. One that was not answered keeps its id, so a second try is the same. */
+  const command = async (type: TurnCommandType, runId: string, id: string) => {
+    const key = `${type}:${runId}`;
+    // A double click is one command, also when the first is answered before the button is gone.
+    if (Date.now() - (commandedAt.current.get(key) ?? 0) < DOUBLE_CLICK_MS) return;
+    commandedAt.current.set(key, Date.now());
+    const commandId = commandIds.current.get(key) ?? crypto.randomUUID();
+    commandIds.current.set(key, commandId);
+    const controller = new AbortController();
+    const timeout =
+      type === "stop"
+        ? setTimeout(() => controller.abort(), 15_000)
+        : undefined;
+    if (type === "stop") setStopping(true);
+    else {
+      setBusyAction(type);
+      setActionFailure(null);
+    }
+    const failed = (message: string) => {
+      if (!isHere(id)) return;
+      if (type === "stop") setProblem({ message });
+      else setActionFailure({ runId, message });
+    };
+    try {
+      const result = await sendTurnCommand(
+        runId,
+        type,
+        commandId,
+        controller.signal,
+      );
+      commandIds.current.delete(key);
+      if (result.kind === "turn") await followOpened(id, result, controller);
+      else {
+        await load(id);
+        if (isHere(id)) live.refresh();
+        announceTurnChange(id);
+      }
+    } catch (error) {
+      if (error instanceof TurnRequestError && error.failure.status < 500) {
+        commandIds.current.delete(key);
+        failed(error.failure.message);
+        void syncUsage(queryClient, error.failure.quota);
+      } else
+        failed(
+          type === "stop"
+            ? "SignLoop could not confirm that the reply stopped. Try again."
+            : "SignLoop could not be reached. Try again.",
+        );
+      void load(id).catch(() => {});
+    } finally {
+      clearTimeout(timeout);
+      if (type === "stop") setStopping(false);
+      else setBusyAction(null);
+    }
+  };
+
+  const stop = () => {
+    // The button is about to go; the next thing to do is to write.
+    inputRef.current?.focus();
+    const now = request.current;
+    if (now) {
+      now.stopped = true;
+      setStopping(true);
+      // Once it is sent only the server can stop it, as soon as the turn has a name.
+      if (now.phase !== "sent") now.controller.abort();
+      return;
+    }
+    if (shown) void command("stop", shown.turn.runId, shown.threadId);
+  };
+
+  /** Ask a question again: the same turn if it was never finished, else a new one. */
+  const retry = async (parentId: string | null) => {
+    const index = savedMessages?.findIndex(({ id }) => id === parentId) ?? -1;
+    const question = savedMessages?.[index];
+    if (question?.role !== "user") return;
+    const answer = savedMessages?.[index + 1];
+    await send({
+      text: question.content,
+      files: [],
+      saved: question.files,
+      again:
+        question.turnId && !answer?.turn ? { turnId: question.turnId } : {},
+    });
+  };
+
+  const runtime = useExternalStoreRuntime<ThreadMessageLike>({
+    messages,
+    convertMessage: asIs,
+    isRunning,
+    onNew: async (message) => {
+      await send({
+        text: textOf(message),
+        files: (message.attachments ?? []).flatMap(({ file }) =>
+          file ? [file] : [],
+        ),
+      });
+    },
+    onReload: async (parentId) => retry(parentId),
+    adapters: { attachments: attachmentAdapter },
+  });
+  useLayoutEffect(() => {
+    giveBack.current = ({ text, files }) => {
+      const { composer } = runtime.thread;
+      const typed = composer.getState().text;
+      if (text)
+        composer.setText(typed.trim() ? `${text}\n\n${typed}` : text);
+      for (const file of files) void composer.addAttachment(file).catch(() => {});
+    };
+  }, [runtime]);
+
+  const isHydrating =
+    Boolean(threadId) && thread.isLoading && !pendingHere && !detail;
+  const isUnavailable =
+    Boolean(threadId) && thread.isLoadingError && !pendingHere;
+
+  // What the composer starts with: the other panel's draft, a draft copied from a temporary chat, or
+  // the one a contract's page asked for. None is sent by itself.
+  const seeded = useRef<Set<string>>(new Set());
+  const seed = useCallback((key: string, put: () => void) => {
+    // Deferred past Strict Mode's replay of effects.
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled || seeded.current.has(key)) return;
+      seeded.current.add(key);
+      put();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (!carried.text && !carried.files.length) return;
+    return seed("carried", () => giveBack.current(carried));
+  }, [carried, seed]);
+  const copiedText = copiedDraft?.text;
+  const awaitsHistory = Boolean(copiedText && threadId && !detail);
+  useEffect(() => {
+    if (!copiedText || !privacyAcknowledged || awaitsHistory) return;
+    return seed(`copied:${copiedText}`, () => {
+      if (!runtime.thread.composer.getState().text.trim())
+        runtime.thread.composer.setText(copiedText);
+      if (document.activeElement === document.body) inputRef.current?.focus();
+    });
+  }, [awaitsHistory, copiedText, privacyAcknowledged, runtime, seed]);
+  const newFocus = threadId ? null : focusContract;
+  const focusTitle = newFocus?.title;
+  const focusId = newFocus?.contractId;
+  const focusText =
+    typeof focusTitle !== "string"
+      ? null
+      : focusDraft === undefined
+        ? contractChatDraft(focusTitle)
+        : focusDraft;
+  useEffect(() => {
+    if (!focusText || !focusId || !privacyAcknowledged) return;
+    return seed(`focus:${focusId}`, () => {
+      if (!runtime.thread.composer.getState().text.trim())
+        runtime.thread.composer.setText(focusText);
+    });
+  }, [focusId, focusText, privacyAcknowledged, runtime, seed]);
+  // A message this chat refused while its owner was elsewhere.
+  useEffect(() => {
+    const key = threadId ?? NEW_CHAT;
+    const held = returned.get(key);
+    if (!held || !active) return;
+    returned.delete(key);
+    giveBack.current(held.draft);
+    setProblem(held.problem);
+  }, [active, threadId]);
+
+  // The older panel serves accounts without turns, once no turn is left to show here.
+  const leave = Boolean(
+    usage &&
+      !usage.turns &&
+      (!threadId || detail) &&
+      !detail?.liveTurn &&
+      !pending &&
+      !reply &&
+      !live.shown,
+  );
+  useLayoutEffect(() => {
+    if (!leave) return;
+    const { text, attachments } = runtime.thread.composer.getState();
+    onLegacy({
+      text,
+      files: attachments.flatMap(({ file }) => (file ? [file] : [])),
+    });
+  }, [leave, onLegacy, runtime]);
+
+  const loadOlder = async () => {
+    const first = detail?.messages[0];
+    if (!first || !threadId || isLoadingOlder) return;
+    setIsLoadingOlder(true);
+    try {
+      const response = await fetch(
+        `/api/chat/threads/${threadId}?before=${first.position}`,
+      );
+      if (!response.ok) throw new Error("Could not load older messages");
+      const { data } = (await response.json()) as { data: ChatThreadDetail };
+      queryClient.setQueryData<ChatThreadDetail>(
+        ["chat-thread", threadId],
+        (previous) =>
+          previous && previous.messages[0]?.id === first.id
+            ? {
+                ...previous,
+                hasMore: data.hasMore,
+                messages: [...data.messages, ...previous.messages],
+              }
+            : previous,
+      );
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not load older messages",
+      );
+    } finally {
+      setIsLoadingOlder(false);
+    }
+  };
+
+  const threadFocus = threadId
+    ? (detail?.focus ?? startedFocus[threadId] ?? null)
+    : null;
+  const scopeFocus = threadFocus ?? newFocus;
+  // An older background task keeps its own card until it ends.
+  const task =
+    detail?.activeRun && !detail.liveTurn && !pendingHere && !live.shown
+      ? detail.activeRun
+      : null;
+  const taskEnded = useCallback(async () => {
+    if (!threadId || place.current.threadId !== threadId) return false;
+    const next = await load(threadId).catch(() => null);
+    if (!next || next.activeRun?.id === task?.id) return false;
+    onEnded(threadId);
+    return true;
+  }, [load, onEnded, task?.id, threadId]);
+
+  const disabled =
+    !privacyAcknowledged || isHydrating || isUnavailable || unsaved;
+  const plan = shown?.turn.plan;
+  const steps = plan ? planProgress(plan) : null;
+  const caption = (() => {
+    if (isHydrating)
+      return "Conversation history is loading. Sending is disabled until it finishes.";
+    if (live.connection) return live.connection;
+    if (shown?.turn.status === "waiting")
+      return "This reply waits for you to continue or stop it.";
+    if (shown)
+      return (
+        (steps
+          ? `Step ${Math.min(steps.done + 1, steps.total)} of ${steps.total} · `
+          : "") + "SignLoop keeps working if you leave this chat."
+      );
+    if (usage?.turns?.paused)
+      return "Long work is paused today. SignLoop can still answer.";
+    return "AI may produce inaccurate information about laws or guidelines. Keep original records.";
+  })();
+
+  const approvalContext: ChatApprovalContextValue = {
+    canResolve:
+      !task && !shown && Boolean(threadId && user) && !unsaved && privacyAcknowledged,
+    busyApproval,
+    errorApproval,
+    decide: (item, approved) =>
+      void resumeReply({ kind: "approval", request: item, approved }),
+    busyContinue,
+    continueError,
+    continueTurn: () => void resumeReply({ kind: "continue" }),
+    // Every new reply can already go on by itself, so older ones only continue here.
+    escalation: null,
+    moved: Boolean(
+      task &&
+        savedMessages?.at(-1)?.role === "assistant" &&
+        savedMessages.at(-2)?.turnId === task.turnId,
+    ),
+  };
+  const turnActions: TurnActions = {
+    busy: busyAction,
+    failure: actionFailure,
+    run: (runId, type) => {
+      if (threadId) void command(type, runId, threadId);
+    },
+  };
+
+  return (
+    <Card className="relative isolate flex h-full min-h-0 w-full flex-col overflow-hidden rounded-none border-0 bg-transparent">
+      <CardContent className="flex h-full min-h-0 flex-1 flex-col p-0 sm:p-0">
+        <AssistantRuntimeProvider runtime={runtime}>
+          <ChatApprovalContext.Provider value={approvalContext}>
+            <TurnActionsContext.Provider value={turnActions}>
+              {detail?.hasMore && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={isLoadingOlder}
+                  onClick={() => void loadOlder()}
+                >
+                  {isLoadingOlder ? "Loading…" : "Load older messages"}
+                </Button>
+              )}
+              <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col overflow-hidden has-[[data-chat-intro]]:overflow-y-auto has-[[data-chat-intro]]:before:my-auto has-[[data-chat-intro]]:after:my-auto has-[[data-chat-intro]]:after:pb-8">
+                <TurnAnnouncer
+                  threadId={threadId}
+                  view={view}
+                  reply={replyHere?.snapshot ?? null}
+                  last={savedMessages?.at(-1)}
+                />
+                <ChatViewport>
+                  {isHydrating ? (
+                    <ThreadLoading />
+                  ) : isUnavailable ? (
+                    <ThreadUnavailable
+                      error={thread.error}
+                      retry={() => void thread.refetch()}
+                    />
+                  ) : (
+                    <>
+                      {!task && !messages.length && (
+                        <ChatIntro
+                          focused={Boolean(scopeFocus)}
+                          signedIn={Boolean(user)}
+                        />
+                      )}
+                      <div className="mx-auto w-full max-w-3xl">
+                        <ThreadPrimitive.Messages
+                          components={{ Message: ChatMessage }}
+                        />
+                      </div>
+                    </>
+                  )}
+                </ChatViewport>
+                {task && threadId ? (
+                  <div className="flex min-h-0 shrink-0 flex-col px-4 pb-4 sm:px-6">
+                    {scopeFocus && <ChatScopeLine focus={scopeFocus} started />}
+                    <ChatTaskCard
+                      key={task.id}
+                      id={task.id}
+                      threadId={threadId}
+                      onEnd={taskEnded}
+                      onQuotaChange={() => void syncUsage(queryClient)}
+                      canQueue={Boolean(usage?.tasks) && usage?.account.remaining !== 0}
+                    />
+                  </div>
+                ) : (
+                  <TurnComposer
+                    inputRef={inputRef}
+                    accept={attachmentAdapter.accept}
+                    disabled={disabled}
+                    canSend={usage?.account.remaining !== 0}
+                    running={isRunning}
+                    stopping={stopping}
+                    onStop={stop}
+                    problem={problem}
+                    unsaved={
+                      unsaved
+                        ? async () => {
+                            await load(threadId!);
+                            setPending(null);
+                            setReply(null);
+                            setUnsaved(false);
+                          }
+                        : null
+                    }
+                    scope={
+                      scopeFocus && !isHydrating && !isUnavailable ? (
+                        <ChatScopeLine
+                          focus={scopeFocus}
+                          started={Boolean(threadFocus)}
+                        />
+                      ) : null
+                    }
+                    plan={isRunning || isHydrating ? null : (detail?.plan ?? null)}
+                    placeholder={
+                      isHydrating
+                        ? "Loading conversation..."
+                        : isUnavailable
+                          ? "Conversation unavailable"
+                          : "Ask SignLoop or paste contract text…"
+                    }
+                    caption={caption}
+                    usageNote={composerUsageNote(usage?.account)}
+                  />
+                )}
+                {!task &&
+                  !scopeFocus &&
+                  !isHydrating &&
+                  !isUnavailable &&
+                  !messages.length && (
+                    <ChatStarters
+                      disabled={disabled}
+                      pick={(question) => {
+                        const { composer } = runtime.thread;
+                        const draft = composer.getState().text;
+                        composer.setText(
+                          draft.trim() ? `${draft}\n\n${question}` : `${question}\n\n`,
+                        );
+                        inputRef.current?.focus();
+                      }}
+                    />
+                  )}
+              </ThreadPrimitive.Root>
+            </TurnActionsContext.Provider>
+          </ChatApprovalContext.Provider>
+        </AssistantRuntimeProvider>
+      </CardContent>
+    </Card>
+  );
+}
+
+/** Says each phase of the reply once, and nothing about history or single steps. */
+function TurnAnnouncer({
+  threadId,
+  view,
+  reply,
+  last,
+}: {
+  threadId: string | null;
+  view: TurnView | null;
+  reply: ChatApiStreamSnapshot | null;
+  last: ChatThreadMessage | undefined;
+}) {
+  const followed = useRef(false);
+  const [announcement, setAnnouncement] = useState("");
+  const phase = view ? turnPhase(view) : null;
+  const inRequest = Boolean(reply);
+  const lastStatus = last?.role === "assistant" ? last.turn?.status : undefined;
+  const lastPaused = Boolean(last?.paused);
+  const lastAsks = Boolean(last?.pendingApprovals?.length);
+  const lastBroken = last?.interrupted;
+  // A new chat gets its id while its first message is on the way; that is not another chat.
+  const place = useRef(threadId);
+  useEffect(() => {
+    const moved = place.current !== threadId && place.current !== null;
+    place.current = threadId;
+    if (moved) {
+      followed.current = false;
+      setAnnouncement("");
+    }
+    if (phase) {
+      followed.current = true;
+      setAnnouncement(PHASE_ANNOUNCEMENTS[phase]);
+    } else if (inRequest) followed.current = true;
+    else if (followed.current) {
+      followed.current = false;
+      setAnnouncement(
+        lastStatus
+          ? PHASE_ANNOUNCEMENTS[
+              turnPhase({
+                status: lastStatus,
+                toolActivity: [],
+                answering: true,
+              } as unknown as TurnView)
+            ]
+          : lastAsks
+            ? "Your approval is needed"
+            : lastPaused
+              ? PHASE_ANNOUNCEMENTS.waiting
+              : lastBroken === "stopped"
+                ? PHASE_ANNOUNCEMENTS.stopped
+                : lastBroken
+                  ? PHASE_ANNOUNCEMENTS.failed
+                  : PHASE_ANNOUNCEMENTS.completed,
+      );
+    }
+  }, [inRequest, lastAsks, lastBroken, lastPaused, lastStatus, phase, threadId]);
+  return (
+    <div role="status" aria-live="polite" className="sr-only">
+      {announcement}
+    </div>
+  );
+}

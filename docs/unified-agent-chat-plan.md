@@ -1600,6 +1600,24 @@ Build behind switches. At each §13.5 milestone, update the relevant documents, 
 
 **4.3 Activity timeline.** `ChatTurnActivity`, commentary, "Worked for", refused-step wording, labels. **Pass when** a no-tool reply shows no steps, a two-search reply shows one compact line, a 12-step stub turn collapses when it finishes, and an unknown tool reads "Used ‹name›".
 
+**Built 24 December 2026**, off by default. A saved chat of an account with `CHAT_TASK_TURNS` opens in `ChatTurnPanel`; everyone else keeps `ChatSession` in `chat-panel.tsx`, whose shared message parts moved to `chat-message.tsx`. Tests: `lib/chat-turns/{events.test,follow.integration.test}.ts`, `lib/chat-turn-{client,view}.test.ts`, `components/chat-turn-{panel,activity}.test.tsx`, and the signed-in `turn-reload` and `turn-two-tabs`. Where the code differs from the sections above:
+
+| Section | Difference | Reason |
+|---|---|---|
+| 4.6 | The viewer's stream polls every second while the turn works, and every 5 seconds while it waits for its owner | Nothing happens to a waiting turn by itself |
+| 4.6 | The stream has an unnumbered `interrupted` line for a turn whose host is gone | No event can say it, and phase 5's recovery does not exist yet |
+| 4.6 | After its own stream breaks off, the page always loads the saved turn, also when a `sync` came just before | Text sent between a flush and its `sync` is not in the number `sync` carries |
+| 4.6 | `onCancel` is not set. **Stop** is the page's own button, and Escape no longer stops a reply | The library's `cancelRun` takes the question out of the transcript, and one stray key should not end long work |
+| 4.6 | Tabs of one browser tell each other about a new or ended turn (`BroadcastChannel`, the chat's id only). Another device sees it when its tab gets focus | An idle tab does not poll |
+| 4.12 | A tool event also carries its `step` and `refused` (`private`, `address` or `unsafe`), both also saved on the reply | The timeline puts notes before their calls, and says why a request was not sent |
+| 2.2, 11.4 | **Thought for 8s** is not shown | The time to the first words is not saved |
+| 2.4, 3.2 | The plan is inside the reply while it works. Afterwards it is above the composer, as before | The plan belongs to the chat and outlives the turn |
+| 2, 7.2 | The composer shows no level. The reply's header does | The level control is phase 7 |
+| 3.2 | The saved-file picker and the calendar fields are not offered with turns | Files are phase 9; `taskCalendar` is refused for these owners |
+| 4.9 | A message cannot be sent while a turn works or waits. It can be written meanwhile | Steer and queue are phase 6 |
+| 7.3, 11.4 | **Retry** on a failed reply asks the question again as a new turn, with its own charge | A settled run never reopens |
+| 13.6 | A chat with a live turn opens in the new panel even when turns are off for the account | Turns already accepted are still served |
+
 ### Phase 5. Background continuation (`CHAT_TASK_TURN_HANDOFF`)
 
 **5.1 `chatTurn` workflow, `releaseToBackground`, rewind, Cloudflare alarms, kind-4 recovery, viewer-triggered dispatch, deferred calls.** *Usable:* turns longer than a request, surviving tab close. **Pass when**

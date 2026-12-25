@@ -57,4 +57,18 @@ describe("what may be sent out", () => {
     held = false;
     expect(policy(request())).toBe("deny");
   });
+  it("says why it refused, and nothing when the host only lost its turn", () => {
+    const reasons: string[] = [];
+    let held = true;
+    const policy = (privateThread: boolean) =>
+      turnOutboundPolicy({ privateThread, mayDispatch: () => held, onRefused: (_item, reason) => reasons.push(reason) });
+    policy(false)(request());
+    policy(false)(request({ hasPrivate: true }));
+    policy(true)(request());
+    policy(false)(page("https://a.example/?q=1"));
+    policy(false)(request({ text: "" }));
+    held = false;
+    policy(false)(request({ hasPrivate: true }));
+    expect(reasons).toEqual(["private", "private", "address", "unsafe"]);
+  });
 });

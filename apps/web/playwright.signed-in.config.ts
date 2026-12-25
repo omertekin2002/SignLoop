@@ -174,6 +174,30 @@ export default defineConfig({
       use: { baseURL: TASK_ORIGIN, storageState: TASK_AUTH_STATE_PATH },
     },
     {
+      // After the saved-task specs, which test the page without unified turns: starts the 3103
+      // server again with CHAT_TASK_TURNS on.
+      name: "turn-server",
+      testMatch: "turn-server.setup.ts",
+      dependencies: ["saved-tasks"],
+      timeout: 120_000,
+      use: {
+        baseURL: TASK_ORIGIN,
+        storageState: TASK_AUTH_STATE_PATH,
+        trace: "off",
+        screenshot: "off",
+        video: "off",
+      },
+    },
+    {
+      // Unified turns: the stub model answers with the script a spec registers under a token in the
+      // message (e2e/stub-turn-mode.ts, e2e/signed-in/turns.ts).
+      name: "turns",
+      testMatch: "turn-*.spec.ts",
+      dependencies: ["turn-server"],
+      timeout: 120_000,
+      use: { baseURL: TASK_ORIGIN, storageState: TASK_AUTH_STATE_PATH },
+    },
+    {
       name: "sign-out",
       testMatch: "sign-out.spec.ts",
       dependencies: [
@@ -189,6 +213,7 @@ export default defineConfig({
         "draft-comparison",
         "contract-performance",
         "saved-tasks",
+        "turns",
       ],
       use: { storageState: AUTH_STATE_PATH },
     },

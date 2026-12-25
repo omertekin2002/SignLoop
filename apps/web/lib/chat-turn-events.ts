@@ -18,6 +18,16 @@ export type EffortEntry = {
   by: "model" | "owner" | "thread";
 };
 export type TurnCommentary = { step: number; text: string };
+/**
+ * Why an outside request was not sent: it could carry private material, SignLoop composed its
+ * address, or it looked like hidden data.
+ */
+export type RefusedRequest = "private" | "address" | "unsafe";
+/** `step` puts a call in order with the notes. Calls saved before it existed carry none. */
+export type TurnToolActivity = ChatToolActivity & {
+  step?: number;
+  refused?: RefusedRequest;
+};
 
 /** Events of later phases (cells, files' versions, approvals, steers) join with their first writer. */
 export type TurnEventBody =
@@ -30,7 +40,7 @@ export type TurnEventBody =
   | { type: "revision"; text: string }
   /** Back to a saved point: `step` runs again. Keeps only the listed tool calls. */
   | { type: "rewind"; step: number; answerText: string; activityIds: string[] }
-  | { type: "tool"; activity: ChatToolActivity }
+  | { type: "tool"; activity: TurnToolActivity }
   | { type: "plan"; plan: ChatPlan | null }
   | { type: "file"; file: ChatFileInfo }
   | { type: "host"; host: "request" | "background"; segment: number }
@@ -54,6 +64,10 @@ export type TurnStreamLine =
   | { type: "handoff"; seq: number; status: RunStatus }
   | TurnEventBody;
 
+/** Lines of a viewer's stream. `interrupted`: the turn's host is gone, which no event says.
+ * `resync`: load the turn again. */
+export type TurnFollowLine = TurnEvent | { type: "interrupted" } | { type: "resync" };
+
 export type LiveTurn = {
   runId: string;
   turnId: string;
@@ -70,7 +84,7 @@ export type LiveTurn = {
   /** The current step's text: the answer once it has ended without calling tools. */
   answerText: string;
   commentary: TurnCommentary[];
-  toolActivity: ChatToolActivity[];
+  toolActivity: TurnToolActivity[];
   effortTrail: EffortEntry[];
   plan: ChatPlan | null;
   files: ChatFileInfo[];

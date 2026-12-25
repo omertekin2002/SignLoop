@@ -1,5 +1,4 @@
 import type { ChatResumeState } from "@repo/chat-engine/chat";
-import type { ChatToolActivity } from "@/lib/chat";
 import type { ChatFileInfo } from "@/lib/chat-files-constants";
 import type { ChatPlan } from "@/lib/chat-plan";
 import type { ClaimIdentity, RunStatus } from "@/lib/chat-runs/types";
@@ -10,6 +9,7 @@ import type {
   EffortEntry,
   EffortLevel,
   TurnCommentary,
+  TurnToolActivity,
 } from "@/lib/chat-turn-events";
 
 export type TurnOwner = { userId: string; threadId: string };
@@ -72,7 +72,7 @@ export type TurnCheckpoint = {
   /** Text of the step in progress when it was saved: generated images carried into the answer. */
   answerText: string;
   commentary: TurnCommentary[];
-  toolActivity: ChatToolActivity[];
+  toolActivity: TurnToolActivity[];
   effortTrail: EffortEntry[];
   files: ChatFileInfo[];
   plan: ChatPlan | null;

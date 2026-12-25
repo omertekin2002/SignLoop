@@ -10,6 +10,8 @@ it("loads the chat helpers the browser imports without the ai package", async ()
   await import("./chat-message-client");
   const { applyTurnEvent } = await import("./chat-turn-events");
   expect(applyTurnEvent).toBeTypeOf("function");
+  await import("./chat-turn-client");
+  await import("./chat-turn-view");
 
   expect(
     shared.parseWebSources([{ title: "Source", url: "https://source.test/" }]),
