@@ -1857,11 +1857,15 @@ How it fits together: a focused page that shows a reply reports it, and `seen.ts
 |---|---|---|
 | 6.2 | The engine treats the tool as one of its outbound tools, so shown addresses, SEARCH_FIRST_ERROR, private wording and the owner's approval work as for `http_get` | One rule for every request to the outside |
 | 6.3 | The result has `source`, a citation number, in place of `sourceId`, and a note when the bytes are not what the server says. The name and the address stand inside the fence | A server chooses its file's name |
-| 5.2 | A file's path has a number and eight characters of its id: `sources/1-0a1b2c3d.csv` | The model has to write it |
+| 5.2 | A file's path has a number and twelve characters that stand for its address: `sources/1-0a1b2c3d4e5f.csv` | The model has to write it |
 | 5.5 | The same address in one reply is the same file. A host that takes over finds what was saved. One that was lost before it saved an open request asks again; an approved one is never sent twice | "Repeat lost reads only" (§4.11) |
+| 5.5 | A newer download of an address takes the place of the chat's older one, whose room is free again. With the same content it also keeps the older one's age, so a contract that came in between does not take it away. With other content it goes with that contract, and the older one is gone by then | Otherwise a daily figure fills a chat's 200 MB |
+| 4.9 | An approved request is claimed only when its host is certain to send it: after the calls that were put off, and with enough time (`APPROVED_SEND`). Until then it stays approved, and the next host sends it | A claimed request that was never sent reads like one whose result was lost |
 | 9.5 | Files fetched since a contract reached the chat go with it | The choice of an address can carry a private fact |
 | 9.2 | A fetched file cannot be shared, nor an exact copy of it. The export names its address and marks it `fromOutside` | Attached by SignLoop, nothing would say where it comes from |
 | 10.2 | A file fetched while private material was in the turn is marked private, though its content is public | The same |
+
+**Reviewed 25 December 2026.** The review found no forbidden request and no way for private text to leave, and five defects, all fixed: a pattern that a few hundred bytes from a server could keep busy for hours, a refused share that ended a good reply as partial, approvals claimed before their request was certain to be sent, approvals used up when time was short, and the same address stored again in every reply. Checking for the same found two more in the engine: a header could ask for thousands of decoders, and a body in chunks of one byte took many times its size.
 
 **11.2 Baked browser image** (`CHAT_TASK_TURN_BROWSER`). **Pass when** the browser VM is created `deny-all` and never calls `update()`, and the browser-session suite passes on the baked image. At Instant refuse with "raise the level first". Auto can escalate to Thinking and open the browser in the same turn with unchanged tools. Run the frozen effort eval, remaining safety checks and M4 trials (§13.5), then seek owner production approval.
 
