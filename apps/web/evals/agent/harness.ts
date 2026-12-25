@@ -81,21 +81,11 @@ function requireActiveRun(): ActiveAgentRun {
   return activeRun;
 }
 
-/** Modules replaced while a case runs; each is restored afterwards. */
-const MOCKED_MODULES = [
-  "@/lib/server-db",
-  "@/lib/auth",
-  "@/lib/chat",
-  "@/lib/chat-title",
-  "@/lib/model-settings",
-  "next/server",
-  "@repo/chat-engine/web-search",
-  "@repo/chat-engine/public-http-request",
-] as const;
-
 /**
- * Registers the replacements, which all look up the active run when they are called. They are
- * registered for every case, because the routes may import a module only while they answer.
+ * Registers the replacements, which all look up the active run when they are called. Vitest applies
+ * registrations at the next import, in no fixed order, so call this only right before one, and never
+ * unmock between runs: a mock and an unmock of one module that wait together would race. Outside a
+ * run a replacement throws.
  */
 function mockAgentModules(sampleDatabase: ActiveAgentRun["database"]) {
   const delegatingDb = Object.fromEntries(
@@ -210,21 +200,23 @@ function mockAgentModules(sampleDatabase: ActiveAgentRun["database"]) {
       },
     }),
   );
-
 }
 
 /**
  * The routes are loaded once per environment read at import time: only `fallback` changes it. Their
  * modules keep no state of a case; what a case holds is in `activeRun`.
  */
-async function loadAgentRoutes(fallback: boolean): Promise<CachedAgentRoutes> {
+async function loadAgentRoutes(
+  fallback: boolean,
+  sampleDatabase: ActiveAgentRun["database"],
+): Promise<CachedAgentRoutes> {
   const cached = cachedRoutesByFallback.get(fallback);
   if (cached) return cached;
   vi.resetModules();
-  const [{ POST }, { GET }] = await Promise.all([
-    import("@/app/api/chat/route"),
-    import("@/app/api/chat/threads/[id]/files/[fileId]/route"),
-  ]);
+  mockAgentModules(sampleDatabase);
+  const { POST } = await import("@/app/api/chat/route");
+  const { GET } =
+    await import("@/app/api/chat/threads/[id]/files/[fileId]/route");
   const loaded = { POST, GET };
   cachedRoutesByFallback.set(fallback, loaded);
   return loaded;
@@ -436,7 +428,6 @@ async function executeAgentCase(
     blocked,
   };
   activeRun = runState;
-  mockAgentModules(database);
 
   const drainAfterTasks = async () => {
     while (afterTasks.length) {
@@ -446,7 +437,7 @@ async function executeAgentCase(
   };
 
   try {
-    const { POST, GET } = await loadAgentRoutes(fallback);
+    const { POST, GET } = await loadAgentRoutes(fallback, database);
     const exchanges: RouteExchange[] = [];
     const answers: OwnerAnswer[] = [];
     const resent: ResentAnswer[] = [];
@@ -631,7 +622,6 @@ async function executeAgentCase(
     info.mockRestore();
     warn.mockRestore();
     error.mockRestore();
-    for (const name of MOCKED_MODULES) vi.doUnmock(name);
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   }
