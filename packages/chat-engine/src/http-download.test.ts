@@ -177,7 +177,7 @@ it("holds a body of tiny chunks in about its own size", async () => {
   clearInterval(watch);
   expect(got.data).toHaveLength(2_000_000);
   expect(got.data.equals(Buffer.alloc(2_000_000, "x"))).toBe(true);
-  // Never two million pieces to be joined at the end.
+  // Node joins what arrives together, so there are never two million pieces to be joined at the end.
   expect(alloc.mock.calls.some(([list]) => list.length > 100_000)).toBe(false);
   alloc.mockRestore();
   expect(most).toBeLessThan(200_000_000);

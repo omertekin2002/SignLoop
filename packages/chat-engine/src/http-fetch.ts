@@ -350,21 +350,15 @@ export async function downloadPublicFile(
       const tooLarge = () =>
         refuse("too large", "That file is larger than can be downloaded here.");
       if (Number(response.headers.get("content-length")) > maxBytes) throw tooLarge();
-      // One buffer that grows: a body can come in millions of chunks of one byte.
-      let data = Buffer.alloc(0);
+      const chunks: Uint8Array[] = [];
       let size = 0;
       while (reader) {
         // Race the signal too: a body that stops arriving must not outlive the deadline.
         const { done, value } = await withAbort(reader.read(), signal);
         if (done) break;
-        if (size + value.byteLength > maxBytes) throw tooLarge();
-        if (size + value.byteLength > data.length) {
-          const grown = Buffer.allocUnsafeSlow(Math.min(maxBytes, Math.max(65_536, 2 * data.length, size + value.byteLength)));
-          data.copy(grown, 0, 0, size);
-          data = grown;
-        }
-        data.set(value, size);
         size += value.byteLength;
+        if (size > maxBytes) throw tooLarge();
+        chunks.push(value);
       }
       if (!size) throw refuse("empty", "That address answered without any content.");
       return {
@@ -372,8 +366,7 @@ export async function downloadPublicFile(
         status: response.status,
         contentType: response.headers.get("content-type"),
         contentDisposition: response.headers.get("content-disposition"),
-        // A copy, so that no unused rest stays in memory with it.
-        data: size === data.length ? data : Buffer.from(data.subarray(0, size)),
+        data: Buffer.concat(chunks),
       };
     } finally {
       // Ends the connection of a body that was not read to its end.
