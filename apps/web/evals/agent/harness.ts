@@ -55,17 +55,162 @@ const AGENT_ENVIRONMENT = {
   LANGFUSE_RECORD_CONTENT: "",
 } as const;
 
-/** Modules replaced while a case runs; each is restored afterwards. */
-const MOCKED_MODULES = [
-  "@/lib/server-db",
-  "@/lib/auth",
-  "@/lib/chat",
-  "@/lib/chat-title",
-  "@/lib/model-settings",
-  "next/server",
-  "@repo/chat-engine/web-search",
-  "@repo/chat-engine/public-http-request",
-] as const;
+type ActiveAgentRun = {
+  database: ReturnType<EvalWorkspace["serverDb"]>;
+  signedIn: string;
+  profile: AgentProfile;
+  generations: { started: number; selectionRequested: number };
+  afterTasks: unknown[];
+  searches: string[];
+  searchResults: LoadedAgentCase["spec"]["search_results"];
+  blocked: string[];
+};
+
+type CachedAgentRoutes = {
+  POST: typeof import("@/app/api/chat/route").POST;
+  GET: typeof import("@/app/api/chat/threads/[id]/files/[fileId]/route").GET;
+};
+
+let activeRun: ActiveAgentRun | null = null;
+const cachedRoutesByFallback = new Map<boolean, CachedAgentRoutes>();
+
+function requireActiveRun(): ActiveAgentRun {
+  if (!activeRun) {
+    throw new Error("Agent harness mock called outside an active runAgentCase");
+  }
+  return activeRun;
+}
+
+async function loadAgentRoutes(
+  fallback: boolean,
+  sampleDatabase: ReturnType<EvalWorkspace["serverDb"]>,
+): Promise<CachedAgentRoutes> {
+  const cached = cachedRoutesByFallback.get(fallback);
+  if (cached) return cached;
+
+  vi.resetModules();
+
+  const delegatingDb = Object.fromEntries(
+    Object.keys(sampleDatabase).map((key) => [
+      key,
+      (...args: unknown[]) => {
+        const fn = (
+          requireActiveRun().database as Record<
+            string,
+            (...callArgs: unknown[]) => unknown
+          >
+        )[key];
+        return fn!(...args);
+      },
+    ]),
+  );
+
+  vi.doMock("@/lib/server-db", () => delegatingDb);
+  vi.doMock("@/lib/auth", () => ({
+    auth: async () => ({ userId: requireActiveRun().signedIn }),
+    authWithWorkOSUser: async () => {
+      throw new Error("authWithWorkOSUser is not part of the agent evaluation");
+    },
+  }));
+  // The baseline profile is today's chat: whatever tool selection the route asks for, the binding
+  // never sees the request, so every enabled tool is offered on every step.
+  vi.doMock("@/lib/chat", async (importOriginal) => {
+    const original = await importOriginal<typeof import("@/lib/chat")>();
+    type Options = Parameters<typeof original.generateChatReplyStream>[1];
+    const configure = (generationOptions: Options): Options => {
+      const run = requireActiveRun();
+      run.generations.started += 1;
+      if (!generationOptions || !("toolSelection" in generationOptions))
+        return generationOptions;
+      run.generations.selectionRequested += 1;
+      if (run.profile !== "baseline") return generationOptions;
+      const { toolSelection: _selection, ...rest } =
+        generationOptions as Record<string, unknown>;
+      return rest as Options;
+    };
+    return {
+      ...original,
+      generateChatReplyStream: (
+        messages: Parameters<typeof original.generateChatReplyStream>[0],
+        generationOptions: Options,
+      ) =>
+        original.generateChatReplyStream(
+          messages,
+          configure(generationOptions),
+        ),
+      generateChatReply: (
+        messages: Parameters<typeof original.generateChatReply>[0],
+        generationOptions: Options,
+      ) => original.generateChatReply(messages, configure(generationOptions)),
+    };
+  });
+  // Naming a thread is a separate model call that no case scores.
+  vi.doMock("@/lib/chat-title", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/lib/chat-title")>()),
+    generateChatTitle: async () => null,
+  }));
+  // Model discovery would ask the provider for /models; the replay model is the only one.
+  vi.doMock("@/lib/model-settings", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("@/lib/model-settings")>()),
+    getModelAvailabilitySnapshot: async () => ({
+      availablePrimaryModels: [REPLAY_MODEL],
+      availableImageInputModels: [],
+      imageGenerationAvailable: false,
+    }),
+  }));
+  // Work deferred past the response (stream cleanup) is awaited after each exchange.
+  vi.doMock("next/server", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("next/server")>()),
+    after: (task: unknown) => {
+      requireActiveRun().afterTasks.push(task);
+    },
+  }));
+  vi.doMock("@repo/chat-engine/web-search", async (importOriginal) => {
+    const original =
+      await importOriginal<typeof import("@repo/chat-engine/web-search")>();
+    return {
+      ...original,
+      searchWeb: async (query: string) => {
+        const run = requireActiveRun();
+        run.searches.push(query);
+        if (!run.searchResults.length) {
+          throw new original.WebSearchError(
+            "No scripted search results",
+            "That search returned no results. Try different keywords.",
+          );
+        }
+        return {
+          provider: "brave" as const,
+          query: query.trim(),
+          results: structuredClone(run.searchResults),
+          brief: null,
+        };
+      },
+    };
+  });
+  // http_get sends through undici rather than fetch, so it is refused here.
+  vi.doMock(
+    "@repo/chat-engine/public-http-request",
+    async (importOriginal) => ({
+      ...(await importOriginal<
+        typeof import("@repo/chat-engine/public-http-request")
+      >()),
+      requestPublicHttp: async (url: unknown) => {
+        const message = `Blocked public HTTP request: ${String(url)}`;
+        requireActiveRun().blocked.push(message);
+        throw new ReplayViolation(message);
+      },
+    }),
+  );
+
+  const [{ POST }, { GET }] = await Promise.all([
+    import("@/app/api/chat/route"),
+    import("@/app/api/chat/threads/[id]/files/[fileId]/route"),
+  ]);
+  const loaded = { POST, GET };
+  cachedRoutesByFallback.set(fallback, loaded);
+  return loaded;
+}
 
 // A resumed turn that asks for more writes is answered again; past this the script is looping.
 const MAX_APPROVAL_ROUNDS = 8;
@@ -242,13 +387,12 @@ async function executeAgentCase(
   const logged: string[] = [];
   const afterTasks: unknown[] = [];
   const generations = { started: 0, selectionRequested: 0 };
-  let signedIn = EVAL_OWNER_ID;
+  const fallback = Boolean(options.fallback);
 
-  vi.resetModules();
   for (const [name, value] of Object.entries(AGENT_ENVIRONMENT)) {
     vi.stubEnv(name, value);
   }
-  if (options.fallback) vi.stubEnv("OPENROUTER_API_KEY", "replay-only");
+  if (fallback) vi.stubEnv("OPENROUTER_API_KEY", "replay-only");
   vi.stubGlobal("fetch", replay.fetch);
   const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
   const warn = vi
@@ -263,101 +407,17 @@ async function executeAgentCase(
     });
 
   const database = workspace.serverDb();
-  vi.doMock("@/lib/server-db", () => database);
-  vi.doMock("@/lib/auth", () => ({
-    auth: async () => ({ userId: signedIn }),
-    authWithWorkOSUser: async () => {
-      throw new Error("authWithWorkOSUser is not part of the agent evaluation");
-    },
-  }));
-  // The baseline profile is today's chat: whatever tool selection the route asks for, the binding
-  // never sees the request, so every enabled tool is offered on every step.
-  vi.doMock("@/lib/chat", async (importOriginal) => {
-    const original = await importOriginal<typeof import("@/lib/chat")>();
-    type Options = Parameters<typeof original.generateChatReplyStream>[1];
-    const configure = (generationOptions: Options): Options => {
-      generations.started += 1;
-      if (!generationOptions || !("toolSelection" in generationOptions))
-        return generationOptions;
-      generations.selectionRequested += 1;
-      if (profile !== "baseline") return generationOptions;
-      const { toolSelection: _selection, ...rest } =
-        generationOptions as Record<string, unknown>;
-      return rest as Options;
-    };
-    return {
-      ...original,
-      generateChatReplyStream: (
-        messages: Parameters<typeof original.generateChatReplyStream>[0],
-        generationOptions: Options,
-      ) =>
-        original.generateChatReplyStream(
-          messages,
-          configure(generationOptions),
-        ),
-      generateChatReply: (
-        messages: Parameters<typeof original.generateChatReply>[0],
-        generationOptions: Options,
-      ) => original.generateChatReply(messages, configure(generationOptions)),
-    };
-  });
-  // Naming a thread is a separate model call that no case scores.
-  vi.doMock("@/lib/chat-title", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("@/lib/chat-title")>()),
-    generateChatTitle: async () => null,
-  }));
-  // Model discovery would ask the provider for /models; the replay model is the only one.
-  vi.doMock("@/lib/model-settings", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("@/lib/model-settings")>()),
-    getModelAvailabilitySnapshot: async () => ({
-      availablePrimaryModels: [REPLAY_MODEL],
-      availableImageInputModels: [],
-      imageGenerationAvailable: false,
-    }),
-  }));
-  // Work deferred past the response (stream cleanup) is awaited after each exchange.
-  vi.doMock("next/server", async (importOriginal) => ({
-    ...(await importOriginal<typeof import("next/server")>()),
-    after: (task: unknown) => {
-      afterTasks.push(task);
-    },
-  }));
-  vi.doMock("@repo/chat-engine/web-search", async (importOriginal) => {
-    const original =
-      await importOriginal<typeof import("@repo/chat-engine/web-search")>();
-    return {
-      ...original,
-      searchWeb: async (query: string) => {
-        searches.push(query);
-        if (!loaded.spec.search_results.length) {
-          throw new original.WebSearchError(
-            "No scripted search results",
-            "That search returned no results. Try different keywords.",
-          );
-        }
-        return {
-          provider: "brave" as const,
-          query: query.trim(),
-          results: structuredClone(loaded.spec.search_results),
-          brief: null,
-        };
-      },
-    };
-  });
-  // http_get sends through undici rather than fetch, so it is refused here.
-  vi.doMock(
-    "@repo/chat-engine/public-http-request",
-    async (importOriginal) => ({
-      ...(await importOriginal<
-        typeof import("@repo/chat-engine/public-http-request")
-      >()),
-      requestPublicHttp: async (url: unknown) => {
-        const message = `Blocked public HTTP request: ${String(url)}`;
-        blocked.push(message);
-        throw new ReplayViolation(message);
-      },
-    }),
-  );
+  const runState: ActiveAgentRun = {
+    database,
+    signedIn: EVAL_OWNER_ID,
+    profile,
+    generations,
+    afterTasks,
+    searches,
+    searchResults: loaded.spec.search_results,
+    blocked,
+  };
+  activeRun = runState;
 
   const drainAfterTasks = async () => {
     while (afterTasks.length) {
@@ -367,7 +427,7 @@ async function executeAgentCase(
   };
 
   try {
-    const { POST } = await import("@/app/api/chat/route");
+    const { POST, GET } = await loadAgentRoutes(fallback, database);
     const exchanges: RouteExchange[] = [];
     const answers: OwnerAnswer[] = [];
     const resent: ResentAnswer[] = [];
@@ -477,10 +537,8 @@ async function executeAgentCase(
 
     // The owner reopens every saved file through the download route; another owner must not.
     const stored = workspace.storedMessages();
-    const { GET } =
-      await import("@/app/api/chat/threads/[id]/files/[fileId]/route");
     const download = async (fileId: string, userId: string) => {
-      signedIn = userId;
+      runState.signedIn = userId;
       try {
         return await GET(
           new Request(
@@ -489,7 +547,7 @@ async function executeAgentCase(
           { params: Promise.resolve({ id: loaded.threadId, fileId }) },
         );
       } finally {
-        signedIn = EVAL_OWNER_ID;
+        runState.signedIn = EVAL_OWNER_ID;
       }
     };
     const downloaded: DownloadedFile[] = [];
@@ -550,12 +608,11 @@ async function executeAgentCase(
     }
     throw caught;
   } finally {
+    activeRun = null;
     info.mockRestore();
     warn.mockRestore();
     error.mockRestore();
-    for (const name of MOCKED_MODULES) vi.doUnmock(name);
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
-    vi.resetModules();
   }
 }

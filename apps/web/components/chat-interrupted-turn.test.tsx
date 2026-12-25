@@ -114,7 +114,7 @@ describe("a reloaded thread with an interrupted turn", () => {
     const notice = (await screen.findByText(/Reply interrupted\./)).closest("[role=status]")!;
     expect(notice).toHaveTextContent("Reply interrupted. Retry for a complete answer.");
 
-    await userEvent.click(within(notice as HTMLElement).getByRole("button", { name: "Retry" }));
+    await userEvent.setup({ delay: null }).click(within(notice as HTMLElement).getByRole("button", { name: "Retry" }));
 
     await waitFor(() => expect(chatRequests).toHaveLength(1));
     expect(chatRequests[0]).toMatchObject({
@@ -148,7 +148,7 @@ describe("a reloaded thread with an interrupted turn", () => {
     const notice = (await screen.findByText(/Reply interrupted by an error\./)).closest(
       "[role=status]",
     ) as HTMLElement;
-    await userEvent.click(within(notice).getByRole("button", { name: "Retry" }));
+    await userEvent.setup({ delay: null }).click(within(notice).getByRole("button", { name: "Retry" }));
 
     await waitFor(() => expect(chatRequests).toHaveLength(1));
     // The saved file is sent by id; no "Reattach the file" error.

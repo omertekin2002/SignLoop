@@ -64,7 +64,7 @@ function renderParty({
   latestParties?: unknown;
   earlierParty?: string | null;
 } = {}) {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   const client = newClient({ confirmedParty: confirmed });
   const view = render(
     <QueryClientProvider client={client}>

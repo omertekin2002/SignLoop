@@ -46,7 +46,7 @@ it("names a cell, and loads its code and output only when they are opened, as pl
   expect(fetched).not.toHaveBeenCalled();
   const toggle = screen.getByRole("button", { name: "Show code of Python cell 3" });
   toggle.focus();
-  await userEvent.keyboard("{Enter}");
+  await userEvent.setup({ delay: null }).keyboard("{Enter}");
   expect(await screen.findByRole("region", { name: "Code of Python cell 3" })).toHaveTextContent("<b>print</b>(1)");
   expect(screen.getByRole("region", { name: "Output of Python cell 3" })).toHaveTextContent("<img src=x onerror=alert(1)> 7");
   expect(document.querySelector("img, b")).toBeNull();
@@ -59,9 +59,9 @@ it("stops a running cell once a press, and only where that is possible", async (
   const running = cell({ status: "running" });
   const { rerender } = render(<QueryClientProvider client={new QueryClient()}><ChatPythonCell cell={running} live stop={stop} /></QueryClientProvider>);
   const button = screen.getByRole("button", { name: "Stop cell 3" });
-  await userEvent.click(button);
+  await userEvent.setup({ delay: null }).click(button);
   expect(button).toBeDisabled();
-  await userEvent.click(button);
+  await userEvent.setup({ delay: null }).click(button);
   expect(stop).toHaveBeenCalledTimes(1);
   rerender(<QueryClientProvider client={new QueryClient()}><ChatPythonCell cell={cell()} live stop={stop} /></QueryClientProvider>);
   expect(screen.queryByRole("button", { name: /^Stop/ })).toBeNull();
@@ -95,7 +95,7 @@ it("offers a chart's data only when there is some, and reads it on request", asy
   expect(screen.queryByRole("link", { name: "Download CSV" })).toBeNull();
   unmount();
   show(<TurnDisplays cells={[cell({ displays: [{ ...chart, dataUrl: `${THREAD}/workspace/c` }] })]} answer="" />);
-  await userEvent.click(screen.getByRole("button", { name: "Show data" }));
+  await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Show data" }));
   expect(await screen.findByRole("cell", { name: "1,000" })).toBeVisible();
   expect(screen.getByRole("columnheader", { name: "month" })).toHaveAttribute("scope", "col");
 });

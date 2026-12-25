@@ -104,7 +104,7 @@ it("retains the existing draft when pasted files exceed the attachment limit", a
 });
 
 it("keeps plain Ctrl+V text paste working", async () => {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   render(<Composer />);
   const input = screen.getByRole("textbox");
   await user.click(input);

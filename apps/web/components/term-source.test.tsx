@@ -106,7 +106,7 @@ describe("TermSource", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText("No verified quotation")).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", VIEW));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", VIEW));
     const dialog = await screen.findByRole("dialog", {
       name: "Extracted contract text",
     });

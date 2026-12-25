@@ -137,7 +137,7 @@ async function clearByKeyboard() {
     "Your calendar connection has changed.",
   );
   screen.getByRole("button", { name: "Clear calendar" }).focus();
-  await userEvent.keyboard("{Enter}");
+  await userEvent.setup({ delay: null }).keyboard("{Enter}");
   expect(
     screen.queryByRole("button", { name: "Clear calendar" }),
   ).not.toBeInTheDocument();
@@ -216,7 +216,7 @@ describe("the calendar fields", () => {
     render(<Composer current={account} onChange={(choice) => changes.push(choice)} />);
     // Connecting the account opts nothing in: no fields until a mode is chosen.
     expect(screen.queryByRole("group")).not.toBeInTheDocument();
-    await userEvent.selectOptions(picker(), "invite");
+    await userEvent.setup({ delay: null }).selectOptions(picker(), "invite");
     expect(changes).toEqual([
       {
         accountId: account.id,
@@ -247,7 +247,7 @@ describe("the calendar fields", () => {
     pick("Date", "2026-12-29");
     pick("Start", "10:00");
     pick("End", "10:30");
-    await userEvent.selectOptions(field("Time zone"), "Europe/Istanbul");
+    await userEvent.setup({ delay: null }).selectOptions(field("Time zone"), "Europe/Istanbul");
     expect(changes.map((choice) => choice!.slot)).toEqual([
       { date: "", start: "", end: "", timeZone: localZone },
       { date: "2026-12-29", start: "", end: "", timeZone: localZone },
@@ -256,7 +256,7 @@ describe("the calendar fields", () => {
       slot,
     ]);
     const typing = changes.length;
-    await userEvent.type(
+    await userEvent.setup({ delay: null }).type(
       field("Guests"),
       "Bob@Example.org; alice@example.com alice@example.com",
     );
@@ -294,7 +294,7 @@ describe("the calendar fields", () => {
 
   it("lists every zone the browser knows and UTC, once each and sorted", async () => {
     render(<Composer current={account} />);
-    await userEvent.selectOptions(picker(), "availability");
+    await userEvent.setup({ delay: null }).selectOptions(picker(), "availability");
     const zones = within(field("Time zone"))
       .getAllByRole("option")
       .map((option) => (option as HTMLOptionElement).value);
@@ -318,7 +318,7 @@ describe("the calendar fields", () => {
         return { ...resolvedOptions.call(this), timeZone: "Mars/Olympus_Mons" };
       },
     );
-    await userEvent.selectOptions(picker(), "draft");
+    await userEvent.setup({ delay: null }).selectOptions(picker(), "draft");
     expect(changes.at(-1)?.slot.timeZone).toBe("UTC");
     expect(field("Time zone")).toHaveValue("UTC");
   });
@@ -326,13 +326,13 @@ describe("the calendar fields", () => {
   it("keeps the slot across modes, shares guests between a draft and an invitation, and takes none for availability", async () => {
     const changes: (CalendarSelection | undefined)[] = [];
     render(<Composer current={account} onChange={(choice) => changes.push(choice)} />);
-    await userEvent.selectOptions(picker(), "availability");
+    await userEvent.setup({ delay: null }).selectOptions(picker(), "availability");
     expect(screen.getByRole("group", { name: "Time to check" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Guests")).not.toBeInTheDocument();
     pick("Date", "2026-12-29");
-    await userEvent.selectOptions(field("Time zone"), "UTC");
+    await userEvent.setup({ delay: null }).selectOptions(field("Time zone"), "UTC");
 
-    await userEvent.selectOptions(picker(), "draft");
+    await userEvent.setup({ delay: null }).selectOptions(picker(), "draft");
     expect(changes.at(-1)).toMatchObject({
       mode: "draft",
       slot: { date: "2026-12-29", timeZone: "UTC" },
@@ -340,13 +340,13 @@ describe("the calendar fields", () => {
     });
     expect(field("Date")).toHaveValue("2026-12-29");
     expect(field("Guests")).toHaveValue("");
-    await userEvent.type(field("Guests"), "guest@example.org,");
+    await userEvent.setup({ delay: null }).type(field("Guests"), "guest@example.org,");
 
-    await userEvent.selectOptions(picker(), "invite");
+    await userEvent.setup({ delay: null }).selectOptions(picker(), "invite");
     expect(changes.at(-1)).toMatchObject({ mode: "invite", guests: ["guest@example.org"] });
     expect(field("Guests")).toHaveValue("guest@example.org,");
 
-    await userEvent.selectOptions(picker(), "availability");
+    await userEvent.setup({ delay: null }).selectOptions(picker(), "availability");
     expect(changes.at(-1)).toMatchObject({
       mode: "availability",
       slot: { date: "2026-12-29", timeZone: "UTC" },
@@ -354,12 +354,12 @@ describe("the calendar fields", () => {
     });
     expect(screen.queryByLabelText("Guests")).not.toBeInTheDocument();
 
-    await userEvent.selectOptions(picker(), "");
+    await userEvent.setup({ delay: null }).selectOptions(picker(), "");
     expect(changes.at(-1)).toBeUndefined();
     expect(screen.queryByRole("group")).not.toBeInTheDocument();
     expect(document.querySelector("[data-calendar-fields]")).toBeNull();
     // A new choice starts over, whatever the last one held.
-    await userEvent.selectOptions(picker(), "draft");
+    await userEvent.setup({ delay: null }).selectOptions(picker(), "draft");
     expect(changes.at(-1)).toEqual({
       accountId: account.id,
       mode: "draft",
@@ -371,10 +371,10 @@ describe("the calendar fields", () => {
 
   it("shows only the first problem, on its field, once that field was changed or left", async () => {
     render(<Composer current={account} />);
-    await userEvent.selectOptions(picker(), "draft");
+    await userEvent.setup({ delay: null }).selectOptions(picker(), "draft");
     // Nothing is flagged before the owner has touched a field.
     expect(invalid()).toEqual([]);
-    await userEvent.selectOptions(field("Time zone"), "UTC");
+    await userEvent.setup({ delay: null }).selectOptions(field("Time zone"), "UTC");
     pick("Date", "2026-12-14");
     // The first problem is the start time, which the owner hasn't reached yet.
     expect(invalid()).toEqual([]);
@@ -406,16 +406,16 @@ describe("the calendar fields", () => {
     // The guests are next, but the owner hasn't been there.
     expect(invalid()).toEqual([]);
 
-    await userEvent.type(field("Guests"), "Owner@Studio.test");
+    await userEvent.setup({ delay: null }).type(field("Guests"), "Owner@Studio.test");
     expect(invalid()).toEqual([]);
-    await userEvent.tab();
+    await userEvent.setup({ delay: null }).tab();
     expect(invalid()).toEqual(["Guests"]);
     expect(field("Guests")).toHaveAccessibleDescription(
       "owner@studio.test is your connected account, the organizer. List only the guests. Up to 5 email addresses, separated by commas or spaces. Read as 1 guest: owner@studio.test",
     );
 
-    await userEvent.clear(field("Guests"));
-    await userEvent.type(
+    await userEvent.setup({ delay: null }).clear(field("Guests"));
+    await userEvent.setup({ delay: null }).type(
       field("Guests"),
       "a@example.com b@example.com c@example.com d@example.com e@example.com f@example.com",
     );
@@ -423,8 +423,8 @@ describe("the calendar fields", () => {
       expect.stringMatching(/^An invitation can have at most 5 guests\. /),
     );
 
-    await userEvent.clear(field("Guests"));
-    await userEvent.type(field("Guests"), "guest@example.org");
+    await userEvent.setup({ delay: null }).clear(field("Guests"));
+    await userEvent.setup({ delay: null }).type(field("Guests"), "guest@example.org");
     expect(invalid()).toEqual([]);
     expect(field("Guests")).toHaveAccessibleDescription(
       "Up to 5 email addresses, separated by commas or spaces. Read as 1 guest: guest@example.org",
@@ -433,10 +433,10 @@ describe("the calendar fields", () => {
 
   it("flags a field the owner left empty", async () => {
     render(<Composer current={account} />);
-    await userEvent.selectOptions(picker(), "availability");
-    await userEvent.tab();
+    await userEvent.setup({ delay: null }).selectOptions(picker(), "availability");
+    await userEvent.setup({ delay: null }).tab();
     expect(field("Date")).toHaveFocus();
-    await userEvent.tab();
+    await userEvent.setup({ delay: null }).tab();
     expect(field("Start")).toHaveFocus();
     expect(invalid()).toEqual(["Date"]);
     expect(field("Date")).toHaveAccessibleDescription("Choose the meeting date.");
@@ -519,11 +519,11 @@ describe("the calendar fields", () => {
       expect.stringMatching(/^a\.\.b@example\.org isn't a valid email address\. Up to 5/),
     );
     // A separator reads the same, so the refusal stays.
-    await userEvent.type(field("Guests"), ",");
+    await userEvent.setup({ delay: null }).type(field("Guests"), ",");
     expect(invalid()).toEqual(["Guests"]);
     // A changed field is checked here again.
-    await userEvent.clear(field("Guests"));
-    await userEvent.type(field("Guests"), "ab@example.org");
+    await userEvent.setup({ delay: null }).clear(field("Guests"));
+    await userEvent.setup({ delay: null }).type(field("Guests"), "ab@example.org");
     expect(invalid()).toEqual([]);
   });
 });

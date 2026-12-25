@@ -47,7 +47,7 @@ function filesTransfer(files: File[]) {
 }
 
 async function openDialog() {
-  const user = userEvent.setup({ applyAccept: false });
+  const user = userEvent.setup({ delay: null, applyAccept: false });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -295,7 +295,7 @@ describe("UploadDialog revision mode", () => {
   });
 
   async function openRevisionDialog(projectId: string | null = PROJECT_ID) {
-    const user = userEvent.setup({ applyAccept: false });
+    const user = userEvent.setup({ delay: null, applyAccept: false });
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     });

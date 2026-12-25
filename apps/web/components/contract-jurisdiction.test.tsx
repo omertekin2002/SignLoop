@@ -44,7 +44,7 @@ function renderJurisdiction({
   confirmed = null,
   report = { proposed: REGION, ranWith: null, isLatest: true },
 }: { confirmed?: string | null; report?: Report } = {}) {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   const onRerun = vi.fn();
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },

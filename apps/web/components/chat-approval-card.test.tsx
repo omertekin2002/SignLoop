@@ -213,7 +213,7 @@ describe("ChatApprovalCard", () => {
   });
 
   it("calls onApprove and onDeny with the pending approval request", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onApprove = vi.fn();
     const onDeny = vi.fn();
     const request: PendingToolApproval = {

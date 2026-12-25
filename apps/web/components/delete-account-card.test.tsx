@@ -15,7 +15,7 @@ import { DeleteAccountCard } from "@/components/delete-account-card";
 
 describe("DeleteAccountCard", () => {
   it("names the Google Calendar connection and where to check that SignLoop's access is gone afterwards", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <QueryClientProvider client={new QueryClient()}>
         <DeleteAccountCard />

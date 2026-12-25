@@ -121,7 +121,7 @@ function showTask(snapshot: RunSnapshot) {
 }
 
 async function openDetails() {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   const toggle = screen.getByRole("button", { name: /Task details/ });
   await user.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "true");

@@ -54,23 +54,46 @@ function captures(ids?: readonly string[]): SourceCapture[] {
     });
 }
 
+type CachedDraft = {
+  data: Buffer;
+  digest: string;
+  name: string;
+  mediaType: string;
+  size: number;
+  text: string;
+};
+const draftCache = new Map<string, CachedDraft>();
+
 async function draft(
   format: Exclude<ChatFileFormat, "xlsx" | "csv">,
   content: string,
   name = `deliverable-${format}`,
 ): Promise<Draft> {
-  const file = await generateChatFile({ name, format, content });
-  const data = Buffer.from(file.data, "base64");
+  const key = `${format}\0${name}\0${content}`;
+  let cached = draftCache.get(key);
+  if (!cached) {
+    const file = await generateChatFile({ name, format, content });
+    const data = Buffer.from(file.data, "base64");
+    cached = {
+      data,
+      digest: createHash("sha256").update(data).digest("hex"),
+      name: file.name,
+      mediaType: file.mediaType,
+      size: data.byteLength,
+      text: file.text,
+    };
+    draftCache.set(key, cached);
+  }
   return {
-    id: file.id,
+    id: randomUUID(),
     fileId: randomUUID(),
     revision: 1,
-    digest: createHash("sha256").update(data).digest("hex"),
-    name: file.name,
-    mediaType: file.mediaType,
-    size: data.byteLength,
-    data,
-    text: file.text,
+    digest: cached.digest,
+    name: cached.name,
+    mediaType: cached.mediaType,
+    size: cached.size,
+    data: Buffer.from(cached.data),
+    text: cached.text,
   };
 }
 

@@ -8,7 +8,7 @@ import {
 
 describe("DeleteAnalysisDialog", () => {
   it("names the analysis it deletes, says what stays, and deletes only on confirm", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onConfirm = vi.fn();
     render(
       <DeleteAnalysisDialog
@@ -60,7 +60,7 @@ describe("DeleteAnalysisDialog", () => {
 
 describe("DeleteOlderAnalysesDialog", () => {
   it("says every analysis but the latest goes and what stays, and deletes only on confirm", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onConfirm = vi.fn();
     render(<DeleteOlderAnalysesDialog pending={false} onConfirm={onConfirm} />);
 

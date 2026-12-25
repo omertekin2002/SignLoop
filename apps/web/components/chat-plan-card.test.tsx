@@ -30,7 +30,7 @@ describe("ChatPlanCard", () => {
     expect(toggle).toHaveTextContent("Check the renewal notice");
     expect(screen.queryByRole("list")).not.toBeInTheDocument();
 
-    await userEvent.click(toggle);
+    await userEvent.setup({ delay: null }).click(toggle);
 
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     const items = screen.getAllByRole("listitem");
@@ -42,7 +42,7 @@ describe("ChatPlanCard", () => {
     // The current step moves out of the toggle once the list shows it.
     expect(toggle).not.toHaveTextContent("Check the renewal notice");
 
-    await userEvent.click(toggle);
+    await userEvent.setup({ delay: null }).click(toggle);
     expect(screen.queryByRole("list")).not.toBeInTheDocument();
   });
 

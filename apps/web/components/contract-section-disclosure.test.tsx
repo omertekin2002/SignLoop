@@ -113,7 +113,7 @@ describe("collapsible reference cards on /sample", () => {
   });
 
   it("never collapses Overview, the party and Jurisdiction cards, Your side or Before you sign", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderSample();
     await user.click(screen.getByRole("radio", { name: CLIENT }));
     expect(region("Your side")).toBeVisible();
@@ -130,7 +130,7 @@ describe("collapsible reference cards on /sample", () => {
   });
 
   it("shows counts that match what each card renders once open", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderSample();
     await user.click(screen.getByRole("button", { name: "Expand all" }));
     const counts = contractSectionCounts(SAMPLE_ANALYSIS);
@@ -147,7 +147,7 @@ describe("collapsible reference cards on /sample", () => {
   });
 
   it("opens and closes one card from its toggle", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderSample();
     await user.click(toggle(OBLIGATIONS));
     expect(isOpen(OBLIGATIONS)).toBe(true);
@@ -168,7 +168,7 @@ describe("collapsible reference cards on /sample", () => {
   });
 
   it("opens a collapsed card from its nav link and moves focus to it", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderSample();
     await user.click(within(nav()).getByRole("link", { name: "Obligations" }));
     expect(isOpen(OBLIGATIONS)).toBe(true);
@@ -182,7 +182,7 @@ describe("collapsible reference cards on /sample", () => {
   });
 
   it("opens Findings and draft emails from a finding's link in Before you sign, focusing that finding", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderSample();
     const link = within(region("Before you sign: what to clarify"))
       .getAllByRole("link")
@@ -195,7 +195,7 @@ describe("collapsible reference cards on /sample", () => {
   });
 
   it("opens every card with Expand all, and closes them all with Collapse all", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderSample();
     const all = [PAYMENTS, TERM, OBLIGATIONS, KEY_DATES, FINDINGS, PROJECT_DIFFERENCES, PROJECT_CONTEXT];
     await user.click(screen.getByRole("button", { name: "Expand all" }));
@@ -312,7 +312,7 @@ describe("Regional comparisons card", () => {
   }
 
   it("loads collapsed with its count, keeping its description on screen", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderWith({ comparisons_withheld: false, normal_in_region: [comparison, comparison] });
     const card = region("Regional comparisons");
     const button = within(card).getByRole("button", {
@@ -410,7 +410,7 @@ describe("Against your project card", () => {
   });
 
   it("opens from its nav link and moves focus to it", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderWithNav();
     await user.click(within(nav()).getByRole("link", { name: AGAINST }));
     expect(isOpen(AGAINST)).toBe(true);
@@ -427,7 +427,7 @@ describe("Against your project card", () => {
   });
 
   it("opens with Expand all, and closes with Collapse all", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderWithNav();
     await user.click(screen.getByRole("button", { name: "Expand all" }));
     expect(isOpen(AGAINST)).toBe(true);

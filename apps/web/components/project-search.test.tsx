@@ -83,7 +83,7 @@ beforeEach(() => mocks.get.mockReset());
 
 describe("project name search", () => {
   it("searches the projects list after typing pauses, with a count", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(
       page([
         { id: "a", title: "Warehouse leases" },
@@ -116,7 +116,7 @@ describe("project name search", () => {
   });
 
   it("says when exactly one project matches", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(page([{ id: "a", title: "Vendors" }]));
     renderWithClient(<Harness />);
 
@@ -131,7 +131,7 @@ describe("project name search", () => {
   });
 
   it("keeps searches under the projects query key, so project changes refresh them", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(page([{ id: "a", title: "Vendors" }]));
     const client = renderWithClient(<Harness />);
 
@@ -149,7 +149,7 @@ describe("project name search", () => {
   });
 
   it("shows a distinct no-match state whose Clear search restores the list", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(page([]));
     renderWithClient(<Harness />);
 
@@ -178,7 +178,7 @@ describe("project name search", () => {
   });
 
   it("clears from the field with Escape", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(page([]));
     renderWithClient(<Harness />);
 
@@ -192,7 +192,7 @@ describe("project name search", () => {
   });
 
   it("shows the load-error state with a retry instead of an empty result", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockRejectedValueOnce(new Error("offline"));
     renderWithClient(<Harness />);
 
@@ -213,7 +213,7 @@ describe("project name search", () => {
   });
 
   it("pages through more than 50 results with Load more", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const rows = Array.from({ length: 55 }, (_, index) => ({
       id: `p${index}`,
       title: `Deal ${index}`,

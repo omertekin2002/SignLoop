@@ -26,17 +26,34 @@ const encoded = (coding: string, body: Buffer) => (_: IncomingMessage, response:
   response.writeHead(200, { "content-encoding": coding });
   response.end(body);
 };
+const encodedLazy = (coding: string, makeBody: () => Buffer) => {
+  let body: Buffer | undefined;
+  return (_: IncomingMessage, response: ServerResponse) => {
+    body ??= makeBody();
+    response.writeHead(200, { "content-encoding": coding });
+    response.end(body);
+  };
+};
+let cachedBombGzip: Buffer | undefined;
+const bombGzip = () => {
+  if (!cachedBombGzip) {
+    // 80 concatenated 1 MB gzip members decompress to 80 MB without allocating an 80 MB buffer.
+    const oneMb = gzipSync(Buffer.alloc(1_000_000));
+    cachedBombGzip = Buffer.concat(Array.from({ length: 80 }, () => oneMb));
+  }
+  return cachedBombGzip;
+};
 const routes: Record<string, (request: IncomingMessage, response: ServerResponse) => void> = {
   "/a.csv": (_, response) => {
     response.writeHead(200, { "content-type": "text/csv", "content-disposition": 'attachment; filename="b.csv"' });
     response.end(text);
   },
-  "/gzip": encoded("gzip", gzipSync(text)),
-  "/bomb": encoded("gzip", gzipSync(Buffer.alloc(80_000_000))),
-  "/bomb-br": encoded("gzip, br", brotliCompressSync(gzipSync(Buffer.alloc(80_000_000)))),
-  "/cut-gzip": encoded("gzip", gzipSync(text).subarray(0, -9)),
-  "/cut-br": encoded("br", brotliCompressSync(text).subarray(0, -10)),
-  "/cut-deflate": encoded("deflate", deflateSync(text).subarray(0, -10)),
+  "/gzip": encodedLazy("gzip", () => gzipSync(text)),
+  "/bomb": encodedLazy("gzip", bombGzip),
+  "/bomb-br": encodedLazy("gzip, br", () => brotliCompressSync(bombGzip())),
+  "/cut-gzip": encodedLazy("gzip", () => gzipSync(text).subarray(0, -9)),
+  "/cut-br": encodedLazy("br", () => brotliCompressSync(text).subarray(0, -10)),
+  "/cut-deflate": encodedLazy("deflate", () => deflateSync(text).subarray(0, -10)),
   "/declared": (_, response) => {
     response.writeHead(200, { "content-length": "999999999" });
     response.write("a");

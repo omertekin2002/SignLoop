@@ -93,7 +93,7 @@ describe("ExitRightsSource", () => {
     expect(within(second!).getByText(`Held by ${CLIENT}`)).toBeInTheDocument();
     expect(within(second!).getByText(`“${EARLY_QUOTE}”`).tagName).toBe("BLOCKQUOTE");
 
-    await userEvent.click(within(second!).getByRole("button", view(1)));
+    await userEvent.setup({ delay: null }).click(within(second!).getByRole("button", view(1)));
     const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
     expect(
       within(dialog).getByRole("region", { name: "Source passage" }).querySelector("mark"),

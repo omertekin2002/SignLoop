@@ -58,7 +58,7 @@ function serveChats(total: number) {
 }
 
 function renderChats({ canAsk = true, client = new QueryClient({ defaultOptions: { queries: { retry: false } } }) } = {}) {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   render(
     <QueryClientProvider client={client}>
       <ContractChats contractId={CONTRACT_ID} canAsk={canAsk} />

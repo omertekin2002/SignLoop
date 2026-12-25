@@ -75,7 +75,7 @@ function renderCard(
   result: Partial<AnalysisResult> = RESULT,
   { askAnalysisId = ANALYSIS_ID as string | null } = {},
 ) {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -958,7 +958,7 @@ describe("useBriefDecisions", () => {
   it("is loading until the list arrives, and says so in the brief", async () => {
     let resolve: (response: Response) => void = () => {};
     fetchMock.mockReturnValueOnce(new Promise<Response>((done) => (resolve = done)));
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>
@@ -979,7 +979,7 @@ describe("useBriefDecisions", () => {
 
   it("reports a failed load, and keeps a list it already has when a refetch fails", async () => {
     fetchMock.mockResolvedValueOnce(json({ error: "nope" }, 500));
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <QueryClientProvider client={queryClient}>

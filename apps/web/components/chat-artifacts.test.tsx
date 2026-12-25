@@ -73,8 +73,8 @@ function open(change: object = {}, extra: object = {}) {
 const files = () => screen.findByRole("list", { name: "Files of this reply" });
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const more = async (item: string) => {
-  await userEvent.click(button("More for pricing.xlsx v2"));
-  await userEvent.click(await screen.findByRole("menuitem", { name: item }));
+  await userEvent.setup({ delay: null }).click(button("More for pricing.xlsx v2"));
+  await userEvent.setup({ delay: null }).click(await screen.findByRole("menuitem", { name: item }));
 };
 const box = () => screen.getByRole("textbox", { name: "Chat message" });
 
@@ -99,18 +99,18 @@ it.each([true, false])("previews a workbook as text, by keyboard, and gives the 
   open();
   await files();
   button("Preview pricing.xlsx v2").focus();
-  await userEvent.keyboard("{Enter}");
+  await userEvent.setup({ delay: null }).keyboard("{Enter}");
   const panel = await screen.findByRole(isWide ? "complementary" : "dialog", { name: "pricing.xlsx v2" });
   const table = await within(panel).findByRole("table", { name: "pricing.xlsx, sheet Prices" });
   expect(within(table).getByText("Total").closest("td")).toHaveClass("font-bold");
   expect(within(table).getByText("Price").closest("td")).not.toHaveClass("font-bold");
   expect(within(table).getByText("=SUM(B1:B1)")).toBeInTheDocument();
   expect(within(panel).getByText(/Not all of this sheet is shown/)).toBeInTheDocument();
-  await userEvent.click(within(panel).getByRole("button", { name: "Notes (hidden)" }));
+  await userEvent.setup({ delay: null }).click(within(panel).getByRole("button", { name: "Notes (hidden)" }));
   // What the file holds is text, whatever it looks like.
   expect(within(panel).getByText("<img src=x onerror=alert(1)>")).toBeInTheDocument();
   expect(panel.querySelector("img")).toBeNull();
-  await userEvent.keyboard("{Escape}");
+  await userEvent.setup({ delay: null }).keyboard("{Escape}");
   await waitFor(() => expect(button("Preview pricing.xlsx v2")).toHaveFocus());
   expect(screen.queryByRole("table")).toBeNull();
 });
@@ -119,10 +119,10 @@ it("says why there is no preview, and tries again when asked", async () => {
   server.previews[V2] = { kind: "none", reason: "Other previews are being made." };
   open();
   await files();
-  await userEvent.click(button("Preview pricing.xlsx v2"));
+  await userEvent.setup({ delay: null }).click(button("Preview pricing.xlsx v2"));
   expect(await screen.findByRole("alert")).toHaveTextContent("Other previews are being made.");
   server.previews[V2] = { kind: "text", text: "now" };
-  await userEvent.click(button("Try again"));
+  await userEvent.setup({ delay: null }).click(button("Try again"));
   expect(await screen.findByText("now")).toBeInTheDocument();
 });
 
@@ -133,14 +133,14 @@ it("lists every version, and sends the one that was chosen with the message", as
   const dialog = await screen.findByRole("dialog", { name: "Versions of pricing.xlsx" });
   expect(await within(dialog).findByText(/^Version 2/)).toBeVisible();
   expect(within(dialog).getAllByRole("link", { name: /^Download/ })).toHaveLength(2);
-  await userEvent.click(within(dialog).getByRole("button", { name: "Edit in a follow-up: pricing.xlsx v1" }));
+  await userEvent.setup({ delay: null }).click(within(dialog).getByRole("button", { name: "Edit in a follow-up: pricing.xlsx v1" }));
   expect(screen.queryByRole("dialog")).toBeNull();
   await waitFor(() => expect(box()).toHaveFocus());
   expect(button("Remove pricing.xlsx v1")).toBeVisible();
 
   // A refusal gives the version back with the text.
   server.onChat = () => json({ error: "Not now", code: "busy" }, 429);
-  await userEvent.type(box(), "Bold the totals row{Enter}");
+  await userEvent.setup({ delay: null }).type(box(), "Bold the totals row{Enter}");
   await waitFor(() => expect(server.sent).toHaveLength(1));
   expect(server.sent[0]).toMatchObject({ artifactRefs: [{ id: V1, version: 1 }] });
   await waitFor(() => expect(box()).toHaveValue("Bold the totals row"));
@@ -151,7 +151,7 @@ it("lists every version, and sends the one that was chosen with the message", as
     stream.send(server.accept(body));
     return stream.response;
   };
-  await userEvent.click(button("Send message"));
+  await userEvent.setup({ delay: null }).click(button("Send message"));
   await waitFor(() => expect(server.sent).toHaveLength(2));
   expect(server.sent[1]).toMatchObject({ artifactRefs: [{ id: V1, version: 1 }] });
   await waitFor(() => expect(screen.queryByRole("button", { name: "Remove pricing.xlsx v1" })).toBeNull());
@@ -168,21 +168,21 @@ it("adds a version from the attach menu, and takes it along when the message joi
     return json({ ok: true, seq: 2, status: "working", added: "1" });
   };
   const add = async () => {
-    await userEvent.click(button("Attach files"));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Add from this chat" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Add: pricing.xlsx v1" }));
+    await userEvent.setup({ delay: null }).click(button("Attach files"));
+    await userEvent.setup({ delay: null }).click(await screen.findByRole("menuitem", { name: "Add from this chat" }));
+    await userEvent.setup({ delay: null }).click(await screen.findByRole("button", { name: "Add: pricing.xlsx v1" }));
   };
   await add();
   window.dispatchEvent(new Event("visibilitychange"));
   document.dispatchEvent(new Event("visibilitychange"));
-  await userEvent.type(box(), "Bold it");
-  await userEvent.click(await screen.findByRole("button", { name: "Add to this reply" }));
+  await userEvent.setup({ delay: null }).type(box(), "Bold it");
+  await userEvent.setup({ delay: null }).click(await screen.findByRole("button", { name: "Add to this reply" }));
   await waitFor(() => expect(server.commands).toHaveLength(1));
   expect(server.commands[0]!.body).toEqual({ type: "steer", text: "Bold it", artifactRefs: [{ id: V1, version: 1 }] });
   expect(await screen.findByText("About pricing.xlsx v1")).toBeVisible();
   await add();
-  await userEvent.type(box(), "Then widen it");
-  await userEvent.click(button("Queue"));
+  await userEvent.setup({ delay: null }).type(box(), "Then widen it");
+  await userEvent.setup({ delay: null }).click(button("Queue"));
   await waitFor(() => expect(server.queued).toHaveLength(1));
   expect(server.queued[0]!.body).toMatchObject({ type: "queue", text: "Then widen it", artifactRefs: [{ id: V1, version: 1 }] });
 });

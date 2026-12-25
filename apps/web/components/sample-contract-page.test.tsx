@@ -125,7 +125,7 @@ describe("SampleContractPage", () => {
   });
 
   it("opens Compare with the fictional earlier draft in local state, read-only, ahead of Overview", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const replaceState = vi.spyOn(window.history, "replaceState");
     const pushState = vi.spyOn(window.history, "pushState");
     renderPage();
@@ -192,7 +192,7 @@ describe("SampleContractPage", () => {
   });
 
   it("switches party in local state, with Your side and the You pay wording", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderPage();
     const switcher = () => screen.getByRole("radiogroup", { name: "Which party are you?" });
     expect(within(switcher()).getByRole("radio", { name: "Not set" })).toBeChecked();
@@ -215,7 +215,7 @@ describe("SampleContractPage", () => {
   });
 
   it("turns the party switch compact once a party is picked, and reopens it in place on Change party", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderPage();
     const card = () => document.getElementById("your-party")!;
     const description = /Try the sample from either side/;
@@ -250,7 +250,7 @@ describe("SampleContractPage", () => {
   });
 
   it("lets arrow keys browse the parties without closing the switch, and Done close it", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderPage();
     const card = () => document.getElementById("your-party")!;
 
@@ -280,7 +280,7 @@ describe("SampleContractPage", () => {
   });
 
   it("opens a finding's and an exit right's quotation in the sample text, with no request", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderPage();
 
     // Findings and draft emails starts collapsed behind its count.
@@ -310,7 +310,7 @@ describe("SampleContractPage", () => {
   });
 
   it("shows Against your project and Project context used for the fictional client brief, collapsed, with no change caution", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderPage();
     const difference = projectDifferencesView(SAMPLE_ANALYSIS)!.items[0]!.difference;
     const nav = within(screen.getByRole("navigation", { name: "Contract sections" }));
@@ -367,7 +367,7 @@ describe("SampleContractPage", () => {
   it("still opens a quotation where the page has no Web Crypto (a non-secure origin)", async () => {
     vi.stubGlobal("crypto", {});
     try {
-      const user = userEvent.setup();
+      const user = userEvent.setup({ delay: null });
       renderPage();
       await user.click(screen.getByRole("button", { name: FINDINGS_TOGGLE }));
       await user.click(screen.getByRole("button", { name: "View matched quotation for finding 2" }));
@@ -383,7 +383,7 @@ describe("SampleContractPage", () => {
   });
 
   it("offers the brief under an outline Export menu, marked as a sample and following the party", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderPage();
     const exportButton = screen.getByRole("button", { name: "Export" });
     expect(exportButton.className.split(/\s+/)).not.toContain("bg-primary");

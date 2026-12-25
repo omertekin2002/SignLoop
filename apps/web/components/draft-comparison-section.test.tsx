@@ -216,7 +216,7 @@ function serve({
 
 function renderSection(onUnavailable = vi.fn(), onStop = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   render(
     <QueryClientProvider client={client}>
       <DraftComparisonSection
@@ -546,7 +546,7 @@ describe("DraftComparisonSection", () => {
   it("marks retained results as outdated and offers a retry when a background refetch fails", async () => {
     serve();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <QueryClientProvider client={client}>
         <DraftComparisonSection
@@ -720,7 +720,7 @@ describe("DraftComparisonSection decisions", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     // The "Before you sign" card's decisions list for this contract, already loaded.
     client.setQueryData(["clarify-decisions", LATER_ID], []);
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <QueryClientProvider client={client}>
         <DraftComparisonSection
@@ -797,7 +797,7 @@ describe("DraftComparisonSection decisions", () => {
 
   it("renders no carry control and no contract link when read-only, even with decisions and stale sides", async () => {
     const onStop = vi.fn();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     // No QueryClientProvider and no fetch: the read-only view needs neither.
     render(
       <DraftComparisonCard earlierTitle="Lease v1" onStop={onStop}>
@@ -1121,7 +1121,7 @@ describe("DraftComparePicker", () => {
 
   function renderPicker(linked?: { id: string; title: string }) {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onPick = vi.fn();
     render(
       <QueryClientProvider client={client}>

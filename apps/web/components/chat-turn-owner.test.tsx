@@ -43,9 +43,23 @@ const usage = (turns: object = {}) => ({
   service: "ok", shared: [], turns,
 });
 let server: TurnServer;
+let user: ReturnType<typeof userEvent.setup>;
+
+function shortenDelays(...delays: number[]) {
+  const real = globalThis.setTimeout;
+  const targets = new Set(delays);
+  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms = 0, ...rest: []) =>
+    real(run, targets.has(ms) ? 15 : ms, ...rest)) as typeof setTimeout);
+  return {
+    sleep: (ms: number) => new Promise<void>((resolve) => real(resolve, ms)),
+    restore: () => spy.mockRestore(),
+  };
+}
+
 beforeEach(() => {
   state.usage = usage();
   server = createTurnServer();
+  user = userEvent.setup({ delay: null });
   vi.stubGlobal("fetch", server.fetch);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   Element.prototype.scrollTo = () => {};
@@ -96,10 +110,10 @@ describe("a message sent while a reply works", () => {
     open();
     await screen.findByText("So far");
     expect(screen.queryByRole("button", { name: "Add to this reply" })).toBeNull();
-    await userEvent.type(box(), "Focus on fees");
+    await user.type(box(), "Focus on fees");
     expect(button("Stop")).toBeEnabled();
     expect(button("Queue")).toBeVisible();
-    await userEvent.type(box(), "{Enter}");
+    await user.type(box(), "{Enter}");
     expect(server.commands).toMatchObject([{ runId: ids.run, body: { type: "steer", text: "Focus on fees" } }]);
     expect(server.sent).toEqual([]);
     const said = await screen.findByRole("list", { name: "What was said while SignLoop worked" });
@@ -118,9 +132,9 @@ describe("a message sent while a reply works", () => {
     };
     open();
     await screen.findByText("So far");
-    await userEvent.type(box(), "Then the dates");
+    await user.type(box(), "Then the dates");
     expect(button("Add now")).toBeVisible();
-    await userEvent.click(button("Send after this reply"));
+    await user.click(button("Send after this reply"));
     expect(server.queued).toMatchObject([{ body: { type: "queue", text: "Then the dates", files: [] } }]);
     expect(server.commands).toEqual([]);
     const list = await screen.findByRole("region", { name: "Queued messages" });
@@ -133,7 +147,7 @@ describe("a message sent while a reply works", () => {
     server.onCommand = () => json({ error: "This reply can't take more messages.", code: "steers" }, 409);
     open();
     await screen.findByText("So far");
-    await userEvent.type(box(), "One more{Enter}");
+    await user.type(box(), "One more{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent("can't take more messages");
     expect(box()).toHaveValue("One more");
   });
@@ -147,9 +161,9 @@ describe("a message sent while a reply works", () => {
     };
     open();
     await screen.findByText("So far");
-    await userEvent.type(box(), "Once only{Enter}");
+    await user.type(box(), "Once only{Enter}");
     await screen.findByRole("alert");
-    await userEvent.type(box(), "{Enter}");
+    await user.type(box(), "{Enter}");
     await waitFor(() => expect(server.commands).toHaveLength(2));
     expect(server.commands[1]!.commandId).toBe(server.commands[0]!.commandId);
   });
@@ -161,17 +175,17 @@ describe("the queue", () => {
     open();
     const list = await screen.findByRole("region", { name: "Queued messages" });
     expect(list).toHaveTextContent("Held back because you stopped the reply.");
-    await userEvent.click(within(list).getByRole("button", { name: "Edit message 2" }));
+    await user.click(within(list).getByRole("button", { name: "Edit message 2" }));
     const field = within(list).getByRole("textbox", { name: "Edit message 2" });
     expect(field).toHaveFocus();
-    await userEvent.clear(field);
-    await userEvent.type(field, "Changed");
-    await userEvent.click(within(list).getByRole("button", { name: "Save" }));
+    await user.clear(field);
+    await user.type(field, "Changed");
+    await user.click(within(list).getByRole("button", { name: "Save" }));
     expect(server.queued.at(-1)!.body).toEqual({ type: "queue_update", itemId: op(2), text: "Changed" });
     await waitFor(() => expect(within(list).getByRole("button", { name: "Edit message 2" })).toHaveFocus());
-    await userEvent.click(within(list).getByRole("button", { name: "Remove message 2" }));
+    await user.click(within(list).getByRole("button", { name: "Remove message 2" }));
     await waitFor(() => expect(server.queued.at(-1)!.body).toEqual({ type: "queue_delete", itemId: op(2) }));
-    await userEvent.click(await within(list).findByRole("button", { name: "Send now, message 1" }));
+    await user.click(await within(list).findByRole("button", { name: "Send now, message 1" }));
     await waitFor(() => expect(server.queued.at(-1)!.body).toEqual({ type: "queue_send_now", itemId: op(1) }));
   });
 
@@ -192,22 +206,32 @@ describe("the queue", () => {
   });
 
   it("sends the next message itself when the reply ends and nothing else will", async () => {
-    liveChat({}, [queued(1)]);
-    open();
-    await screen.findByText("So far");
-    await waitFor(() => expect(server.follows).toHaveLength(1));
-    server.settle(settled("Done."));
-    server.threads[ids.thread]!.queue = [queued(1, { blocked: "handoff_off" })];
-    await act(async () => server.follows[0]!.stream.send({ type: "done", seq: 2, status: "completed", messageId: "a" }));
-    await waitFor(() => expect(server.queued).toMatchObject([{ body: { type: "queue_send_now", itemId: op(1) } }]), { timeout: 3_000 });
+    const timers = shortenDelays(700);
+    try {
+      liveChat({}, [queued(1)]);
+      open();
+      await screen.findByText("So far");
+      await waitFor(() => expect(server.follows).toHaveLength(1));
+      server.settle(settled("Done."));
+      server.threads[ids.thread]!.queue = [queued(1, { blocked: "handoff_off" })];
+      await act(async () => server.follows[0]!.stream.send({ type: "done", seq: 2, status: "completed", messageId: "a" }));
+      await waitFor(() => expect(server.queued).toMatchObject([{ body: { type: "queue_send_now", itemId: op(1) } }]), { timeout: 3_000 });
+    } finally {
+      timers.restore();
+    }
   });
 
   it("does not start old messages just because a chat was opened", async () => {
-    server.chat({ messages: [question, settled("Done.")], queue: [queued(1, { blocked: "handoff_off" })] });
-    open();
-    await screen.findByText("Ready to send.");
-    await act(() => new Promise((resolve) => setTimeout(resolve, 1_000)));
-    expect(server.queued).toEqual([]);
+    const timers = shortenDelays(700);
+    try {
+      server.chat({ messages: [question, settled("Done.")], queue: [queued(1, { blocked: "handoff_off" })] });
+      open();
+      await screen.findByText("Ready to send.");
+      await act(() => timers.sleep(60));
+      expect(server.queued).toEqual([]);
+    } finally {
+      timers.restore();
+    }
   });
 });
 
@@ -224,13 +248,13 @@ describe("a reply that waits for its owner", () => {
     expect(cards[0]).toHaveTextContent("Question 1");
     expect(cards[0]).toHaveTextContent("Lease");
     expect(cards[0]).toHaveTextContent("Nothing is signed or sent to anyone.");
-    await userEvent.click(button("Review"));
+    await user.click(button("Review"));
     expect(within(cards[0]!).getByRole("heading")).toHaveFocus();
     server.onCommand = () => {
       waiting({ lastSeq: 5, approvals: [{ ...notes(1), decision: { approved: true } }, notes(2)] });
       return receipt("needs_input");
     };
-    await userEvent.click(within(cards[0]!).getByRole("button", { name: /^Approve/ }));
+    await user.click(within(cards[0]!).getByRole("button", { name: /^Approve/ }));
     // Only which one, and what was decided: never what the change is.
     expect(server.commands.at(-1)!.body).toEqual({ type: "approval", operationId: op(1), approved: true });
     expect(await screen.findByText(/It is done once you answer the other requests/)).toBeVisible();
@@ -245,7 +269,7 @@ describe("a reply that waits for its owner", () => {
       });
       return resumed.response;
     };
-    await userEvent.click(within(screen.getAllByRole("region", { name: /Approve contract notes update/ })[1]!).getByRole("button", { name: /^Deny/ }));
+    await user.click(within(screen.getAllByRole("region", { name: /Approve contract notes update/ })[1]!).getByRole("button", { name: /^Deny/ }));
     expect(server.commands.at(-1)!.body).toEqual({ type: "approval", operationId: op(2), approved: false });
     await waitFor(() => expect(screen.queryByRole("region", { name: /Approve contract notes update/ })).toBeNull());
     expect(box()).toHaveFocus();
@@ -263,7 +287,7 @@ describe("a reply that waits for its owner", () => {
     waiting({ approvals: [notes(1), notes(2)] });
     server.onCommand = () => receipt("needs_input");
     open();
-    await userEvent.click(await screen.findByRole("button", { name: "Approve all 2" }));
+    await user.click(await screen.findByRole("button", { name: "Approve all 2" }));
     await waitFor(() => expect(server.commands.map(({ body }) => body.operationId)).toEqual([op(1), op(2)]));
   });
 
@@ -271,7 +295,7 @@ describe("a reply that waits for its owner", () => {
     waiting({ approvals: [notes(1)] });
     open();
     server.onCommand = () => json({ error: "Already answered, perhaps on another device.", code: "answered" }, 409);
-    await userEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    await user.click(await screen.findByRole("button", { name: "Approve" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Already answered, perhaps on another device.");
   });
 
@@ -286,7 +310,7 @@ describe("a reply that waits for its owner", () => {
     expect(within(card).getByText("google.com.evil.example", { exact: true })).toBeVisible();
     expect(card).toHaveTextContent("Read it before it leaves SignLoop.");
     expect(within(card).queryByRole("link")).toBeNull();
-    await userEvent.click(within(card).getByRole("button", { name: "Don't open" }));
+    await user.click(within(card).getByRole("button", { name: "Don't open" }));
     expect(server.commands.at(-1)!.body).toEqual({ type: "approval", operationId: op(1), approved: false });
   });
 
@@ -299,7 +323,7 @@ describe("a reply that waits for its owner", () => {
     const card = await screen.findByRole("region", { name: "Download this file?" });
     expect(card).toHaveTextContent("https://data.example/a.csv?q=1");
     expect(within(card).getByText("Site")).toBeVisible();
-    await userEvent.click(within(card).getByRole("button", { name: "Download" }));
+    await user.click(within(card).getByRole("button", { name: "Download" }));
     expect(server.commands.at(-1)!.body).toEqual({ type: "approval", operationId: op(1), approved: true });
   });
 
@@ -316,11 +340,11 @@ describe("a reply that waits for its owner", () => {
     open();
     const card = await screen.findByRole("region", { name: "Monthly or yearly?" });
     expect(box()).toHaveAttribute("placeholder", "Answer SignLoop’s question…");
-    await userEvent.click(within(card).getByRole("button", { name: "Yearly" }));
+    await user.click(within(card).getByRole("button", { name: "Yearly" }));
     expect(server.commands.at(-1)!.body).toEqual({ type: "answer", questionId: op(1), text: "Yearly" });
-    await userEvent.type(within(card).getByRole("textbox", { name: "Your answer" }), "Both{Enter}");
+    await user.type(within(card).getByRole("textbox", { name: "Your answer" }), "Both{Enter}");
     await waitFor(() => expect(server.commands.at(-1)!.body).toMatchObject({ type: "answer", text: "Both" }));
-    await userEvent.type(box(), "Neither{Enter}");
+    await user.type(box(), "Neither{Enter}");
     await waitFor(() => expect(server.commands.at(-1)!.body).toMatchObject({ type: "answer", text: "Neither" }));
   });
 
@@ -335,7 +359,7 @@ describe("a reply that waits for its owner", () => {
     open();
     expect(await screen.findByRole("region", { name: "Which year?" })).toBeVisible();
     expect(screen.queryByText("Which firm?")).toBeNull();
-    await userEvent.type(box(), "2026{Enter}");
+    await user.type(box(), "2026{Enter}");
     await waitFor(() => expect(server.commands.at(-1)!.body).toEqual({ type: "answer", questionId: op(2), text: "2026" }));
   });
 
@@ -344,13 +368,13 @@ describe("a reply that waits for its owner", () => {
     server.onCommand = () => receipt();
     open();
     await screen.findByRole("region", { name: "Which year?" });
-    await userEvent.upload(
+    await user.upload(
       document.querySelector<HTMLInputElement>('input[type="file"]')!,
       new File(["hello"], "terms.txt", { type: "text/plain" }),
     );
     expect(await screen.findByText("terms.txt")).toBeVisible();
     expect(screen.getByText(/Your files stay here for your next message/)).toBeVisible();
-    await userEvent.type(box(), "2026{Enter}");
+    await user.type(box(), "2026{Enter}");
     await waitFor(() => expect(server.commands.at(-1)!.body).toMatchObject({ type: "answer", text: "2026" }));
     expect(box()).toHaveValue("");
     expect(screen.getByText("terms.txt")).toBeVisible();
@@ -362,12 +386,12 @@ describe("a reply that waits for its owner", () => {
     open();
     const card = await screen.findByRole("region", { name: "Start this plan?" });
     expect(within(card).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Search", "Write"]);
-    await userEvent.click(within(card).getByRole("button", { name: "Change plan" }));
+    await user.click(within(card).getByRole("button", { name: "Change plan" }));
     expect(box()).toHaveFocus();
     expect(server.commands).toEqual([]);
-    await userEvent.type(box(), "Add a summary{Enter}");
+    await user.type(box(), "Add a summary{Enter}");
     await waitFor(() => expect(server.commands.at(-1)!.body).toEqual({ type: "change_plan", operationId: op(1), text: "Add a summary" }));
-    await userEvent.click(within(screen.getByRole("region", { name: "Start this plan?" })).getByRole("button", { name: "Start" }));
+    await user.click(within(screen.getByRole("region", { name: "Start this plan?" })).getByRole("button", { name: "Start" }));
     await waitFor(() => expect(server.commands.at(-1)!.body).toEqual({ type: "start_plan", operationId: op(1) }));
   });
 

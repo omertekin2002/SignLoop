@@ -67,7 +67,7 @@ const box = () => screen.getByRole("textbox", { name: "Chat message" });
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const ask = async (text: string) => {
   await waitFor(() => expect(box()).toBeEnabled());
-  await userEvent.type(box(), text + "{Enter}");
+  await userEvent.setup({ delay: null }).type(box(), text + "{Enter}");
 };
 const question = message("q", 1, "user", "What changed?", { turnId: ids.turn });
 /** A chat with a turn another page started. */
@@ -94,7 +94,7 @@ it("Stop belongs to the visible thread, even if another thread awaits POST heade
   await waitFor(() => expect(server.sent).toHaveLength(1));
   act(() => select(ids.other));
   await screen.findByText("Visible work");
-  await userEvent.click(button("Stop"));
+  await userEvent.setup({ delay: null }).click(button("Stop"));
   await act(async () => accept());
   await waitFor(() => expect(server.commands).toHaveLength(1));
   expect(server.commands[0]).toMatchObject({ runId: ids.next, type: "stop" });
@@ -109,8 +109,8 @@ it.each(["steer", "queue"])("a failed thread GET after an acknowledged %s cannot
   };
   open();
   await screen.findByText("Working");
-  const submit = () => mode === "queue" ? userEvent.click(button("Queue")) : userEvent.type(box(), "{Enter}");
-  await userEvent.type(box(), "Mention fees");
+  const submit = () => mode === "queue" ? userEvent.setup({ delay: null }).click(button("Queue")) : userEvent.setup({ delay: null }).type(box(), "{Enter}");
+  await userEvent.setup({ delay: null }).type(box(), "Mention fees");
   await submit();
   await waitFor(() => expect(seen).toHaveLength(1));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });

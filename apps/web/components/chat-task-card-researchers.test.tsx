@@ -86,7 +86,7 @@ function showTask(snapshot: RunSnapshot) {
 
 /** Opens the task's details from the keyboard, the way the card is reached by Tab. */
 async function openDetails() {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   await user.tab();
   const toggle = screen.getByRole("button", { name: /Task details/ });
   expect(toggle).toHaveFocus();

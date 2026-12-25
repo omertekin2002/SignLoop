@@ -65,12 +65,12 @@ const open = (start: string | null = ids.thread, props = {}) =>
 const box = () => screen.getByRole("textbox", { name: "Chat message" });
 const level = () => screen.getByRole("combobox", { name: /^Thinking level/ });
 const choose = async (name: string) => {
-  await userEvent.click(level());
-  await userEvent.click(await screen.findByRole("option", { name: new RegExp(`^${name}`) }));
+  await userEvent.setup({ delay: null }).click(level());
+  await userEvent.setup({ delay: null }).click(await screen.findByRole("option", { name: new RegExp(`^${name}`) }));
 };
 const ask = async (text: string) => {
   await waitFor(() => expect(box()).toBeEnabled());
-  await userEvent.type(box(), text + "{Enter}");
+  await userEvent.setup({ delay: null }).type(box(), text + "{Enter}");
 };
 const accepts = () => {
   server.onChat = (body, signal) => {
@@ -84,7 +84,7 @@ describe("the level control", () => {
   it("begins at Auto, at Thinking in a contract chat, and explains each choice", async () => {
     const view = open(null);
     await waitFor(() => expect(level()).toHaveAccessibleName("Thinking level: Auto · Instant"));
-    await userEvent.click(level());
+    await userEvent.setup({ delay: null }).click(level());
     const options = await screen.findAllByRole("option");
     expect(options.map(({ textContent }) => textContent)).toEqual([
       "AutoStarts at Thinking for contracts and Instant otherwise.",
@@ -103,14 +103,17 @@ describe("the level control", () => {
     open();
     await waitFor(() => expect(level()).toBeEnabled());
     level().focus();
-    await userEvent.keyboard("{Enter}");
+    await userEvent.setup({ delay: null }).keyboard("{Enter}");
     await screen.findByRole("listbox");
-    await userEvent.keyboard("{Escape}");
+    await userEvent.setup({ delay: null }).keyboard("{Escape}");
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(level()).toHaveFocus();
-    await userEvent.keyboard("{Enter}");
+    await userEvent.setup({ delay: null }).keyboard("{Enter}");
     await screen.findByRole("listbox");
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}{Enter}");
+    const nav = userEvent.setup({ delay: null });
+    for (const key of ["{ArrowDown}", "{ArrowDown}", "{ArrowDown}", "{Enter}"]) {
+      await nav.keyboard(key);
+    }
     expect(level()).toHaveAccessibleName("Thinking level: Deep");
     expect(level()).toHaveFocus();
   });
@@ -158,8 +161,8 @@ describe("the level control", () => {
     await screen.findByText("Waiting");
     expect(within(screen.getByRole("region", { name: "Queued messages" })).getByText("Deep")).toBeVisible();
     await choose("Thinking");
-    await userEvent.type(box(), "Next one");
-    await userEvent.click(screen.getByRole("button", { name: "Queue" }));
+    await userEvent.setup({ delay: null }).type(box(), "Next one");
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Queue" }));
     await waitFor(() => expect(server.queued[0]?.body).toMatchObject({ type: "queue", text: "Next one", level: "thinking" }));
     view.unmount();
 
@@ -169,7 +172,7 @@ describe("the level control", () => {
     });
     accepts();
     open();
-    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await userEvent.setup({ delay: null }).click(await screen.findByRole("button", { name: "Retry" }));
     await waitFor(() => expect(server.sent.at(-1)).toMatchObject({ level: "deep" }));
   });
 });
@@ -196,7 +199,7 @@ describe("an offer to think longer", () => {
     };
     open();
     const press = within(await card()).getByRole("button", { name: "Think longer" });
-    await userEvent.dblClick(press);
+    await userEvent.setup().dblClick(press);
     expect(await screen.findByText("Think longer about this and answer again.")).toBeVisible();
     expect(server.commands).toHaveLength(1);
     expect(server.commands[0]).toMatchObject({ runId: ids.run, body: { type: "accept_effort", offerId: ids.next } });
@@ -210,14 +213,14 @@ describe("an offer to think longer", () => {
     chat();
     server.onCommand = () => json({ error: "This reply has changed. Reload the chat to see where it stands.", code: "stale" }, 409);
     open();
-    await userEvent.click(within(await card()).getByRole("button", { name: "Think longer" }));
+    await userEvent.setup({ delay: null }).click(within(await card()).getByRole("button", { name: "Think longer" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This reply has changed.");
     server.onCommand = () => {
       chat({ declined: true });
       return json({ ok: true, seq: 1, status: "completed" });
     };
     await waitFor(() => expect(screen.getByRole("button", { name: "Keep Instant" })).toBeEnabled());
-    await userEvent.click(screen.getByRole("button", { name: "Keep Instant" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Keep Instant" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Think longer" })).toBeNull());
     expect(server.commands.at(-1)!.body).toEqual({ type: "decline_effort", offerId: ids.next });
     expect(box()).toHaveFocus();
@@ -250,7 +253,7 @@ describe("a change of level on a reply", () => {
     const line = screen.getByRole("button", { name: "Searched 1 query" });
     const seen = () => screen.getAllByText(divider).filter((item) => !item.closest("[hidden]"));
     expect(seen()).toHaveLength(1);
-    await userEvent.click(line);
+    await userEvent.setup({ delay: null }).click(line);
     expect(seen()).toHaveLength(1);
     expect(screen.getAllByRole("listitem").map(({ textContent }) => textContent)).toEqual([divider, "Searched: target aDone"]);
   });
@@ -265,7 +268,7 @@ it("saves Think longer automatically", async () => {
   );
   const box = screen.getByRole("checkbox", { name: /^Think longer automatically/ });
   expect(box).toBeChecked();
-  await userEvent.click(box);
+  await userEvent.setup({ delay: null }).click(box);
   expect(put).toHaveBeenCalledWith("/settings", { effortAuto: false });
   expect(screen.getByRole("checkbox", { name: /^Starting long work/ })).not.toBeChecked();
 });

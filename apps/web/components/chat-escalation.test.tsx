@@ -187,7 +187,7 @@ function renderButton(onStarted = vi.fn()) {
 const trigger = () =>
   screen.getByRole("button", { name: "Continue in background" });
 const open = async () => {
-  await userEvent.click(trigger());
+  await userEvent.setup({ delay: null }).click(trigger());
   return screen.findByRole("dialog", { name: "Continue in the background?" });
 };
 const confirm = (dialog: HTMLElement) =>
@@ -211,10 +211,10 @@ describe("the Continue in background dialog", () => {
 
     // The radios are one keyboard group: an arrow key moves the choice.
     thirty!.focus();
-    await userEvent.keyboard("{ArrowRight}");
+    await userEvent.setup({ delay: null }).keyboard("{ArrowRight}");
     expect(sixty).toBeChecked();
     expect(thirty).not.toBeChecked();
-    await userEvent.keyboard("{Enter}");
+    await userEvent.setup({ delay: null }).keyboard("{Enter}");
 
     await waitFor(() => expect(onStarted).toHaveBeenCalledTimes(1));
     expect(onStarted).toHaveBeenCalledWith(receipt.run);
@@ -233,7 +233,7 @@ describe("the Continue in background dialog", () => {
 
   it("closes on Cancel and on Escape without a request, returning focus to its trigger", async () => {
     const onStarted = renderButton();
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(await open()).getByRole("button", { name: "Cancel" }),
     );
     await waitFor(() =>
@@ -241,7 +241,7 @@ describe("the Continue in background dialog", () => {
     );
     expect(trigger()).toHaveFocus();
     await open();
-    await userEvent.keyboard("{Escape}");
+    await userEvent.setup({ delay: null }).keyboard("{Escape}");
     await waitFor(() =>
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
@@ -255,7 +255,7 @@ describe("the Continue in background dialog", () => {
     escalation = () => new Promise<Response>((resolve) => (finish = resolve));
     const onStarted = renderButton();
     const dialog = await open();
-    await userEvent.click(confirm(dialog));
+    await userEvent.setup({ delay: null }).click(confirm(dialog));
     const busy = await within(dialog).findByRole("button", {
       name: "Starting…",
     });
@@ -265,7 +265,7 @@ describe("the Continue in background dialog", () => {
     ).toBeDisabled();
     for (const radio of within(dialog).getAllByRole("radio"))
       expect(radio).toBeDisabled();
-    await userEvent.keyboard("{Escape}");
+    await userEvent.setup({ delay: null }).keyboard("{Escape}");
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(escalations).toHaveLength(1);
     finish(respond(receipt, 202));
@@ -297,7 +297,7 @@ describe("the Continue in background dialog", () => {
       escalation = () => refusal(code, status);
       const onStarted = renderButton();
       const dialog = await open();
-      await userEvent.click(confirm(dialog));
+      await userEvent.setup({ delay: null }).click(confirm(dialog));
       const alert = await within(dialog).findByRole("alert");
       expect(alert).toHaveTextContent(text);
       expect(alert).not.toHaveTextContent("Server wording");
@@ -305,7 +305,7 @@ describe("the Continue in background dialog", () => {
       expect(confirm(dialog)).toBeEnabled();
 
       escalation = () => respond(receipt, 202);
-      await userEvent.click(confirm(dialog));
+      await userEvent.setup({ delay: null }).click(confirm(dialog));
       await waitFor(() => expect(onStarted).toHaveBeenCalledTimes(1));
       expect(escalations).toHaveLength(2);
     },
@@ -329,7 +329,7 @@ describe("the Continue in background dialog", () => {
     const dialog = await open();
     for (const [index, failure] of failures.entries()) {
       escalation = failure;
-      await userEvent.click(confirm(dialog));
+      await userEvent.setup({ delay: null }).click(confirm(dialog));
       await waitFor(() => expect(escalations).toHaveLength(index + 1));
       expect(await within(dialog).findByRole("alert")).toHaveTextContent(
         generic,
@@ -346,7 +346,7 @@ describe("the Continue in background dialog", () => {
       ),
     ).toBe("Your session has expired. Sign in to continue.");
     // A reopened dialog starts without the earlier error.
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(dialog).getByRole("button", { name: "Cancel" }),
     );
     expect(within(await open()).queryByRole("alert")).not.toBeInTheDocument();
@@ -381,7 +381,7 @@ describe("a paused reply in the chat", () => {
         .map((button) => button.textContent),
     ).toEqual(["Continue", "Continue in background"]);
 
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(paused).getByRole("button", { name: "Continue in background" }),
     );
     const dialog = await screen.findByRole("dialog");
@@ -393,7 +393,7 @@ describe("a paused reply in the chat", () => {
       };
       return respond(receipt, 202);
     };
-    await userEvent.click(confirm(dialog));
+    await userEvent.setup({ delay: null }).click(confirm(dialog));
 
     const card = await screen.findByRole("region", { name: "Background task" });
     const progress = within(card).getByText("Starting your task");

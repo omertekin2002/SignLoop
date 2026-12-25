@@ -34,9 +34,9 @@ describe("the steps of a reply", () => {
     expect(screen.getAllByRole("button")).toHaveLength(1);
     expect(screen.queryByRole("listitem")).toBeNull();
     const line = screen.getByRole("button", { name: "Searched 2 queries", expanded: false });
-    await userEvent.tab();
+    await userEvent.setup({ delay: null }).tab();
     expect(line).toHaveFocus();
-    await userEvent.keyboard("{Enter}");
+    await userEvent.setup({ delay: null }).keyboard("{Enter}");
     expect(line).toHaveAttribute("aria-expanded", "true");
     expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
       "Searched: target cloud rulesDone", "Searched: target switchingDone",
@@ -58,19 +58,19 @@ describe("the steps of a reply", () => {
     expect(screen.getByRole("button", { name: "12 steps", expanded: true })).toBeVisible();
     expect(screen.getAllByRole("listitem")).toHaveLength(5);
     expect(screen.getAllByRole("listitem").at(-1)).toHaveTextContent("Reading page: target 12Running");
-    await userEvent.click(screen.getByRole("button", { name: "Show 7 earlier steps" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Show 7 earlier steps" }));
     expect(screen.getAllByRole("listitem")).toHaveLength(12);
 
     rerender(<ChatTurnActivity view={{ ...running, status: "completed", activeMs: 362_000, toolActivity: calls(12) }} />);
     const folded = screen.getByRole("button", { name: "Worked for 6m 02s", expanded: false });
     expect(screen.queryByRole("listitem")).toBeNull();
-    await userEvent.click(folded);
+    await userEvent.setup({ delay: null }).click(folded);
     expect(screen.getAllByRole("listitem")).toHaveLength(12);
   });
 
   it("leaves a list its reader closed closed while the reply works", async () => {
     const { rerender } = render(<ChatTurnActivity view={view({ toolActivity: calls(4) })} />);
-    await userEvent.click(screen.getByRole("button", { name: "4 steps" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "4 steps" }));
     rerender(<ChatTurnActivity view={view({ toolActivity: calls(5) })} />);
     expect(screen.getByRole("button", { name: "5 steps", expanded: false })).toBeVisible();
   });

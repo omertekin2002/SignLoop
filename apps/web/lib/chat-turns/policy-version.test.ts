@@ -1,5 +1,5 @@
 import { MockLanguageModelV4 } from "ai/test";
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ providers: vi.fn() }));
 vi.mock("@/lib/chat-engine-config", () => ({
   chatProviderCandidates: mocks.providers,
@@ -97,9 +97,14 @@ async function sent(workspace: ChatToolExtension[] = []) {
   return { instructions: prompt[0]!.content, tools: tools! };
 }
 
+let plain: Awaited<ReturnType<typeof sent>>;
+beforeAll(async () => {
+  plain = await sent();
+});
+
 it("pins what a unified turn tells the model, its menu and its limits", async () => {
   expect(TURN_POLICY_VERSION).toBe(10);
-  const { instructions, tools } = await sent();
+  const { instructions, tools } = plain;
   // Contract changes are always offered, and only ever proposed. Nothing finds more tools.
   expect(tools.map(({ name }) => name)).toEqual([
     "search_web", "read_url", "http_get", "list_contracts", "read_contract", "get_analysis",
@@ -121,7 +126,7 @@ it("pins what a Python workspace adds, and that it changes nothing else", async 
     deferrableExtension([pythonTool({ lease, note: pythonNote(FAKE_IMAGE, saved) } as never)], () => {}),
     workspaceExtension({ lease, recordForTurn: async () => {}, images: true, takeView: () => true }),
   ];
-  const [plain, workspace, unsaved] = [await sent(), await sent(tools(true)), await sent(tools(false))];
+  const [workspace, unsaved] = [await sent(tools(true)), await sent(tools(false))];
   const added = (menu: typeof plain) =>
     menu.tools.filter(({ name }) => !plain.tools.some((item) => item.name === name));
   expect(added(workspace).map(({ name }) => name)).toEqual(["python", "workspace_files", "view_image"]);
@@ -177,10 +182,7 @@ it("pins what fetching files adds, and that it changes nothing else", async () =
 });
 
 it("pins what visuals add, and that they change no other tool", async () => {
-  const [plain, visuals] = [
-    await sent(),
-    await sent([visualExtension({ mayAdd: async () => null, onVisual: () => {}, read: async () => null })]),
-  ];
+  const visuals = await sent([visualExtension({ mayAdd: async () => null, onVisual: () => {}, read: async () => null })]);
   const added = visuals.tools.filter(({ name }) => !plain.tools.some((item) => item.name === name));
   expect(added.map(({ name }) => name)).toEqual(["show_visual", "read_visual"]);
   expect(visuals.tools.filter((item) => !added.includes(item))).toEqual(plain.tools);

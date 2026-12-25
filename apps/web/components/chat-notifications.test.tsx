@@ -21,14 +21,14 @@ it("turns notifications on and off in this browser, and names chats only when as
   show();
   expect(here()).toBeDisabled();
   await waitFor(() => expect(here()).toBeEnabled());
-  await userEvent.click(here());
+  await userEvent.setup({ delay: null }).click(here());
   expect(push.turnPushOn).toHaveBeenCalledExactlyOnceWith("a");
   await waitFor(() => expect(here()).toBeChecked());
-  await userEvent.click(here());
+  await userEvent.setup({ delay: null }).click(here());
   await waitFor(() => expect(here()).not.toBeChecked());
   const titles = screen.getByRole("checkbox", { name: /^Name the chat/ });
   expect(titles).not.toBeChecked();
-  await userEvent.click(titles);
+  await userEvent.setup({ delay: null }).click(titles);
   expect(onTitles).toHaveBeenCalledExactlyOnceWith(true);
 });
 
@@ -37,7 +37,7 @@ it("explains a blocked permission and a browser that cannot", async () => {
   push.turnPushOn.mockResolvedValue("denied");
   const { unmount } = show();
   await waitFor(() => expect(here()).toBeEnabled());
-  await userEvent.click(here());
+  await userEvent.setup({ delay: null }).click(here());
   expect(await screen.findByText(/blocks notifications/)).toBeVisible();
   expect(here()).toBeDisabled();
   expect(here()).not.toBeChecked();
@@ -52,10 +52,10 @@ it("says why it did not work, in words of ours", async () => {
   push.turnPushOn.mockRejectedValueOnce(new Error("Notifications could not be changed. Please try again."));
   show();
   await waitFor(() => expect(here()).toBeEnabled());
-  await userEvent.click(here());
+  await userEvent.setup({ delay: null }).click(here());
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be changed");
   push.turnPushOn.mockRejectedValueOnce(new DOMException("Registration failed - push service error", "AbortError"));
-  await userEvent.click(here());
+  await userEvent.setup({ delay: null }).click(here());
   await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("could not turn notifications on"));
 });
 
@@ -68,6 +68,6 @@ it("ends this browser's notifications before the session ends", async () => {
     return <button onClick={() => void leave()}>Sign out</button>;
   }
   render(<Out />);
-  await userEvent.click(screen.getByRole("button"));
+  await userEvent.setup({ delay: null }).click(screen.getByRole("button"));
   expect(order).toEqual(["forget", "sign out"]);
 });

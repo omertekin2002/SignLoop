@@ -123,6 +123,13 @@ function acceptedPath(raw: string | null, normalized: boolean): ParsePath {
   }
 }
 
+type CachedReplayModules = {
+  analyzeText: typeof import("@/lib/analysis").analyzeText;
+  finalizeAnalysisResult: typeof import("@/lib/analysis-sources").finalizeAnalysisResult;
+};
+
+let cachedReplayModules: CachedReplayModules | null = null;
+
 /**
  * Runs one case through production analysis with replayed provider responses: the real prompt
  * builder, OpenAI SDK client, provider fallback, JSON salvage and validation, then the analyze
@@ -135,7 +142,6 @@ export async function runReplay(
 ): Promise<EvalRun> {
   const transport = createReplayTransport(interactions);
   const warnings: unknown[][] = [];
-  vi.resetModules();
   for (const [name, value] of Object.entries(REPLAY_ENVIRONMENT)) {
     vi.stubEnv(name, value);
   }
@@ -148,8 +154,15 @@ export async function runReplay(
   const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
   try {
-    const { analyzeText } = await import("@/lib/analysis");
-    const { finalizeAnalysisResult } = await import("@/lib/analysis-sources");
+    if (!cachedReplayModules) {
+      vi.resetModules();
+      const [{ analyzeText }, { finalizeAnalysisResult }] = await Promise.all([
+        import("@/lib/analysis"),
+        import("@/lib/analysis-sources"),
+      ]);
+      cachedReplayModules = { analyzeText, finalizeAnalysisResult };
+    }
+    const { analyzeText, finalizeAnalysisResult } = cachedReplayModules;
     let analysis: AnalysisResult | null = null;
     let stored: Record<string, unknown> | null = null;
     let provider: string | null = null;
@@ -228,6 +241,5 @@ export async function runReplay(
     error.mockRestore();
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
-    vi.resetModules();
   }
 }

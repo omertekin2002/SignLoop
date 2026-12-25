@@ -105,7 +105,7 @@ describe("KeyDateSource", () => {
     expect(within(renewal).getByText(CAVEAT)).toBeInTheDocument();
     expect(screen.queryByText("No verified quotation")).not.toBeInTheDocument();
 
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(renewal).getByRole("button", {
         name: "View matched quotation of key date 2",
       }),

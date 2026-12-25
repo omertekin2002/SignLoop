@@ -70,7 +70,7 @@ beforeEach(() => {
 
 describe("ContractDetails deletion cache invalidation", () => {
   it("invalidates linked contract details in both directions without refetching the deleted contract", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
     });

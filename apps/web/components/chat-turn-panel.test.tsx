@@ -42,11 +42,25 @@ const account = { limit: 30, used: 1, remaining: 29, resetAt: "2099-01-01T00:00:
 const withTurns = (turns: object = {}) => ({ account, service: "ok", shared: [], tasks: { automatic: true, files: true, compute: true }, turns });
 let server: TurnServer;
 let visibility: DocumentVisibilityState;
+let user: ReturnType<typeof userEvent.setup>;
+
+/** Shrink specific component timer delays (without touching waitFor's 1000ms timeout unless requested). */
+function shortenDelays(...delays: number[]) {
+  const real = globalThis.setTimeout;
+  const targets = new Set(delays);
+  const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms = 0, ...rest: []) =>
+    real(run, targets.has(ms) ? 15 : ms, ...rest)) as typeof setTimeout);
+  return {
+    sleep: (ms: number) => new Promise<void>((resolve) => real(resolve, ms)),
+    restore: () => spy.mockRestore(),
+  };
+}
 
 beforeEach(() => {
   state.usage = withTurns();
   server = createTurnServer();
   visibility = "visible";
+  user = userEvent.setup({ delay: null });
   vi.spyOn(document, "visibilityState", "get").mockImplementation(() => visibility);
   vi.stubGlobal("fetch", server.fetch);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
@@ -76,7 +90,7 @@ const box = () => screen.getByRole("textbox", { name: "Chat message" });
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const ask = async (text: string) => {
   await waitFor(() => expect(box()).toBeEnabled());
-  await userEvent.type(box(), text + "{Enter}");
+  await user.type(box(), text + "{Enter}");
 };
 const show = async (visible: boolean) => {
   visibility = visible ? "visible" : "hidden";
@@ -134,7 +148,7 @@ describe("sending", () => {
     open();
     await ask("First");
     await screen.findByRole("button", { name: "Stop" });
-    await userEvent.type(box(), "My next thought{Enter}");
+    await user.type(box(), "My next thought{Enter}");
     expect(box()).toHaveValue("My next thought");
     expect(server.sent).toHaveLength(1);
   });
@@ -161,7 +175,7 @@ describe("sending", () => {
     expect(screen.queryByText("Thinking…")).toBeNull();
     // It can be sent again as it is.
     const next = acceptNext();
-    await userEvent.type(box(), "{Enter}");
+    await user.type(box(), "{Enter}");
     await waitFor(() => expect(next.stream).toBeDefined());
     expect(screen.queryByRole("alert")).toBeNull();
     expect(server.sent).toHaveLength(2);
@@ -174,7 +188,7 @@ describe("sending", () => {
     await ask("Hi");
     expect(await screen.findByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/sign-in");
     server.onChat = () => json({ error: "Update the page to send this message.", code: "update" }, 400);
-    await userEvent.type(box(), "{Enter}");
+    await user.type(box(), "{Enter}");
     expect(await screen.findByRole("button", { name: "Update page" })).toBeVisible();
     expect(box()).toHaveValue("Hi");
   });
@@ -185,12 +199,12 @@ describe("sending", () => {
     const { container } = open();
     await waitFor(() => expect(box()).toBeEnabled());
     const file = new File(["terms"], "terms.txt", { type: "text/plain" });
-    await userEvent.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, file);
+    await user.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, file);
     await ask("Read this");
     expect(await screen.findByRole("alert")).toBeVisible();
     expect(await screen.findByText("terms.txt")).toBeVisible();
     acceptNext();
-    await userEvent.type(box(), "{Enter}");
+    await user.type(box(), "{Enter}");
     await waitFor(() => expect(server.sent).toHaveLength(2));
     expect(server.sent[1]!.messages).toEqual(server.sent[0]!.messages);
     const uploads = server.fetch.mock.calls.filter(([url]) => String(url).startsWith("/api/chat/files"));
@@ -209,7 +223,7 @@ describe("sending", () => {
       server.accept(body);
       return Promise.reject(new TypeError("Failed to fetch"));
     };
-    await userEvent.type(box(), "{Enter}");
+    await user.type(box(), "{Enter}");
     expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
     expect(box()).toHaveValue("");
     expect(server.sent[1]!.turnId).toBe(server.sent[0]!.turnId);
@@ -236,67 +250,92 @@ describe("a turn another page works on", () => {
   });
 
   it("connects again from its last event when a stream ends", async () => {
-    liveChat({ lastSeq: 2 });
-    open();
-    await waitFor(() => expect(server.follows).toHaveLength(1));
-    await send(server.follows[0]!.stream, { seq: 3, type: "delta", step: 0, text: "One" });
-    act(() => server.follows[0]!.stream.close());
-    await waitFor(() => expect(server.follows).toHaveLength(2), { timeout: 2_000 });
-    expect(server.follows[1]!.after).toBe(3);
+    const timers = shortenDelays(500);
+    try {
+      liveChat({ lastSeq: 2 });
+      open();
+      await waitFor(() => expect(server.follows).toHaveLength(1));
+      await send(server.follows[0]!.stream, { seq: 3, type: "delta", step: 0, text: "One" });
+      act(() => server.follows[0]!.stream.close());
+      await waitFor(() => expect(server.follows).toHaveLength(2), { timeout: 2_000 });
+      expect(server.follows[1]!.after).toBe(3);
+    } finally {
+      timers.restore();
+    }
   });
 
   it("loads the turn again after a gap or a resync", async () => {
-    liveChat({ lastSeq: 2, answerText: "Old" });
-    open();
-    await waitFor(() => expect(server.follows).toHaveLength(1));
-    liveChat({ lastSeq: 40, answerText: "Everything so far" });
-    await send(server.follows[0]!.stream, { seq: 9, type: "delta", step: 0, text: "torn" });
-    expect(await screen.findByText("Everything so far", undefined, { timeout: 2_000 })).toBeVisible();
-    await waitFor(() => expect(server.follows[1]).toMatchObject({ after: 40 }));
-    liveChat({ lastSeq: 50, answerText: "Newer" });
-    await send(server.follows[1]!.stream, { type: "resync" });
-    expect(await screen.findByText("Newer", undefined, { timeout: 2_000 })).toBeVisible();
+    const timers = shortenDelays(500);
+    try {
+      liveChat({ lastSeq: 2, answerText: "Old" });
+      open();
+      await waitFor(() => expect(server.follows).toHaveLength(1));
+      liveChat({ lastSeq: 40, answerText: "Everything so far" });
+      await send(server.follows[0]!.stream, { seq: 9, type: "delta", step: 0, text: "torn" });
+      expect(await screen.findByText("Everything so far", undefined, { timeout: 2_000 })).toBeVisible();
+      await waitFor(() => expect(server.follows[1]).toMatchObject({ after: 40 }));
+      liveChat({ lastSeq: 50, answerText: "Newer" });
+      await send(server.follows[1]!.stream, { type: "resync" });
+      expect(await screen.findByText("Newer", undefined, { timeout: 2_000 })).toBeVisible();
+    } finally {
+      timers.restore();
+    }
   });
 
   it("asks nothing while the tab is hidden, and catches up when it is shown", async () => {
-    liveChat({ lastSeq: 2, answerText: "So" });
-    open();
-    await waitFor(() => expect(server.follows).toHaveLength(1));
-    await show(false);
-    expect(server.follows[0]!.stream.left()).toBe(true);
-    const calls = server.fetch.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    expect(server.fetch.mock.calls.length).toBe(calls);
-    await show(true);
-    await waitFor(() => expect(server.follows).toHaveLength(2));
-    expect(server.follows[1]!.after).toBe(2);
-    await send(server.follows[1]!.stream, { seq: 3, type: "delta", step: 0, text: " far" });
-    expect(await screen.findByText("So far")).toBeVisible();
+    const timers = shortenDelays(500);
+    try {
+      liveChat({ lastSeq: 2, answerText: "So" });
+      open();
+      await waitFor(() => expect(server.follows).toHaveLength(1));
+      await show(false);
+      expect(server.follows[0]!.stream.left()).toBe(true);
+      const calls = server.fetch.mock.calls.length;
+      await timers.sleep(60);
+      expect(server.fetch.mock.calls.length).toBe(calls);
+      await show(true);
+      await waitFor(() => expect(server.follows).toHaveLength(2));
+      expect(server.follows[1]!.after).toBe(2);
+      await send(server.follows[1]!.stream, { seq: 3, type: "delta", step: 0, text: " far" });
+      expect(await screen.findByText("So far")).toBeVisible();
+    } finally {
+      timers.restore();
+    }
   });
 
   it("says it is reconnecting, then goes on", async () => {
-    liveChat({ lastSeq: 2 });
-    open();
-    await waitFor(() => expect(server.follows).toHaveLength(1));
-    await act(async () => server.follows[0]!.stream.drop());
-    expect(await screen.findByText("Reconnecting to your reply…")).toBeVisible();
-    await waitFor(() => expect(server.follows).toHaveLength(2), { timeout: 3_000 });
-    await send(server.follows[1]!.stream, { seq: 3, type: "delta", step: 0, text: "Back" });
-    await waitFor(() => expect(screen.queryByText("Reconnecting to your reply…")).toBeNull());
+    const timers = shortenDelays(1_000);
+    try {
+      liveChat({ lastSeq: 2 });
+      open();
+      await waitFor(() => expect(server.follows).toHaveLength(1), { timeout: 2_000 });
+      await act(async () => server.follows[0]!.stream.drop());
+      expect(await screen.findByText("Reconnecting to your reply…", undefined, { timeout: 2_000 })).toBeVisible();
+      await waitFor(() => expect(server.follows).toHaveLength(2), { timeout: 3_000 });
+      await send(server.follows[1]!.stream, { seq: 3, type: "delta", step: 0, text: "Back" });
+      await waitFor(() => expect(screen.queryByText("Reconnecting to your reply…")).toBeNull(), { timeout: 2_000 });
+    } finally {
+      timers.restore();
+    }
   });
 });
 
 it("stops asking about a chat that was deleted", async () => {
-  liveChat({ lastSeq: 2 });
-  open();
-  await waitFor(() => expect(server.follows).toHaveLength(1));
-  delete server.threads[ids.thread];
-  await send(server.follows[0]!.stream, { type: "resync" });
-  await waitFor(() => expect(button("Send message")).toBeVisible(), { timeout: 2_000 });
-  const reads = server.reads;
-  await new Promise((resolve) => setTimeout(resolve, 1_200));
-  expect(server.reads).toBe(reads);
-  expect(server.follows).toHaveLength(1);
+  const timers = shortenDelays(500, 1_000);
+  try {
+    liveChat({ lastSeq: 2 });
+    open();
+    await waitFor(() => expect(server.follows).toHaveLength(1), { timeout: 2_000 });
+    delete server.threads[ids.thread];
+    await send(server.follows[0]!.stream, { type: "resync" });
+    await waitFor(() => expect(button("Send message")).toBeVisible(), { timeout: 2_000 });
+    const reads = server.reads;
+    await timers.sleep(60);
+    expect(server.reads).toBe(reads);
+    expect(server.follows).toHaveLength(1);
+  } finally {
+    timers.restore();
+  }
 });
 
 it("hears from another tab that a chat has a new turn, and not from itself", async () => {
@@ -315,7 +354,7 @@ it("hears from another tab that a chat has a new turn, and not from itself", asy
   await act(async () => listener.onmessage!({ data: { threadId: ids.thread, page: "another" } }));
   expect(await screen.findByText("From the other tab")).toBeVisible();
   server.onCommand = () => json({ ok: true, seq: 9, status: "cancelled" });
-  await userEvent.click(button("Stop"));
+  await user.click(button("Stop"));
   const said = await waitFor(() => {
     const sent = channels.flatMap(({ postMessage }) => postMessage.mock.calls);
     expect(sent.length).toBeGreaterThan(0);
@@ -413,7 +452,7 @@ describe("Stop, Continue and Keep working", () => {
       return json({ ok: true, seq: 9, status: "cancelled" });
     };
     open();
-    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
     expect(await screen.findByText(/Stopped after 1m 20s/)).toBeVisible();
     expect(server.commands).toMatchObject([{ type: "stop", runId: ids.run }]);
     expect(box()).toHaveFocus();
@@ -426,12 +465,17 @@ describe("Stop, Continue and Keep working", () => {
     liveChat();
     server.onCommand = () => Promise.reject(new TypeError("Failed to fetch"));
     open();
-    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("could not confirm that the reply stopped");
-    await new Promise((resolve) => setTimeout(resolve, 600));
-    await userEvent.click(button("Stop"));
-    await waitFor(() => expect(server.commands).toHaveLength(2));
-    expect(server.commands[1]!.commandId).toBe(server.commands[0]!.commandId);
+    const afterFirst = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(afterFirst + 600);
+    try {
+      await user.click(button("Stop"));
+      await waitFor(() => expect(server.commands).toHaveLength(2));
+      expect(server.commands[1]!.commandId).toBe(server.commands[0]!.commandId);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("stops a message as soon as its turn has a name", async () => {
@@ -451,7 +495,7 @@ describe("Stop, Continue and Keep working", () => {
     };
     open();
     await ask("Wait, no");
-    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
     expect(server.commands).toEqual([]);
     await act(async () => accept());
     expect(await screen.findByText("Stopped before an answer was written.")).toBeVisible();
@@ -474,7 +518,7 @@ describe("Stop, Continue and Keep working", () => {
     open();
     await ask("Read it all");
     await waitFor(() => expect(server.sent).toHaveLength(1));
-    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await user.click(await screen.findByRole("button", { name: "Stop" }));
     expect(server.commands).toHaveLength(0);
     await act(async () => fail());
     expect(await screen.findByText("Stopped before an answer was written.")).toBeVisible();
@@ -494,7 +538,7 @@ describe("Stop, Continue and Keep working", () => {
     expect(await screen.findByText(/Waiting to continue/)).toBeVisible();
     expect(button("Stop")).toBeEnabled();
     expect(screen.queryByText(/keeps working/)).toBeNull();
-    await userEvent.dblClick(button("Continue"));
+    await user.dblClick(button("Continue"));
     await send(held.stream, { type: "delta", step: 1, text: "And the rest." });
     expect(await screen.findByText("And the rest.")).toBeVisible();
     expect(server.commands.map(({ type }) => type)).toEqual(["continue_inline"]);
@@ -600,7 +644,7 @@ describe("Stop, Continue and Keep working", () => {
     liveChat({ status: "waiting", waitReason: "interrupted" });
     server.onCommand = () => json({ error: "This reply can't continue right now. Try again later.", code: "closed" }, 409);
     open();
-    await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    await user.click(await screen.findByRole("button", { name: "Continue" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("can't continue right now");
     expect(button("Continue")).toBeEnabled();
   });
@@ -614,7 +658,7 @@ describe("Stop, Continue and Keep working", () => {
     };
     open();
     expect(await screen.findByText(/Partly done/)).toBeVisible();
-    await userEvent.dblClick(button("Keep working"));
+    await user.dblClick(button("Keep working"));
     expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
     expect(server.commands).toHaveLength(1);
     expect(screen.getByText("The first part.")).toBeVisible();
@@ -627,7 +671,7 @@ describe("Stop, Continue and Keep working", () => {
     acceptNext({ runId: ids.next });
     open();
     expect(await screen.findByText("Something went wrong", { exact: false })).toBeVisible();
-    await userEvent.click(button("Retry"));
+    await user.click(button("Retry"));
     await waitFor(() => expect(server.sent).toHaveLength(1));
     expect(server.sent[0]).toMatchObject({ messages: [{ content: "What changed?", fileIds: ["f1"] }] });
     expect(server.sent[0]!.turnId).not.toBe(ids.turn);
@@ -658,22 +702,27 @@ describe("when turns are paused", () => {
   });
 
   it("stopping it ends its request and shows what the server saved", async () => {
-    state.usage = withTurns({ paused: "closed" });
-    server.chat();
-    let stream!: TestStream;
-    server.onChat = (_body, signal) => (stream = openStream(signal)).response;
-    open();
-    await ask("Short one");
-    await waitFor(() => expect(server.sent).toHaveLength(1));
-    await send(stream, { type: "delta", text: "Part" });
-    await screen.findByText("Part");
-    server.chat({ messages: [
-      message("q1", 1, "user", "Short one", { turnId: String(server.sent[0]!.turnId) }),
-      message("a1", 2, "assistant", "Part", { interrupted: "stopped" }),
-    ] });
-    await userEvent.click(button("Stop"));
-    expect(await screen.findByText(/Reply interrupted/, undefined, { timeout: 3_000 })).toBeVisible();
-    expect(stream.left()).toBe(true);
+    const timers = shortenDelays(500);
+    try {
+      state.usage = withTurns({ paused: "closed" });
+      server.chat();
+      let stream!: TestStream;
+      server.onChat = (_body, signal) => (stream = openStream(signal)).response;
+      open();
+      await ask("Short one");
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      await send(stream, { type: "delta", text: "Part" });
+      await screen.findByText("Part");
+      server.chat({ messages: [
+        message("q1", 1, "user", "Short one", { turnId: String(server.sent[0]!.turnId) }),
+        message("a1", 2, "assistant", "Part", { interrupted: "stopped" }),
+      ] });
+      await user.click(button("Stop"));
+      expect(await screen.findByText(/Reply interrupted/, undefined, { timeout: 3_000 })).toBeVisible();
+      expect(stream.left()).toBe(true);
+    } finally {
+      timers.restore();
+    }
   });
 
   it("keeps a reply that could not be saved until its owner restores the chat", async () => {
@@ -687,7 +736,7 @@ describe("when turns are paused", () => {
     await send(stream, { type: "done", message: "Only here.", persisted: false });
     expect(await screen.findByText("Only here.")).toBeVisible();
     expect(box()).toBeDisabled();
-    await userEvent.click(button("Restore saved chat"));
+    await user.click(button("Restore saved chat"));
     await waitFor(() => expect(box()).toBeEnabled());
     expect(screen.queryByText("Only here.")).toBeNull();
   });
@@ -699,7 +748,7 @@ describe("older replies with turns on", () => {
     let stream!: TestStream;
     server.onChat = (_body, signal) => (stream = openStream(signal)).response;
     open();
-    await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    await user.click(await screen.findByRole("button", { name: "Continue" }));
     await waitFor(() => expect(server.sent).toEqual([{ threadId: ids.thread, continue: true, stream: true }]));
     const stored = [message("a", 2, "assistant", "Half way. All the way.")];
     server.chat({ messages: [question, ...stored] });
@@ -717,7 +766,7 @@ describe("older replies with turns on", () => {
     }] as never })] });
     server.onChat = () => json({ error: "This request expired.", code: "x" }, 409);
     open();
-    await userEvent.click(await screen.findByRole("button", { name: /^Approve/ }));
+    await user.click(await screen.findByRole("button", { name: /^Approve/ }));
     await waitFor(() => expect(server.sent).toEqual([{ threadId: ids.thread, approval: { approvalId: "ap", approved: true }, stream: true }]));
     expect(await screen.findByText("This request expired.")).toBeVisible();
   });
@@ -737,7 +786,7 @@ describe("moving between the two saved-chat panels", () => {
     const page = open();
     await waitFor(() => expect(box()).toBeEnabled());
     expect(button("Send message")).toBeVisible();
-    await userEvent.type(box(), "Typed early");
+    await user.type(box(), "Typed early");
     const before = box();
     state.usage = withTurns();
     page.again();
@@ -746,7 +795,7 @@ describe("moving between the two saved-chat panels", () => {
     await waitFor(() => expect(box()).not.toBe(before));
     await waitFor(() => expect(box()).toHaveValue("Typed early"));
     acceptNext();
-    await userEvent.type(box(), "{Enter}");
+    await user.type(box(), "{Enter}");
     await waitFor(() => expect(server.sent[0]).toMatchObject({ protocol: 2, messages: [{ content: "Typed early" }] }));
   });
 
@@ -800,7 +849,7 @@ describe("moving between the two saved-chat panels", () => {
             });
       await ask("Asked at once");
       await waitFor(() => expect(server.sent).toHaveLength(1));
-      await userEvent.type(box(), "And one more thing");
+      await user.type(box(), "And one more thing");
       state.usage = withTurns();
       // Any change of its props lets the panel read the new answer.
       page.again({ onScreen: false });
@@ -816,7 +865,7 @@ describe("moving between the two saved-chat panels", () => {
       refuseOld(accepts);
       const { container } = open(null, { focusContract: { contractId: ids.contract, title: "Lease" }, focusDraft: null });
       await waitFor(() => expect(box()).toBeEnabled());
-      await userEvent.upload(
+      await user.upload(
         container.querySelector<HTMLInputElement>('input[type="file"]')!,
         new File(["terms"], "terms.txt", { type: "text/plain" }),
       );
@@ -976,25 +1025,30 @@ describe("what its owner has seen", () => {
   });
 
   it("waits until the end of the reply is scrolled into view", async () => {
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    let below = 400;
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-      // The list of messages goes on below the box that scrolls it.
-      const list = this.querySelector(":scope > [data-message-id]");
-      return new DOMRect(0, 0, 600, list ? 500 + below : 500);
-    });
-    ended(run(8));
-    open();
-    expect(await screen.findByText("Done.")).toBeInTheDocument();
-    await act(() => new Promise((done) => setTimeout(done, 400)));
-    expect(server.seen).toEqual([]);
-    const scroll = () => act(async () => void document.querySelector("[data-message-id]")!.parentElement!.parentElement!.dispatchEvent(new Event("scroll")));
-    below = 200;
-    await scroll();
-    expect(server.seen).toEqual([]);
-    below = 0;
-    await scroll();
-    expect(server.seen).toEqual([{ threadId: ids.thread, runId: run(8), showing: "reply" }]);
+    const timers = shortenDelays(250);
+    try {
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      let below = 400;
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        // The list of messages goes on below the box that scrolls it.
+        const list = this.querySelector(":scope > [data-message-id]");
+        return new DOMRect(0, 0, 600, list ? 500 + below : 500);
+      });
+      ended(run(8));
+      open();
+      expect(await screen.findByText("Done.")).toBeInTheDocument();
+      await act(() => timers.sleep(50));
+      expect(server.seen).toEqual([]);
+      const scroll = () => act(async () => void document.querySelector("[data-message-id]")!.parentElement!.parentElement!.dispatchEvent(new Event("scroll")));
+      below = 200;
+      await scroll();
+      expect(server.seen).toEqual([]);
+      below = 0;
+      await scroll();
+      expect(server.seen).toEqual([{ threadId: ids.thread, runId: run(8), showing: "reply" }]);
+    } finally {
+      timers.restore();
+    }
   });
 
   it("reports each thing a live reply asks, but not its work", async () => {

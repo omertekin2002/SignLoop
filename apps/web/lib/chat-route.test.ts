@@ -444,7 +444,7 @@ describe.each([false, true])("automatic chat titles (stream=%s)", (stream) => {
     try {
       getChatTurnByTurnId.mockResolvedValue(null);
       const WARM_UPS = 2;
-      const PAIRS = 100;
+      const PAIRS = process.env.SIGNLOOP_BENCH === "1" ? 100 : 10;
       // times[0] legacy (no task field), times[1] automatic; index i of each is one pair.
       const times: number[][] = [[], []];
       for (let i = 0; i < WARM_UPS + PAIRS; i++) {
@@ -471,7 +471,7 @@ describe.each([false, true])("automatic chat titles (stream=%s)", (stream) => {
       };
       const [legacy, auto] = times.map(median) as [number, number];
       const difference = median(times[1]!.map((ms, i) => ms - times[0]![i]!));
-      console.info("Short chat median milliseconds to first delta (100 paired synthetic turns)", {
+      console.info(`Short chat median milliseconds to first delta (${PAIRS} paired synthetic turns)`, {
         legacy: legacy.toFixed(3), auto: auto.toFixed(3), pairedDifference: difference.toFixed(3),
       });
       // Automatic routing may add the local rule to a short turn and nothing that costs time:
@@ -505,7 +505,7 @@ describe.each([false, true])("automatic chat titles (stream=%s)", (stream) => {
       yield { type: "done", reply };
     });
     try {
-      const PAIRS = 50;
+      const PAIRS = process.env.SIGNLOOP_BENCH === "1" ? 50 : 8;
       const times: number[][] = [[], []];
       for (let pair = 0; pair < PAIRS + 2; pair++)
         for (const turn of pair % 2 ? [0, 1] : [1, 0]) {

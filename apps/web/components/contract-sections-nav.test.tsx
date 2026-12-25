@@ -359,7 +359,7 @@ describe("ContractSectionsNav", () => {
   });
 
   it("adds Your side when a party is chosen, and moves focus to the section a link names", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderSample();
     await user.click(screen.getByRole("radio", { name: CLIENT }));
     expect(hrefs()).toContain("#your-side");

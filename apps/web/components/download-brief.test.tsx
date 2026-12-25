@@ -98,7 +98,7 @@ describe("useDownloadBrief", () => {
   });
 
   it("downloads a Markdown brief built in the browser, without a network request", async () => {
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
     render(<DownloadBriefButton contract={CONTRACT} analysis={ANALYSIS} />);
 
     await user.click(screen.getByRole("button", BUTTON));
@@ -123,7 +123,7 @@ describe("useDownloadBrief", () => {
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:brief");
   });
   it("downloads a sample brief under a sample filename, marked as a fictional sample", async () => {
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
     render(
       <DownloadBriefButton contract={CONTRACT} analysis={ANALYSIS} party="The Member" sample />,
     );
@@ -143,7 +143,7 @@ describe("useDownloadBrief", () => {
   });
 
   it("adds the person's decisions under Your decisions, and leaves them out without them", async () => {
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
     const analysis = {
       ...ANALYSIS,
       resultJson: {
@@ -200,7 +200,7 @@ describe("useDownloadBrief", () => {
   });
 
   it("adds Changes from the earlier draft with a comparison, and leaves it out without one", async () => {
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const user = userEvent.setup({ delay: null, advanceTimers: vi.advanceTimersByTime });
     const side = (contractId: string) => ({
       contractId,
       analysisId: `analysis-${contractId.slice(0, 4)}`,

@@ -91,7 +91,7 @@ beforeEach(() => {
 
 describe("chat search", () => {
   it("searches saved chats after typing pauses, with a count", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(
       page([
         { id: "a", title: "Lease renewal questions" },
@@ -130,7 +130,7 @@ describe("chat search", () => {
   });
 
   it("shows a searching state while the first page loads", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     let finish!: (value: { data: Page }) => void;
     mocks.get.mockImplementation(
       () =>
@@ -158,7 +158,7 @@ describe("chat search", () => {
   });
 
   it("says when exactly one chat matches, and opens it when selected", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSelect = vi.fn();
     mocks.get.mockResolvedValue(page([{ id: "a", title: "Vendor terms" }]));
     renderWithClient(<Harness onSelect={onSelect} />);
@@ -178,7 +178,7 @@ describe("chat search", () => {
   });
 
   it("shows a distinct no-match state whose Clear search restores the list", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(page([]));
     renderWithClient(<Harness />);
 
@@ -209,7 +209,7 @@ describe("chat search", () => {
   });
 
   it("clears from the field with Escape", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(page([]));
     renderWithClient(<Harness />);
 
@@ -223,7 +223,7 @@ describe("chat search", () => {
   });
 
   it("shows the load-error state with a retry instead of an empty result", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockRejectedValueOnce(new Error("offline"));
     renderWithClient(<Harness />);
 
@@ -246,7 +246,7 @@ describe("chat search", () => {
   });
 
   it("pages through more than 50 results with Load more", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const rows = Array.from({ length: 55 }, (_, index) => ({
       id: `t${index}`,
       title: `Deal ${index}`,
@@ -292,7 +292,7 @@ describe("chat search", () => {
   });
 
   it("refreshes an open search when a new or retitled chat refreshes the list", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(page([{ id: "a", title: "Lease draft" }]));
     const client = renderWithClient(<Harness />);
 
@@ -322,7 +322,7 @@ describe("chat search", () => {
   });
 
   it("restarts a search that is still loading when the list refreshes, without an empty state in between", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     // The first search request is sent before the new chat exists and is answered late, without it.
     let answerEarlierSearch!: (value: { data: Page }) => void;
     let searches = 0;
@@ -377,7 +377,7 @@ describe("chat search", () => {
   });
 
   it("drops a deleted chat from an open search when the list is invalidated", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(
       page([
         { id: "a", title: "Lease draft" },
@@ -408,7 +408,7 @@ describe("chat search", () => {
   });
 
   it("labels a chat matched in the owner's message or in the answer, with the search highlighted", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onSelect = vi.fn();
     mocks.get.mockResolvedValue(
       page([

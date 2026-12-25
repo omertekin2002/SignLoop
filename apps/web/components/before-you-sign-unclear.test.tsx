@@ -222,7 +222,7 @@ describe("BeforeYouSign Unclear attributions", () => {
       "View quotation of exit right 1 (Before you sign)",
     ]);
 
-    await userEvent.click(buttons[2]!);
+    await userEvent.setup({ delay: null }).click(buttons[2]!);
     const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
     expect(
       within(dialog).getByRole("region", { name: "Source passage" }).querySelector("mark"),
@@ -257,7 +257,7 @@ describe("BeforeYouSign Unclear attributions", () => {
   });
 
   it("records, edits and removes a decision on an Unclear item by its unclear key", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const fetchMock = vi.fn().mockResolvedValueOnce(json({ decisions: [] }));
     vi.stubGlobal("fetch", fetchMock);
     const region = renderCard({ analysisId: ANALYSIS_ID });
@@ -437,7 +437,7 @@ describe("BeforeYouSign Unclear attributions", () => {
     });
 
     it("opens a labelled, editable draft quoting the clause and naming the parties", async () => {
-      const user = userEvent.setup();
+      const user = userEvent.setup({ delay: null });
       const region = renderCard();
       await user.click(disclosure(region));
       expect(disclosure(region)).toHaveAttribute("aria-expanded", "true");
@@ -464,7 +464,7 @@ describe("BeforeYouSign Unclear attributions", () => {
     });
 
     it("copies the subject and the edited body, and says so", async () => {
-      const user = userEvent.setup();
+      const user = userEvent.setup({ delay: null });
       const region = renderCard();
       await user.click(disclosure(region));
       const item = exitItem(region);
@@ -489,7 +489,7 @@ describe("BeforeYouSign Unclear attributions", () => {
     });
 
     it("shows an error when the clipboard refuses", async () => {
-      const user = userEvent.setup();
+      const user = userEvent.setup({ delay: null });
       vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(new Error("denied"));
       mocks.toastError.mockReset();
       const region = renderCard();
@@ -502,7 +502,7 @@ describe("BeforeYouSign Unclear attributions", () => {
     });
 
     it("is the same whatever decision is recorded on the item", async () => {
-      const user = userEvent.setup();
+      const user = userEvent.setup({ delay: null });
       vi.stubGlobal(
         "fetch",
         vi.fn().mockResolvedValue(json({ decisions: [stored({ reason: "The Client holds it." })] })),

@@ -66,7 +66,7 @@ const settings = (
 
 function renderCard(search = "") {
   window.history.replaceState(null, "", `/settings${search}`);
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });

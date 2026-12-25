@@ -31,7 +31,7 @@ it("shows the page in a sealed frame that can only ask for a height", async () =
   expect(box.style.height).toBe("421px");
   await say(box.contentWindow, { signloopVisual: 1, type: "height", height: 1e9 });
   expect(box.style.height).toBe("1600px");
-  await userEvent.click(screen.getByRole("button", { name: "In words" }));
+  await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "In words" }));
   expect(screen.getByText(page.description)).toBeVisible();
 });
 
@@ -55,7 +55,7 @@ it("does not start a page by itself again that never finished loading", async ()
   expect(await screen.findByText(/didn’t finish loading last time/)).toBeVisible();
   await waitFor(() => expect(fetch).toHaveBeenCalled());
   expect(screen.queryByTitle(visual.title)).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Show it" }));
+  await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Show it" }));
   await say((await frame()).contentWindow, { signloopVisual: 1, type: "ready" });
   expect(sessionStorage.length).toBe(0);
 });

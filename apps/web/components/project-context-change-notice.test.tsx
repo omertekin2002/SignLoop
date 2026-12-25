@@ -7,7 +7,7 @@ const CHANGE = { added: 1, removed: [{ id: "doc-1", title: "Old brief" }] };
 
 describe("ProjectContextChangeNotice", () => {
   it("says what changed and re-runs the analysis from its button", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const onRerun = vi.fn();
     render(
       <ProjectContextChangeNotice

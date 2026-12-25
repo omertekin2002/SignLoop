@@ -93,7 +93,7 @@ beforeEach(() => mocks.get.mockReset());
 
 describe("contract title search", () => {
   it("searches after typing pauses and names the project of each result", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(
       page([
         {
@@ -127,7 +127,7 @@ describe("contract title search", () => {
   });
 
   it("accepts a search of 200 emoji, the longest the API takes, and cuts a longer one", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(page([]));
     renderHarness();
 
@@ -146,7 +146,7 @@ describe("contract title search", () => {
   });
 
   it("keeps all of a 200-character search pasted after a space, which the API accepts once trimmed", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(page([]));
     renderHarness();
 
@@ -164,7 +164,7 @@ describe("contract title search", () => {
   });
 
   it("shows a distinct no-match state whose Clear search restores the list", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(page([]));
     renderHarness();
 
@@ -196,7 +196,7 @@ describe("contract title search", () => {
   });
 
   it("clears from the field with Escape", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockResolvedValue(page([]));
     renderHarness();
 
@@ -210,7 +210,7 @@ describe("contract title search", () => {
   });
 
   it("shows the load-error state with a retry instead of an empty result", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     mocks.get.mockRejectedValueOnce(new Error("offline"));
     renderHarness();
 
@@ -231,7 +231,7 @@ describe("contract title search", () => {
   });
 
   it("pages through more than 50 results with Load more", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const rows = Array.from({ length: 55 }, (_, index) => ({
       id: `c${index}`,
       title: `Lease ${index}`,

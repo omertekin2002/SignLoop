@@ -176,7 +176,7 @@ describe("resuming a batch of approvals", () => {
     const key = ["contract-notes", first.toLowerCase()];
     client.setQueryData(key, { openQuestions: "Old note" });
     client.setQueryData(["contract", second], { title: "Second contract" });
-    await userEvent.click(await screen.findByRole("button", { name: "Deny" }));
+    await userEvent.setup({ delay: null }).click(await screen.findByRole("button", { name: "Deny" }));
     await screen.findByText(text);
     expect(chatRequests).toEqual([
       {
@@ -211,7 +211,7 @@ describe("a reply paused because it ran out of time", () => {
         mode: "chat",
       });
     renderThread();
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       await screen.findByRole("button", { name: "Continue" }),
     );
     const restore = await screen.findByRole("button", {
@@ -221,7 +221,7 @@ describe("a reply paused because it ran out of time", () => {
     expect(
       screen.queryByRole("button", { name: "Continue" }),
     ).not.toBeInTheDocument();
-    await userEvent.click(restore);
+    await userEvent.setup({ delay: null }).click(restore);
     expect(
       await screen.findByRole("button", { name: "Continue" }),
     ).toBeEnabled();
@@ -265,7 +265,7 @@ describe("a reply paused because it ran out of time", () => {
     expect(plan).toHaveTextContent("1 of 3 done");
     expect(plan).toHaveTextContent("Check the renewal notice");
 
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(notice).getByRole("button", { name: "Continue" }),
     );
 
@@ -301,7 +301,7 @@ describe("a reply paused because it ran out of time", () => {
     const notice = (await screen.findByText(/Paused: out of time\./)).closest(
       "[role=status]",
     ) as HTMLElement;
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(notice).getByRole("button", { name: "Continue" }),
     );
 

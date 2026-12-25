@@ -45,7 +45,7 @@ function setup(overrides: Partial<Props> = {}) {
     usage: null,
     ...overrides,
   };
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   const view = render(
     <main>
       <ContractHeaderActions {...props} />

@@ -162,7 +162,7 @@ describe("choosing background work", () => {
     const copy = vi.fn();
     const text = "Create a PDF and a TXT.";
     enrolled = true;
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const temporary = renderPanel({ temporary: true, onCopyDraft: copy });
     await user.type(composer(), text);
     expect(screen.queryByRole("combobox", { name: "Reply mode" })).toBeNull();
@@ -195,7 +195,7 @@ describe("choosing background work", () => {
       if (saves.length === 1) throw Error("Response lost");
       return respond({ data: { id: payload.promotionId } }, 201);
     }));
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const view = renderPanel({ temporary: true, onCopyDraft: copy, onPromotedThread: promoted });
     await user.type(composer(), "First question");
     await user.click(screen.getByRole("button", { name: "Send message" }));
@@ -246,7 +246,7 @@ describe("choosing background work", () => {
       });
     }));
     const props = { temporary: true, onCopyDraft: vi.fn(), onPromotedThread: vi.fn() };
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const view = renderPanel(props);
     await user.type(composer(), "First question");
     await user.click(screen.getByRole("button", { name: "Send message" }));
@@ -268,7 +268,7 @@ describe("choosing background work", () => {
     enrolled = true;
     usageTasks = { automatic: false, paused: "closed" };
     renderPanel({ temporary: true, onCopyDraft: vi.fn(), onPromotedThread: vi.fn() });
-    await userEvent.setup().type(composer(), "Create a PDF and a TXT.");
+    await userEvent.setup({ delay: null }).type(composer(), "Create a PDF and a TXT.");
     expect(screen.queryByRole("button", { name: "Copy to saved chat" })).toBeNull();
     expect(screen.queryByText("Background task options")).toBeNull();
   });
@@ -278,7 +278,7 @@ describe("choosing background work", () => {
     usageTasks = { automatic: false };
     const copy = vi.fn();
     const move = vi.fn();
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderPanel({ temporary: true, onCopyDraft: copy, onPromotedThread: move });
     expect(screen.queryByText("Background task options")).toBeNull();
     await user.type(composer(), "First question");
@@ -312,7 +312,7 @@ describe("choosing background work", () => {
   ])("offers only quick replies in a contract chat while starts are paused (%s)", async (paused, caption) => {
     enrolled = true;
     usageTasks = { automatic: true, contracts: true, paused };
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderPanel({ focusContract: { contractId, title: "Office lease" } });
     await waitFor(() => expect(composer()).toHaveValue(contractChatDraft("Office lease")));
     expect(screen.getByText(caption)).toBeInTheDocument();
@@ -336,7 +336,7 @@ describe("a new saved chat about a contract", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(requests).toEqual([]);
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.type(composer(), "can I end it early?");
     await user.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -363,7 +363,7 @@ describe("a new saved chat about a contract", () => {
     );
 
     await waitFor(() => expect(composer()).toHaveValue(contractChatDraft("Office lease")));
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.type(composer(), "can I end it early?");
     await user.click(screen.getByRole("button", { name: "Send message" }));
     await screen.findByText("Clause 9 allows it.");
@@ -441,7 +441,7 @@ describe("a new saved chat about a contract", () => {
     );
 
     await waitFor(() => expect(composer()).toHaveValue(contractChatDraft("Office lease")));
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.type(composer(), "stop early");
     await user.click(screen.getByRole("button", { name: "Send message" }));
     await user.click(await screen.findByRole("button", { name: "Cancel generation" }));
@@ -466,7 +466,7 @@ describe("a new saved chat about a contract", () => {
   it("leaves a draft the user already started alone", async () => {
     const view = renderPanel({ focusContract: { contractId } });
     await waitFor(() => expect(composer()).toBeEnabled());
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.type(composer(), "My own words");
     view.rerenderPanel({ focusContract: { contractId, title: "Office lease" } });
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -480,7 +480,7 @@ describe("a new saved chat about a contract", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(composer()).toHaveValue("");
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.type(composer(), "Hello");
     await user.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(chatPosts()).toHaveLength(1));
@@ -511,7 +511,7 @@ describe("a new saved chat about a contract", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(requests).toEqual([]);
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(chatPosts()).toHaveLength(1));
     expect(chatPosts()[0]!.body).toMatchObject({
@@ -560,7 +560,7 @@ describe("a reloaded saved chat about a contract", () => {
     // A reloaded thread gets no draft.
     expect(composer()).toHaveValue("");
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.type(composer(), "And the deposit?");
     await user.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(chatPosts()).toHaveLength(1));
@@ -586,7 +586,7 @@ describe("a reloaded saved chat about a contract", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /lease/i })).not.toBeInTheDocument();
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.type(composer(), "Anything else?");
     await user.click(screen.getByRole("button", { name: "Send message" }));
     await waitFor(() => expect(chatPosts()).toHaveLength(1));
@@ -646,7 +646,7 @@ describe("quotation checks under a reply about a contract", () => {
     renderPanel({ focusContract: { contractId, title: "Office lease" } });
     await waitFor(() => expect(composer()).toHaveValue(contractChatDraft("Office lease")));
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.type(composer(), "can I end it early?");
     await user.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -659,7 +659,7 @@ describe("quotation checks under a reply about a contract", () => {
     renderPanel({ focusContract: { contractId, title: "Office lease" } });
     await waitFor(() => expect(composer()).toHaveValue(contractChatDraft("Office lease")));
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.type(composer(), "hello");
     await user.click(screen.getByRole("button", { name: "Send message" }));
 
@@ -691,7 +691,7 @@ describe("quotation checks under a reply about a contract", () => {
     renderPanel({ focusContract: { contractId, title: "Office lease" } });
     await waitFor(() => expect(composer()).toHaveValue(contractChatDraft("Office lease")));
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.type(composer(), "what is the notice period?");
     await user.click(screen.getByRole("button", { name: "Send message" }));
 

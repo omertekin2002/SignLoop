@@ -149,7 +149,7 @@ describe("browser captures in a task", () => {
     );
     expect(screen.queryByText(/Observed/)).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: /Task details/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /Task details/ }));
 
     const card = screen.getByRole("region", { name: "Background task" });
     const items = within(card).getAllByRole("listitem");
@@ -186,7 +186,7 @@ describe("browser captures in a task", () => {
     // Nothing private is fetched until the owner opens the disclosure.
     expect(readTask).not.toHaveBeenCalled();
 
-    await userEvent.click(screen.getByText("Browser captures"));
+    await userEvent.setup({ delay: null }).click(screen.getByText("Browser captures"));
 
     const download = await screen.findByRole("link", {
       name: "Download screenshot of Pricing",
@@ -231,7 +231,7 @@ describe("browser captures in a task", () => {
     // One disclosure and one snapshot read serve both.
     expect(screen.queryByText("Browser captures")).not.toBeInTheDocument();
 
-    await userEvent.click(screen.getByText("Recent code runs"));
+    await userEvent.setup({ delay: null }).click(screen.getByText("Recent code runs"));
 
     const download = await screen.findByRole("link", {
       name: "Download screenshot of Pricing",
@@ -254,7 +254,7 @@ describe("browser captures in a task", () => {
       jobs: [],
     });
     render(<MessageCodeRuns />);
-    await userEvent.click(screen.getByText("Recent code runs"));
+    await userEvent.setup({ delay: null }).click(screen.getByText("Recent code runs"));
     await waitFor(() =>
       expect(
         screen.getByText("No code ran during this task."),
@@ -353,7 +353,7 @@ describe("browser captures in a task", () => {
     it("lists the steps in order and the address only when it differs from the page, in the task details", async () => {
       showTask({ ...task, sources: session });
       render(taskCard());
-      await userEvent.click(
+      await userEvent.setup({ delay: null }).click(
         screen.getByRole("button", { name: /Task details/ }),
       );
       const card = screen.getByRole("region", { name: "Background task" });
@@ -380,7 +380,7 @@ describe("browser captures in a task", () => {
         sources: session,
       });
       render(<MessageCodeRuns />);
-      await userEvent.click(screen.getByText("Browser captures"));
+      await userEvent.setup({ delay: null }).click(screen.getByText("Browser captures"));
       await screen.findByRole("link", {
         name: "Download screenshot of Billing FAQ",
       });
@@ -566,7 +566,7 @@ describe("approvals in a task", () => {
       screen.getByText(/^1 of 2 answered/, { selector: "[role=status]" }),
     ).toBeInTheDocument();
 
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Deny change 2 of 2" }),
     );
     expect(submit).toHaveBeenCalledTimes(1);
@@ -585,7 +585,7 @@ describe("approvals in a task", () => {
     showTask(waiting, submit);
     const view = render(taskCard());
 
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Approve change 1 of 2" }),
     );
     expect(submit).toHaveBeenCalledWith({
@@ -624,7 +624,7 @@ describe("approvals in a task", () => {
       }),
     ).toHaveFocus();
 
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Approve change 2 of 2" }),
     );
     await act(async () => settle(true));
@@ -652,7 +652,7 @@ describe("approvals in a task", () => {
     const approve = screen.getByRole("button", {
       name: "Approve change 2 of 2",
     });
-    await userEvent.click(approve);
+    await userEvent.setup({ delay: null }).click(approve);
     expect(submit).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(approve).toBeEnabled());
     showTask({ ...waiting, version: 4 }, submit);
@@ -700,7 +700,7 @@ describe("approvals in a task", () => {
     expect(
       screen.getByRole("group", { name: "2 changes need your approval" }),
     ).not.toHaveTextContent("doesn't sign the contract");
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(unknown).getByRole("button", { name: "Deny change 2 of 2" }),
     );
     expect(submit).toHaveBeenCalledWith({
@@ -713,7 +713,7 @@ describe("approvals in a task", () => {
   it("tells the owner that changing direction sets pending approvals aside", async () => {
     showTask(waiting);
     render(taskCard());
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Change direction" }),
     );
     expect(
@@ -733,7 +733,7 @@ describe("approvals in a task", () => {
       screen.getByRole("button", { name: /^Needs your input/ }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("group")).not.toBeInTheDocument();
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Answer question" }),
     );
     expect(
@@ -942,7 +942,7 @@ describe("calendar invitation approvals", () => {
     showTask(inviting, submit);
     const view = render(taskCard());
 
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Send invitation" }),
     );
     expect(submit).toHaveBeenCalledTimes(1);
@@ -999,7 +999,7 @@ describe("calendar invitation approvals", () => {
       vi.fn(() => new Promise<boolean>(() => {})),
     );
     render(taskCard());
-    await userEvent.click(screen.getByRole("button", { name: "Deny" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Deny" }));
     expect(submit).toHaveBeenCalledWith({
       type: "approval",
       operationId: invitation.operationId,
@@ -1015,7 +1015,7 @@ describe("calendar invitation approvals", () => {
     const submit = showTask(inviting, vi.fn().mockResolvedValue(false));
     const view = render(taskCard());
     const send = screen.getByRole("button", { name: "Send invitation" });
-    await userEvent.click(send);
+    await userEvent.setup({ delay: null }).click(send);
     expect(submit).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(send).toBeEnabled());
     showTask({ ...inviting, version: 4 }, submit);
@@ -1083,7 +1083,7 @@ describe("calendar invitation approvals", () => {
     expect(
       within(group).queryByRole("button", { name: /Send invitation|Approve/ }),
     ).not.toBeInTheDocument();
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(unknown).getByRole("button", { name: "Deny" }),
     );
     expect(submit).toHaveBeenCalledWith({
@@ -1137,7 +1137,7 @@ describe("calendar invitation approvals", () => {
       name: "A change this page can't show",
     });
     expect(within(unknown).getAllByRole("button")).toHaveLength(1);
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(unknown).getByRole("button", { name: "Deny" }),
     );
     expect(submit).toHaveBeenCalledWith({
@@ -1392,27 +1392,27 @@ describe("an approved invitation being sent", () => {
     });
     showTask(sending, submit);
     view.current = render(taskCard());
-    await userEvent.click(screen.getByRole("button", { name: "Queue next" }));
-    await userEvent.type(
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Queue next" }));
+    await userEvent.setup({ delay: null }).type(
       screen.getByRole("textbox", { name: "Next task · uses one request and the same time limit" }),
       "Send the notes afterwards.",
     );
-    await userEvent.click(screen.getByRole("button", { name: /Add to queue/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /Add to queue/ }));
     expect(submit).toHaveBeenCalledWith({ type: "queue_next", text: "Send the notes afterwards." });
     expect(screen.queryByRole("button", { name: /Queue next|Change direction/ })).not.toBeInTheDocument();
-    expect(screen.getByText(sending.message)).toHaveFocus();
+    await waitFor(() => expect(screen.getByText(sending.message)).toHaveFocus());
   });
 
   it("shows the send as in progress and offers no change of direction from then on", async () => {
     const submit = showTask(approved);
     const view = render(taskCard());
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Change direction" }),
     );
     const update = screen.getByRole("textbox", {
       name: "Update the current task",
     });
-    await userEvent.type(update, "Move it to Thursday");
+    await userEvent.setup({ delay: null }).type(update, "Move it to Thursday");
     expect(update).toHaveFocus();
 
     showTask(sending, submit);
@@ -1472,7 +1472,7 @@ describe("an approved invitation being sent", () => {
   it("closes an open update when the send starts without moving focus held elsewhere", async () => {
     const submit = showTask(approved);
     const view = render(taskCard());
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Change direction" }),
     );
     const stop = screen.getByRole("button", { name: "Stop" });
@@ -1554,7 +1554,7 @@ describe("an approved invitation being sent", () => {
         name: /Change direction|Answer question|Check Google Calendar/,
       }),
     ).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Resume" }));
     expect(submit).toHaveBeenCalledWith({ type: "resume" });
   });
 
@@ -1565,7 +1565,7 @@ describe("an approved invitation being sent", () => {
       effects: [unknownSend],
     });
     render(taskCard());
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Check Google Calendar" }),
     );
     expect(submit).toHaveBeenCalledTimes(1);
@@ -1653,7 +1653,7 @@ describe("a task whose invitation was sent, declined or refused", () => {
       screen.queryByRole("button", { name: /Change direction/ }),
     ).not.toBeInTheDocument();
     expect(screen.getByText(sentNote)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Resume" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Resume" }));
     expect(submit).toHaveBeenCalledWith({ type: "resume" });
   });
 
@@ -1707,14 +1707,14 @@ describe("a task whose invitation was sent, declined or refused", () => {
   it("closes an update left open when the owner declines the invitation, and moves its focus to progress", async () => {
     const submit = showTask(inviting);
     const view = render(taskCard());
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Change direction" }),
     );
-    await userEvent.type(
+    await userEvent.setup({ delay: null }).type(
       screen.getByRole("textbox", { name: "Update the current task" }),
       "Move it to Thursday",
     );
-    await userEvent.click(screen.getByRole("button", { name: "Deny" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Deny" }));
     expect(submit).toHaveBeenCalledWith({
       type: "approval",
       operationId: invitation.operationId,
@@ -1744,7 +1744,7 @@ describe("a calendar task's slot and guests", () => {
     input: { ...task.input, text: "Contract review call.", calendar },
   });
   const openDetails = async () => {
-    await userEvent.click(screen.getByRole("button", { name: /Task details/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /Task details/ }));
     return screen.getByRole("heading", { name: "Calendar" }).parentElement!;
   };
 
@@ -1812,7 +1812,7 @@ describe("a calendar task's slot and guests", () => {
   it("adds no calendar details to a task without calendar access", async () => {
     showTask(task);
     render(taskCard());
-    await userEvent.click(screen.getByRole("button", { name: /Task details/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /Task details/ }));
     expect(screen.getByRole("heading", { name: "Your request" })).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: "Calendar" }),
@@ -1880,7 +1880,7 @@ describe("updating a calendar task", () => {
     async (_, snapshot, trigger, field, note) => {
       showTask(snapshot);
       render(taskCard());
-      await userEvent.click(screen.getByRole("button", { name: trigger }));
+      await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: trigger }));
       expect(
         screen.getByRole("textbox", { name: field }),
       ).toHaveAccessibleDescription(note);
@@ -1915,7 +1915,7 @@ describe("queuing the next task", () => {
       },
     });
     render(taskCard());
-    await userEvent.click(screen.getByRole("button", { name: "Queue next" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Queue next" }));
     expect(
       screen.getByRole("textbox", { name: nextTask }),
     ).toHaveAccessibleDescription("A queued task starts without calendar access.");
@@ -1924,7 +1924,7 @@ describe("queuing the next task", () => {
   it("adds no calendar note to the next task of a task without calendar access", async () => {
     showTask(task);
     render(taskCard());
-    await userEvent.click(screen.getByRole("button", { name: "Queue next" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Queue next" }));
     expect(
       screen.getByRole("textbox", { name: nextTask }),
     ).not.toHaveAccessibleDescription();

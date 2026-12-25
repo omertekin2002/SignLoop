@@ -99,9 +99,10 @@ function PrintBrief(props: BriefSource) {
 
 // The brief gives the analysis time in the viewer's local zone, so these tests set the zone instead
 // of inheriting the host's. Kiritimati (UTC+14) puts ANALYSIS.createdAt on the next calendar day,
-// which a run in UTC could not tell apart from formatting in UTC. Setting TZ changes the zone in
-// Vitest's default forks pool; a worker thread cannot change it, and the date assertion would fail.
+// which a run in UTC could not tell apart from formatting in UTC. Worker threads cannot change the
+// process timezone via TZ, so we also default Intl.DateTimeFormat's omitted timeZone to TIME_ZONE.
 const TIME_ZONE = "Pacific/Kiritimati";
+const RealDateTimeFormat = Intl.DateTimeFormat;
 
 function printedBrief(): HTMLElement {
   const articles = document.body.querySelectorAll<HTMLElement>(":scope > [data-print-brief]");
@@ -140,6 +141,15 @@ describe("usePrintBrief", () => {
     mocks.toast.error.mockClear();
     vi.stubGlobal("fetch", fetchMock);
     vi.stubGlobal("print", printMock);
+    vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (
+      locales?: Intl.LocalesArgument,
+      options?: Intl.DateTimeFormatOptions,
+    ) {
+      return new RealDateTimeFormat(locales, {
+        ...options,
+        timeZone: options?.timeZone ?? TIME_ZONE,
+      });
+    } as typeof Intl.DateTimeFormat);
   });
 
   afterEach(() => {
@@ -627,7 +637,7 @@ describe("usePrintBrief", () => {
   });
 
   it("opens the browser's print dialog without a network request", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} />);
 
     await user.click(screen.getByRole("button", BUTTON));
@@ -638,7 +648,7 @@ describe("usePrintBrief", () => {
   });
 
   it("has the latest brief in the article when the print dialog opens, from either print path", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const { rerender } = render(<PrintBrief contract={CONTRACT} analysis={ANALYSIS} />);
     await loadedBrief();
     let printed = "";

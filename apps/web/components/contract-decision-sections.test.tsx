@@ -243,7 +243,7 @@ describe("ContractDecisionSections project context used", () => {
   });
 
   it("loads collapsed behind its document count, keeping the note in view", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     render(
       <ContractSectionDisclosureProvider>
         <Sections result={{ project_context: PROJECT_CONTEXT }} />
@@ -438,7 +438,7 @@ describe("ContractDecisionSections against your project", () => {
     });
     renderCard({ project_differences: [PROPOSAL, FEE, DELIVERY] });
 
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       within(items()[1]!).getByRole("button", { name: /^View in contract/ }),
     );
     const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
@@ -472,7 +472,7 @@ describe("ContractDecisionSections against your project", () => {
   });
 
   it("loads collapsed behind its count, and opens from its toggle", async () => {
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     renderCard({ project_differences: [FEE, DELIVERY] }, { disclosure: true });
 
     const toggle = screen.getByRole("button", { name: `${TITLE}: 2 differences` });
@@ -645,7 +645,7 @@ describe("ContractDecisionSections fees", () => {
     // The payment amount's quotation is shown with the payment, never among the fees.
     expect(section("Fees").queryByText(/1,200 GBP/)).toBeNull();
 
-    await userEvent.click(within(second!).getByRole("button", view(1)));
+    await userEvent.setup({ delay: null }).click(within(second!).getByRole("button", view(1)));
     const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
     expect(
       await within(dialog).findByText("Quotation matched in the analyzed text. Highlighted below."),
@@ -785,7 +785,7 @@ describe("ContractDecisionSections obligations", () => {
     expect(card(OBLIGATIONS).queryByText("No verified quotation")).toBeNull();
     expect(section("Fees").getByText("No verified quotation")).toBeInTheDocument();
 
-    await userEvent.click(within(second!).getByRole("button", view(1)));
+    await userEvent.setup({ delay: null }).click(within(second!).getByRole("button", view(1)));
     const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
     expect(
       await within(dialog).findByText("Quotation matched in the analyzed text. Highlighted below."),
@@ -1941,7 +1941,7 @@ describe("ContractDecisionSections Your side", () => {
     ]) {
       expect(side.getByRole("button", { name })).toBeInTheDocument();
     }
-    await userEvent.click(side.getByRole("button", { name: "View quotation of the payment (Your side)" }));
+    await userEvent.setup({ delay: null }).click(side.getByRole("button", { name: "View quotation of the payment (Your side)" }));
     const dialog = await screen.findByRole("dialog", { name: "Extracted contract text" });
     expect(
       within(dialog).getByRole("region", { name: "Source passage" }).querySelector("mark"),

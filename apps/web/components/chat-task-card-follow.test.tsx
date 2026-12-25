@@ -216,7 +216,7 @@ describe("a task card following a calendar send", () => {
     // The claim commits before the owner presses Pause, ahead of its progress event.
     snapshot = claimed;
 
-    await userEvent.click(screen.getByRole("button", { name: "Pause" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Pause" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(unsettled);
     // The refusal re-reads the task, which now shows the send.
     expect(await screen.findByText(sendingMessage)).toBeInTheDocument();
@@ -236,16 +236,16 @@ describe("a task card following a calendar send", () => {
   it("tells the owner why a change of direction that raced the claim was refused, and closes the update", async () => {
     answer = () => json({ error: unsettled, code: "unsettled" }, 409);
     await showCard();
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Change direction" }),
     );
-    await userEvent.type(
+    await userEvent.setup({ delay: null }).type(
       screen.getByRole("textbox", { name: "Update the current task" }),
       retitle,
     );
     snapshot = claimed;
 
-    await userEvent.click(screen.getByRole("button", { name: /Apply change/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /Apply change/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent(unsettled);
     await waitFor(() =>
       expect(screen.queryByRole("textbox")).not.toBeInTheDocument(),
@@ -293,10 +293,10 @@ describe("a task card following a calendar send", () => {
     // The refusal was saved as a step, so the update carries an older version than the server's.
     answer = () => json({ error: stale, code: "stale" }, 409);
     await showCard();
-    await userEvent.click(
+    await userEvent.setup({ delay: null }).click(
       screen.getByRole("button", { name: "Change direction" }),
     );
-    await userEvent.type(
+    await userEvent.setup({ delay: null }).type(
       screen.getByRole("textbox", { name: "Update the current task" }),
       retitle,
     );
@@ -309,7 +309,7 @@ describe("a task card following a calendar send", () => {
       effects: [send("failed", busy)],
     };
 
-    await userEvent.click(screen.getByRole("button", { name: /Apply change/ }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: /Apply change/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent(stale);
     await waitFor(() =>
       expect(screen.queryByRole("textbox")).not.toBeInTheDocument(),

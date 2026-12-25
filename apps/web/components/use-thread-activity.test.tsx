@@ -147,7 +147,9 @@ it("asks when its window is chosen again, if the answer is over a minute old", a
 it("does not stop while something is being worked on, or soon after it ended", async () => {
   state = { threads: [{ id: "a", activity: "working" }], busy: true };
   const { result } = await open();
-  await wait(60 * 60_000);
+  await wait(30_000);
+  vi.setSystemTime(Date.now() + 60 * 60_000);
+  await wait(50_000);
   state = { threads: [{ id: "a", unread: true }], busy: false };
   await wait(10_005);
   expect(result.current!.of(chat("a"))).toEqual({ unread: true });

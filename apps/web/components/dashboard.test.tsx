@@ -117,7 +117,7 @@ async function openDashboard(
     defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
   }),
 ) {
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   render(
     <QueryClientProvider client={client}>
       <Dashboard />
@@ -146,7 +146,7 @@ it("opens an uploaded contract directly from the chat header", async () => {
     return page([]);
   });
   mocks.uploadContract.mockResolvedValue({ contractId: "new-contract" });
-  const user = userEvent.setup();
+  const user = userEvent.setup({ delay: null });
   render(
     <QueryClientProvider client={new QueryClient()}>
       <Dashboard />
@@ -702,7 +702,7 @@ describe("opening a chat about a contract", () => {
     });
     mocks.delete.mockResolvedValue({ data: { deleted: true } });
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
     });
@@ -740,7 +740,7 @@ describe("opening a chat about a contract", () => {
     renderFocused();
     await waitFor(() => expect(savedPanel()?.focusContract).toMatchObject({ contractId }));
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.click(screen.getByRole("button", { name: "Open sidebar" }));
     await user.click(screen.getByRole("button", { name: "New chat" }));
 
@@ -926,7 +926,7 @@ describe("asking about one Before you sign item", () => {
     renderAsk(latestId, "question-1");
     await waitFor(() => expect(typeof savedPanel()?.focusDraft).toBe("string"));
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.click(screen.getByRole("button", { name: "Open sidebar" }));
     await user.click(screen.getByRole("button", { name: "New chat" }));
 
@@ -1016,7 +1016,7 @@ describe("keeping the chat steady while the sidebar is used", () => {
       copiedDraft: { text, budget: 30 },
     });
     expect(temporaryPanel()).toMatchObject({ active: false, temporarySessionKey: 1 });
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.click(screen.getByRole("button", { name: "Open sidebar" }));
     await user.click(await screen.findByText("Lease renewal"));
     expect(savedPanel()?.selectedThreadId).toBe(renewal.id);
@@ -1061,7 +1061,7 @@ describe("keeping the chat steady while the sidebar is used", () => {
     );
     const focus = savedPanel()?.focusContract;
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ delay: null });
     await user.click(screen.getByRole("button", { name: "Open sidebar" }));
     expect(savedPanel()?.focusContract).toBe(focus);
   });
@@ -1351,7 +1351,7 @@ describe("what the chat list says about each chat", () => {
     state.threads.push({ id: "elsewhere", activity: "needs_you" });
     await act(() => client.invalidateQueries({ queryKey: ["chat-threads", "activity"] }));
     await waitFor(() => expect(document.title).toBe("(3) SignLoop"));
-    await userEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    await userEvent.setup({ delay: null }).click(screen.getByRole("button", { name: "Collapse sidebar" }));
     expect(screen.getByRole("button", { name: "Open sidebar. News in 3 chats" })).toBeVisible();
     cleanup();
     expect(document.title).toBe("SignLoop");
