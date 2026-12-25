@@ -49,3 +49,20 @@ it.each([
   }
   expect(get).toHaveBeenCalledTimes(4 + looks);
 });
+
+// setTimeout runs a delay over 2^31-1 ms at once, so a clock a month behind asked without a pause.
+it("does not ask over and over when this device's clock is far behind the server's", async () => {
+  vi.setSystemTime("2026-11-24T10:10:00.000Z");
+  get.mockImplementation(async () => ({
+    data: {
+      account: { limit: 30, used: 0, remaining: 30, concurrency: { limit: 4, inUse: 0 }, resetAt: "2026-12-24T11:00:00.000Z" },
+      service: "ok", shared: [],
+    },
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+  const { unmount } = renderHook(() => useUsage(), { wrapper });
+  await wait(1_000);
+  expect(get).toHaveBeenCalledTimes(1);
+  unmount();
+});
