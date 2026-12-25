@@ -32,12 +32,14 @@ export default [
     "coverage/**",
   ]),
   {
-    files: ["db/**/*.js", "scripts/**/*.mjs"],
+    files: ["db/**/*.{js,mjs}", "scripts/**/*.mjs"],
     languageOptions: {
       globals: {
         console: "readonly",
         fetch: "readonly",
         process: "readonly",
+        setTimeout: "readonly",
+        URL: "readonly",
       },
     },
   },
