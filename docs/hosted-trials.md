@@ -27,7 +27,7 @@ The start-up guard (`startupRefusal` in [config.ts](../apps/web/tests/hosted-tri
 
 1. The driver process itself has `--no-env-file` in `process.execArgv` and was invoked through the `trial:hosted` package script (`npm_lifecycle_event === "trial:hosted"`).
 2. On Linux, the parent process's `/proc/<ppid>/cmdline` is `bun --no-env-file run trial:hosted` (flag before `run`).
-3. No production-style variable (`POSTGRES_*`, `PGHOST|PGUSER|PGPASSWORD|PGDATABASE*`, `DATABASE_URL*`, `NEON_*`, `BLOB_READ_WRITE_TOKEN`, `BLOB_STORE_ID`, `VERCEL_OIDC_TOKEN`, `WORKOS_*`, `FIRECRAWL_API_KEY`, `JINA_API_KEY`, `CRON_SECRET`, `CHAT_TASK_*SECRET`, `CHAT_TOOL_APPROVAL_SECRET`, `PRIMARY_LLM_*`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `BRAVE_SEARCH_API_KEY`, `GOOGLE_CALENDAR_*`, `LANGFUSE_*`) and no variable declared in `apps/web/.env*` (other than `PATH`, `HOME`, `NODE_ENV`) is set in `process.env`.
+3. No production-style variable (`POSTGRES_*`, `PGHOST|PGUSER|PGPASSWORD|PGDATABASE*`, `DATABASE_URL*`, `NEON_*`, `BLOB_READ_WRITE_TOKEN`, `BLOB_STORE_ID`, `VERCEL_OIDC_TOKEN`, `WORKOS_*`, `FIRECRAWL_API_KEY`, `JINA_API_KEY`, `CRON_SECRET`, `CHAT_TASK_*SECRET`, `CHAT_TOOL_APPROVAL_SECRET`, `PRIMARY_LLM_*`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `BRAVE_SEARCH_API_KEY`, `TAVILY_API_KEY`, `GOOGLE_CALENDAR_*`, `LANGFUSE_*`) and no variable declared in `apps/web/.env*` (other than `PATH`, `HOME`, `NODE_ENV`) is set in `process.env`.
 
 Long blocks (such as `h3`, `h4`, `h10`, `l1`–`l4`, or `pi --watch`) should run under a user systemd unit so they survive terminal disconnects:
 

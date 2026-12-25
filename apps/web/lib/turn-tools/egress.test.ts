@@ -26,6 +26,7 @@ describe("what may be sent out", () => {
     for (const item of [
       request({ text: "Ada" }), page("https://a.example/x", { shown: true }),
       request({ tool: "http_get", text: "https://a.example/x.json", shown: true }),
+      request({ tool: "download_to_workspace", text: "https://a.example/x.csv", shown: true }),
     ]) {
       expect(decideOutbound({ ...item, hasPrivate: true }, false)).toBe("allow");
       expect(decideOutbound(item, true)).toBe("allow");
@@ -34,7 +35,7 @@ describe("what may be sent out", () => {
   it("asks about anything else that private material can shape", () => {
     for (const item of [
       image("a boat"), page("https://a.example/?q=1"),
-      request({ tool: "download_to_workspace", text: "https://a.example/x.csv", shown: true }),
+      request({ tool: "download_to_workspace", text: "https://a.example/x.csv" }),
     ]) {
       expect(decideOutbound({ ...item, hasPrivate: true }, false)).toBe("approve");
       expect(decideOutbound(item, true)).toBe("approve");
@@ -86,11 +87,10 @@ describe("what may be sent out", () => {
     expect(refused).toEqual(["https://a.example/x address", "https://a.example/y address"]);
     const asks = turnOutboundPolicy({ privateThread: false, mayDispatch: () => true, canAsk: true, redirected: new Set(["read_url https://a.example/x"]) });
     expect(asks(page("https://a.example/x"))).toBe("approve");
-    // With private material too, for search needs no approval there. A download would, so it asks at once.
+    // With private material too, for search needs no approval there.
     const priv = turnOutboundPolicy({ privateThread: true, mayDispatch: () => true, canAsk: true, redirected: new Set() });
     expect(priv(page("https://a.example/x"))).toEqual({ deny: SEARCH_FIRST_ERROR });
     expect(priv(page("https://a.example/x"))).toBe("approve");
-    expect(priv(request({ tool: "download_to_workspace", text: "https://a.example/x" }))).toBe("approve");
   });
   it("refuses long work that was not started, but not a request already approved", () => {
     const policy = turnOutboundPolicy({

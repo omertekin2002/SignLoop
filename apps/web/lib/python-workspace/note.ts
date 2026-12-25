@@ -18,7 +18,7 @@ export const pythonNote = (
   [
     `Run Python ${image.python} in this conversation's private workspace. Variables last between calls until Python restarts; the result says when it did.`,
     saved
-      ? "Files under /work are saved and survive a restart, except /work/scratch and /tmp."
+      ? "Files under /work are saved and survive a restart, except /work/scratch and /tmp, where view_image cannot see them either."
       : "Files disappear when Python restarts: nothing here is saved.",
     "A file the user attached is at /work/uploads/<its id> with its own file ending; workspace_files lists every path with its name. To use a contract's text, pass contract:<its id> in attach and read /work/contracts/<its id>.txt.",
     downloads

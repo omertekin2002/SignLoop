@@ -125,6 +125,35 @@ describe("searchWeb", () => {
     await expect(searchWeb("contract law", { config: noKey })).rejects.toThrow("firecrawl search failed");
   });
 
+  it("asks Tavily once the first service fails, not when it finds nothing, and reports the last failure", async () => {
+    configure({ BRAVE_SEARCH_API_KEY: "b" });
+    const both = { ...config, tavilyApiKey: "tvly-key" };
+    const answers: Record<string, () => Response> = {
+      "api.search.brave.com": () => json({}, 429),
+      "api.tavily.com": () => json({ results: [{ title: "T", url: "https://t.test/", content: "Found" }] }),
+    };
+    const fetchMock = vi.fn(async (url: URL | string, _init?: RequestInit) => answers[new URL(url).hostname]!());
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await searchWeb("contract law", { config: both })).toEqual({
+      provider: "tavily", query: "contract law", brief: null,
+      results: [{ title: "T", url: "https://t.test/", snippet: "Found" }],
+    });
+    const [, init] = fetchMock.mock.calls[1]!;
+    expect(init?.headers).toMatchObject({ Authorization: "Bearer tvly-key" });
+    expect(JSON.parse(init?.body as string)).toEqual({ query: "contract law", max_results: MAX_WEB_SEARCH_RESULTS, search_depth: "basic" });
+    // Without a key of its own nothing changes for a caller.
+    await expect(searchWeb("contract law", { config })).rejects.toThrow("brave search failed");
+    answers["api.tavily.com"] = () => json({}, 432);
+    await expect(searchWeb("contract law", { config: both })).rejects.toMatchObject({
+      publicMessage: expect.stringContaining("allowance is used up"),
+    });
+    answers["api.search.brave.com"] = () => json({ web: { results: [] } });
+    fetchMock.mockClear();
+    await expect(searchWeb("contract law", { config: both })).rejects.toThrow("brave returned no results");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(resolveWebSearchProvider({ tavilyApiKey: "t", geminiApiKey: "g" })).toBe("tavily");
+  });
+
   it("drops duplicates and non-http entries, and caps the result count", async () => {
     configure({ BRAVE_SEARCH_API_KEY: "b" });
     const results = [

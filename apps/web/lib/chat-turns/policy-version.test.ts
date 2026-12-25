@@ -35,22 +35,22 @@ import { LONG_WORK, TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import * as note from "./note";
 import { TURN_POLICY_VERSION } from "./policy-version";
 
-/** For TURN_POLICY_VERSION 8, in a turn without a Python workspace, where it is also what versions 4
+/** For TURN_POLICY_VERSION 9, in a turn without a Python workspace, where it is also what versions 4
  * to 7 told. After an intended change to these inputs, raise the version and update
  * this together. Saved tasks have their own pin (chat-runs/policy-version.test.ts). */
 const PINNED_TURN_POLICY_DIGEST =
   "86eafd73e2f0eb9e2cc6a06bc0f15cd88308bd6d3b0c3d00ab95cd8881469dd6";
 /** What a workspace adds: its three tools, their words and its limits, with the test image's packages. */
 const PINNED_WORKSPACE_DIGEST =
-  "bb7cc206e0d2651e0408ec28fb0bdd58ef638a87d15340cbd54b865ef40a1811";
+  "41d264cdd4a1278106d269ed87f3a8532b5d897ed14442f985aeff47b5f3b16b";
 
 /** What sharing files adds to that: one tool, a sentence of the workspace's note, and the check's words. */
 const PINNED_FILES_DIGEST =
-  "576c0cedca28dd76b2105f5f494ad505c9d46f2b1724a317fd0989a71b153e27";
+  "8ebdd74fb66afc970aae22e1cc25dfcae0515b2e3c113877d6db7ea0d47e7821";
 
 /** What fetching files into the workspace adds: one tool, a sentence of the workspace's note, its limits. */
 const PINNED_DOWNLOADS_DIGEST =
-  "8fceae6f3d694ed031fb9d6e9c3fad99eabdc53c49036284cb5314a145902f50";
+  "85a4ef9a497a3508f966034f87e7c2d415aafd0f907d0851ab3beaa2be8f2c5e";
 
 /** The instructions and tools the model is sent, for a chat with a document and images on. */
 async function sent(workspace: ChatToolExtension[] = []) {
@@ -96,7 +96,7 @@ async function sent(workspace: ChatToolExtension[] = []) {
 }
 
 it("pins what a unified turn tells the model, its menu and its limits", async () => {
-  expect(TURN_POLICY_VERSION).toBe(8);
+  expect(TURN_POLICY_VERSION).toBe(9);
   const { instructions, tools } = await sent();
   // Contract changes are always offered, and only ever proposed. Nothing finds more tools.
   expect(tools.map(({ name }) => name)).toEqual([

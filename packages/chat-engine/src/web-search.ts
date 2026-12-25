@@ -21,7 +21,7 @@ const MAX_SNIPPET_CHARACTERS = 600;
 const MAX_URL_CHARACTERS = 2_048;
 
 export type WebSearchResult = WebSearchSource;
-export type WebSearchProviderName = "brave" | "firecrawl" | "gemini";
+export type WebSearchProviderName = "brave" | "firecrawl" | "tavily" | "gemini";
 
 export type WebSearchResponse = {
   provider: WebSearchProviderName;
@@ -33,13 +33,15 @@ export type WebSearchResponse = {
 
 /** Search provider selection and keys. Values are trimmed; blank values count as absent. */
 export type WebSearchConfig = {
-  /** "brave", "firecrawl" or "gemini" (case-insensitive) overrides key-based selection. */
+  /** "brave", "firecrawl", "tavily" or "gemini" (case-insensitive) overrides key-based selection. */
   provider?: string | null;
   braveApiKey?: string | null;
   firecrawlApiKey?: string | null;
+  /** Also asked once Brave or Firecrawl fails or has no credits left. */
+  tavilyApiKey?: string | null;
   geminiApiKey?: string | null;
   geminiModel?: string | null;
-  /** Ask Gemini, when it has a key, once Brave or Firecrawl fails or has no credits left. Off by
+  /** Ask Gemini, when it has a key, once every search service fails or has no credits left. Off by
    * default, so another caller's provider never changes by itself. */
   geminiFallback?: boolean;
 };
@@ -70,12 +72,14 @@ export function resolveWebSearchProvider(
   if (
     configured === "brave" ||
     configured === "firecrawl" ||
+    configured === "tavily" ||
     configured === "gemini"
   ) {
     return configured;
   }
   if (value(config?.braveApiKey)) return "brave";
   if (value(config?.firecrawlApiKey)) return "firecrawl";
+  if (value(config?.tavilyApiKey)) return "tavily";
   if (value(config?.geminiApiKey)) return "gemini";
   return null;
 }
@@ -104,7 +108,7 @@ function normalizeUrl(value: unknown): string | null {
   }
 }
 
-/** Both Brave and Firecrawl name the snippet field `description`. */
+/** Brave and Firecrawl name the snippet field `description`, Tavily `content`. */
 function toResults(rawResults: unknown): WebSearchResult[] {
   const entries = Array.isArray(rawResults) ? rawResults : [];
   const results: WebSearchResult[] = [];
@@ -115,7 +119,7 @@ function toResults(rawResults: unknown): WebSearchResult[] {
     const url = normalizeUrl(entry.url);
     if (!url || seen.has(url)) continue;
     seen.add(url);
-    const snippet = sanitizeLine(entry.description, MAX_SNIPPET_CHARACTERS);
+    const snippet = sanitizeLine(entry.description ?? entry.content, MAX_SNIPPET_CHARACTERS);
     results.push({
       title:
         sanitizeLine(entry.title, MAX_TITLE_CHARACTERS).replace(
@@ -178,6 +182,33 @@ async function searchFirecrawl(
   return toResults(data?.web);
 }
 
+async function searchTavily(
+  query: string,
+  signal: AbortSignal,
+  config: WebSearchConfig | undefined,
+): Promise<WebSearchResult[]> {
+  const apiKey = value(config?.tavilyApiKey);
+  if (!apiKey) throw new Error("TAVILY_API_KEY is not set");
+  const response = await fetch("https://api.tavily.com/search", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    // Basic search costs one credit, and no page text or written answer is asked for.
+    body: JSON.stringify({ query, max_results: MAX_RESULTS, search_depth: "basic" }),
+    signal,
+  });
+  if (!response.ok)
+    throw new Error(`Tavily search responded with ${response.status}`);
+  const payload: unknown = await readBoundedJson(response, signal);
+  return toResults(isRecord(payload) ? payload.results : null);
+}
+
+const SEARCHES = { brave: searchBrave, firecrawl: searchFirecrawl, tavily: searchTavily };
+/** 402 from Brave and Firecrawl; Tavily has numbers of its own for a spent plan. */
+const OUT_OF_CREDITS = /responded with (?:402|432|433)$/;
+
 export async function searchWeb(
   query: string,
   options?: { signal?: AbortSignal; config?: WebSearchConfig },
@@ -196,7 +227,7 @@ export async function searchWeb(
   if (!provider) {
     throw new WebSearchError(
       "No web search provider is configured",
-      "Web search is not configured. Set BRAVE_SEARCH_API_KEY, FIRECRAWL_API_KEY, or GEMINI_API_KEY.",
+      "Web search is not configured. Set BRAVE_SEARCH_API_KEY, FIRECRAWL_API_KEY, TAVILY_API_KEY, or GEMINI_API_KEY.",
     );
   }
 
@@ -215,23 +246,37 @@ export async function searchWeb(
   };
   if (provider === "gemini") return askGemini();
 
-  const signal = AbortSignal.any([
-    AbortSignal.timeout(SEARCH_TIMEOUT_MS),
-    ...(options?.signal ? [options.signal] : []),
-  ]);
-
-  try {
-    const results =
-      provider === "brave"
-        ? await searchBrave(trimmed, signal, config)
-        : await searchFirecrawl(trimmed, signal, config);
+  const ask = async (
+    name: keyof typeof SEARCHES,
+  ): Promise<WebSearchResponse> => {
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+      ...(options?.signal ? [options.signal] : []),
+    ]);
+    const results = await SEARCHES[name](trimmed, signal, config);
     if (!results.length) {
       throw new WebSearchError(
-        `${provider} returned no results for ${trimmed}`,
+        `${name} returned no results for ${trimmed}`,
         "That search returned no results. Try different keywords.",
       );
     }
-    return { provider, query: trimmed, results, brief: null };
+    return { provider: name, query: trimmed, results, brief: null };
+  };
+
+  try {
+    try {
+      return await ask(provider);
+    } catch (error) {
+      // An empty list is an answer, so only a service that failed is replaced.
+      if (
+        error instanceof WebSearchError ||
+        options?.signal?.aborted ||
+        provider === "tavily" ||
+        !value(config?.tavilyApiKey)
+      )
+        throw error;
+      return await ask("tavily");
+    }
   } catch (error) {
     if (error instanceof WebSearchError) throw error;
     if (options?.signal?.aborted) throw error;
@@ -241,7 +286,7 @@ export async function searchWeb(
       `${provider} search failed: ${message}`,
       /timed? ?out|TimeoutError/i.test(message)
         ? "Web search timed out. Please try again."
-        : /responded with 402$/.test(message)
+        : OUT_OF_CREDITS.test(message)
           ? "The web search allowance is used up, so searching again will not help now. Use what you have and tell the user that search is unavailable."
           : "Web search failed. Try a different query, or explain that verification was unavailable.",
       { cause: error },

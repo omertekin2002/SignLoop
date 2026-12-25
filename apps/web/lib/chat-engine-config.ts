@@ -30,6 +30,7 @@ export function webSearchConfig(): WebSearchConfig {
     provider: process.env.WEB_SEARCH_PROVIDER,
     braveApiKey: process.env.BRAVE_SEARCH_API_KEY,
     firecrawlApiKey: process.env.FIRECRAWL_API_KEY,
+    tavilyApiKey: process.env.TAVILY_API_KEY,
     geminiApiKey: process.env.GEMINI_API_KEY,
     geminiModel: process.env.GEMINI_SEARCH_MODEL,
     // Only by the owner's choice: a free Gemini key lets Google use what is searched for

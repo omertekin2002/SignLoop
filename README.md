@@ -170,10 +170,10 @@ All text generation uses high reasoning effort, including chat, conversation tit
 
 Search is model-selected during a chat turn; there is no mandatory pre-search on every request.
 
-- `WEB_SEARCH_PROVIDER` can explicitly select `brave`, `firecrawl`, or `gemini`.
-- Without an explicit selection, configured keys are preferred in this order: `BRAVE_SEARCH_API_KEY`, `FIRECRAWL_API_KEY`, then `GEMINI_API_KEY`.
+- `WEB_SEARCH_PROVIDER` can explicitly select `brave`, `firecrawl`, `tavily`, or `gemini`.
+- Without an explicit selection, configured keys are preferred in this order: `BRAVE_SEARCH_API_KEY`, `FIRECRAWL_API_KEY`, `TAVILY_API_KEY`, then `GEMINI_API_KEY`.
 - Gemini search uses the Gemini Developer API with Google Search grounding. `GEMINI_SEARCH_MODEL` defaults to `gemini-2.5-flash`; it is independent of the model answering the user.
-- Provider selection is not a retry chain. Search failures become tool error results for the model to handle.
+- When Brave or Firecrawl fails or has no credits left, Tavily is asked if `TAVILY_API_KEY` is set. Otherwise a search failure becomes a tool error result for the model to handle.
 - `read_url` uses Firecrawl when `FIRECRAWL_API_KEY` is set, otherwise Jina Reader. A Firecrawl failure can also fall back to Jina while the shared deadline remains. `JINA_API_KEY` is optional.
 - `http_get` requires no provider key. It fetches public HTTP(S) addresses directly, validating each redirect and DNS addresses at connection time; it returns bounded response bodies and status codes.
 

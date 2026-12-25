@@ -218,15 +218,17 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     expect((await threadOf(o)).messages.at(-1)!.turn!.effects).toMatchObject([{ summary: "Downloading a file — sent as you approved it." }]);
   });
 
-  it("asks before even a shown address once private material may have chosen it, and keeps to a no", async () => {
+  it("gets a shown address without asking also in a private chat, asks before one of its own, and keeps to a no", async () => {
     const o = await owner();
     await withFile(o);
-    inOrder([{ calls: [python("x = 1")] }, { calls: [download(at("data.test"))] }, { calls: [download(at("data.test"))] }, { text: "Done." }]);
+    const own = download(at("data.test", "/own.csv"));
+    inOrder([{ calls: [python("x = 1")] }, { calls: [download(at("data.test"))] }, { calls: [own] }, { calls: [own] }, { calls: [own] }, { text: "Done." }]);
     const { id } = await ask(o, `Get ${at("data.test")} or ${at("other.test")}, whichever fits my file`);
+    expect(requests).toEqual(["data.test/data.csv"]);
     const [card] = (await live(o, id)).approvals;
-    expect(card).toMatchObject({ tool: "download_to_workspace", reason: "private" });
+    expect(card).toMatchObject({ tool: "download_to_workspace", text: own.input.url, reason: "private" });
     await finish(await send(id, { type: "approval", operationId: card!.operationId, approved: false }));
-    expect(requests).toEqual([]);
+    expect(requests).toEqual(["data.test/data.csv"]);
   });
 
   it("refuses an address that carries private wording or encoded text, before it is put off or asked about", async () => {
@@ -285,8 +287,8 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     const o = await owner();
     await withFile(o);
     const url = at("data.test");
-    const model = useModel((_call, index) => (index === 0 ? { calls: [python("x = 1")] } : index === 1 ? { calls: [download(url)] } : { text: "Done." }));
-    const { id } = await ask(o, `Get ${url}`);
+    const model = useModel((_call, index) => (index === 0 ? { calls: [python("x = 1")] } : index < 3 ? { calls: [download(url)] } : { text: "Done." }));
+    const { id } = await ask(o, "Get the figures");
     const [card] = (await live(o, id)).approvals;
     crash.when = async () => (await downloaded(o)).length > 0;
     await finish(await send(id, { type: "approval", operationId: card!.operationId, approved: true })).catch(() => {});
@@ -314,11 +316,10 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     await withFile(o);
     const url = at("data.test");
     // The question's answer is saved first, and time runs out with it.
-    // Reading a shown address needs no approval, so the other request is for one of the model's own.
-    const shown = call === download;
-    const first = [{ calls: [python("x = 1")] }, ...(shown ? [] : [{ calls: [call(url)] }])];
+    // An address of the model's own: a shown one needs no approval.
+    const first = [{ calls: [python("x = 1")] }, { calls: [call(url)] }];
     const model = inOrder([...first, { calls: [question, call(url)] }, { text: "Done." }]);
-    const { id } = await ask(o, shown ? `Get ${url}` : "Get the figures");
+    const { id } = await ask(o, "Get the figures");
     const { approvals, questions } = await live(o, id);
     await finish(await send(id, { type: "approval", operationId: approvals[0]!.operationId, approved: true }));
     shortOf(30_000);
@@ -364,8 +365,8 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     const o = await owner();
     await withFile(o);
     const url = at("data.test");
-    const model = inOrder([{ calls: [python("x = 1")] }, { calls: [question, download(url)] }, { text: "Done." }]);
-    const { id } = await ask(o, `Get ${url}`);
+    const model = inOrder([{ calls: [python("x = 1")] }, { calls: [download(url)] }, { calls: [question, download(url)] }, { text: "Done." }]);
+    const { id } = await ask(o, "Get the figures");
     const { approvals, questions } = await live(o, id);
     await finish(await send(id, { type: "approval", operationId: approvals[0]!.operationId, approved: true }));
     shortOf(30_000);
@@ -384,8 +385,8 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     const url = at("data.test", "/held.csv");
     const [reached, release] = [gate(), gate()];
     hold = { reached: reached.resolve, release: release.promise };
-    const model = inOrder([{ calls: [python("x = 1")] }, { calls: [download(url)] }, { text: "Done." }]);
-    const { id } = await ask(o, `Get ${url}`);
+    const model = inOrder([{ calls: [python("x = 1")] }, { calls: [download(url)] }, { calls: [download(url)] }, { text: "Done." }]);
+    const { id } = await ask(o, "Get the figures");
     const [card] = (await live(o, id)).approvals;
     const first = send(id, { type: "approval", operationId: card!.operationId, approved: true }).then(finish).catch(() => {});
     await reached.promise;
@@ -456,7 +457,7 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     await again(o, url);
     const { id: contractId } = await analysedContract(o.userId);
     big = change || big;
-    inOrder([{ calls: [python("x = 1", { attach: [`contract:${contractId}`] })] }, { calls: [download(`${url}#rent-is-712`)] }, { text: "Done." }]);
+    inOrder([{ calls: [python("x = 1", { attach: [`contract:${contractId}`] })] }, { calls: [download(`${url}#rent-is-712`)] }, { calls: [download(`${url}#rent-is-712`)] }, { text: "Done." }]);
     const { id } = await ask(o, "Check the figures");
     const [card] = (await live(o, id)).approvals;
     await finish(await send(id, { type: "approval", operationId: card!.operationId, approved: true }));
@@ -553,8 +554,6 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
       { text: "Done." },
     ]);
     const { id } = await ask(o, `Get ${url}`);
-    const [card] = (await live(o, id)).approvals;
-    await finish(await send(id, { type: "approval", operationId: card!.operationId, approved: true }));
     expect((await live(o, id)).status).toBe("needs_input");
     expect((await turnRowOf(id)).work_json).toMatchObject({ contracts: [contractId] });
     expect((await downloaded(o)).map((file) => file.private)).toEqual([false, true]);
@@ -572,9 +571,6 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     await endTurn(turn);
     inOrder([{ calls: [download(at("data.test"))] }, { text: "Done." }]);
     const { id } = await ask(o, `Get ${at("data.test")}`);
-    const [card] = (await live(o, id)).approvals;
-    expect(card).toMatchObject({ reason: "private" });
-    await finish(await send(id, { type: "approval", operationId: card!.operationId, approved: true }));
     expect((await turnRowOf(id)).work_json).toMatchObject({ contracts: [contractId] });
   });
 

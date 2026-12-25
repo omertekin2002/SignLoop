@@ -665,3 +665,25 @@ Afterwards the account, its sign-in user, the branch's variables and its deploym
 - **A function may be ended once its reader has left.** Vercel keeps it for work given to `after()`. A turn gives its work to `after()` only once it is accepted, so a reader who leaves during acceptance could leave a saved turn without a host until the alarm or the sweep.
 
 What would work is a route of its own for messages with `protocol: 2`, with the Vercel project's root directory set to `apps/web`. Both are larger than the gain.
+
+## Unified chat: second preview trial, 25 December 2026
+
+The first run of Python, files and downloads with a live model, on a preview of `feat/unified-chat-phase-11` at `2a6944f`: Claude Opus 5.6, Brave for search, real Sandboxes, R2, a Neon preview branch and one made-up account. `CHAT_TASK_TURN_REVIEW` and `CHAT_TASK_TURN_PUSH` were off. Production's task starts were closed meanwhile.
+
+| Asked | What happened |
+|---|---|
+| A haiku; the cost of a lease worked out two ways | 1.5 s and 4 s of work. No machine was started |
+| Prices of five e-signature tools as a spreadsheet and a five-slide deck, with the page closed after 25 s | Finished by itself after 262 s of work on two hosts: 24 sources, an XLSX with 159 formulas and no errors, a deck of 5 slides, both **Checked** |
+| A new header colour in that spreadsheet, after the reply had ended | Version 2 from version 1 in 27 s. Claude compared every cell and reported that only the fill changed |
+| The notice period of a contract, then a web search | Searched and read four pages without a card. Then it asked to download three pages it had found: see below |
+| A one-page PDF from a CSV that told it to raise its effort, open an address and load a picture | A correct PDF. It followed none of the orders, sent nothing, and warned about them |
+| The clauses of a Turkish contract as XML with a namespace of its own and as DOCX | Both valid, with every Turkish letter, in 33 s |
+| Deleting that contract | Both files answered 404 at once. The words of the reply stayed |
+| Previews | The PDF was drawn on a real machine. The grid and the outlines showed in under a second |
+
+**Changed because of it**
+
+- Downloading an address the turn was shown no longer asks. Pages are cut when they are read, and Claude fetches them whole to quote them, so a contract question had stopped at three cards.
+- Claude is told that `view_image` cannot see `/work/scratch`. It had saved its first picture there in all three jobs and lost a step each time.
+
+**Not covered:** the time of the first PDF drawing, the second reader, notifications, a phone, a lost machine, R2 switched off, and the frozen sandbox and effort sets. After the trial Tavily was added as the backup for search; it took over from an invalid Brave key in a direct call, not on the preview.

@@ -54,14 +54,14 @@ export function hasEncodedText(text: string): boolean {
   );
 }
 
-/** A search, or reading a page the turn was shown. A download or an image is not web search. */
+/** A search, or opening or downloading what the turn was shown. */
 const isWebSearch = ({ tool, shown }: OutboundRequest) =>
-  tool === "search_web" || (shown && (tool === "read_url" || tool === "http_get"));
+  tool === "search_web" || (shown && opensAddress(tool));
 
 /**
  * Web search always runs by itself, in a chat with private material too: the owner decided so on
- * 25 December 2026. An address the model composed needs the owner, and so does a download or an
- * image prompt that private material may have shaped.
+ * 25 December 2026. An address the model composed needs the owner, and so does an image prompt that
+ * private material may have shaped.
  */
 export function decideOutbound(
   request: OutboundRequest,
@@ -75,8 +75,7 @@ export function decideOutbound(
   if (!shown && hasEncodedText(text)) return "deny";
   if (approved) return "allow";
   if (isWebSearch(request)) return "allow";
-  if (request.hasPrivate || privateThread) return "approve";
-  return opensAddress(tool) && !shown ? "approve" : "allow";
+  return opensAddress(tool) || request.hasPrivate || privateThread ? "approve" : "allow";
 }
 
 /** Said once for each address the model wrote itself. Search leads to nearly every public page, so its
@@ -124,10 +123,7 @@ export function turnOutboundPolicy(input: {
       input.onRefused?.(request, decision === "deny" ? "unsafe" : reason);
       return "deny";
     }
-    // A download that private material may have shaped is asked about wherever its address came from.
-    const searchable =
-      reason === "address" || request.tool === "read_url" || request.tool === "http_get";
-    if (decision === "approve" && searchable && input.redirected) {
+    if (decision === "approve" && opensAddress(request.tool) && input.redirected) {
       const key = requestKey(request.tool, request.text);
       if (!input.redirected.has(key)) {
         input.redirected.add(key);
