@@ -32,7 +32,11 @@ export default defineConfig({
       {
         extends: true,
         plugins: [workflow({ rootDir: ".workflow-vitest" })],
-        test: { name: "in-process", include: IN_PROCESS },
+        test: {
+          name: "in-process",
+          include: IN_PROCESS,
+          globalSetup: ["./tests/workflows/fresh-world.ts"],
+        },
       },
       {
         // These drive `next start` from the production build, whose workflows are already compiled.
