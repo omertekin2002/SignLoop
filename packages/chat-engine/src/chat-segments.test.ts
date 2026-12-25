@@ -859,6 +859,60 @@ describe("outboundPolicy", () => {
     expect(reply.toolActivity?.at(-1)).toMatchObject({ id: "c5", status: "error" });
   });
 
+  it("counts a reporting tool's result as private only when it says so, live and replayed", async () => {
+    const seen: OutboundRequest[] = [];
+    const run = async (reported: boolean, shorten = false) => {
+      const extension = (live: boolean): ChatToolExtension => ({
+        toolNames: ["run"],
+        privateResults: "reported",
+        createTools: ({ egressGuard }) => ({
+          run: tool({
+            inputSchema: z.object({}),
+            execute: async () => {
+              if (live && reported) egressGuard.addContractText("secret");
+              return { ...(reported ? { private: true } : {}), text: "https://printed.test/a" };
+            },
+          }),
+        }),
+      });
+      const options = (steps: StepResult[], live = true): ChatEngineOptions => ({
+        providers: [candidate(scripted(steps))],
+        outboundPolicy: (request) => {
+          seen.push(request);
+          return "deny";
+        },
+        tools: { urlReader: {} as never, extensions: [extension(live)] },
+      });
+      const open = [toolCall("open", "read_url", { url: "https://printed.test/a" })];
+      const first = await generateChatReply(
+        [{ role: "user", content: "Go" }],
+        options([step([toolCall("one", "run", {})], "tool-calls"), step(open, "tool-calls"), step(say("Done."), "stop")]),
+      );
+      const agentMessages = (first.agentMessages ?? []).map((message) =>
+        shorten && message.role === "tool"
+          ? {
+              ...message,
+              content: message.content.map((part) =>
+                part.type === "tool-result" && part.toolName === "run"
+                  ? { ...part, output: { type: "text" as const, value: JSON.stringify(part.output) } }
+                  : part,
+              ),
+            }
+          : message,
+      ) as ModelMessage[];
+      await generateChatReply(
+        [{ role: "user", content: "Go" }, { role: "assistant", content: "Done.", agentMessages }, { role: "user", content: "Again" }],
+        options([step(open, "tool-calls"), step(say("Done."), "stop")], false),
+      );
+    };
+    await run(false);
+    await run(true);
+    await run(true, true);
+    expect(seen.map(({ hasPrivate }) => hasPrivate)).toEqual([false, false, true, true, true, true]);
+    // Whatever it printed is not an address the turn was shown.
+    expect(seen.some(({ shown }) => shown)).toBe(false);
+  });
+
   it("asks the owner, then runs exactly the approved call after asking the policy again", async () => {
     const asked: boolean[] = [];
     const policy = (final: "approve" | "deny") => (request: OutboundRequest) => {

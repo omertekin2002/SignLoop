@@ -20,19 +20,31 @@ const IMAGE_CONTENT_TYPES: Record<string, string> = {
 };
 
 /** Stage up to four supported files in the composer; uploading waits for message submission. */
-export function chatAttachmentAdapter(compute = false): AttachmentAdapter {
+export function chatAttachmentAdapter(
+  compute = false,
+  /** This chat's replies have a Python workspace. */
+  workspace = false,
+): AttachmentAdapter {
   const pending = new Set<string>();
   return {
-    accept: compute
-      ? CHAT_FILE_ACCEPT + ",.csv,.xlsx,.py,.js"
-      : CHAT_FILE_ACCEPT,
+    accept: workspace
+      ? CHAT_FILE_ACCEPT + ",.csv,.xlsx,.pptx,.json,.xml,.zip,.py"
+      : compute
+        ? CHAT_FILE_ACCEPT + ",.csv,.xlsx,.py,.js"
+        : CHAT_FILE_ACCEPT,
     /** Validate a selected file and reserve one composer attachment slot. */
     async add({ file }) {
       if (pending.size >= 4) {
         toast.error("Attach at most four files per message.");
         throw new Error("Attach at most four files per message.");
       }
-      if (
+      if (workspace && !isImageName(file.name)) {
+        if (!WORKSPACE_FILE.test(file.name) || !file.size || file.size > MAX_WORKSPACE_FILE) {
+          const message = "Attach a non-empty document, table, presentation, ZIP, JSON, XML or Python file up to 32 MB.";
+          toast.error(message);
+          throw new Error(message);
+        }
+      } else if (
         (!/\.(pdf|txt|md|markdown|docx|png|jpe?g|webp)$/i.test(file.name) &&
           !(
             compute &&
@@ -72,6 +84,49 @@ export function chatAttachmentAdapter(compute = false): AttachmentAdapter {
       pending.delete(attachment.id);
     },
   };
+}
+
+const WORKSPACE_FILE = /\.(pdf|txt|md|docx|csv|xlsx|pptx|json|xml|zip|py)$/i;
+const MAX_WORKSPACE_FILE = 32 * 1024 * 1024;
+const isImageName = (name: string) => /\.(png|jpe?g|webp)$/i.test(name);
+/** What the ordinary upload takes. It also reads scanned pages, which the workspace's does not. */
+const ORDINARY_FILE = /\.(pdf|txt|md|markdown|docx)$/i;
+
+/** Whether a file has to go the workspace's way. */
+export const needsWorkspaceUpload = (file: Pick<File, "name" | "size">) =>
+  !isImageName(file.name) &&
+  (!ORDINARY_FILE.test(file.name) || file.size > MAX_MULTIPART_UPLOAD_FILE_SIZE);
+
+/** Send a file for the chat's Python workspace in parts, one after another. */
+export async function uploadWorkspaceFile(
+  file: File,
+  threadId: string,
+  signal: AbortSignal,
+): Promise<ChatFileInfo> {
+  const url = `/api/chat/threads/${encodeURIComponent(threadId)}/uploads`;
+  const ask = async (address: string, init: RequestInit) => {
+    const response = await fetch(address, { ...init, signal });
+    const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!response.ok)
+      throw new Error(typeof payload.error === "string" ? payload.error : "File upload failed.");
+    return payload;
+  };
+  const post = (body: object) =>
+    ask(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const about = { name: file.name, size: file.size };
+  const { uploadId, partBytes } = await post(about);
+  if (typeof uploadId !== "string" || typeof partBytes !== "number" || partBytes < 1)
+    throw new Error("File upload failed.");
+  for (let part = 0; part * partBytes < file.size; part += 1)
+    await ask(`${url}?upload=${uploadId}&part=${part}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file.slice(part * partBytes, (part + 1) * partBytes),
+    });
+  const [saved] = parseChatFileInfos([(await post({ ...about, uploadId })).file]);
+  if (!saved) throw new Error("The upload response did not include a valid file.");
+  if (saved.warning) toast.warning(saved.warning);
+  return saved;
 }
 
 /** Upload one file, returning extracted text for temporary chats or a saved descriptor. */

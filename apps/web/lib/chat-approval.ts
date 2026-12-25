@@ -181,7 +181,15 @@ export type PlanTurnApproval = TaskApprovalBase & {
   tool: "start_plan";
   items: string[];
 };
+/** The first Python cell of a reply. The answer counts for every cell of it. */
+export type PythonTurnApproval = TaskApprovalBase & {
+  kind: "python";
+  tool: "python";
+  code: string;
+  description?: string;
+};
 export type TurnApproval =
+  | PythonTurnApproval
   | TurnContractApproval
   | OutboundTurnApproval
   | PlanTurnApproval;

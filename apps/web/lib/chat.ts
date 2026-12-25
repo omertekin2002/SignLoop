@@ -59,7 +59,8 @@ export type ChatMessage = Omit<EngineChatMessage, "images"> & {
   documents?: ChatDocument[];
 };
 export type ChatToolName =
-  CoreChatToolName | ContractToolName | DocumentToolName | PlanToolName | "find_tools" | "ask_owner" | "set_effort";
+  CoreChatToolName | ContractToolName | DocumentToolName | PlanToolName | "find_tools" | "ask_owner" | "set_effort"
+  | "python" | "workspace_files" | "view_image";
 export type ChatToolActivity = EngineChatToolActivity<ChatToolName>;
 export type ChatReply = EngineChatReply<ChatToolName> & {
   files?: GeneratedChatFile[];
@@ -157,6 +158,10 @@ export type ChatSegmentChunk =
 export function hasImageInputProvider(primaryModel: string | null, primaryImageInputSupported: boolean): boolean {
   return chatProviderCandidates(primaryModel, primaryImageInputSupported).some((candidate) => candidate.supportsImageInput);
 }
+
+/** Whether the model that is asked first can look at a picture a tool returns. */
+export const takesPictures = (primaryModel: string | null, primaryImageInputSupported: boolean): boolean =>
+  chatProviderCandidates(primaryModel, primaryImageInputSupported)[0]?.supportsImageInput === true;
 
 /** Bind app tools to the shared engine and attach generated files only to its final reply. */
 export async function* generateChatReplyStream(

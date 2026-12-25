@@ -9,6 +9,7 @@ import { ChatApprovalCard } from "@/components/chat-approval-card";
 import { MessageCodeRuns } from "@/components/chat-task-card";
 import {
   ChatTurnActivity,
+  ChatTurnDisplays,
   ChatTurnHeader,
   ChatTurnNotice,
   useMessageTurn,
@@ -586,7 +587,13 @@ const SearchActivity = () => {
   const activities = parseToolActivity(rawActivity).filter(
     (activity) => running || activity.status !== "running",
   );
-  if (turn) return <ChatTurnActivity view={turn} />;
+  if (turn)
+    return (
+      <>
+        <ChatTurnActivity view={turn} />
+        <ChatTurnDisplays view={turn} />
+      </>
+    );
   if (!activities.length) return null;
   return (
     <div className="space-y-1 text-xs text-muted-foreground" aria-live="polite">

@@ -1,6 +1,6 @@
 # Owner-approved sandbox toolset
 
-**revised 21 December 2026 · Status: initial manifest, proposed · [Plan §5.6](unified-agent-chat-plan.md#56-image-and-the-owner-approved-manifest)**
+**revised 24 December 2026 · Status: initial manifest, built as the first image ([results](#the-image-as-built)) · [Plan §5.6](unified-agent-chat-plan.md#56-image-and-the-owner-approved-manifest)**
 
 The manifest is the fixed list of Python packages, command-line programs, models, fonts and other data that may run inside the computation sandbox. It lives in the repository as a versioned file and is reviewed like code. Each approved change builds a new image. The image digest is pinned in code and checked when each sandbox is created. The sandbox has no network or installer. Model-written Python still runs under the [enforcement limits](unified-agent-chat-plan.md#57-enforcement-layers-and-their-limits). The owner approves every addition, removal or version change. This initial list was settled on 19 December 2026 from the six research areas and the two fact-checks. Duplicate names keep the tier the fact-checks chose.
 
@@ -984,6 +984,96 @@ zopfli==0.4.3
 
 That combined resolve pinned numpy 2.4.6 and preshed 3.0.13 because presidio-analyzer was included. A later optional approval needs its own resolve against the then-current core lock. Prefer apt `python3-icu` over building `pyicu==2.17`.
 
+## The image as built
+
+Built and measured on 24 December 2026, with synthetic data. The files are in `apps/web/sandbox-image/`. From `apps/web`, `bun run sandbox:image <steps>` runs `lock`, `check` (are the locks still byte-identical?), `build`, `test`, `push` and `verify`. `manifest.json` describes the image and is baked into it. Its `manifestSha256` covers every input file, the locks, the installed packages and the attestation constants, but not the image's own digest. `release.json` binds the two. Changing any file of the image fails `manifest.test.ts` until the image is built, tested and pushed again.
+
+| | |
+| --- | --- |
+| Image | `signloop-python`, pinned by digest in `release.json`; 535 MB compressed, 1.55 GB unpacked |
+| Python | 3.14.4, 132 distributions: the 131 locked ones and `en_core_web_sm` 3.8.0 |
+| System packages | 138 on top of the base, from the Ubuntu snapshot of 19 December 2026 (`apt.lock`) |
+| Layers | One for the system, with everything deleted really gone, and one of about 0.3 MB for the guest's own scripts |
+
+### What differs from the plan
+
+- **LibreOffice cannot run under the memory filter.** It makes its call tables executable while it runs, and aborts when that is refused. A seccomp filter cannot be lifted for a child process. So `soffice` in the workspace is a small client, and a converter (`jail/office.py`) does the work in the same jail. It starts before any cell, runs as its own user (65533) with a filter that lacks only the `mprotect` rule, and takes an open file and a filter name, never a path, option or setting. All code of the model, and every program it starts, keeps the full filter. An exploited LibreOffice could run machine code as that user, still without network, privileges or a way into the Python process.
+- **More is refused than the plan lists.** The filter also refuses files that exist only in memory (`memfd_create`), new namespaces, `ptrace` and `io_uring`. `/proc` is read-only, because a process could otherwise write machine code into itself through `/proc/self/mem`. Attestation probes these too.
+- **The jail sees only approved programs.** `/usr` is shared, but `/usr/bin` in the jail is a folder of its own with only the programs of `allowed-executables.txt`. There is no shell. `sudo`, `mount` and the like exist only outside.
+- **Attestation hashes the folders that hold programs, not all of `/usr`.** Reading 44,000 entries took 2 seconds on a cold disk. The image test and the build read all of them.
+- **A machine that shuts down ends its jail first.** Frozen processes cannot answer the signal to end, and Vercel waited 20 seconds for them. `sl-init` leaves a small helper outside the jail that ends it. Deleting a machine now takes about 2 seconds.
+- **`en_core_web_sm`, NLTK data and docopt** come by hash from `data.lock`. docopt is built offline in the image build and must match `wheels.lock`.
+
+### Findings
+
+- Carlito, Caladea and Liberation have every Turkish letter but not `₺`. DejaVu and Noto have it, and fontconfig falls back to them. A PDF that embeds one of the first three needs another font for that sign.
+- LibreOffice never runs macros while converting, whatever its settings. The image test therefore also *opens* the macro fixture: with the policy file removed its macro runs, and with the policy it does not, even if the profile asks for macros.
+- The platform adds a certificate file to `/usr/local/share` and does not keep folder times. The jail hides that folder, and `sl-init` sets the font folders' times again, or the font cache would be rebuilt in every session.
+- Docker cannot start two of these jails at once on one computer: they compete for loop devices.
+
+### Measured limits
+
+`limits.json` holds them all. Every conversion of the image test runs under these.
+
+| Limit | Value | Most ever used |
+| --- | --- | --- |
+| Processes and threads | `nproc` 256 per user, `pids.max` 256 | 14 (11 on the machine) |
+| Open files | `nofile` 1,024 | 17 |
+| Processor time of one conversion | 120 s | 6 s for a 3,000-paragraph DOCX, an 80-slide PPTX and a 20,000-row XLSX together |
+| Memory | The machine's less 512 MiB (3,771 MiB) | 1,231 MiB for the same three, files in `/tmp` included |
+| File size, `/tmp`, `/work` | 256 MiB, 1 GiB, 4 GiB with 20,480 inodes | |
+
+Python itself has no processor limit: the cell's wall time and `cpu.max` bound it.
+
+### Times on Vercel
+
+From a computer in Turkey to `fra1`, 2 vCPU and 4 GB. A round trip through the SDK takes about 0.5 s from there, so the numbers inside the machine say more.
+
+| | Samples | p50 | p95 | Target |
+| --- | --- | --- | --- | --- |
+| Cold: `Sandbox.create` to the first cell's result | 8 | 2.4 s | 7.4 s (the maximum) | p50 4 s or less: met |
+| Warm: `sl-cell` alone, with an empty cell | 60 | 532 ms | 602 ms | p95 600 ms or less: **missed by 2 ms** |
+| The same cell, timed inside the machine | 60 | 34 ms | 36 ms | |
+
+- The cold samples are of the first build. The other rows are of the image now in `release.json`. Earlier runs of the warm row gave a p95 of 605 and 606 ms, 568 ms in the spike, and 756 ms on a busy computer. Nearly all of it is the way there and back, so measure again from a `fra1` Function before changing either the target or the code.
+- The slowest cold start, 7.4 s, was the first after a push: creating the machine took 6.0 s. The other seven took 2.0 to 3.8 s, but they followed each other closely, so a machine after a long pause may be nearer the first.
+- `sl-init` takes about 0.2 s in the machine (0.8 s with the round trip): mounts, cgroup, attestation and Python.
+- Output reaches the server while the cell runs: the first line after 0.5 s, 3 s before the end.
+- The cold samples upload the cell's code while `sl-init` runs. Code waits outside the jail, and no owner file goes in before the attestation is accepted.
+
+### The server and the image together
+
+`lib/python-workspace/cell.ts` ran real cells on 24 December 2026, with a disposable PostgreSQL and the private R2 bucket (synthetic data under a random prefix, deleted afterwards). 24 machines were used over all runs, never more than two at once, and each one's removal was confirmed by a lookup.
+
+| Check | Result |
+| --- | --- |
+| A variable over 3 cells; an uploaded CSV read by pandas; a chart with its values and a table | The files saved had the digests they had in the machine, and both CSVs equalled the upload byte for byte |
+| Time limit, Stop cell, Stop cell before the code had arrived | Variables kept each time; the result was there 1.3 s and 2.3 s after the press |
+| Code that ignores Stop | Python ended and the cell was saved, 4.3 s after the press |
+| A child out of memory, then Python itself | The first kept all variables. The second started a new Python, and saved files stayed |
+| A reply stopped during a cell | The cell's file was saved, and the next reply went on with the same machine |
+| DOCX, XLSX and PPTX to PDF | The Turkish line was in all three |
+| Machine removed behind the server's back; machine near 40 minutes old | A new one with the same files, one of them from R2. The age was set in the database |
+| Host lost after the cell, and during it | The first was saved from its receipt without a second run. The second answered `unknown`, and a new machine had the files from before |
+| A cell of 197 s with a limit of 200 s | 201 s in all |
+| Idle | The machine ended by itself after 5 min 45 s, and the next cell had its files |
+
+The limit, Stop, restore, recycle and idle checks ran on the image in `release.json`. The upload, Office, lost-host and 200 s checks ran on the build before it, which differs only in the shutdown helper.
+
+| Whole call of `runCell`, from Turkey | Samples | p50 | p95 |
+| --- | --- | --- | --- |
+| First cell of a chat, machine included | 5 | 3.5 s | 5.0 s (the maximum) |
+| Later cell | 40 | 1.86 s | 1.96 s |
+
+A later cell makes four calls one after the other: find the machine (0.2 s), send the code (0.6 s), run it (0.5 s) and read the receipt (0.5 s). If a `fra1` Function is not much faster, sending the code and reading the receipt with the run itself would save two of them.
+
+### Run the live checks
+
+Both start real machines, so ask the owner first. Run them from `apps/web`, in a checkout linked to the Vercel project. They delete every machine and confirm each by a lookup.
+
+- `SIGNLOOP_LIVE_SANDBOX_TRIAL=manifest bun --no-env-file run test:task-sandbox --reporter=verbose` uses two machines: one for the policy, the attestation and the protocol, and one that runs the whole image test on the real kernel. `SANDBOX_IMAGE_COLD_STARTS=8` adds eight more to measure starts. It needs no database.
+- `SIGNLOOP_LIVE_SANDBOX_TRIAL=workspace` runs the server's own cells and uses up to 16 machines in all; `-t` picks one test. It needs `SIGNLOOP_TEST_DATABASE_URL` (a disposable `localhost/signloop_test`). With the four `R2_*` variables it uses the real bucket under a random prefix that it empties.
+
 ## Image smoke test
 
 Run this offline, inside the same deny-all sandbox the jobs use, after bytecode compile and installer removal. Fail the image if any step fails.
@@ -992,7 +1082,7 @@ Run this offline, inside the same deny-all sandbox the jobs use, after bytecode 
 2. Assert a TCP connect to a public address fails, and DNS lookup fails.
 3. Assert `python3 -m pip install` cannot run, and that writing a new package into site-packages fails.
 4. Import every direct core Python package and every transitive pin in the core lock. Load spaCy `en_core_web_sm`. Load NLTK `punkt_tab` English and Turkish from `/usr/share/nltk_data` with downloads disabled.
-5. `fc-match Carlito`, `fc-match Caladea`, `fc-match "DejaVu Sans"`. Confirm Turkish glyphs İıŞşĞğÇçÖöÜü₺ exist in the chosen faces.
+5. `fc-match Carlito`, `fc-match Caladea`, `fc-match "DejaVu Sans"`. Confirm the Turkish letters İıŞşĞğÇçÖöÜü exist in the chosen faces, and ₺ in DejaVu and Noto.
 6. Render a one-line English PNG and a one-line Turkish PNG (`Sözleşme ücreti 1.250,50 TL`). Run `tesseract` with `-l eng` and `-l tur`. Assert the English line and the Turkish letters are read. Run the same pair through pytesseract.
 7. Build a one-page PDF form with pypdf or reportlab, fill a text field, flatten or overlay, and read the value back.
 8. Write a tiny XML file and a tiny XSD. Validate with xmlschema (`defuse='always'`) and with lxml `XMLSchema`. Confirm a DTD entity payload is rejected by defusedxml and by the hardened lxml parser.

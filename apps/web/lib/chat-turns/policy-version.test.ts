@@ -13,6 +13,12 @@ import { generateTurnSegmentStream } from "../chat";
 import { chatSystemPrompt } from "../chat-context";
 import { chatGenerationOptions } from "../chat-generation-options";
 import { canonicalDigest } from "../chat-runs/store";
+import type { ChatToolExtension } from "@repo/chat-engine/chat";
+import { FAKE_IMAGE } from "../python-workspace/image";
+import * as workspaceLimits from "../python-workspace/limits";
+import { pythonNote } from "../python-workspace/note";
+import { PYTHON_DENIED, PYTHON_OFF, pythonTool, workspaceExtension } from "../python-workspace/tools";
+import { deferrableExtension, TOO_LONG_ERROR } from "./deferred";
 import { askOwnerExtension } from "../turn-tools/ask-owner";
 import { EFFORT_NOTES, effortExtension } from "../turn-tools/effort-tool";
 import { SEARCH_FIRST_ERROR } from "../turn-tools/egress";
@@ -22,13 +28,17 @@ import { LONG_WORK, TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import * as note from "./note";
 import { TURN_POLICY_VERSION } from "./policy-version";
 
-/** For TURN_POLICY_VERSION 3. After an intended change to these inputs, raise the version and update
+/** For TURN_POLICY_VERSION 5, in a turn without a Python workspace, where it is also what version 4
+ * told. After an intended change to these inputs, raise the version and update
  * this together. Saved tasks have their own pin (chat-runs/policy-version.test.ts). */
 const PINNED_TURN_POLICY_DIGEST =
   "86eafd73e2f0eb9e2cc6a06bc0f15cd88308bd6d3b0c3d00ab95cd8881469dd6";
+/** What a workspace adds: its three tools, their words and its limits, with the test image's packages. */
+const PINNED_WORKSPACE_DIGEST =
+  "bb7cc206e0d2651e0408ec28fb0bdd58ef638a87d15340cbd54b865ef40a1811";
 
 /** The instructions and tools the model is sent, for a chat with a document and images on. */
-async function sent() {
+async function sent(workspace: ChatToolExtension[] = []) {
   const model = new MockLanguageModelV4({
     doStream: async () => {
       throw new Error("Only the request matters");
@@ -55,6 +65,7 @@ async function sent() {
         extensions: [
           askOwnerExtension({ onQuestion: () => {} }),
           effortExtension({ effort: () => null, fixed: false, auto: true, onChange: () => {} }),
+          ...workspace,
         ],
         onFile: () => {},
         savePlan: async () => ({ status: "not_found" }),
@@ -70,7 +81,7 @@ async function sent() {
 }
 
 it("pins what a unified turn tells the model, its menu and its limits", async () => {
-  expect(TURN_POLICY_VERSION).toBe(4);
+  expect(TURN_POLICY_VERSION).toBe(5);
   const { instructions, tools } = await sent();
   // Contract changes are always offered, and only ever proposed. Nothing finds more tools.
   expect(tools.map(({ name }) => name)).toEqual([
@@ -85,4 +96,21 @@ it("pins what a unified turn tells the model, its menu and its limits", async ()
       limits: TURN_LIMITS, replay: TURN_REPLAY, wrapUp: WRAP_UP_AT,
     }),
   ).toBe(PINNED_TURN_POLICY_DIGEST);
+});
+
+it("pins what a Python workspace adds, and that it changes nothing else", async () => {
+  const lease = { threadId: "thread" } as never;
+  const tools = (saved: boolean) => [
+    deferrableExtension([pythonTool({ lease, note: pythonNote(FAKE_IMAGE, saved) } as never)], () => {}),
+    workspaceExtension({ lease, recordForTurn: async () => {}, images: true, takeView: () => true }),
+  ];
+  const [plain, workspace, unsaved] = [await sent(), await sent(tools(true)), await sent(tools(false))];
+  const added = (menu: typeof plain) =>
+    menu.tools.filter(({ name }) => !plain.tools.some((item) => item.name === name));
+  expect(added(workspace).map(({ name }) => name)).toEqual(["python", "workspace_files", "view_image"]);
+  expect(workspace.instructions).toBe(plain.instructions);
+  expect(workspace.tools.filter((item) => !added(workspace).includes(item))).toEqual(plain.tools);
+  expect(
+    canonicalDigest({ added: added(workspace), unsaved: added(unsaved), errors: [PYTHON_DENIED, PYTHON_OFF, TOO_LONG_ERROR], limits: { ...workspaceLimits } }),
+  ).toBe(PINNED_WORKSPACE_DIGEST);
 });

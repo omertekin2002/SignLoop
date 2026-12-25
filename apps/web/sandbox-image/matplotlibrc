@@ -1,0 +1,3 @@
+backend: Agg
+text.usetex: False
+font.family: DejaVu Sans

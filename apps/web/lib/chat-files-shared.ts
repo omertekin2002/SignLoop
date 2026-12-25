@@ -2,6 +2,8 @@ import { z } from "zod";
 
 import {
   CHAT_FILE_TYPES,
+  WORKSPACE_FILE_TYPES,
+  MAX_CHAT_FILE_INFO_BYTES,
   CHAT_DOCUMENT_TYPES,
   computeFormat,
   validDownloadAddress,
@@ -45,12 +47,9 @@ const fileInfoSchema = z.object({
     CHAT_IMAGE_TYPES[0],
     ...CHAT_IMAGE_TYPES.slice(1),
     ...Object.values(CHAT_FILE_TYPES),
+    ...Object.values(WORKSPACE_FILE_TYPES),
   ] as [string, ...string[]]),
-  size: z
-    .number()
-    .int()
-    .positive()
-    .max(4 * 1024 * 1024),
+  size: z.number().int().positive().max(MAX_CHAT_FILE_INFO_BYTES),
   url: z
     .string()
     .regex(/^\/api\/chat\/threads\/[\da-f-]{36}\/files\/[\da-f-]{36}$/i)
@@ -60,6 +59,11 @@ const fileInfoSchema = z.object({
 // Only the server can resolve computation files from immutable saved versions.
 export const savedDocumentSchema = fileInfoSchema.omit({ url: true }).extend({
   mediaType: z.enum(Object.values(CHAT_FILE_TYPES) as [string, ...string[]]),
+  size: z
+    .number()
+    .int()
+    .positive()
+    .max(4 * 1024 * 1024),
   text: z.string().min(1).max(MAX_CHAT_FILE_TEXT),
 });
 export const chatDocumentSchema = savedDocumentSchema.extend({

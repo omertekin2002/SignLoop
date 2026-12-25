@@ -51,6 +51,8 @@ export type UsageResponse = InferenceQuota & {
     paused?: "closed";
     /** Set when the owner prefers that a message sent meanwhile waits its turn. */
     followUp?: "queue";
+    /** Whether replies may run Python. Absent where they cannot. */
+    python?: "auto" | "ask" | "off" | "unavailable";
   };
   shared: readonly (typeof INFERENCE_POLICY.shared)[number][];
 };

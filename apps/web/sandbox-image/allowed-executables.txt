@@ -1,0 +1,29 @@
+# Every program the jail may see, and so the only ones code in the workspace can start. The audit
+# hook reads this list, and the image test compares it with what the jail really shows.
+/usr/bin/env
+/usr/bin/fc-list
+/usr/bin/fc-match
+/usr/bin/file
+/usr/bin/ocrmypdf
+/usr/bin/pdfdetach
+/usr/bin/pdffonts
+/usr/bin/pdfimages
+/usr/bin/pdfinfo
+/usr/bin/pdfseparate
+/usr/bin/pdfsig
+/usr/bin/pdftocairo
+/usr/bin/pdftoppm
+/usr/bin/pdftotext
+/usr/bin/pdfunite
+/usr/bin/python3
+/usr/bin/python3.14
+/usr/bin/qpdf
+/usr/bin/setpriv
+/usr/bin/soffice
+/usr/bin/sqlite3
+/usr/bin/tesseract
+/usr/bin/true
+/usr/lib/libreoffice/program/soffice.bin
+# The loader every program needs, by its three names.
+/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2
+/usr/lib64/ld-linux-x86-64.so.2

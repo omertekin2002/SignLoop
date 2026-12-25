@@ -16,10 +16,15 @@ const suites = new Map([
   ["browser-session", "tests/task-sandbox/browser-session.test.ts"],
   // Up to three Chromium machines browsing real public pages.
   ["browser-web", "tests/task-sandbox/browser-web.test.ts"],
+  // One workspace machine from the pushed Python image. It needs no database.
+  ["manifest", "tests/task-sandbox/manifest.test.ts"],
+  // Up to sixteen workspace machines, one or two at a time, through the server's own code.
+  ["workspace", "tests/task-sandbox/workspace.test.ts"],
 ]);
 // eslint-disable-next-line turbo/no-undeclared-env-vars -- CLI opt-in only, never part of a Turbo task.
-const suite = suites.get(process.env.SIGNLOOP_LIVE_SANDBOX_TRIAL ?? "");
-if (!suite || !process.env.SIGNLOOP_TEST_DATABASE_URL)
+const mode = process.env.SIGNLOOP_LIVE_SANDBOX_TRIAL ?? "";
+const suite = suites.get(mode);
+if (!suite || (mode !== "manifest" && !process.env.SIGNLOOP_TEST_DATABASE_URL))
   throw Error(
     "Enable the live Sandbox trial and supply a disposable test database.",
   );

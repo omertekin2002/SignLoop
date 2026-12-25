@@ -134,7 +134,7 @@ describe("applyTurnEvent", () => {
     const tomorrow = run([{ type: "status", status: "waiting", label: "Waiting", reason: "allowance", resumeAt }], waiting);
     expect(tomorrow).toMatchObject({ waitReason: "allowance", resumeAt });
     expect(run([{ type: "status", status: "working", label: "Working" }], tomorrow)).not.toHaveProperty("resumeAt");
-    const unknown = applyTurnEvent(working, { seq: 3, type: "cell" } as unknown as TurnEvent);
+    const unknown = applyTurnEvent(working, { seq: 3, type: "later" } as unknown as TurnEvent);
     expect(unknown).toEqual({ ...working, lastSeq: 3 });
   });
 

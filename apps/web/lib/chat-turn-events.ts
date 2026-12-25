@@ -2,6 +2,12 @@ import type { ChatToolActivity } from "@/lib/chat";
 import type { ChatPlan } from "@/lib/chat-plan";
 import type { ChatFileInfo } from "@/lib/chat-files-constants";
 import type { TurnApproval, TurnEffect } from "@/lib/chat-approval";
+import {
+  foldCells,
+  type CellEvent,
+  type TurnCell,
+  type TurnWorkspace,
+} from "@/lib/chat-cells";
 import type { EndStatus, RunStatus } from "@/lib/chat-runs/types";
 
 // A unified turn's live events and the state they fold into. The browser and the server use the
@@ -64,7 +70,7 @@ export type TurnToolActivity = ChatToolActivity & {
 export const WAIT_REASONS = ["handoff_off", "allowance", "capacity"] as const;
 export type WaitReason = (typeof WAIT_REASONS)[number];
 
-/** Events of later phases (cells, files' versions) join with their first writer. */
+/** Events of later phases (files' versions) join with their first writer. */
 export type TurnEventBody =
   | {
       type: "status";
@@ -86,6 +92,8 @@ export type TurnEventBody =
   | { type: "tool"; activity: TurnToolActivity }
   | { type: "plan"; plan: ChatPlan | null }
   | { type: "file"; file: ChatFileInfo }
+  /** Python cells and the machine they run on. */
+  | CellEvent
   | { type: "steer"; id: string; text: string; state: TurnSteer["state"]; step?: number }
   | { type: "question"; question: OwnerQuestion }
   /** Requests wait for the owner (`pending`), or some were answered or carried out. The cards are
@@ -140,6 +148,9 @@ export type LiveTurn = {
   effortTrail: EffortEntry[];
   plan: ChatPlan | null;
   files: ChatFileInfo[];
+  /** Absent in a turn that has run no Python. */
+  cells?: TurnCell[];
+  workspace?: TurnWorkspace;
   steers: TurnSteer[];
   questions: OwnerQuestion[];
   /** Requests waiting for the owner, answered ones included until all of them are. */
@@ -238,6 +249,7 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
         answerText: event.answerText,
         commentary: turn.commentary.filter((item) => item.step < event.step),
         toolActivity: turn.toolActivity.filter((item) => kept.has(item.id)),
+        ...(turn.cells ? { cells: turn.cells.filter((item) => kept.has(item.callId)) } : {}),
         // The step that read them runs again, and reads them again.
         steers: turn.steers.map((item) =>
           item.step !== undefined && item.step >= event.step
@@ -314,6 +326,12 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
               ),
       };
     }
+    case "cell":
+      return { ...turn, cells: foldCells(turn.cells, event) };
+    case "workspace": {
+      const { state, reason } = event;
+      return { ...turn, workspace: { state, ...(reason ? { reason } : {}) } };
+    }
     case "plan":
       return { ...turn, plan: event.plan };
     case "file":
@@ -379,6 +397,10 @@ export type SettledTurn = {
   steers?: TurnSteer[];
   questions?: OwnerQuestion[];
   effects?: TurnEffect[];
+  /** The Python cells it ran. Their code and output are read from the chat. */
+  cells?: TurnCell[];
+  /** Only when Python was refused, and why. */
+  workspace?: TurnWorkspace;
   /** The first answer claimed something SignLoop had not done, and was written again. */
   revised?: true;
 };

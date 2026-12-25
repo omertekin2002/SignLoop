@@ -10,5 +10,5 @@ setup("start the task server again with unified turns", async ({ page }) => {
   await startTaskServer(await signedInOwnerId(), { turns: true });
   const usage = await page.request.get(`${TASK_ORIGIN}/api/usage`);
   expect(usage.status()).toBe(200);
-  expect(((await usage.json()) as UsageResponse).turns).toEqual({});
+  expect(((await usage.json()) as UsageResponse).turns).toEqual({ python: "auto" });
 });

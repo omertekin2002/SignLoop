@@ -1,0 +1,22 @@
+# System packages of the workspace image. The owner approves every change
+# (docs/sandbox-toolset.md). "snapshot" is the Ubuntu archive date they resolve at.
+# snapshot 20261219T000000Z
+e2fsprogs
+file
+fontconfig
+fonts-crosextra-caladea
+fonts-crosextra-carlito
+fonts-dejavu-core
+fonts-dejavu-mono
+fonts-liberation
+fonts-noto-core
+libreoffice-calc-nogui
+libreoffice-impress-nogui
+libreoffice-writer-nogui
+poppler-utils
+qpdf
+sqlite3
+tesseract-ocr
+tesseract-ocr-eng
+tesseract-ocr-osd
+tesseract-ocr-tur

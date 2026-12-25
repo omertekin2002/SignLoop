@@ -55,6 +55,8 @@ export const turnCommandSchema = z.strictObject({
       type: z.enum(["accept_effort", "decline_effort"]),
       offerId: z.uuid().toLowerCase(),
     }),
+    /** Stops one Python cell. The reply goes on. */
+    z.strictObject({ type: z.literal("interrupt_cell"), callId: z.string().min(1).max(200) }),
     z.strictObject({ type: z.literal("steer"), text: words }),
     z.strictObject({
       type: z.literal("approval"),
@@ -80,7 +82,7 @@ export const turnCommandSchema = z.strictObject({
 });
 export type TurnCommand = z.output<typeof turnCommandSchema>["command"];
 
-async function ref(userId: string, id: string) {
+export async function ref(userId: string, id: string) {
   const run = await findRun(userId, id);
   if (!run || run.runtimeVersion < 4) throw new TurnError("gone");
   return { userId, id, threadId: run.threadId };

@@ -17,6 +17,7 @@ import {
   isContractWriteToolName,
   type OutboundTurnApproval,
   type PlanTurnApproval,
+  type PythonTurnApproval,
   type TurnApproval,
   type TurnContractApproval,
   type TurnEffect,
@@ -221,6 +222,45 @@ function OutboundCard({
   );
 }
 
+/** The answer counts for every cell of the reply, so the card says so before it is given. */
+function PythonCard({ approval, busy, disabled, decide }: CardProps<PythonTurnApproval>) {
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId} className={CARD}>
+      <p className={EYEBROW}>Approval required</p>
+      <h3 id={headingId} tabIndex={-1} className={HEADING}>
+        Run Python in this reply?
+      </h3>
+      <p className="mt-2 text-subtle-foreground">
+        SignLoop wrote this code and wants to run it in this chat’s private workspace, which has no
+        internet access. If you allow it, this reply may run more cells without asking again.
+      </p>
+      <dl className="mt-3 space-y-2.5 border-t border-border pt-3">
+        {approval.description ? <Row label="What it does" value={approval.description} /> : null}
+        <Row label="Expires" value={localTime(approval.expiresAt)} />
+      </dl>
+      <pre
+        // It scrolls inside its own box, so the keyboard must reach it.
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+        tabIndex={0}
+        role="region"
+        aria-label="The code"
+        className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded-button border border-border bg-muted px-3 py-2 font-mono text-xs leading-5 text-foreground [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {approval.code}
+      </pre>
+      <div className="mt-4 flex flex-wrap gap-2 border-t border-border pt-3">
+        <Button type="button" size="sm" className={COARSE} disabled={disabled} onClick={() => decide(true)}>
+          {busy === "approve" ? "Sending your answer…" : "Run it"}
+        </Button>
+        <Button type="button" variant="outline" size="sm" className={COARSE} disabled={disabled} onClick={() => decide(false)}>
+          {busy === "deny" ? "Sending your answer…" : "Don't run"}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 function PlanCard({
   approval,
   busy,
@@ -366,6 +406,8 @@ export function TurnRequests({ view }: { view: TurnView }) {
               >
                 {approval.kind === "plan" ? (
                   <PlanCard {...shared} approval={approval} change={changePlan} />
+                ) : approval.kind === "python" ? (
+                  <PythonCard {...shared} approval={approval} />
                 ) : approval.kind === "outbound" &&
                   Object.hasOwn(REQUESTS, approval.tool) ? (
                   <OutboundCard {...shared} approval={approval} />

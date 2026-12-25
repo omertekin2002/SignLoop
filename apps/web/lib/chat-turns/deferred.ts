@@ -13,12 +13,23 @@ export type DeferrableTool = {
   name: string;
   description: string;
   inputSchema: z.ZodType;
+  /** One call at a time, in the order the model made them. Once one is put off, so are the rest. */
+  serial?: boolean;
+  /** As ChatToolExtension.privateResults. */
+  privateResults?: ChatToolExtension["privateResults"];
+  /** What the step shows of a call. */
+  describe?: (input: unknown) => string;
+  /** Whether a call may run now, or its owner is asked first. Asked before every call. */
+  consent?: () => Promise<"run" | "ask" | { error: string }>;
   /** The most time this call can take, with everything it does before and after the work itself. */
   needsMs: (input: unknown) => number;
+  /** What two calls that do the same have in common. Then a call that is put off is saved with the
+   * number of such calls before it in its step, because those may run on another host. */
+  same?: (input: unknown) => string | null;
   /** Must have stopped by `deadlineAt`. A call may run again if its host is lost. */
   run: (
     input: unknown,
-    context: { callId: string; signal: AbortSignal; deadlineAt: number },
+    context: { callId: string; signal: AbortSignal; deadlineAt: number; occurrence?: number },
   ) => Promise<unknown>;
 };
 
@@ -30,30 +41,66 @@ export const DEFERRED_RESULT = { deferred: true } as const;
 const fits = (needsMs: number, deadlineAt: number) =>
   Date.now() + needsMs <= deadlineAt;
 
+export const CANNOT_ASK_ERROR =
+  "The user would have to allow this first and cannot be asked now, so it was not done.";
+
 export function deferrableExtension(
   tools: readonly DeferrableTool[],
   onDefer: (call: DeferredCall) => void,
+  /** Puts a call to its owner. Absent when nobody can be asked. */
+  onAsk?: (call: DeferredCall) => void,
 ): ChatToolExtension {
+  const named = new Map(tools.map((item) => [item.name, item]));
   return {
     toolNames: tools.map(({ name }) => name),
+    ...(tools[0]?.privateResults ? { privateResults: tools[0].privateResults } : {}),
+    describeInput: (name, input) => named.get(name)?.describe?.(input) ?? "",
     createTools: ({ signal, deadlineAt = Infinity, requestPause }) =>
       Object.fromEntries(
-        tools.map((item) => [
-          item.name,
-          tool({
-            description: item.description,
-            inputSchema: item.inputSchema,
-            execute: async (input: unknown, { toolCallId: callId }) => {
-              const needsMs = item.needsMs(input);
-              if (needsMs > MAX_DEFERRED_MS) return { error: TOO_LONG_ERROR };
-              if (fits(needsMs, deadlineAt))
-                return item.run(input, { callId, signal, deadlineAt });
+        tools.map((item) => {
+          let before: Promise<unknown> = Promise.resolve();
+          let putOff = false;
+          const execute = async (input: unknown, callId: string) => {
+            const call = { callId, tool: item.name, input };
+            const needsMs = item.needsMs(input);
+            if (needsMs > MAX_DEFERRED_MS) return { error: TOO_LONG_ERROR };
+            const later = () => {
               if (!requestPause?.("defer")) return { error: TOO_LONG_ERROR };
-              onDefer({ callId, tool: item.name, input });
+              putOff = Boolean(item.serial);
+              onDefer(call);
               return DEFERRED_RESULT;
-            },
-          }),
-        ]),
+            };
+            if (putOff) return later();
+            const consent = (await item.consent?.()) ?? "run";
+            if (typeof consent === "object") return consent;
+            if (consent === "ask") {
+              if (!onAsk || !requestPause?.("owner")) return { error: CANNOT_ASK_ERROR };
+              onAsk(call);
+              // The calls after it wait for the same answer.
+              putOff = Boolean(item.serial);
+              return DEFERRED_RESULT;
+            }
+            return fits(needsMs, deadlineAt)
+              ? item.run(input, { callId, signal, deadlineAt })
+              : later();
+          };
+          return [
+            item.name,
+            tool({
+              description: item.description,
+              inputSchema: item.inputSchema,
+              execute: (input: unknown, { toolCallId }) => {
+                if (!item.serial) return execute(input, toolCallId);
+                const done = before.then(() => {
+                  signal.throwIfAborted();
+                  return execute(input, toolCallId);
+                });
+                before = done.catch(() => {});
+                return done;
+              },
+            }),
+          ];
+        }),
       ) as ToolSet,
   };
 }
@@ -79,12 +126,17 @@ export async function runDeferred(
     return { result: { error: NOT_PERMITTED_ERROR } };
   if (!fits(item.needsMs(call.input), host.deadlineAt))
     return host.used ? "later" : { result: { error: TOO_LONG_ERROR } };
+  // Whoever had to be asked has answered by now, so anything but yes is no.
+  const consent = (await item.consent?.()) ?? "run";
+  if (consent !== "run")
+    return { result: consent === "ask" ? { error: CANNOT_ASK_ERROR } : consent };
   try {
     const { signal, deadlineAt } = host;
     return { result: await item.run(call.input, {
         callId: call.callId,
         signal,
         deadlineAt,
+        ...(call.occurrence === undefined ? {} : { occurrence: call.occurrence }),
       }) };
   } catch (error) {
     // The host was stopped or ran out of time; that is not the call's own failure.
@@ -96,19 +148,32 @@ export async function runDeferred(
   }
 }
 
-/** The calls of one step start together, so they defer in any order. Run them as the model wrote them. */
+/** The calls of one step start together, so they defer in any order. Run them as the model wrote them,
+ * each knowing how many calls like it the step made before. `messages` is that step. */
 export function inCallOrder(
   calls: readonly DeferredCall[],
   messages: readonly ModelMessage[],
+  tools: readonly Pick<DeferrableTool, "name" | "same">[],
 ): DeferredCall[] {
-  const order = messages.flatMap(({ role, content }) =>
+  const made = messages.flatMap(({ role, content }) =>
     role === "assistant" && Array.isArray(content)
-      ? content.flatMap((part) => (part.type === "tool-call" ? [part.toolCallId] : []))
+      ? content.flatMap((part) =>
+          part.type === "tool-call" ? [{ callId: part.toolCallId, tool: part.toolName, input: part.input as unknown }] : [])
       : [],
   );
-  return [...calls].sort(
-    (a, b) => order.indexOf(a.callId) - order.indexOf(b.callId),
-  );
+  const place = (callId: string) => made.findIndex((call) => call.callId === callId);
+  return [...calls]
+    .sort((a, b) => place(a.callId) - place(b.callId))
+    .map((call) => {
+      const same = tools.find(({ name }) => name === call.tool)?.same;
+      const key = same?.(call.input) ?? null;
+      if (!same || key === null) return call;
+      const before = made.slice(0, Math.max(0, place(call.callId)));
+      return {
+        ...call,
+        occurrence: before.filter(({ tool, input }) => tool === call.tool && same(input) === key).length,
+      };
+    });
 }
 
 /** `messages` with the call's result in place of its placeholder. */

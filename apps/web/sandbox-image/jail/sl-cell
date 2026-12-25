@@ -1,0 +1,8 @@
+#!/usr/bin/python3 -IBS
+"""sl-cell <cellId> <wallMs>, as root. See cell.py."""
+import sys
+
+sys.path.insert(0, "/opt/sl/lib")
+import cell  # noqa: E402
+
+sys.exit(cell.main(sys.argv[1:]))

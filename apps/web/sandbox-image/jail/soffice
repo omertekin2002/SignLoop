@@ -1,0 +1,55 @@
+#!/usr/bin/python3 -IB
+"""LibreOffice as the workspace has it: conversions only.
+
+    soffice --convert-to <format>[:<filter>] [--infilter=<filter>] --outdir <folder> <file> ...
+
+The work is done by the converter (office.py), one file at a time, with macros, links and Java off.
+"""
+import json
+import os
+import shutil
+import socket
+import sys
+
+USAGE = "use: soffice --convert-to <format>[:<filter>] --outdir <folder> <file> ..."
+# Harmless options that programs and habits add. The converter always works this way.
+IGNORED = {"headless", "norestore", "nolockcheck", "nodefault", "nologo", "nofirststartwizard", "invisible", "writer", "calc", "impress"}
+
+
+def parse(args):
+    options, files = {"outdir": "."}, []
+    words = iter(args)
+    for word in words:
+        name, equals, value = word.lstrip("-").partition("=")
+        if not word.startswith("-"):
+            files.append(word)
+        elif name in ("convert-to", "outdir", "infilter"):
+            options[name] = value if equals else next(words, "")
+        elif name not in IGNORED and not word.startswith("-env:"):
+            raise SystemExit(f"soffice: {word.partition('=')[0]} is not available here; {USAGE}")
+    if not options.get("convert-to") or not files:
+        raise SystemExit(f"soffice: {USAGE}")
+    return options, files
+
+
+def convert(path, options):
+    with open(path, "rb") as source, socket.socket(socket.AF_UNIX) as s:
+        s.connect("\0signloop-office")
+        request = {"name": os.path.basename(path), "to": options["convert-to"], "infilter": options.get("infilter")}
+        socket.send_fds(s, [json.dumps(request).encode()], [source.fileno()])
+        data, fds, _, _ = socket.recv_fds(s, 65536, 32)
+    answer = json.loads(data) if data else {"code": 1, "said": "the converter stopped", "names": []}
+    for name, fd in zip(answer["names"], fds, strict=True):
+        with open(fd, "rb") as result, open(os.path.join(options["outdir"], os.path.basename(name)), "wb") as target:
+            shutil.copyfileobj(result, target)
+        print(f"{path} -> {target.name}")
+    if answer["code"] or not answer["names"]:
+        print(f"soffice: {path} was not converted. {answer['said'].strip()}", file=sys.stderr)
+        return answer["code"] if 0 < answer["code"] < 128 else 1
+    return 0
+
+
+if __name__ == "__main__":
+    chosen, paths = parse(sys.argv[1:])
+    os.makedirs(chosen["outdir"], exist_ok=True)
+    sys.exit(max(convert(path, chosen) for path in paths))

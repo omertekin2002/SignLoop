@@ -17,12 +17,14 @@ import {
   type TurnAction,
 } from "./approvals";
 import { encodeStep, loadSteps } from "./bodies";
-import { claimOutbound, executeWrite } from "./execute";
+import { PYTHON_DENIED, sameCell } from "@/lib/python-workspace/tools";
+import { inCallOrder } from "./deferred";
+import { allowPython, claimOutbound, executeWrite } from "./execute";
 import { addedMessage, readAdded } from "./inbox";
 import { APPROVED_PLAN_NOTE } from "./note";
 import { resolveCalls } from "./propose";
 import { saveWork, type SegmentInput, type TurnSession } from "./segment";
-import type { PendingCall, TurnWork } from "./types";
+import type { DeferredCall, PendingCall, TurnWork } from "./types";
 
 // Goes on after the owner answered what a step asked: carries out what they approved, puts each
 // result in the place its call left open, and saves that before the next model call.
@@ -70,7 +72,8 @@ export async function resolvePending(
   const effects: TurnEffect[] = [];
   const sending: TurnSession["sending"] = [];
   let startPlan: string | undefined;
-  let { longWork } = work;
+  let { longWork, python } = work;
+  const allowed: DeferredCall[] = [];
   for (const call of pending.calls) {
     input.signal.throwIfAborted();
     const action = actions.get(call.id);
@@ -99,6 +102,20 @@ export async function resolvePending(
       tool: call.tool,
       input: callInput(last.messages, callId),
     };
+    if (call.kind === "python") {
+      const refused =
+        action.state === "denied" ? { result: { error: PYTHON_DENIED } }
+        : action.state === "obsolete" ? { result: REPLACED }
+        : await allowPython(lease, approved);
+      if (action.state === "denied") python = "denied";
+      if (refused) results.set(callId, refused.result);
+      else {
+        python = "approved";
+        // It runs like any call that was put off: before the next model call, on a host with time for it.
+        allowed.push({ callId, tool: call.tool, input: approved.input });
+      }
+      continue;
+    }
     if (action.state === "denied") session.declined.add(action.digest);
     const outcome =
       settledOutcome(action) ??
@@ -144,11 +161,17 @@ export async function resolvePending(
   const next: TurnWork = {
     ...work,
     longWork,
+    ...(python ? { python } : {}),
     faults: 0,
     checkpoint: {
       ...checkpoint,
       steps: [...checkpoint.steps.slice(0, -1), bodies.map(({ digest }) => digest)],
       toolActivity: session.turn.toolActivity,
+      ...(allowed.length ? {
+            deferred: inCallOrder([...allowed, ...(checkpoint.deferred ?? [])], last.messages, [
+              { name: "python", same: sameCell },
+            ]),
+          } : {}),
       // Until its result is saved, a sent request stays open: another host must not send it again.
       ...(sending.length
         ? {

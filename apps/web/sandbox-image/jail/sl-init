@@ -1,0 +1,171 @@
+#!/usr/bin/python3 -IBS
+"""Once per machine, as root: mounts, cgroup, attestation inside the jail, then Python.
+
+Prints one JSON line: {"ok":true,"attestation":{...}} or {"ok":false,"reason":"..."}. Run again, it
+repeats the line and does nothing. No owner file may be copied in before the host accepted the line.
+"""
+import errno
+import json
+import os
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/opt/sl/lib")
+import common as sl  # noqa: E402
+
+LINE = f"{sl.CTL}/init.json"
+
+
+def font_times():
+    """The font cache holds for these exact times, and an image does not keep them."""
+    with open("/opt/sl/fonts.json") as f:
+        fonts = json.load(f)
+    for folder in fonts["folders"]:
+        os.utime(folder, (fonts["time"], fonts["time"]))
+
+
+def mounts():
+    jail, safe, ro = sl.JAIL, sl.SAFE, sl.MS_RDONLY
+    sl.mount("tmpfs", jail, "tmpfs", safe, "size=4m,mode=755")
+    for name in ("usr", "etc", "dev", "proc", "work", "tmp"):
+        os.mkdir(f"{jail}/{name}")
+    for name in ("bin", "sbin", "lib", "lib64"):
+        os.symlink(f"usr/{name}", f"{jail}/{name}")
+    # The jail sees the image's /usr, but of its programs only the approved ones.
+    sl.bind("/usr", f"{jail}/usr", ro | safe)
+    sl.bind("/opt/sl/jail/bin", f"{jail}/usr/bin", ro | safe)
+    for name in sl.read("/opt/sl/jail/hidden.txt").split():
+        sl.bind("/opt/sl/jail/empty", f"{jail}/usr/{name}", ro | safe | sl.MS_NOEXEC)
+    sl.bind("/opt/sl/jail/etc", f"{jail}/etc", ro | safe | sl.MS_NOEXEC)
+    for name in ("null", "zero", "urandom", "random"):
+        open(f"{jail}/dev/{name}", "x").close()
+        sl.mount(f"/dev/{name}", f"{jail}/dev/{name}", flags=sl.MS_BIND)
+    os.symlink("/proc/self/fd", f"{jail}/dev/fd")
+    os.mkdir(f"{jail}/dev/shm")
+    sl.scratch_mounts()
+    work()
+    sl.mount("", jail, flags=sl.MS_REMOUNT | sl.MS_BIND | ro | safe | sl.MS_NOEXEC)
+
+
+def work():
+    """A file system of its own, so its size and number of files are fixed and a hard link cannot
+    lead out of it. Root owns the top and the bit is sticky, so code cannot replace uploads/."""
+    image = "/sl/work.img"
+    with open(image, "xb") as f:
+        os.fchmod(f.fileno(), 0o600)
+        f.truncate(sl.LIMITS["workBytes"])
+    subprocess.run(["/usr/sbin/mkfs.ext4", "-q", "-F", "-m", "0", "-N", str(sl.LIMITS["workInodes"]),
+                    "-O", "^has_journal", "-E", "lazy_itable_init=1,nodiscard,root_owner=0:0", image],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    subprocess.run(["/usr/bin/mount", "-o", "loop,noexec,nosuid,nodev,noatime", image, sl.WORK],
+                   check=True, stderr=subprocess.PIPE)
+    os.chmod(sl.WORK, 0o1777)
+    for name in (*sl.READ_ONLY_ROOTS, ".logs"):
+        os.mkdir(f"{sl.WORK}/{name}", 0o755)
+    for name in ("outputs", "scratch", ".display"):
+        os.mkdir(f"{sl.WORK}/{name}", 0o755)
+        os.chown(f"{sl.WORK}/{name}", sl.NOBODY, sl.NOBODY)
+
+
+def cgroup():
+    root = "/sys/fs/cgroup"
+    os.mkdir(sl.CGROUP)
+    until = time.monotonic() + 5
+    while True:
+        try:
+            sl.write(f"{root}/cgroup.subtree_control", "+memory +pids +cpu")
+            break
+        except OSError as e:
+            if e.errno != errno.EBUSY or time.monotonic() > until:
+                raise
+        # Refused while processes sit in the root group. Moving them to a sibling is enough, but
+        # another may start meanwhile, for example for an upload. So this repeats.
+        os.makedirs(f"{root}/rest", exist_ok=True)
+        for pid in sl.read(f"{root}/cgroup.procs").split():
+            try:
+                sl.write(f"{root}/rest/cgroup.procs", pid)
+            except OSError:
+                pass  # a kernel thread, or already gone
+    total = next(int(line.split()[1]) for line in sl.read("/proc/meminfo").splitlines() if line.startswith("MemTotal"))
+    memory = (total * 1024 - sl.LIMITS["memoryReserveBytes"]) // 4096 * 4096
+    sl.write(f"{sl.CGROUP}/memory.max", memory)
+    if os.path.exists(f"{sl.CGROUP}/memory.swap.max"):
+        sl.write(f"{sl.CGROUP}/memory.swap.max", 0)
+    sl.write(f"{sl.CGROUP}/pids.max", sl.LIMITS["pids"])
+    sl.write(f"{sl.CGROUP}/cpu.max", f"{len(os.sched_getaffinity(0)) * 100000} 100000")
+
+
+def limits():
+    """Read back, not repeated: what the system says it enforces. The first value depends on the machine's
+    memory; the others are the same everywhere, so the host compares them with constants."""
+    work = os.statvfs(sl.WORK)
+    cpu, period = sl.read(f"{sl.CGROUP}/cpu.max").split()
+    memory = int(sl.read(f"{sl.CGROUP}/memory.max"))
+    total = next(int(line.split()[1]) for line in sl.read("/proc/meminfo").splitlines() if line.startswith("MemTotal"))
+    try:
+        swap = sl.read(f"{sl.CGROUP}/memory.swap.max")
+    except FileNotFoundError:
+        swap = "0"  # a machine without swap support
+    return memory, {"memoryReserveBytes": total * 1024 // 4096 * 4096 - memory,
+            "swapMax": swap, "pidsMax": int(sl.read(f"{sl.CGROUP}/pids.max")),
+            "cpus": int(cpu) // int(period), "workInodes": work.f_files,
+            "workBytes": os.stat("/sl/work.img").st_size}
+
+
+def attest():
+    """Runs inside the finished jail, through the same launcher as Python itself."""
+    child = sl.launch(["/usr/bin/python3", "-I", "-B", "-S", "/usr/lib/signloop/attest.py"],
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        out, err = child.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        sl.kill_jail()
+        raise RuntimeError("attestation timed out") from None
+    if child.returncode or len(out) > 16384:
+        raise RuntimeError("attestation failed: " + err.decode("utf-8", "replace")[-500:])
+    memory, fixed = limits()
+    return {**json.loads(out), "limits": fixed, "machine": {"memoryMaxBytes": memory}}
+
+
+def end_quickly():
+    """Leaves a helper that ends the jail when the machine is told to shut down. Frozen processes
+    cannot answer that signal, and the shutdown would wait 20 seconds for them."""
+    subprocess.Popen(["/bin/sh", "-c", f"trap 'echo 1 > {sl.CGROUP}/cgroup.kill; exit' TERM; while :; do /usr/bin/sleep 3600 & wait; done", "sl-end"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={}, cwd="/",
+                     start_new_session=True)
+
+
+def main():
+    try:
+        with open(LINE) as f:
+            print(f.read(), flush=True)
+            return 0
+    except FileNotFoundError:
+        pass
+    held = sl.lock(wait=False)
+    if held is None or os.path.ismount(sl.JAIL):
+        print(json.dumps({"ok": False, "reason": "already started"}), flush=True)
+        return 1
+    try:
+        font_times()
+        mounts()
+        cgroup()
+        attestation = attest()
+        sl.start_kernel(1)
+        if not sl.freeze():
+            raise RuntimeError("the jail did not freeze")
+        end_quickly()
+        line = json.dumps({"ok": True, "attestation": attestation})
+        sl.save(LINE, line.encode())
+        print(line, flush=True)
+        return 0
+    except Exception as e:  # noqa: BLE001 -- the host needs one line whatever happened
+        detail = getattr(e, "stderr", None)
+        reason = f"{type(e).__name__}: {e} {detail.decode('utf-8', 'replace') if detail else ''}"
+        print(json.dumps({"ok": False, "reason": reason.strip()[:800]}), flush=True)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

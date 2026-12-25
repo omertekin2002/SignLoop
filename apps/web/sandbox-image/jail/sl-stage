@@ -1,0 +1,120 @@
+#!/usr/bin/python3 -IBS
+"""sl-stage, as root: moves files the host uploaded to /sl/inbox into /work, and removes others.
+
+Reads /sl/inbox/stage.json. A path under "resend" is forgotten, so the next cell names it as new.
+Every target is opened folder by folder without following links, and
+appears whole or not at all. Prints {"ok":true} or {"ok":false,"failed":[{"path","reason"}]}; the
+files not named there were placed. Exits 0 whenever it printed a result.
+"""
+import errno
+import json
+import os
+import secrets
+import stat
+import sys
+
+sys.path.insert(0, "/opt/sl/lib")
+import common as sl  # noqa: E402
+
+MAX_FILES = 2000
+
+
+def place(item, index):
+    path, staged, wanted = item["path"], item["staged"], item["sha256"]
+    folder, _, opaque = staged.rpartition("/")
+    if folder != sl.INBOX or not opaque or len(opaque) > 128 or opaque.startswith("."):
+        raise sl.Refused("invalid_path")
+    if not sl.path_ok(path) or path.split("/")[0] in ("scratch", "lost+found"):
+        raise sl.Refused("invalid_path")
+    fixed = path.split("/")[0] in sl.READ_ONLY_ROOTS
+    owner, mode = (0, 0o444) if path.split("/")[0] in sl.ROOT_OWNED or item.get("readOnly") else (sl.NOBODY, 0o644)
+    try:
+        source = os.open(staged, sl.FILE_FLAGS)
+    except OSError:
+        raise sl.Refused("missing") from None
+    parent = -1
+    try:
+        info = os.fstat(source)
+        if not stat.S_ISREG(info.st_mode):
+            raise sl.Refused("missing")
+        if info.st_size > sl.LIMITS["fileBytes"]:
+            raise sl.Refused("too_large")
+        parent, name = sl.open_parent(path, create=True)
+        try:
+            if stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode):
+                raise sl.Refused("conflict")
+        except FileNotFoundError:
+            pass
+        temporary = f".sl-{secrets.token_hex(8)}"
+        target = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        try:
+            _, sha = sl.digest_of(source, sl.LIMITS["fileBytes"], target)
+            if sha != wanted:
+                raise sl.Refused("digest")
+            os.fchown(target, owner, owner)
+            os.fchmod(target, mode)
+            os.rename(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+        except BaseException:
+            os.unlink(temporary, dir_fd=parent)
+            raise
+        finally:
+            os.close(target)
+        if not fixed:
+            index[path] = sha  # known to the host already, so not a change of the next cell
+    finally:
+        os.close(source)
+        if parent >= 0:
+            os.close(parent)
+    os.unlink(staged)
+
+
+def remove(path, index):
+    try:
+        parent, name = sl.open_parent(path, create=False)
+        try:
+            os.unlink(name, dir_fd=parent)
+        finally:
+            os.close(parent)
+    except FileNotFoundError:
+        pass
+    except (IsADirectoryError, PermissionError):
+        raise sl.Refused("conflict") from None
+    index.pop(path, None)
+
+
+def main():
+    held = sl.lock()  # noqa: F841 -- kept open until the end
+    if sl.load_json("init.json") is None:
+        raise RuntimeError("sl-init has not run")
+    if sl.load_json("running.json"):
+        import cell
+
+        cell.settle_lost()
+    if not sl.freeze():
+        raise RuntimeError("the jail did not freeze")
+    request = json.loads(sl.inbox_bytes(f"{sl.INBOX}/stage.json", 8 * sl.MiB))
+    files, gone = request.get("files", []), request.get("remove", [])
+    if len(files) > MAX_FILES or len(gone) > MAX_FILES:
+        raise RuntimeError("too many files")
+    index, failed = sl.load_json("index.json", {}), []
+    for path in request.get("resend", []):
+        index.pop(path, None)
+    for path, act in [*((p, lambda p=p: remove(p, index)) for p in gone),
+                      *((f["path"], lambda f=f: place(f, index)) for f in files)]:
+        try:
+            act()
+        except sl.Refused as e:
+            failed.append({"path": path, "reason": str(e)})
+        except OSError as e:
+            failed.append({"path": path, "reason": "no_space" if e.errno in (errno.ENOSPC, errno.EDQUOT) else "io"})
+    sl.save_json("index.json", index)
+    os.unlink(f"{sl.INBOX}/stage.json")
+    return {"ok": False, "failed": failed} if failed else {"ok": True}
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main()), flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"{type(e).__name__}: {e}"[:500], file=sys.stderr)
+        sys.exit(1)

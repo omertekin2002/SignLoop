@@ -10,6 +10,8 @@ export type FileBytes = {
   size: number;
   digest: string;
   storageKey: string | null;
+  /** Absent means Blob. */
+  backend?: "blob" | "r2" | null;
 };
 export type StagedChatObject = {
   intent: string;
@@ -69,8 +71,13 @@ export async function loadChatBytes(
   row: FileBytes,
   signal?: AbortSignal,
 ): Promise<Buffer | null> {
-  if (!Number.isSafeInteger(row.size) || row.size < 1 || row.size > MAX_BYTES)
-    return null;
+  if (!Number.isSafeInteger(row.size) || row.size < 1) return null;
+  if (row.backend === "r2" && row.storageKey && !row.data) {
+    const { readVerified, workspaceStore } = await import("./python-workspace/store");
+    const store = workspaceStore();
+    return store ? readVerified(store, row.storageKey, row, signal) : null;
+  }
+  if (row.size > MAX_BYTES) return null;
   let data = row.data;
   if (!data) {
     if (!row.storageKey) return null;

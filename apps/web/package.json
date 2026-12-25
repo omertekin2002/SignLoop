@@ -20,6 +20,7 @@
     "test:e2e:signed-in": "playwright test --config playwright.signed-in.config.ts",
     "test:e2e:perf": "playwright test --config playwright.perf.config.ts",
     "check:ocr-trace": "node ./scripts/check-ocr-trace.mjs",
+    "sandbox:image": "bun ./scripts/sandbox-image.ts",
     "bench:parse": "bun ./scripts/bench-parse.ts",
     "storage:cleanup": "bun ./db/cleanup-storage.ts",
     "trial:hosted": "bun --no-env-file ./tests/hosted-trial/run.ts"

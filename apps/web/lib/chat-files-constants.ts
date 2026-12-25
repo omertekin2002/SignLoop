@@ -41,6 +41,13 @@ export const CHAT_FILE_TYPES = {
   ...CHAT_DOCUMENT_TYPES,
   ...COMPUTE_FILE_TYPES,
 } as const;
+/** Attached for the Python workspace only (lib/python-workspace/uploads.ts). */
+export const WORKSPACE_FILE_TYPES = {
+  json: "application/json",
+  xml: "application/xml",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  zip: "application/zip",
+} as const;
 export type ChatFileFormat = keyof typeof CHAT_FILE_TYPES;
 
 /** A saved or uploaded chat file's descriptor (validated by `chat-files-shared.ts`). */
@@ -75,7 +82,9 @@ export type ChatUpload = ChatDocument | ChatImage;
 
 // Zod-free equivalents of the schemas in `chat-files-shared.ts` for browser code.
 // `chat-files-constants.test.ts` checks they accept and return exactly what zod does.
-const MAX_CHAT_FILE_INFO_BYTES = 4 * 1024 * 1024;
+const MAX_CHAT_DOCUMENT_BYTES = 4 * 1024 * 1024;
+/** A saved file's descriptor. Larger ones than a document's are the workspace's. */
+export const MAX_CHAT_FILE_INFO_BYTES = 64 * 1024 * 1024;
 const UUID =
   /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
 const SAVED_FILE_URL =
@@ -104,6 +113,7 @@ const DOCUMENT_MEDIA_TYPES: readonly string[] =
 const ALL_MEDIA_TYPES: readonly string[] = [
   ...CHAT_IMAGE_TYPES,
   ...Object.values(CHAT_FILE_TYPES),
+  ...Object.values(WORKSPACE_FILE_TYPES),
 ];
 
 type FileBase = Omit<ChatFileInfo, "url">;
@@ -178,7 +188,7 @@ function parseFileInfo(value: unknown): ChatFileInfo | null {
 
 function parseDocument(value: unknown): ChatDocument | null {
   if (!isObject(value)) return null;
-  const base = fileBase(value, DOCUMENT_MEDIA_TYPES, MAX_CHAT_FILE_INFO_BYTES);
+  const base = fileBase(value, DOCUMENT_MEDIA_TYPES, MAX_CHAT_DOCUMENT_BYTES);
   const { text } = value;
   if (!base || !isBoundedString(text, 1, MAX_CHAT_FILE_TEXT)) return null;
   return { ...base, text };

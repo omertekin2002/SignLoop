@@ -1,6 +1,8 @@
 import type { ChatResumeState } from "@repo/chat-engine/chat";
 import type { ChatFileInfo } from "@/lib/chat-files-constants";
 import type { ChatPlan } from "@/lib/chat-plan";
+import type { TurnCell, TurnWorkspace } from "@/lib/chat-cells";
+import type { PythonConsent } from "@/lib/python-workspace/tools";
 import type { ClaimIdentity, RunStatus } from "@/lib/chat-runs/types";
 import type { AdmissionRejection } from "@/lib/inference-policy";
 import type { ChatFocusContractRecord } from "@/lib/server-db";
@@ -47,6 +49,13 @@ export type TurnSetup = {
   longWorkAsk: boolean;
   /** The model may raise the level by itself (user_settings.effort_auto). */
   effortAuto: boolean;
+  /** The chat's Python workspace. Absent without it: then the turn has none of its tools. */
+  python?: {
+    /** Whether the owner is asked before the first cell (user_settings.code_execution). */
+    mode: "auto" | "ask";
+    /** What the model is told about it, kept so that a new image changes no turn under way. */
+    note: string;
+  };
 };
 
 export type TurnUsage = {
@@ -57,6 +66,8 @@ export type TurnUsage = {
   pageReads: number;
   httpFetches: number;
   images: number;
+  /** Workspace pictures the model looked at. Absent in turns without a workspace. */
+  viewedImages?: number;
 };
 export const NO_USAGE: TurnUsage = {
   modelCalls: 0,
@@ -86,6 +97,9 @@ export type TurnCheckpoint = {
   effortTrail: EffortEntry[];
   files: ChatFileInfo[];
   plan: ChatPlan | null;
+  /** Python cells, and how the workspace stands. */
+  cells?: TurnCell[];
+  workspace?: TurnWorkspace;
   state: TurnState;
   model: string;
   provider: string;
@@ -101,7 +115,7 @@ export type TurnCheckpoint = {
 /** One call, or the plan, that waits for the owner. Its operation is the chat_run_actions row `id`. */
 export type PendingCall = {
   id: string;
-  kind: "write" | "outbound" | "question" | "plan";
+  kind: "write" | "outbound" | "question" | "plan" | "python";
   tool: string;
   /** Absent for a plan, which no call waits for. */
   callId?: string;
@@ -110,7 +124,14 @@ export type PendingCall = {
 };
 export type PendingBatch = { batch: number; calls: PendingCall[] };
 
-export type DeferredCall = { callId: string; tool: string; input: unknown };
+export type DeferredCall = {
+  callId: string;
+  tool: string;
+  input: unknown;
+  /** How many calls of its step before it do the same (DeferrableTool.same). Absent when that does not
+   * matter to its tool, and in checkpoints of earlier builds. */
+  occurrence?: number;
+};
 
 /** chat_runs.work_json of a unified turn. */
 export type TurnWork = {
@@ -135,6 +156,8 @@ export type TurnWork = {
   repairs: number;
   /** Only with setup.longWorkAsk. `declined`: the digest of a plan the owner did not start. */
   longWork: { calls: number; started: boolean; refused: boolean; declined?: string };
+  /** What the owner answered about Python in this reply, for all of it. */
+  python?: PythonConsent;
   /** A ceiling was reached: the answer that follows is the turn's last, and it is partial. */
   limited?: true;
   /** Lowercase ids of the contracts this turn read. Kept after it ends, for deletion. */

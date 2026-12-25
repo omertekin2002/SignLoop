@@ -1,0 +1,7 @@
+# Files that come from neither Ubuntu nor a Python wheel index: sha256, name, source. The last is the
+# source of docopt, which has no wheel; its hash is the one in requirements.lock.
+1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85 en_core_web_sm-3.8.0-py3-none-any.whl https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+e57f64187974277726a3417ca6f181ec5403676c717672eef6a748a7b20e0106 punkt_tab.zip https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/tokenizers/punkt_tab.zip
+48c0e52d8b52546e827f53761fb30300c0ab94f70660d28bd65ba0a86270946b stopwords.zip https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/corpora/stopwords.zip
+d07cca47fd72ad32ea9d8ad1219f85301eeaf4568f8b6b73747506a71fb5afd6 cmudict.zip https://raw.githubusercontent.com/nltk/nltk_data/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a/packages/corpora/cmudict.zip
+49b3a825280bd66b3aa83585ef59c4a8c82f2c8a522dbe754a8bc8d08c85c491 docopt-0.6.2.tar.gz https://files.pythonhosted.org/packages/a2/55/8f8cab2afd404cf578136ef2cc5dfb50baa1761b68c9da1fb1e4eed343c9/docopt-0.6.2.tar.gz

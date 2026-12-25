@@ -69,7 +69,7 @@ describe("the steps", () => {
       toolActivity: [call("a", "search_web", { step: 0 }), call("b", "read_url", { step: 1 })],
       effortTrail: [effort(0, "instant"), effort(1, "thinking")],
     }));
-    expect(rows.map((row) => (row.kind === "tool" ? row.label : row.text))).toEqual([
+    expect(rows.map((row) => (row.kind === "tool" ? row.label : (row.kind === "cell" ? row.cell.id : row.text)))).toEqual([
       "Searching first.", "Searched", "Changed to Thinking", "Now the page.", "Read page",
     ]);
   });

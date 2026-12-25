@@ -7,6 +7,7 @@ import {
   taskLongJobsEnabled,
   taskPartialDeliveryEnabled,
   turnHandoffEnabled,
+  turnPythonEnabled,
   turnHandoffOwners,
   turnsEnabled,
 } from "./policy";
@@ -31,6 +32,7 @@ const SWITCHES = [
   "CHAT_TASK_BROWSER_SESSIONS",
   "CHAT_TASK_TURNS",
   "CHAT_TASK_TURN_HANDOFF",
+  "CHAT_TASK_TURN_PYTHON",
 ] as const;
 
 function on(...names: string[]) {
@@ -66,6 +68,7 @@ const CASES = [
   { fn: turnsEnabled, own: "CHAT_TASK_TURNS", parents: [] },
   // Only acts on turns, but goes on with accepted ones after CHAT_TASK_TURNS is off.
   { fn: turnHandoffEnabled, own: "CHAT_TASK_TURN_HANDOFF", parents: [] },
+  { fn: turnPythonEnabled, own: "CHAT_TASK_TURN_PYTHON", parents: ["CHAT_TASK_TURNS"] },
 ] as const;
 
 describe.each(CASES)("$fn.name ($own)", ({ fn, own, parents }) => {
@@ -111,7 +114,7 @@ describe.each(CASES)("$fn.name ($own)", ({ fn, own, parents }) => {
     enroll();
     on(own, ...parents, "CHAT_TASK_STARTS", "CHAT_TASK_FILES", "CHAT_TASK_COMPUTE", "CHAT_TASK_BROWSER");
     for (const other of CASES) {
-      if (other.fn !== fn) expect(other.fn(OWNER), other.own).toBe(false);
+      if (other.fn !== fn && !(parents as readonly string[]).includes(other.own)) expect(other.fn(OWNER), other.own).toBe(false);
     }
   });
 });

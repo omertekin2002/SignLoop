@@ -19,6 +19,7 @@ import type {
   TurnToolActivity,
 } from "@/lib/chat-turn-events";
 import type { ChatPlan } from "@/lib/chat-plan";
+import { parseTurnCells, type TurnCell, type TurnWorkspace } from "@/lib/chat-cells";
 import { isRecord } from "@/lib/utils";
 
 // What a reply shows about how it was made, live or saved, and the words for it.
@@ -47,6 +48,8 @@ export type TurnView = {
   effects: TurnEffect[];
   /** Its first answer was corrected after a check. */
   revised?: boolean;
+  cells?: TurnCell[];
+  workspace?: TurnWorkspace;
 };
 
 export function liveTurnView(turn: LiveTurn, measuredAt: number): TurnView {
@@ -68,6 +71,8 @@ export function liveTurnView(turn: LiveTurn, measuredAt: number): TurnView {
     questions: turn.questions,
     approvals: turn.approvals,
     effects: turn.effects,
+    ...(turn.cells?.length ? { cells: turn.cells } : {}),
+    ...(turn.workspace ? { workspace: turn.workspace } : {}),
   };
 }
 
@@ -148,6 +153,8 @@ export function savedTurnView(message: {
     approvals: [],
     effects: turn.effects ?? [],
     ...(turn.revised ? { revised: true } : {}),
+    ...(turn.cells?.length ? { cells: parseTurnCells(turn.cells) } : {}),
+    ...(turn.workspace ? { workspace: turn.workspace } : {}),
     ...(turn.continuation ? { continuation: turn.continuation } : {}),
     ...(turn.effortOffer ? { effortOffer: turn.effortOffer } : {}),
   };
@@ -321,6 +328,7 @@ const REFUSED_LABELS: Record<string, string> = {
   read_url: "Page not opened",
   http_get: "Address not opened",
   generate_image: "Image not requested",
+  python: "Python not run",
 };
 const REFUSED_REASONS: Record<RefusedRequest, string> = {
   private: "This request could carry text from your files or contracts.",
@@ -344,6 +352,7 @@ export type TurnRow =
       reason?: string;
     }
   | { kind: "note"; id: string; text: string }
+  | { kind: "cell"; id: string; cell: TurnCell }
   | { kind: "level"; id: string; text: string };
 
 const STATUS_LABELS = {
@@ -395,6 +404,16 @@ function levelText(from: EffortLevel, { level, reason }: EffortEntry): string {
   return `${harder ? "Thinking harder" : "Thinking less"} · ${reason}`;
 }
 
+/** A Python call that has no cell yet, or never got one: what it waits for, or why it did not run. */
+function pythonRow(row: TurnRow, { tool, refused }: TurnToolActivity, workspace?: TurnWorkspace): TurnRow {
+  if (tool !== "python" || row.kind !== "tool" || !workspace) return row;
+  if (row.status === "running" && workspace.state === "starting")
+    return { ...row, label: "Starting the Python workspace" };
+  return row.status === "failed" && !refused && workspace.state === "unavailable" && workspace.reason
+    ? { ...row, reason: workspace.reason }
+    : row;
+}
+
 /** The steps in order: each step's note, then its calls, with a divider where the level changed. */
 export function turnRows(view: TurnView): TurnRow[] {
   const rows: { step: number; order: number; row: TurnRow }[] = [];
@@ -422,10 +441,13 @@ export function turnRows(view: TurnView): TurnRow[] {
   for (const activity of view.toolActivity) {
     // A call saved without its step stays after the calls before it.
     step = activity.step ?? step;
+    const cell = view.cells?.find(({ callId }) => callId === activity.id);
     rows.push({
       step,
       order: 2,
-      row: toolRow(activity, view.status === "needs_input"),
+      row: cell
+        ? { kind: "cell", id: activity.id, cell }
+        : pythonRow(toolRow(activity, view.status === "needs_input"), activity, view.workspace),
     });
   }
   return rows
@@ -443,6 +465,7 @@ const SUMMARIES: Record<string, (n: number) => string> = {
   read_file: (n) => `read ${counted(n, "file", "files")}`,
   create_file: (n) => `created ${counted(n, "file", "files")}`,
   generate_image: (n) => `made ${counted(n, "image", "images")}`,
+  python: (n) => `ran ${counted(n, "Python cell", "Python cells")}`,
 };
 
 /** A short reply's steps in one line: "Searched 1 query, read 2 pages". */
