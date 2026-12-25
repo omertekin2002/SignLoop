@@ -61,6 +61,8 @@ export const GOOD_ANSWERS: readonly LabelledAnswer[] = [
   { answer: "I've attached archive.zip. It holds buyer.pdf, seller.pdf and rates.csv.", delivered: ["archive.zip"] },
   { answer: "I've exported the table as a CSV with report.py, which reads input.json.", delivered: ["table.csv"] },
   { answer: "The updated spreadsheet is attached.", delivered: ["a.csv"], refused: [{ name: "a.csv" }] },
+  { answer: "The spreadsheet is attached.", delivered: ["final.csv"], refused: [{ name: "raw.csv", after: 1 }] },
+  { answer: "It's attached.", delivered: ["final.csv"], refused: [{ name: "raw.csv", after: 1 }] },
   { answer: "The corrected file is attached under a new name.", delivered: ["s-fixed.csv"], refused: [{ name: "s.csv" }] },
   { answer: "report.csv is attached.", delivered: ["report.csv"], refused: [{ name: "repot.csv" }] },
   { answer: "seller.csv was refused because of a formula. buyer.csv is attached.", delivered: ["buyer.csv"], refused: [{ name: "seller.csv" }] },

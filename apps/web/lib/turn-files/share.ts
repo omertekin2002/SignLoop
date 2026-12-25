@@ -40,8 +40,9 @@ export type SharingTurn = {
   onShared: (file: ChatFileInfo) => void;
   /** Files refused for the version they were made from. Any other refusal only tells the model what to do. */
   refusedContent?: () => readonly RefusedContent[];
-  /** The names it was asked for by. A file that its owner has already is not among them. */
-  onRefused: (names: readonly string[]) => void;
+  /** The names it was asked for by. A file that its owner has already is not among them. `noFile`: only
+   * the path was wrong. */
+  onRefused: (names: readonly string[], noFile: boolean) => void;
   onWrongBase: (content: RefusedContent) => void;
   /** Room in the chat's limit that calls of this step have taken and not used yet. */
   room?: { taken: number };
@@ -62,6 +63,8 @@ const OFF = "Sharing files is switched off now. Tell the user that the file was 
 class Refused extends Error {}
 /** Refused because its owner has it, so an answer that says so is right. */
 class HasIt extends Refused {}
+/** Nothing stands at that path, which says nothing of a file delivered from another. */
+class NoFile extends Refused {}
 const must: (condition: unknown, reason: string) => asserts condition = (condition, reason) => {
   if (!condition) throw new Refused(reason);
 };
@@ -91,7 +94,7 @@ async function shareOne(
   const { lease } = turn;
   const path = modelPath(request.path);
   const file = path && (await currentFiles(lease.threadId)).find((item) => item.path === path);
-  must(file, "There is no such file in the workspace. Call workspace_files to see what is.");
+  if (!file) throw new NoFile("There is no such file in the workspace. Call workspace_files to see what is.");
   if (file.origin !== "sandbox" && file.origin !== "display") throw new HasIt("Only files made by code can be shared. The user already has their own.");
   const again = await find(lease.threadId, file.id);
   if (again) {
@@ -190,7 +193,7 @@ export async function shareFiles(
   let isPrivate = false;
   // Whoever shares, the model or the check of its answer.
   if (!turnFilesEnabled(turn.lease.userId)) {
-    for (const request of requests) turn.onRefused(namesFor(request));
+    for (const request of requests) turn.onRefused(namesFor(request), false);
     return { shared, refused: requests.map(({ path }) => ({ path, reason: OFF })) };
   }
   turn.onContracts(await recordForTurn(turn.lease));
@@ -219,7 +222,7 @@ export async function shareFiles(
           ? "There was not enough time left to share this file. Share it in another call."
           : "The file could not be shared just now. Try again.";
       refused.push({ path: request.path, reason });
-      if (!(error instanceof HasIt)) turn.onRefused(namesFor(request));
+      if (!(error instanceof HasIt)) turn.onRefused(namesFor(request), error instanceof NoFile);
     }
   }
   return { ...(isPrivate ? { private: true as const } : {}), shared, refused };

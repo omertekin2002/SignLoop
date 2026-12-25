@@ -297,10 +297,12 @@ export function sharingOf(
     },
     onShared: (file) => emit({ type: "file", file }),
     refusedContent: () => session.work.refusedContent ?? [],
-    onRefused: (names) => {
+    onRefused: (names, noFile) => {
       const after = session.turn.files.length;
+      // The file itself was delivered, and then asked for once more by a wrong path.
+      const refused = names.filter((name) => !noFile || !session.turn.files.some((file) => file.name === name));
       const known = session.work.refusedFiles ?? [];
-      session.work = { ...session.work, refusedFiles: [...known, ...names.map((name) => ({ name, after }))].slice(-MAX_REFUSED) };
+      session.work = { ...session.work, refusedFiles: [...known, ...refused.map((name) => ({ name, after }))].slice(-MAX_REFUSED) };
     },
     onWrongBase: (content) => {
       const others = (session.work.refusedContent ?? []).filter(({ digest }) => digest !== content.digest);
