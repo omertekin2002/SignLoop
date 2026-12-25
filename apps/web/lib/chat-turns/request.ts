@@ -4,21 +4,13 @@ import { toPublicChatMessage } from "@/lib/chat-public-message";
 import { privateHeaders } from "@/lib/chat-runs/http";
 import { generateChatTitle } from "@/lib/chat-title";
 import type { GenerationTimings } from "@/lib/generation-timings";
+import { turnHandoffEnabled } from "@/lib/chat-runs/policy";
 import {
-  getModelAvailabilitySnapshot,
-  resolveAvailablePrimaryModel,
-} from "@/lib/model-settings";
-import {
-  DEFAULT_PERSONALITY_MODE,
-  isAllowedPersonalityMode,
-} from "@/lib/personality-settings";
-import {
-  getUserSettingsByUserId,
   updateChatThreadTitleForUser,
   type UserSettingsRecord,
 } from "@/lib/server-db";
 import { acceptTurn, type AcceptedTurn, type TurnSubmission } from "./accept";
-import { loadSteps } from "./bodies";
+import { armRecovery } from "./alarm";
 import {
   continueTurn,
   keepWorking,
@@ -27,6 +19,8 @@ import {
 } from "./commands";
 import { loadTurnContext, type TurnSettings } from "./context";
 import { turnFromCheckpoint } from "./fold";
+import { dispatchTurn, wakeWaitingTurn } from "./dispatch";
+import type { HostOutcome } from "./host";
 import { runInlineTurn } from "./host-inline";
 import {
   endedTurnResponse,
@@ -34,6 +28,12 @@ import {
   streamTurn,
   turnFailure,
 } from "./http";
+import { claimedTurnView, claimedTurnWork } from "./session";
+import {
+  readTurnSettings,
+  turnSettings,
+  type ModelSnapshot,
+} from "./settings";
 import { pruneTurnEvents } from "./settle";
 import { loadEnd, loadLiveTurn } from "./store";
 import { TurnError, newTurnWork, type TurnOwner } from "./types";
@@ -41,37 +41,8 @@ import { TurnError, newTurnWork, type TurnOwner } from "./types";
 // The requests that work on a turn: a new message, "Continue" and "Keep working" run it in their
 // own response; Stop only ends it.
 
-type Snapshot = Awaited<ReturnType<typeof getModelAvailabilitySnapshot>>;
-
-function turnSettings(
-  settings: UserSettingsRecord | null,
-  snapshot: Snapshot,
-): TurnSettings {
-  const primaryModel =
-    resolveAvailablePrimaryModel(
-      settings?.primaryModel,
-      snapshot.availablePrimaryModels,
-    ) ?? null;
-  return {
-    personality:
-      settings?.personality && isAllowedPersonalityMode(settings.personality)
-        ? settings.personality
-        : DEFAULT_PERSONALITY_MODE,
-    primaryModel,
-    imageInput: Boolean(
-      primaryModel && snapshot.availableImageInputModels?.includes(primaryModel),
-    ),
-    images: snapshot.imageGenerationAvailable,
-  };
-}
-
-async function readSettings(userId: string): Promise<TurnSettings> {
-  const [settings, snapshot] = await Promise.all([
-    getUserSettingsByUserId(userId),
-    getModelAvailabilitySnapshot({ deferRefresh: (refresh) => after(refresh) }),
-  ]);
-  return turnSettings(settings, snapshot);
-}
+const readSettings = (userId: string) =>
+  readTurnSettings(userId, (refresh) => after(refresh));
 
 /** Replace the title taken from the question, unless the owner has renamed the chat meanwhile. */
 async function nameThread(
@@ -103,6 +74,21 @@ const prune = (userId: string) =>
     console.error("Turn event clean-up failed"),
   );
 
+/** After this request stopped working on a turn: a background host goes on with it, or its slot goes
+ * to a turn that waits for one. */
+async function afterHost(
+  { id, userId }: { id: string; userId: string },
+  outcome: HostOutcome,
+) {
+  if (turnHandoffEnabled(userId)) {
+    if (outcome === "released" || outcome === "deferred") {
+      await Promise.all([armRecovery({ id, userId }), dispatchTurn(id)]);
+    }
+    await wakeWaitingTurn(userId);
+  }
+  await prune(userId);
+}
+
 type RequestScope = {
   /** Date.now() when the request arrived. */
   startedAt: number;
@@ -128,10 +114,11 @@ function runAccepted(
       seq: 1,
     },
     quota,
-    async (send) => {
+    async (send, gone) => {
       const { timings } = scope;
+      let outcome: HostOutcome = "lost";
       try {
-        const outcome = await runInlineTurn({
+        outcome = await runInlineTurn({
           session: {
             lease,
             work: {
@@ -163,6 +150,7 @@ function runAccepted(
               { settings: await settings },
             ),
           send,
+          gone,
           startedAt: scope.startedAt,
           onTiming: timings?.mark ?? (() => {}),
         });
@@ -170,11 +158,14 @@ function runAccepted(
       } finally {
         timings?.finish(false);
       }
-      await prune(lease.userId);
+      await afterHost(lease, outcome);
     },
   );
   // The function must outlive a reader who leaves, until the turn has ended or is parked.
-  after(() => Promise.all([settled, naming]));
+  // Set now: after() starts its work only once the response has ended, and a host lost before that is
+  // what the alarm is for.
+  const armed = armRecovery(lease);
+  after(() => Promise.all([settled, naming, armed]));
   return response;
 }
 
@@ -197,7 +188,7 @@ export async function startTurn(
   submission: TurnSubmission,
   scope: RequestScope & {
     settings: Promise<UserSettingsRecord | null>;
-    snapshot: Promise<Snapshot>;
+    snapshot: Promise<ModelSnapshot>;
   },
 ): Promise<{ response: Response; hosted: boolean } | null> {
   try {
@@ -241,19 +232,8 @@ async function resume(
       { headers: privateHeaders },
     );
   }
-  const { lease, row, work } = claimed;
-  const owner = { userId, threadId: lease.threadId };
-  // Claiming wrote a rewind, a host and a status event.
-  const turn = {
-    ...turnFromCheckpoint({
-      ...row,
-      status: "working",
-      leaseLive: true,
-      segment: lease.segment,
-      checkpoint: work.checkpoint,
-    }),
-    lastSeq: row.lastSeq + 3,
-  };
+  const { lease } = claimed;
+  const turn = claimedTurnView(claimed);
   const { response, settled } = streamTurn(
     {
       type: "turn",
@@ -262,31 +242,19 @@ async function resume(
       liveTurn: turn,
     },
     undefined,
-    async (send) => {
-      await runInlineTurn({
-        session: {
-          lease,
-          work,
-          turn,
-          saved: await loadSteps(id, work.checkpoint?.steps ?? []),
-        },
-        request: row.input,
-        loadContext: async () =>
-          loadTurnContext(
-            owner,
-            row,
-            work.setup
-              ? { setup: work.setup }
-              : { settings: await readSettings(userId) },
-          ),
+    async (send, gone) => {
+      const outcome = await runInlineTurn({
+        ...(await claimedTurnWork(claimed, () => readSettings(userId))),
         send,
+        gone,
         startedAt: scope.startedAt,
         onTiming: () => {},
       });
-      await prune(userId);
+      await afterHost(lease, outcome);
     },
   );
-  after(() => settled);
+  const armed = armRecovery(lease);
+  after(() => Promise.all([settled, armed]));
   return response;
 }
 
@@ -300,6 +268,7 @@ export async function runTurnCommand(
     switch (command.type) {
       case "stop": {
         const receipt = await stopTurn(userId, id, commandId);
+        if (turnHandoffEnabled(userId)) after(() => wakeWaitingTurn(userId));
         return Response.json({ ok: true, ...receipt }, { headers: privateHeaders });
       }
       case "continue_inline":

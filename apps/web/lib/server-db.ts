@@ -1,6 +1,7 @@
 import { CITATION_MARKER } from "./chat-runs/replay-policy";
 import { LIVE_TURN_SQL, parseLiveTurn } from "./chat-turns/live";
 import type { EffortEntry, LiveTurn, SettledTurn } from "./chat-turn-events";
+import { turnHandoffEnabled } from "./chat-runs/policy";
 import { MAX_SCREENSHOT, validScreenshot } from "./chat-runs/browser/png";
 import {
   analysisCoverageOf,
@@ -4757,8 +4758,10 @@ export async function listChatThreadsByUserId(
       ) as "messageCount",
       exists (select 1 from chat_runs r where r.thread_id=page.id
               and r.completed_at is null and r.status<>'queued') as "taskActive",
-      (select case when r.status in ('waiting','needs_input')
-          or (r.status='working' and coalesce(r.lease_until<=clock_timestamp(),true)) then 'needs_you' else 'working' end
+      (select case when r.status='needs_input'
+          or (r.status='waiting' and coalesce(r.wait_reason,'handoff_off')='handoff_off')
+          or (r.status='working' and not $8::boolean and coalesce(r.lease_until<=clock_timestamp(),true))
+          then 'needs_you' else 'working' end
         from chat_runs r where r.thread_id=page.id and r.completed_at is null and r.runtime_version>=4) as activity,
       page."matchIn",
       page."totalCount",
@@ -4793,7 +4796,8 @@ export async function listChatThreadsByUserId(
       limit 1
     ) hit on true
     order by page."updatedAt" desc, page.id desc`,
-    [...params, limit, offset, search],
+    // A turn that goes on by itself does not ask for its owner.
+    [...params, limit, offset, search, turnHandoffEnabled(userId)],
   );
 
   // An empty page past the end carries no count; only then is the count read on its own.

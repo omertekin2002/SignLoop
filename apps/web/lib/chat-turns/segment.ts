@@ -24,15 +24,18 @@ import type {
   TurnToolActivity,
 } from "@/lib/chat-turn-events";
 import type { GenerationMilestone } from "@/lib/generation-timings";
+import { isRecord } from "@/lib/utils";
 import { turnOutboundPolicy } from "@/lib/turn-tools/egress";
 import { guardTools } from "@/lib/turn-tools/grants";
-import { encodeStep, type StepBody } from "./bodies";
+import { deferrableTools } from "@/lib/turn-tools/deferrable";
+import { encodeStep, loadSteps, type StepBody } from "./bodies";
 import type { TurnContext } from "./context";
+import { deferrableExtension, inCallOrder, runDeferred, withResult } from "./deferred";
 import type { EventWriter } from "./event-log";
 import type { CheckpointWrite } from "./lease";
 import { TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import { FINAL_ANSWER_NOTE, FLAT_PROGRESS_NOTE, WRAP_UP_NOTE } from "./note";
-import type { TurnLease, TurnWork } from "./types";
+import type { DeferredCall, TurnLease, TurnWork } from "./types";
 
 // One engine call of a turn, from its checkpoint to an answer or a pause. Every finished step is
 // saved before the next model call starts.
@@ -80,16 +83,18 @@ export function ceilingReached(
 }
 
 /**
- * Whether to stop between two steps. A disconnected reader is not a reason here: without a
- * background host a pause would only leave the turn waiting for its owner.
+ * Whether to stop between two steps. `detached` is only given when a background host can go on:
+ * without one a pause would leave the turn waiting for its owner.
  */
 export function pauseReason(
   work: Parameters<typeof ceilingReached>[0],
   clock: SegmentClock,
   now = Date.now(),
+  detached?: () => boolean,
 ): ChatPauseReason | undefined {
   if (ceilingReached(work, clock.activeEndsAt, now)) return "ceiling";
-  return now >= clock.softAt ? "host_deadline" : undefined;
+  if (now >= clock.softAt) return "host_deadline";
+  return detached?.() ? "detached" : undefined;
 }
 
 const GENERATED_IMAGE =
@@ -105,7 +110,7 @@ const shownInput = (tool: OutboundRequest["tool"], text: string) =>
 const hasNote = (messages: readonly ModelMessage[], note: string) =>
   messages.some((message) => message.role === "user" && message.content === note);
 
-export async function runSegment(input: {
+type SegmentInput = {
   session: TurnSession;
   context: TurnContext;
   writer: EventWriter;
@@ -116,10 +121,84 @@ export async function runSegment(input: {
   signal: AbortSignal;
   /** Answer without tools: a ceiling was reached. */
   final: boolean;
+  /** The host's reader has gone and this segment has run long enough to hand over. */
+  detached?: () => boolean;
   mayDispatch: () => Promise<boolean>;
   savePlan: Parameters<typeof generateTurnSegmentStream>[2]["savePlan"];
   onTiming: (milestone: GenerationMilestone) => void;
-}): Promise<SegmentResult> {
+};
+
+/**
+ * Run the calls the last step put off, one after another, and save each result in place of its
+ * placeholder. False when one is left that needs a host of its own.
+ */
+async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
+  const { session, clock, signal } = input;
+  const tools = deferrableTools();
+  let used = false;
+  for (;;) {
+    const { work, lease } = session;
+    const checkpoint = work.checkpoint;
+    const [call, ...deferred] = checkpoint?.deferred ?? [];
+    if (!checkpoint || !call) return true;
+    const { callId } = call;
+    const done = await runDeferred(tools, call, {
+      signal,
+      deadlineAt: clock.hardAt,
+      used,
+      mayDispatch: input.mayDispatch,
+    });
+    if (done === "later") return false;
+    used = true;
+    signal.throwIfAborted();
+    // They were all made by the last step, because the turn paused right after it.
+    const last = await loadSteps(lease.id, checkpoint.steps.slice(-1));
+    const bodies = encodeStep({
+      ...last,
+      messages: withResult(last.messages, callId, done.result),
+    });
+    const shown = session.turn.toolActivity.find(({ id }) => id === callId);
+    input.writer.hold();
+    if (shown)
+      input.emit({
+        type: "tool",
+        activity: {
+          ...shown,
+          status:
+            isRecord(done.result) && "error" in done.result ? "error" : "complete",
+        },
+      });
+    const nextWork: TurnWork = {
+      ...work,
+      faults: 0,
+      checkpoint: {
+        ...checkpoint,
+        steps: [...checkpoint.steps.slice(0, -1), bodies.map((part) => part.digest)],
+        toolActivity: session.turn.toolActivity,
+        deferred,
+      },
+    };
+    await input.writer.commit(async (events) => {
+      const seq = await input.checkpoint({
+        work: nextWork,
+        events,
+        bodies,
+        files: [],
+        images: [],
+      });
+      nextWork.checkpoint!.throughSeq = seq;
+      return seq;
+    });
+    session.work = nextWork;
+    session.saved = {
+      ...session.saved,
+      messages: withResult(session.saved.messages, callId, done.result),
+    };
+  }
+}
+
+export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
+  if (!(await runDeferredCalls(input))) return { type: "paused", reason: "defer" };
   const { session, context, emit, clock, signal, final } = input;
   const { lease, saved } = session;
   const { setup } = context;
@@ -135,6 +214,8 @@ export async function runSegment(input: {
   let images: { id: string; base64: string }[] = [];
   let imageLinks = "";
   let stepHasText = false;
+  const extraTools = deferrableTools();
+  let deferred: DeferredCall[] = [];
 
   const refused = new Map<string, RefusedRequest>();
   const refusalOf = ({ tool, query }: TurnToolActivity) => {
@@ -238,6 +319,9 @@ export async function runSegment(input: {
         state,
         model: done.model,
         provider: done.provider,
+        ...(deferred.length
+          ? { deferred: inCallOrder(deferred, done.messages) }
+          : {}),
         // The statement that saves this sets the number its events reached.
         throughSeq: 0,
       },
@@ -267,6 +351,7 @@ export async function runSegment(input: {
     images = [];
     imageLinks = "";
     stepHasText = false;
+    deferred = [];
   };
 
   /** The application's own notes. They become part of the saved work, so each is given once. */
@@ -343,7 +428,10 @@ export async function runSegment(input: {
         },
       },
       injectMessages: notes,
-      pauseWhen: () => (final ? undefined : pauseReason(session.work, clock)),
+      pauseWhen: () => 
+        final
+          ? undefined
+          : pauseReason(session.work, clock, Date.now(), input.detached),
       onStepEnd,
       outboundPolicy: turnOutboundPolicy({
         privateThread: setup.privateThread,
@@ -353,6 +441,15 @@ export async function runSegment(input: {
       }),
       guardExtension: guardTools({ mayDispatch: input.mayDispatch, calls }),
       onFile: (file) => files.push(file),
+      ...(extraTools.length
+        ? {
+            extensions: [
+              deferrableExtension(extraTools, (call) => {
+                deferred.push(call);
+              }),
+            ],
+          }
+        : {}),
       savePlan: input.savePlan,
       privatePlan: setup.privateThread,
     },
@@ -373,6 +470,10 @@ export async function runSegment(input: {
             step,
             ...(chunk.activity.status === "error" ? refusalOf(chunk.activity) : {}),
             query: clip(chunk.activity.query, MAX_ACTIVITY_QUERY),
+            // It has not run yet, whatever its placeholder says.
+            ...(deferred.some(({ callId }) => callId === chunk.activity.id)
+              ? { status: "running" as const }
+              : {}),
           },
         });
         break;

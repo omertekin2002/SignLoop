@@ -143,7 +143,13 @@ Across the first hosted batch, the preview database's daily allowance counter mo
 
 ## 9. Unified turns
 
-Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/lib/chat-turns/limits.ts) and checked row by row by [limits.test.ts](../apps/web/lib/chat-turns/limits.test.ts). They stop a runaway turn; owners never choose them. A turn at a ceiling gets one last step without tools, ends **partial** and offers **Keep working**. Turns run inside requests today, so they use no Workflow units.
+Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/lib/chat-turns/limits.ts) and checked row by row by [limits.test.ts](../apps/web/lib/chat-turns/limits.test.ts). They stop a runaway turn; owners never choose them. A turn at a ceiling gets one last step without tools, ends **partial** and offers **Keep working**. A turn that ends in its request uses no Workflow units.
+
+**Background turns** (`CHAT_TASK_TURN_HANDOFF`) use the same daily allowance as tasks: one unit for each Workflow start and one for each step, and a step is one segment. A turn that ends in its first background segment costs 2 units. A 60-minute turn costs about 14 to 19: one start, then a segment each 200 to 270 seconds after the first 150 seconds in the request. A lost host, or a wait for a slot after the run had started, adds one start. Waiting costs nothing, because no Workflow run stays open. A step makes at most 3 events, or 5 with the sleep after a failed one, so `EVENTS_PER_UNIT` holds. With 250 units a day about 13 such hours of work fit, shared with tasks. When the units are used up, a turn waits until 00:00 UTC plus up to 15 minutes, its reader is told so, and whatever looks first after that goes on with it: an open page, the alarm or the hourly sweep.
+
+**The alarm** ([apps/turn-alarm](../apps/turn-alarm/README.md)) costs one Worker request when a turn is accepted, continued or handed over, then about one call every two minutes while it works and one an hour after it ends. Cloudflare's free allowance is 100,000 requests and rows written a day.
+
+**A waiting turn's viewer** asks after 5, 10, 20 and 30 seconds, its stream ends after a minute, and the page asks again after 1, 2, 4, 8 and then every 15 minutes, or when the turn goes on, so the database can go to sleep.
 
 | Value | Constant | Meaning |
 |---|---|---|
@@ -159,7 +165,7 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 | 12 | `TURN_LIMITS.flatSteps` | steps without anything new before the model is told |
 | 4 | `TURN_LIMITS.flatStepsAfterNote` | further such steps before it must answer |
 | 3 | `TURN_LIMITS.identicalCalls` | the same call of one of SignLoop's own tools; the next is refused |
-| 40 | `TURN_LIMITS.segments` | requests that may work on one turn |
+| 40 | `TURN_LIMITS.segments` | requests and Workflow steps that may work on one turn |
 | 3 | `TURN_LIMITS.faults` | lost hosts and abandoned steps in a row before the turn ends with what it has |
 | 604,800,000 | `TURN_LIMITS.continuationMs` | **Keep working** stays usable for 7 days |
 | 240 | `TURN_REPLAY.messages` | messages a resumed segment replays |
@@ -167,10 +173,21 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 | 3 | `TURN_ADMISSION.accountTurns` | unfinished turns per account; one per chat |
 | 32 | `TURN_ADMISSION.serviceTurns` | unfinished turns for the service |
 | 4 | `TURN_ADMISSION.accountSlots` | replies, analyses, task attempts and turns at work at once, for an owner of turns; everyone else keeps 2 |
-| 2 | `TURN_ADMISSION.backgroundSlots` | of those, background segments (none exist yet) |
+| 2 | `TURN_ADMISSION.backgroundSlots` | of those, background segments; a third turn waits |
 | 150,000 | `INLINE_HOST.softMs` | a turn in its request pauses at the next step after this |
 | 270,000 | `INLINE_HOST.hardMs` | whatever still runs is aborted |
+| 30,000 | `INLINE_HOST.detachedMs` | with no reader left, a segment this old hands over at its next step |
 | 330 | `INLINE_HOST.slotSeconds` | a slot outlives the 300-second function |
+| 300,000 | `BACKGROUND_HOST.functionMs` | a step's time where the platform names no deadline |
+| 100,000 | `BACKGROUND_HOST.softReserveMs` | this long before the deadline a segment pauses at its next step |
+| 30,000 | `BACKGROUND_HOST.hardReserveMs` | this long before the deadline whatever still runs is aborted |
+| 330 | `BACKGROUND_HOST.slotSeconds` | as in the request |
+| 240,000 | `MAX_DEFERRED_MS` | the longest a tool call may need and still be put off to a fresh host |
+| 30 | `TURN_DISPATCH.deliverySeconds` | one dispatcher at a time may try to start a turn |
+| 60 | `TURN_DISPATCH.claimSeconds` | a started or continuing Workflow run has this long to take its turn |
+| 300 | `TURN_DISPATCH.maxBackoffSeconds` | the longest pause between failed starts |
+| 120 | `TURN_DISPATCH.capacitySeconds` | a turn waiting for a slot looks again, if nothing woke it before |
+| 8 | `TURN_DISPATCH.batch` | turns claimed per query of the sweep |
 | 120 | `TURN_LEASE.seconds` | a lease without renewal |
 | 30,000 | `TURN_LEASE.renewMs` | between renewals; each checkpoint also renews |
 | 2,000 | `TURN_LEASE.watchMs` | between checks that the host still holds its turn |
@@ -178,6 +195,13 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 | 0.8 | `WRAP_UP_AT` | share of the active time after which the model is asked to finish |
 | 400 | `EVENT_FLUSH_MS` | streamed text is saved at least this often |
 | 15,000 | `HEARTBEAT_MS` | between keep-alive lines on a quiet stream |
+| 3,600 | `EVENT_RETENTION_SECONDS` | a finished turn's event log is deleted after an hour |
+| 1,000 | `TURN_FOLLOW.pollMs` | a viewer's reads while the turn works |
+| 5,000 | `TURN_FOLLOW.waitingPollMs` | the first pause while it waits, doubled each time |
+| 30,000 | `TURN_FOLLOW.maxWaitingPollMs` | up to this |
+| 60,000 | `TURN_FOLLOW.waitingStreamMs` | then the stream ends, except for a turn that waits for a slot |
+| 270,000 | `TURN_FOLLOW.streamMs` | the longest viewer stream |
+| 500 | `TURN_FOLLOW.batch` | events per read |
 
 ## Sources
 

@@ -18,6 +18,7 @@ export type TurnView = {
   runId: string;
   status: RunStatus;
   waitReason?: LiveTurn["waitReason"];
+  resumeAt?: string;
   /** Time worked, and when that was true: the clock runs on from there while it works. */
   activeMs: number;
   measuredAt: number;
@@ -37,6 +38,7 @@ export function liveTurnView(turn: LiveTurn, measuredAt: number): TurnView {
     runId: turn.runId,
     status: turn.status,
     ...(turn.waitReason ? { waitReason: turn.waitReason } : {}),
+    ...(turn.resumeAt ? { resumeAt: turn.resumeAt } : {}),
     activeMs: turn.activeMs,
     measuredAt,
     level: turn.model ? turn.level : null,
@@ -223,6 +225,35 @@ export function phaseLabel(view: TurnView, time: string): string | null {
   }
 }
 
+/** A waiting reply that nothing but its owner's Continue will resume. */
+export const needsContinue = (view: Pick<TurnView, "waitReason">) =>
+  view.waitReason !== "allowance" && view.waitReason !== "capacity";
+
+/** Why a waiting reply waits, and what ends that. */
+export function waitText(
+  view: Pick<TurnView, "waitReason" | "resumeAt">,
+  now = Date.now(),
+): string {
+  switch (view.waitReason) {
+    case "allowance":
+      return `Today's limit for background work is used up. This reply goes on by itself ${resumeTime(view.resumeAt, now)}.`;
+    case "capacity":
+      return "This reply goes on by itself as soon as another reply has finished.";
+    case "interrupted":
+      return "This reply was interrupted. What it has done so far is saved.";
+    default:
+      return "This reply needs more time. What it has done so far is saved.";
+  }
+}
+
+/** In the reader's own time. The allowance is renewed at 00:00 UTC. */
+function resumeTime(at: string | undefined, now: number): string {
+  const time = at ? Date.parse(at) : NaN;
+  if (Number.isNaN(time)) return "when it is renewed";
+  if (time <= now) return "in a moment";
+  return `after ${new Date(time).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`;
+}
+
 export const PHASE_ANNOUNCEMENTS: Record<TurnPhase, string> = {
   thinking: "Generating reply",
   answering: "Generating reply",
@@ -237,6 +268,8 @@ export const PHASE_ANNOUNCEMENTS: Record<TurnPhase, string> = {
   failed: "Reply failed",
   stopped: "Reply stopped",
 };
+
+export const AUTO_WAIT_ANNOUNCEMENT = "Reply waiting. It goes on by itself.";
 
 const REFUSED_LABELS: Record<string, string> = {
   search_web: "Search not sent",

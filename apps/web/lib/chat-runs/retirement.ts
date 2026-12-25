@@ -1,6 +1,7 @@
 import { sql } from "@vercel/postgres";
 import { z } from "zod";
 import { ensureSchema } from "@/lib/server-db";
+import { recoverTurns, releaseFencedTurns } from "@/lib/chat-turns/dispatch";
 import { recoverTasks } from "./dispatch";
 import {
   currentIdentity,
@@ -161,13 +162,19 @@ export async function changeTaskControls(
       ],
     );
   const released = await releaseTaskWorkers();
+  await releaseFencedTurns();
   const sweep =
     !changing ||
     released.schedulersReleased > 0 ||
     drain !== undefined ||
     fence !== undefined ||
     minWorkerContract !== undefined;
-  const swept = sweep ? await recoverTasks(RETIREMENT_SWEEP) : null;
+  const [swept] = sweep
+    ? await Promise.all([
+        recoverTasks(RETIREMENT_SWEEP),
+        recoverTurns(RETIREMENT_SWEEP),
+      ])
+    : [null];
   const report = await taskDrainReport(self.contract);
   return { controls: report.controls, released, swept, report };
 }

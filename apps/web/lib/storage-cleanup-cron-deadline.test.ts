@@ -22,6 +22,11 @@ vi.mock("@/lib/server-db", () => ({
 }));
 // The daily chat task sweep runs beside cleanup; it must not change cleanup's bounds.
 vi.mock("@/lib/chat-runs/dispatch", () => ({ recoverTasks }));
+// Unified turns have their own sweep (lib/chat-turns/handoff.integration.test.ts).
+vi.mock("@/lib/chat-turns/dispatch", () => ({
+  recoverTurns: async () => ({ claimed: 0, started: 0, pruned: 0, backlog: 0, failed: false }),
+  releaseFencedTurns: async () => {},
+}));
 
 import { GET } from "@/app/api/cron/storage-cleanup/route";
 

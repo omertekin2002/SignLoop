@@ -8,6 +8,11 @@ const { flushStorageDeletions, recoverTasks, keepLocalFenced } = vi.hoisted(() =
 
 vi.mock("@/lib/storage-cleanup", () => ({ flushStorageDeletions }));
 vi.mock("@/lib/chat-runs/dispatch", () => ({ recoverTasks }));
+// Unified turns have their own sweep (lib/chat-turns/handoff.integration.test.ts).
+vi.mock("@/lib/chat-turns/dispatch", () => ({
+  recoverTurns: async () => ({ claimed: 0, started: 0, pruned: 0, backlog: 0, failed: false }),
+  releaseFencedTurns: async () => {},
+}));
 vi.mock("@/lib/chat-runs/retirement", () => ({ keepLocalFenced }));
 // The real comparison, observed: every header must reach it as two 32-byte digests.
 vi.mock("node:crypto", async (importOriginal) => {

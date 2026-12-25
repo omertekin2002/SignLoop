@@ -6,6 +6,8 @@ import {
   taskEscalationEnabled,
   taskLongJobsEnabled,
   taskPartialDeliveryEnabled,
+  turnHandoffEnabled,
+  turnHandoffOwners,
   turnsEnabled,
 } from "./policy";
 
@@ -28,6 +30,7 @@ const SWITCHES = [
   "CHAT_TASK_ESCALATION",
   "CHAT_TASK_BROWSER_SESSIONS",
   "CHAT_TASK_TURNS",
+  "CHAT_TASK_TURN_HANDOFF",
 ] as const;
 
 function on(...names: string[]) {
@@ -61,6 +64,8 @@ const CASES = [
     parents: ["CHAT_TASK_BROWSER"],
   },
   { fn: turnsEnabled, own: "CHAT_TASK_TURNS", parents: [] },
+  // Only acts on turns, but goes on with accepted ones after CHAT_TASK_TURNS is off.
+  { fn: turnHandoffEnabled, own: "CHAT_TASK_TURN_HANDOFF", parents: [] },
 ] as const;
 
 describe.each(CASES)("$fn.name ($own)", ({ fn, own, parents }) => {
@@ -109,6 +114,15 @@ describe.each(CASES)("$fn.name ($own)", ({ fn, own, parents }) => {
       if (other.fn !== fn) expect(other.fn(OWNER), other.own).toBe(false);
     }
   });
+});
+
+it("lists the owners whose turns the sweep may start", () => {
+  enroll();
+  expect(turnHandoffOwners()).toEqual([]);
+  on("CHAT_TASK_TURN_HANDOFF");
+  expect(turnHandoffOwners()).toEqual([OTHER, OWNER]);
+  vi.stubEnv("CHAT_TASK_WORKERS", "0");
+  expect(turnHandoffOwners()).toEqual([]);
 });
 
 describe("taskAccess", () => {

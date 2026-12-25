@@ -20,6 +20,17 @@ import type { ChatThreadDetail } from "@/lib/workspace-query-options";
 const PAINT_MS = 40;
 const RECONNECT_MS = 500;
 const MAX_BACKOFF_MS = 15_000;
+/** The first pause before asking again about a reply that waits, doubled each time without news. */
+const QUIET_MS = 60_000;
+const MAX_QUIET_MS = 15 * 60_000;
+/** After the time a reply said it goes on. */
+const RESUME_SLACK_MS = 2_000;
+/** How long to leave a waiting reply alone. */
+const quietPause = (turn: LiveTurn, quiet: number) => {
+  const pause = Math.min(MAX_QUIET_MS, QUIET_MS * 2 ** quiet);
+  const resumes = turn.resumeAt ? Date.parse(turn.resumeAt) - Date.now() : NaN;
+  return resumes > 0 ? Math.min(pause, resumes + RESUME_SLACK_MS) : pause;
+};
 
 /** The live turn on screen, and when its `activeMs` was true. */
 export type ShownTurn = { threadId: string; turn: LiveTurn; at: number };
@@ -196,6 +207,7 @@ export function useChatTurn(input: {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let subscription: AbortController | undefined;
     let failures = 0;
+    let quiet = 0;
     const detach = () => {
       clearTimeout(timer);
       subscription?.abort();
@@ -230,6 +242,7 @@ export function useChatTurn(input: {
         if (unconfirmed.current && !(await reload(signal))) return;
         const start = current.current;
         if (!start) return;
+        let news = false;
         for await (const line of turnEvents(runId!, start.turn.lastSeq, signal)) {
           signal.throwIfAborted();
           failures = 0;
@@ -240,6 +253,7 @@ export function useChatTurn(input: {
             advance({ ...now.turn, status: "waiting", waitReason: "interrupted" });
             continue;
           }
+          news = true;
           const next =
             line.type === "resync"
               ? "resync"
@@ -256,7 +270,18 @@ export function useChatTurn(input: {
         }
         signal.throwIfAborted();
         setConnection("");
-        timer = setTimeout(follow, RECONNECT_MS);
+        const { turn } = current.current ?? start;
+        quiet = news ? 0 : quiet;
+        // Every question keeps the database awake, and a waiting reply has nothing to tell. One that
+        // waits for a slot does: its stream only ended because a request may not last longer.
+        timer = setTimeout(
+          follow,
+          turn.status === "waiting" &&
+            turn.waitReason !== "capacity" &&
+            !unconfirmed.current
+            ? quietPause(turn, quiet++)
+            : RECONNECT_MS,
+        );
       } catch (error) {
         if (signal.aborted) return;
         const status =
@@ -276,13 +301,18 @@ export function useChatTurn(input: {
         );
       }
     }
+    /** Someone looks again, so ask at once. */
+    const lookAgain = () => {
+      quiet = 0;
+      void follow();
+    };
     void follow();
-    document.addEventListener("visibilitychange", follow);
-    window.addEventListener("online", follow);
+    document.addEventListener("visibilitychange", lookAgain);
+    window.addEventListener("online", lookAgain);
     return () => {
       detach();
-      document.removeEventListener("visibilitychange", follow);
-      window.removeEventListener("online", follow);
+      document.removeEventListener("visibilitychange", lookAgain);
+      window.removeEventListener("online", lookAgain);
       setConnection("");
     };
   }, [active, adopt, advance, round, runId, show, streaming, threadId]);

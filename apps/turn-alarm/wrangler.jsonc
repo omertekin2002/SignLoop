@@ -1,0 +1,11 @@
+{
+  // Deployed by hand (README.md). Nothing in CI or on Vercel uses this file.
+  "name": "signloop-turn-alarm",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "durable_objects": { "bindings": [{ "name": "RUNS", "class_name": "RunAlarm" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RunAlarm"] }],
+  // Replace with the production domain when deploying. ALARM_SECRET is a secret, never a variable.
+  "vars": { "APP_URL": "https://signloop.example/api/internal/chat-run-dispatch" }
+}

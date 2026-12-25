@@ -80,3 +80,17 @@ export function taskEscalationEnabled(userId: string) {
 export function turnsEnabled(userId: string) {
   return process.env.CHAT_TASK_TURNS === "1" && canWork(userId);
 }
+
+/** A unified turn may go on in the background (workflows/chat-turn.ts). It works only on turns, which
+ * need CHAT_TASK_TURNS to start, but it is not tied to that switch: turning new turns off must not
+ * strand the ones already accepted. */
+export function turnHandoffEnabled(userId: string) {
+  return process.env.CHAT_TASK_TURN_HANDOFF === "1" && canWork(userId);
+}
+/** Every owner turnHandoffEnabled is true for, for the recovery sweep's query. */
+export function turnHandoffOwners(): string[] {
+  return (process.env.CHAT_TASK_OWNER_IDS ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .filter((id) => turnHandoffEnabled(id));
+}

@@ -48,9 +48,40 @@ export const TURN_ADMISSION = {
 export const INLINE_HOST = {
   softMs: 150_000,
   hardMs: 270_000,
+  /** With no reader left, a segment hands over at the next step once it has run this long. */
+  detachedMs: 30_000,
   /** Longer than any request, so a slot never needs renewing. */
   slotSeconds: 330,
 } as const;
+
+/** The background host counts back from the end of its function, because one invocation can run
+ * several Workflow steps: a fresh one pauses after 200 seconds and aborts at 270. */
+export const BACKGROUND_HOST = {
+  functionMs: 300_000,
+  softReserveMs: 100_000,
+  hardReserveMs: 30_000,
+  slotSeconds: 330,
+} as const;
+
+/** The longest a tool may need, its margins included, and still be handed to a fresh host. */
+export const MAX_DEFERRED_MS = 240_000;
+
+/** Starting background work, and trying again when nothing confirms it. */
+export const TURN_DISPATCH = {
+  /** One dispatcher at a time may try to start a turn. */
+  deliverySeconds: 30,
+  /** A started or continuing Workflow run has this long to take its turn. */
+  claimSeconds: 60,
+  /** Failed starts are retried after 30, 60, 90… seconds, at most this. */
+  maxBackoffSeconds: 300,
+  /** A turn waiting for a slot is woken when one is freed; this covers a missed wake. */
+  capacitySeconds: 120,
+  /** Turns claimed per query of the sweep. */
+  batch: 8,
+} as const;
+
+/** How long a finished turn's event log stays for readers that are behind. */
+export const EVENT_RETENTION_SECONDS = 3_600;
 
 /** Lease renewals, and how often a host checks that it still holds its turn. */
 export const TURN_LEASE = {
@@ -67,8 +98,12 @@ export const HEARTBEAT_MS = 15_000;
 /** A viewer's stream (GET /api/chat/runs/[id]/events). It ends before the route's 300 seconds. */
 export const TURN_FOLLOW = {
   pollMs: 1_000,
-  /** While the turn waits for its owner nothing can happen on its own. */
+  /** A waiting turn is asked about less and less often. */
   waitingPollMs: 5_000,
+  maxWaitingPollMs: 30_000,
+  /** Then the stream ends, and the page asks again later and later (use-chat-turn.ts), because every
+   * read keeps the database awake. Not while it waits for a slot, which other work is about to free. */
+  waitingStreamMs: 60_000,
   streamMs: 270_000,
   batch: 500,
 } as const;

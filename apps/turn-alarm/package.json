@@ -1,0 +1,19 @@
+{
+  "name": "turn-alarm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "eslint --max-warnings 0",
+    "check-types": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@repo/eslint-config": "*",
+    "@repo/typescript-config": "*",
+    "@types/node": "^22.20.1",
+    "eslint": "^9.39.5",
+    "typescript": "5.9.2",
+    "vitest": "^4.1.12"
+  }
+}

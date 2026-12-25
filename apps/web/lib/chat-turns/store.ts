@@ -11,6 +11,9 @@ export const TURN_COLUMNS = `r.id, r.thread_id AS "threadId", t.user_id AS "user
   r.user_message_id AS "userMessageId", r.input_json AS input, r.input_digest AS digest, r.status,
   r.work_json AS work, r.effort_level AS level, r.segment, r.lease_generation AS generation,
   r.slot_token AS slot, coalesce(r.lease_until > clock_timestamp(), false) AS "leaseLive",
+  r.host, r.dispatch_key AS "dispatchKey", r.workflow_id AS "workflowId",
+  (r.completed_at IS NULL AND coalesce(r.lease_until <= clock_timestamp(), false) AND EXISTS (
+    SELECT 1 FROM chat_run_attempts a WHERE a.run_id=r.id AND a.generation=r.lease_generation AND a.outcome IS NULL)) AS lost,
   r.event_seq AS "lastSeq", r.command_seq AS "commandSeq", r.inbox_seq AS "inboxSeq",
   r.wait_reason AS "waitReason", r.started_at AS "startedAt", ${ACTIVE_MS} AS "activeMs"`;
 

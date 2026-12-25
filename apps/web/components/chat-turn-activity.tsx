@@ -15,6 +15,8 @@ import { ChatPlanCard } from "@/components/chat-plan-card";
 import { Button } from "@/components/ui/button";
 import { SignLoopMark } from "@/components/brand";
 import {
+  needsContinue,
+  waitText,
   canKeepWorking,
   COMPACT_STEPS,
   formatWorked,
@@ -256,10 +258,10 @@ export function ChatTurnNotice({ view }: { view: TurnView }) {
   const retry =
     phase === "failed" || (phase === "partial" && !view.continuation);
   if (!waiting && !keepWorking && !retry) return null;
+  // It goes on by itself, so there is nothing to press.
+  const alone = waiting && !needsContinue(view);
   const text = waiting
-    ? view.waitReason === "interrupted"
-      ? "This reply was interrupted. What it has done so far is saved."
-      : "This reply needs more time. What it has done so far is saved."
+    ? waitText(view)
     : keepWorking
       ? "This reply reached its limit before it was finished."
       : phase === "failed"
@@ -272,7 +274,7 @@ export function ChatTurnNotice({ view }: { view: TurnView }) {
     <div className="mt-2 space-y-2 rounded-card border border-highlight/40 bg-highlight/[0.06] px-4 py-3 text-sm text-foreground">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="min-w-0 flex-1 basis-48">{text}</span>
-        {retry ? (
+        {alone ? null : retry ? (
           <ActionBarPrimitive.Reload asChild>
             <Button type="button" variant="outline" size="sm" className="[@media(pointer:coarse)]:min-h-11">
               Retry

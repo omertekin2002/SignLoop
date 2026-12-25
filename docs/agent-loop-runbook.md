@@ -108,10 +108,38 @@ Preview databases copy production's row when they are created. Previews claim wi
 5b. **Rolling back past contract 4.** Applies once `CHAT_TASK_TURNS` has been on in a database: the builds that have it write unified turns. The oldest safe target is the compatibility release, the first build whose `self.contract` is 4. Anything older reads a live turn as a task: its thread view throws, and its commands can lock the row. Migrations 044-047 stay applied after any rollback, and older code works with them.
    1. `SELECT * FROM set_chat_turn_controls(false, 'Rolling back');`, then follow procedure 4 with the compatibility release as the target.
    2. Live turns park. The question is saved, the chat shows a **Parked** card with no controls, and that chat accepts no other message. Their worker contract keeps every older build from claiming them. Expired owner waits stay expired.
-   3. `runs.byRuntimeVersion["4"]` counts them. Settle them by rolling forward, never by SQL: each continues from its last checkpoint. Until background hosting exists (plan phase 5) no sweep does this: the owner presses **Continue** (`continue_inline`) or **Stop**, and a turn whose host was lost waits the same way.
+   3. `runs.byRuntimeVersion["4"]` counts them. Settle them by rolling forward, never by SQL: each continues from its last checkpoint. With `CHAT_TASK_TURN_HANDOFF=1` on that build the sweep does this. Without it the owner presses **Continue** or **Stop**.
 6. **Code built before migration 040.** `POST {"minWorkerContract": 1}` fences it (it claims as contract 0).
 7. **Never stop the serving deployment.** The route refuses; psql users compare with `GET`'s `self` first.
 
 The parallel-read rollback in [agent-loop-validation.md](agent-loop-validation.md) (turn the switches off, wait for the drain query) still applies to those switches; the drain report's `readGroupsUnfolded` is the same count.
 
 Browser sessions: follow the WP4 rollback in the [validation record](agent-loop-validation.md#browser-session-rollback) (redeploy with `CHAT_TASK_BROWSER_SESSIONS=0`, wait, and wait until no run with a session call is unfinished) before deploying code from before migration 043.
+
+## 6. Unified turns in the background
+
+With `CHAT_TASK_TURN_HANDOFF=1` a reply goes on in a Workflow run when its request runs out of time, its host is lost, or its reader has left. Nothing needs an operator in normal use.
+
+**What finds a turn that lost its host.** It is due 15 seconds after its lease ends, so at most 135 seconds after its host's last sign of life. Then the first of these starts a new host, and the others find nothing to do:
+
+| | When |
+|---|---|
+| An open page that shows the reply | within a second |
+| The alarm, if deployed ([apps/turn-alarm](../apps/turn-alarm/README.md)) | within seconds |
+| The hourly sweep (`/api/cron/storage-cleanup`) | within the hour |
+| `POST /api/internal/chat-run-dispatch`, or `POST {}` to the operator route | when you call it |
+
+The sweeps answer with `turns: { claimed, started, pruned, backlog }` when there was something to do. `backlog` is the number of finished turns whose event log is still to be deleted. It should be 0 after a sweep.
+
+**Alarm outage.** Nothing breaks. A reply with no page open is found by the hourly sweep instead, and event logs are deleted then. The app logs `Turn alarm unavailable` or `Turn alarm refused`, without ids. A refusal with status 404 means that the two secrets differ.
+
+**Stop.**
+
+1. New turns only: `SELECT * FROM set_chat_turn_controls(false, 'why');`. New messages get request-bound replies, and accepted turns finish.
+2. By switch: `CHAT_TASK_TURNS=0` and a redeploy do the same. Leave `CHAT_TASK_TURN_HANDOFF` on, or accepted turns wait for their owner.
+3. Background work only: `CHAT_TASK_TURN_HANDOFF=0` and a redeploy. A running segment ends at its next pause. Turns in the background then show **Continue**, at the latest after the next sweep.
+4. One reply: its owner presses **Stop**, which always works. Never settle a turn by SQL.
+
+**Drain or fence a deployment** as in procedures 3 and 4. A drained deployment finishes the segment it is running and starts no other. A fenced one loses its leases at once. Either way the new deployment goes on from the last saved step, and `POST {}` starts that at once. The old deployment's Workflow runs end at their next step. Old text never reaches the reply, because every write names the host's generation.
+
+**Watch** `runs.byStatus.waiting`, `dispatch.dueByRuntimeVersion["4"]` (above 0 for more than an hour means that no sweep gets through) and the day's units (`chat_request_budgets`, bucket `workflow`). To see why turns wait: `SELECT wait_reason, count(*), min(next_wake_at) FROM chat_runs WHERE runtime_version >= 4 AND status = 'waiting' GROUP BY 1;`. `allowance` ends after 00:00 UTC, `capacity` when a slot is free, and `handoff_off` only when the owner continues.
