@@ -14,6 +14,7 @@ import {
   TurnRequestError,
   type TurnReplyStream,
 } from "@/lib/chat-turn-client";
+import { awayIn, onPresence } from "@/lib/presence";
 import { isRecord } from "@/lib/utils";
 import type { ChatThreadDetail } from "@/lib/workspace-query-options";
 
@@ -26,11 +27,15 @@ const QUIET_MS = 60_000;
 const MAX_QUIET_MS = 15 * 60_000;
 /** After the time a reply said it goes on. */
 const RESUME_SLACK_MS = 2_000;
-/** How long to leave a waiting reply alone. */
-const quietPause = (turn: LiveTurn, quiet: number) => {
+/** A longer timer would fire at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+/** How long to leave a waiting reply alone. Null when nobody is at the page and it will not go on at a
+ * time it said: then the first sign of life asks. */
+const quietPause = (turn: LiveTurn, quiet: number): number | null => {
   const pause = Math.min(MAX_QUIET_MS, QUIET_MS * 2 ** quiet);
-  const resumes = turn.resumeAt ? Date.parse(turn.resumeAt) - Date.now() : NaN;
-  return resumes > 0 ? Math.min(pause, resumes + RESUME_SLACK_MS) : pause;
+  const resumes = turn.resumeAt ? Date.parse(turn.resumeAt) - Date.now() + RESUME_SLACK_MS : NaN;
+  if (awayIn(pause)) return resumes > 0 ? Math.min(resumes, MAX_TIMER_MS) : null;
+  return resumes > 0 ? Math.min(pause, resumes) : pause;
 };
 
 /** The live turn on screen, and when its `activeMs` was true. */
@@ -211,6 +216,7 @@ export function useChatTurn(input: {
     let subscription: AbortController | undefined;
     let failures = 0;
     let quiet = 0;
+    let asleep = false;
     const detach = () => {
       clearTimeout(timer);
       subscription?.abort();
@@ -237,6 +243,7 @@ export function useChatTurn(input: {
     };
     async function follow() {
       detach();
+      asleep = false;
       if (document.visibilityState === "hidden") return;
       const controller = new AbortController();
       subscription = controller;
@@ -279,14 +286,14 @@ export function useChatTurn(input: {
         quiet = news ? 0 : quiet;
         // Every question keeps the database awake, and a waiting reply has nothing to tell. One that
         // waits for a slot does: its stream only ended because a request may not last longer.
-        timer = setTimeout(
-          follow,
+        const pause =
           (turn.status === "needs_input" ||
             (turn.status === "waiting" && turn.waitReason !== "capacity")) &&
             !unconfirmed.current
             ? quietPause(turn, quiet++)
-            : RECONNECT_MS,
-        );
+            : RECONNECT_MS;
+        asleep = pause === null;
+        if (pause !== null) timer = setTimeout(follow, pause);
       } catch (error) {
         if (signal.aborted) return;
         const status =
@@ -314,10 +321,14 @@ export function useChatTurn(input: {
     void follow();
     document.addEventListener("visibilitychange", lookAgain);
     window.addEventListener("online", lookAgain);
+    const stopWatching = onPresence(() => {
+      if (asleep) lookAgain();
+    });
     return () => {
       detach();
       document.removeEventListener("visibilitychange", lookAgain);
       window.removeEventListener("online", lookAgain);
+      stopWatching();
       setConnection("");
     };
   }, [active, adopt, advance, round, runId, show, streaming, threadId]);

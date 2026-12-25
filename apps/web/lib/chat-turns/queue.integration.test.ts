@@ -9,6 +9,7 @@ import { admissionLimits } from "../inference-policy";
 import { deleteAccountForUser, getAccountExportForUser } from "../server-db";
 import { unzip } from "../test-unzip";
 import { nextTurnWake, recoverTurns } from "./dispatch";
+import { TURN_LIMITS } from "./limits";
 import { chatRequest, promptText, readLines, runOf, turnRowOf } from "./test-host";
 import { account, ask, finish, inOrder, live, ownerSuite, queue, send, threadOf } from "./test-owner";
 import type { TurnOwner } from "./types";
@@ -319,4 +320,32 @@ database("a chat's queue", { timeout: 20_000 }, () => {
     expect(rows).toEqual([{ text: "THEIRS-QUEUED" }]);
   });
 
+
+  it("does not open a limited reply again once the next message in line was sent, or its log is gone", async () => {
+    const o = await owner();
+    const limited = { text: "Note.", calls: [{ name: "update_plan", input: { items: [{ text: "Half", status: "in_progress" }] } }], usage: { input: TURN_LIMITS.inputTokens, output: 1 } };
+    let open = () => {};
+    const hold = new Promise<void>((resolve) => (open = resolve));
+    scriptModel((_call, index) =>
+      index === 0 ? { ...limited, hold } : { text: index === 1 ? "As far as I got." : `Answer ${index}.` },
+    );
+    const reader = readLines(await POST(chatRequest(o, "Huge")));
+    const id = runOf([await reader.until((line) => line.type === "turn")]).id;
+    await reader.until((line) => line.type === "delta");
+    await add(o, "Then this");
+    open();
+    expect((await reader.all()).at(-1)).toMatchObject({ type: "done", status: "partial" });
+    const before = await turnRowOf(id);
+    await afterwards();
+    const next = await latest(o);
+    expect(next).not.toBe(id);
+    // The offer stood on the chat's last reply, and that is not the last thing in it any more.
+    expect((await send(id, { type: "keep_working" })).status).toBe(409);
+    await runWorkflow(startedFor(next)[0]!);
+    await db().query("DELETE FROM chat_turn_events WHERE run_id=$1", [id]);
+    expect((await send(id, { type: "keep_working" })).status).toBe(409);
+    expect(await turnRowOf(id)).toMatchObject({ status: "partial", completed_at: before.completed_at, segment: before.segment, lease_generation: before.lease_generation });
+    expect(await said(o)).toEqual(["Huge", "As far as I got.", "Then this", "Answer 2."]);
+    expect((await account(o)).charged).toBe(2);
+  });
 });

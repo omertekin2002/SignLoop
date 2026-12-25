@@ -136,3 +136,20 @@ it("offers Think longer once, until it expires or is declined", () => {
   expect(canThinkLonger(offer({ declined: true }), 0)).toBe(false);
   expect(canThinkLonger(view(), 0)).toBe(false);
 });
+
+it("shows no piece of a contract's id as the target of a step", () => {
+  const rows = (tool: string, query: string) =>
+    turnRows({
+      status: "completed", effortTrail: [], commentary: [],
+      toolActivity: [{ id: "1", tool, query, status: "complete" }],
+    } as unknown as Parameters<typeof turnRows>[0]);
+  for (const [tool, query, target] of [
+    ["save_notes", "1a2b3c4d…", ""],
+    ["read_contract", '1a2b3c4d… find "late fee"', 'find "late fee"'],
+    ["compare_drafts", "1a2b3c4d… vs 5e6f7a8b…", ""],
+    ["record_decision", "Liability cap", "Liability cap"],
+    // Another tool's words are its own.
+    ["search_web", "deadbeef… meaning", "deadbeef… meaning"],
+  ] as const)
+    expect(rows(tool, query)[0], tool).toMatchObject({ kind: "tool", target });
+});

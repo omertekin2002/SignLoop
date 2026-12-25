@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { useEffect, useState, type ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Providers, { useNavigatedInApp, WorkspaceBoundary } from "@/components/providers";
 
 const session = vi.hoisted(() => ({
@@ -15,6 +15,8 @@ vi.mock("next/navigation", () => ({ usePathname: () => session.path }));
 vi.mock("next-themes", () => ({
   ThemeProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
+const tendPush = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("@/lib/push-client", () => ({ tendPush }));
 vi.mock("@workos-inc/authkit-nextjs/components", () => ({ useAuth: () => session }));
 
 type Auth = { loading: boolean; user: { id: string } | null };
@@ -242,5 +244,35 @@ describe("Providers", () => {
 
     expect(screen.getByText("answer")).toBeInTheDocument();
     expect(queryFn).toHaveBeenCalledOnce();
+  });
+});
+
+describe("notifications left on by someone else", () => {
+  const withWorkers = (count: number) =>
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: { getRegistrations: async () => Array.from({ length: count }) },
+    });
+  beforeEach(() => tendPush.mockClear());
+  afterEach(() => void Reflect.deleteProperty(navigator, "serviceWorker"));
+
+  it("are looked after on every page someone arrives at signed in, for each account", async () => {
+    withWorkers(1);
+    session.path = "/contracts/1";
+    const { resolve } = setup();
+    expect(tendPush).not.toHaveBeenCalled();
+    resolve({ loading: false, user: { id: "a" } });
+    await waitFor(() => expect(tendPush).toHaveBeenLastCalledWith("a"));
+    resolve({ loading: false, user: { id: "b" } });
+    await waitFor(() => expect(tendPush).toHaveBeenLastCalledWith("b"));
+    expect(tendPush).toHaveBeenCalledTimes(2);
+  });
+
+  it("cost nothing in a browser that never had any", async () => {
+    withWorkers(0);
+    const { resolve } = setup();
+    resolve({ loading: false, user: { id: "a" } });
+    await act(async () => {});
+    expect(tendPush).not.toHaveBeenCalled();
   });
 });

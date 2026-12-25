@@ -70,7 +70,8 @@ export default function PrivacyPage() {
           <p>
             SignLoop uses an encrypted session cookie to keep you signed in and a short-lived
             cookie that protects the sign-in process. Your browser’s local storage remembers
-            your theme and whether you have acknowledged the in-app privacy notice. These are
+            your theme, whether you have acknowledged the in-app privacy notice and, if you turn
+            notifications on, for which account. These are
             needed for the service to work; none are used for tracking.
           </p>
 
@@ -120,6 +121,13 @@ export default function PrivacyPage() {
             <li>
               <strong>Cloudflare</strong> stores larger files of chats that can run Python, in a
               private storage area only SignLoop’s server can read. They are deleted with the chat.
+            </li>
+            <li>
+              <strong>Your browser’s push service</strong> (from Google, Mozilla, Apple or
+              Microsoft): only if you turn notifications on. It delivers them encrypted, so it learns
+              when SignLoop sends one, but not what it says. A notification names the chat only if
+              you allow that. SignLoop keeps the address your browser gives it until you turn
+              notifications off, sign out in that browser or delete your account.
             </li>
             <li>
               <strong>AI model providers.</strong> To produce analyses and replies, your messages,

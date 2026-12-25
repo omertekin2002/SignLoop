@@ -21,6 +21,7 @@ import type {
 } from "@/lib/chat-turn-events";
 import type { ChatPlan } from "@/lib/chat-plan";
 import { parseTurnCells, type TurnCell, type TurnWorkspace } from "@/lib/chat-cells";
+import { isContractToolName } from "@/lib/contract-evidence";
 import { isRecord } from "@/lib/utils";
 
 // What a reply shows about how it was made, live or saved, and the words for it.
@@ -367,6 +368,12 @@ const STATUS_LABELS = {
   asking: "Waiting for you",
 } as const;
 
+/** Contract tools describe a call by the start of a contract's id, which says nothing to its owner. */
+const readableTarget = (tool: string | undefined, target: string) =>
+  tool && isContractToolName(tool)
+    ? target.replace(/(?:^| vs |\s)[\da-f]{8}…/gi, "").trim()
+    : target;
+
 function toolRow(activity: TurnToolActivity, asking = false): TurnRow {
   const { tool, refused, query, id } = activity;
   const status = refused
@@ -391,7 +398,7 @@ function toolRow(activity: TurnToolActivity, asking = false): TurnRow {
     kind: "tool",
     id,
     label,
-    target: query,
+    target: readableTarget(tool, query),
     status,
     statusLabel:
       refused && !Object.hasOwn(REFUSED_LABELS, tool ?? "")

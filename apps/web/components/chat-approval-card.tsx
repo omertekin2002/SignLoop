@@ -21,6 +21,8 @@ export type ChatApprovalCardProps = {
   error?: string | null;
   onApprove: (request: PendingToolApproval) => void;
   onDeny: (request: PendingToolApproval) => void;
+  /** Fields of the input that already hold what they would be set to. */
+  unchanged?: readonly string[];
   /** Rows after the change itself, such as where it is saved, its expiry and its cost. */
   context?: readonly ChatApprovalRow[];
   /** Replaces the default line under an answered request. */
@@ -41,7 +43,10 @@ function readNonEmptyString(value: unknown): string | null {
   return value.trim() ? value : null;
 }
 
-function describeApproval(request: PendingToolApproval): ApprovalDetails {
+function describeApproval(
+  request: PendingToolApproval,
+  unchanged: readonly string[],
+): ApprovalDetails {
   const { input } = request;
 
   switch (request.tool) {
@@ -68,18 +73,20 @@ function describeApproval(request: PendingToolApproval): ApprovalDetails {
     case "save_notes": {
       const acceptanceReasons = readNonEmptyString(input.acceptanceReasons);
       const openQuestions = readNonEmptyString(input.openQuestions);
+      const noteValue = (field: string, value: string | null) =>
+        unchanged.includes(field)
+          ? { value: value ? `${value}\n(no change)` : "No change", muted: true }
+          : { value: value ?? "Cleared", muted: !value };
       return {
         heading: "Approve contract notes update",
         rows: [
           {
             label: "Acceptance reasons",
-            value: acceptanceReasons ?? "Cleared",
-            muted: !acceptanceReasons,
+            ...noteValue("acceptanceReasons", acceptanceReasons),
           },
           {
             label: "Open questions",
-            value: openQuestions ?? "Cleared",
-            muted: !openQuestions,
+            ...noteValue("openQuestions", openQuestions),
           },
         ],
       };
@@ -124,13 +131,14 @@ export function ChatApprovalCard({
   error = null,
   onApprove,
   onDeny,
+  unchanged = [],
   context = [],
   decisionNote,
   position,
   actionClassName,
 }: ChatApprovalCardProps) {
   const headingId = useId();
-  const details = describeApproval(request);
+  const details = describeApproval(request, unchanged);
   const isDisabled = disabled || Boolean(busyDecision);
   const errorMessage = readNonEmptyString(error);
   const contract =

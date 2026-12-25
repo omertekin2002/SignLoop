@@ -195,3 +195,11 @@ With `CHAT_TASK_TURN_FILES=1` replies attach files with versions and previews, a
 - **Previews are a cache.** `DELETE FROM chat_artifact_previews;` loses nothing: each is made again when it is opened. The sweep deletes those older than 30 days.
 - **Without R2**, shared files over 64 KiB go to Vercel Blob. `SELECT used FROM chat_monthly_usage WHERE metric='blob_uploads' ORDER BY month DESC LIMIT 1;` says how many this month, of at most 1,000. A row of `chat_file_uploads` is room taken by an upload that is not finished; it goes with its row of `storage_deletions`, within a day at most.
 - **Rolling back.** Such turns require contract 8. An older deployment leaves them alone, and shows files without their versions.
+
+### Notifications
+
+With `CHAT_TASK_TURN_PUSH=1`, `WEB_PUSH_VAPID_PRIVATE_KEY` and `WEB_PUSH_SUBJECT`, owners can turn on Web Push in Settings. Without the key or the subject the setting is not offered and nothing is sent.
+
+- **Stop all of them:** `CHAT_TASK_TURN_PUSH=0` and a redeploy. Browsers stay subscribed and get them again when it is back on. `DELETE FROM push_subscriptions;` ends them for good (`user_settings.notify` is not used).
+- **The key** is production's own and stays the same: with another one, push services refuse every message (403 in the log as `Push message refused`), and each owner has to turn notifications on again. If it leaks, change it at once. Whoever has it still needs a browser's address and keys, which are in the database.
+- **None arrives:** `SELECT work_json->>'notice' FROM chat_runs WHERE id=…` says what was sent last (`end`, or `ask:` and a number). Null means nothing was due: the chat was seen, or there is no browser older than the news.

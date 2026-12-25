@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import { apiClient } from "@/lib/api-client";
 import type {
@@ -6,6 +7,7 @@ import type {
   ServiceStatus,
   UsageResponse,
 } from "@/lib/inference-policy";
+import { awayIn, onPresence } from "@/lib/presence";
 import { formatDate, isRecord, isUuid } from "@/lib/utils";
 
 // Client side of GET /api/usage and the quota that chat and analysis responses carry.
@@ -97,6 +99,7 @@ export function parseUsageResponse(value: unknown): UsageResponse | null {
           : {}),
         ...(python ? { python } : {}),
         ...(value.turns.files === true ? { files: true as const } : {}),
+        ...(value.turns.push === true ? { push: true as const } : {}),
       }
     : undefined;
   return account && service
@@ -218,19 +221,33 @@ const RESET_REFETCH_DELAY_MS = 2_000;
 const STALE_WINDOW_POLL_MS = 30_000;
 
 export function useUsage(enabled = true) {
-  return useQuery({
+  const query = useQuery({
     queryKey: USAGE_QUERY_KEY,
     queryFn: ({ signal }) => fetchUsage(signal),
     enabled,
     refetchInterval: (query) => {
       const resetAt = query.state.data?.account.resetAt;
       if (!resetAt) return false;
+      // A page nobody is at would otherwise wake the database every hour, for ever.
+      if (awayIn(0)) return false;
       const untilReset = Date.parse(resetAt) - Date.now();
       return untilReset > 0
         ? untilReset + RESET_REFETCH_DELAY_MS
         : STALE_WINDOW_POLL_MS;
     },
   });
+  const { refetch } = query;
+  const resetAt = query.data?.account.resetAt;
+  useEffect(() => {
+    if (!enabled) return;
+    let asked = false;
+    return onPresence(() => {
+      if (asked || !resetAt || Date.parse(resetAt) + RESET_REFETCH_DELAY_MS > Date.now()) return;
+      asked = true;
+      void refetch({ cancelRefetch: false });
+    });
+  }, [enabled, refetch, resetAt]);
+  return query;
 }
 
 // Responses can finish out of order; within one window, usage only grows.

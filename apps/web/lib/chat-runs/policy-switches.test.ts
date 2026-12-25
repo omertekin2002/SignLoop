@@ -9,6 +9,7 @@ import {
   turnHandoffEnabled,
   turnFilesEnabled,
   turnPythonEnabled,
+  turnPushEnabled,
   turnReviewEnabled,
   turnHandoffOwners,
   turnsEnabled,
@@ -37,6 +38,7 @@ const SWITCHES = [
   "CHAT_TASK_TURN_PYTHON",
   "CHAT_TASK_TURN_FILES",
   "CHAT_TASK_TURN_REVIEW",
+  "CHAT_TASK_TURN_PUSH",
 ] as const;
 
 function on(...names: string[]) {
@@ -75,6 +77,7 @@ const CASES = [
   { fn: turnPythonEnabled, own: "CHAT_TASK_TURN_PYTHON", parents: ["CHAT_TASK_TURNS"] },
   { fn: turnFilesEnabled, own: "CHAT_TASK_TURN_FILES", parents: ["CHAT_TASK_TURNS"] },
   { fn: turnReviewEnabled, own: "CHAT_TASK_TURN_REVIEW", parents: ["CHAT_TASK_TURNS"] },
+  { fn: turnPushEnabled, own: "CHAT_TASK_TURN_PUSH", parents: ["CHAT_TASK_TURNS"] },
 ] as const;
 
 describe.each(CASES)("$fn.name ($own)", ({ fn, own, parents }) => {

@@ -103,6 +103,19 @@ export default function Providers({ children }: { children: React.ReactNode }) {
   }
   const queryClient = current.client;
 
+  // On every page someone can arrive at signed in, not only the dashboard. Loaded only where this browser
+  // has a service worker, which only notifications register.
+  const userId = user?.id;
+  useEffect(() => {
+    if (!userId || !("serviceWorker" in navigator)) return;
+    void navigator.serviceWorker
+      .getRegistrations()
+      .then(async ({ length }) => {
+        if (length) await (await import("@/lib/push-client")).tendPush(userId);
+      })
+      .catch(() => {});
+  }, [userId]);
+
   // A separate client per resolved identity isolates both cached queries and late mutation
   // callbacks. An old account can only write to its retired client, never the next user's cache.
   useEffect(

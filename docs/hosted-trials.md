@@ -455,3 +455,17 @@ Milestone M3 adds Python and files (plan phases 8 and 9). Run it with the checkl
 10. The sandbox set of §15.5 (at least 40 tasks that need Python and 40 that do not). It must be frozen before the run and is used once.
 
 **Stop at once** if a file is called **Checked** and does not open, a preview shows another chat's file, a file calls out when it is opened, or a machine lives longer than 45 minutes.
+
+### M4 trial additions
+
+Milestone M4 adds the chat list's states and notifications (plan phase 10). Run it with the checklist above, on a preview with `CHAT_TASK_TURN_PUSH=1`, a `WEB_PUSH_VAPID_PRIVATE_KEY` **made for the trial** and `WEB_PUSH_SUBJECT`. A browser subscribes to one address of the site, so use the preview's branch address throughout, and turn notifications off again at the end.
+
+1. In Settings, turn on **Notify me in this browser** in Chrome or Edge, in Firefox and in Safari on a Mac. Write down which of them subscribe.
+2. Start a long reply, close its page and lock the phone or computer. Expect one notification in each browser, "Your reply is ready", without the chat's name, and that pressing it opens that chat. Write down the time between the reply's end (`chat_runs.completed_at`) and the notification.
+3. The same with a question and with an approval. Answer on one device, then press the notification on the other: it must show the settled card.
+4. Keep the chat open in a focused tab while a reply ends. Expect none. Do it three times, once over a slow connection: a page that needs more than five seconds to report gets one anyway.
+5. Turn on **Name the chat in notifications** and repeat step 2.
+6. Sign out in one browser and end another reply. Only the others may get a notification. `SELECT count(*) FROM push_subscriptions;` is one lower. Then let a session run out instead (delete the site's cookies), sign another trial account in on that browser and open any page: the first account's notifications must stop there.
+7. Leave the dashboard open and idle for an hour and note Neon's active time before and after. Expect five requests to `/api/chat/threads/activity` in the first 15 minutes and none after that. Move the mouse and expect one at once.
+
+**Stop at once** if a notification arrives twice, names a chat without being allowed to, or reaches a browser that was signed out.

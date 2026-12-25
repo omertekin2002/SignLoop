@@ -75,7 +75,7 @@ import {
   mapWithConcurrency,
   refreshUntilTitled,
 } from "@/lib/chat-panel-helpers";
-import { ChatTurnPanel, type CarriedDraft } from "@/components/chat-turn-panel";
+import { ChatTurnPanel, type CarriedDraft, type CarriedQuestion } from "@/components/chat-turn-panel";
 import { usePrivacyAcknowledged } from "@/components/use-privacy-acknowledged";
 import type { UsageResponse } from "@/lib/inference-policy";
 import { createOperationGuard } from "@/lib/operation-guard";
@@ -156,6 +156,10 @@ type ChatPanelProps = {
   onCopyDraft?: (draft: SavedDraft) => void;
   onPromotedThread?: (result: { threadId: string; draft: SavedDraft }) => void;
   active?: boolean;
+  /** False while another part of the workspace covers the chat. */
+  onScreen?: boolean;
+  /** Saved chat only: the unified turn to bring into view once. */
+  focusReplyId?: string;
   onContentChange?: (hasContent: boolean) => void;
   /**
    * Saved chat only: the contract a new chat is about. It applies until the chat's first message
@@ -231,7 +235,8 @@ const NO_DRAFT: CarriedDraft = { text: "", files: [] };
 /**
  * A saved chat's messages run as unified turns for accounts that have them, and a chat with a live
  * turn is always shown as one. Usage says so a moment after the page opens, or changes while it is
- * open, so what was typed meanwhile moves along.
+ * open, so what was typed meanwhile moves along. A message sent in that moment is refused before
+ * anything is saved (code `update`), and the other panel sends it.
  */
 function SavedChat(props: ChatPanelProps) {
   const queryClient = useQueryClient();
@@ -244,7 +249,9 @@ function SavedChat(props: ChatPanelProps) {
     }),
   );
   const toTurns = useCallback(
-    (draft: CarriedDraft) => setCarried({ turns: true, draft }),
+    // Said twice when a message the server refused and the usage answer hand over together. The first
+    // holds the message.
+    (draft: CarriedDraft) => setCarried((now) => (now.turns ? now : { turns: true, draft })),
     [],
   );
   const toLegacy = useCallback(
@@ -256,6 +263,8 @@ function SavedChat(props: ChatPanelProps) {
       selectedThreadId={props.selectedThreadId}
       onThreadSelected={props.onThreadSelected}
       active={props.active}
+      onScreen={props.onScreen}
+      focusReplyId={props.focusReplyId}
       focusContract={props.focusContract}
       focusDraft={props.focusDraft}
       copiedDraft={props.copiedDraft}
@@ -513,6 +522,8 @@ function ChatSession({
     [queryClient],
   );
 
+  /** Moves to the panel for unified turns with a message that the server refused to take from this one. */
+  const sendAsTurn = useRef<((question: CarriedQuestion) => void) | null>(null);
   const chatModel = useMemo<ChatModelAdapter>(
     () => ({
       run: async function* ({ messages, abortSignal }) {
@@ -752,6 +763,19 @@ function ChatSession({
               response.headers.get("Retry-After"),
             );
             assertCurrent();
+            if (isRecord(payload) && payload.code === "update" && threadId && sendAsTurn.current) {
+              void syncUsage(queryClient);
+              sendAsTurn.current({
+                threadId,
+                text: latestMessage ? extractMessageText(latestMessage) : "",
+                files: attachments.flatMap(({ id, file }) => {
+                  const saved = preparedFilesRef.current.get(`${scope}:${id}`);
+                  return file ? [{ file, id: saved && "id" in saved ? saved.id : undefined }] : [];
+                }),
+                focus: focusForTurn,
+              });
+              return;
+            }
             // A 400, 409 or 429 means the server accepted nothing: the slot or guests were
             // refused, the connection changed, or the quota ran out. Put the choice back in the
             // composer, on a resend too, so the owner can correct it and Retry sends what the
@@ -994,6 +1018,18 @@ function ChatSession({
   useEffect(() => {
     if (!active) runtime.thread.cancelRun();
   }, [active, runtime]);
+  useLayoutEffect(() => {
+    sendAsTurn.current = onTurns
+      ? (question) => {
+          const { text, attachments } = runtime.thread.composer.getState();
+          onTurns({
+            text,
+            files: attachments.flatMap(({ file }) => (file ? [file] : [])),
+            question,
+          });
+        }
+      : null;
+  }, [onTurns, runtime]);
   const usesTurns = Boolean(usageQuery.data?.turns || liveTurn);
   useLayoutEffect(() => {
     if (!onTurns || !usesTurns) return;

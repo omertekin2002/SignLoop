@@ -643,11 +643,25 @@ Steps from the M1 and M2 checklists ([hosted trials](hosted-trials.md), section 
 
 **Found and still open**
 
-- A message sent in the first moment after the page opens can be refused with "Update the page", because the page does not know yet that the account has turns.
+- A message sent in the first moment after the page opens can be refused with "Update the page", because the page does not know yet that the account has turns. Fixed in phase 10, below.
 - After a contract was read, every search and page needs its own approval. That is the plan's rule, and it interrupts often.
-- The notes card says "Cleared" for a field that was already empty, and its step row shows an id.
-- With its page closed, the first request kept working to its soft limit instead of handing over after 30 seconds. Vercel may not report that the reader left.
+- The notes card says "Cleared" for a field that was already empty, and its step row shows an id. Fixed in phase 10, below.
+- With its page closed, the first request kept working to its soft limit instead of handing over after 30 seconds. Vercel may not report that the reader left. It does not, and that stays so for now: see below.
 
 **Not measured:** Workflow units and Neon hours (the preview's database address could not be read), tokens and Anthropic cost, blind quality after a handover, a phone, an hour-long wait, a deployment while a reply worked, recovery of a lost host, first words against turns off, the custom endpoint, and the three levels against each other. The trial used up the month's Firecrawl credits, which production shares.
 
 Afterwards the account, its sign-in user, the branch's variables and its deployments were deleted, and production's task starts, paused for the trial, were opened again.
+
+## Unified chat, phase 10: what was left of the first trial
+
+**A message sent too early.** The page still starts with the older panel, because only the usage answer says that an account has turns, and waiting for it would delay everyone. When the server refuses a message of that panel with the code `update`, it has saved nothing. The page then moves to the panel for unified turns, which sends the same message, its files and its contract once. Accounts without turns never get that code, so nothing changes for them.
+
+**The notes card.** It says "No change" for a field that already holds what it would be set to. Steps of contract tools show no piece of an id.
+
+**A closed page and the first request.** With its page closed, the request that answers a message works on until its soft limit of 150 seconds instead of handing over after 30. That is safe, because a background host then goes on, but it holds one of the account's four slots longer. Vercel tells a function that its reader has left only if `supportsCancellation` is set for it in `vercel.json` ([Vercel Functions, checked 24 December 2026](https://vercel.com/docs/functions/functions-api-reference#cancel-requests)). **It was not turned on**, for three reasons:
+
+- **It changes the other chat paths.** The setting is for a whole function, and `POST /api/chat` also answers accounts without turns, temporary chats and older replies that continue. Those stop when their reader leaves. Today, on Vercel, a reply whose tab was closed is finished and saved. With the setting it would be cut off and saved as stopped.
+- **It would probably not apply.** Vercel's Next.js builder (`@vercel/next` 23.0.3) looks for the source file of a route under `app/` in the folder it builds, and drops `functions` settings for a route it cannot find there. This project builds from the repository's root with the app in `apps/web`. Next.js 16.4.6 has no setting of its own for it. Only a deployment could show which it is.
+- **A function may be ended once its reader has left.** Vercel keeps it for work given to `after()`. A turn gives its work to `after()` only once it is accepted, so a reader who leaves during acceptance could leave a saved turn without a host until the alarm or the sweep.
+
+What would work is a route of its own for messages with `protocol: 2`, with the Vercel project's root directory set to `apps/web`. Both are larger than the gain.

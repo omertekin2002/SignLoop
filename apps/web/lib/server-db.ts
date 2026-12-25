@@ -1,8 +1,9 @@
 import { CITATION_MARKER } from "./chat-runs/replay-policy";
 import { LIVE_TURN_SQL, parseLiveTurn } from "./chat-turns/live";
+import { threadNews, threadNewsSql, type ThreadNews } from "./chat-turns/thread-news";
 import { parseQueue, queueSql } from "./chat-turns/queue-rows";
 import type { EffortEntry, LiveTurn, QueuedMessage, SettledTurn, ThreadEffort } from "./chat-turn-events";
-import { turnHandoffEnabled } from "./chat-runs/policy";
+import { turnHandoffEnabled, turnsEnabled } from "./chat-runs/policy";
 import { MAX_SCREENSHOT, validScreenshot } from "./chat-runs/browser/png";
 import {
   analysisCoverageOf,
@@ -635,6 +636,8 @@ export type UserSettingsRecord = {
   codeExecution: "auto" | "ask" | "off";
   /** A reply on Auto may raise its thinking level by itself. */
   effortAuto: boolean;
+  /** Notifications may name the chat. */
+  notifyTitles: boolean;
   updatedAt: string;
 };
 export type FollowUp = "steer" | "queue";
@@ -4102,7 +4105,8 @@ export type AccountExportData = {
     published: boolean;
     createdAt: string;
   }>;
-  settings: Omit<UserSettingsRecord, "userId"> | null;
+  /** `notify`: some browser gets notifications. Which ones is a credential, and stays out. */
+  settings: (Omit<UserSettingsRecord, "userId"> & { notify: boolean }) | null;
 };
 
 export type AccountExportRunRequirement = {
@@ -4435,7 +4439,8 @@ const ACCOUNT_EXPORT_QUERIES = {
     FROM chat_run_files f JOIN chat_runs r ON r.id = f.run_id JOIN chat_threads t ON t.id = r.thread_id
     WHERE t.user_id = $1 ORDER BY r.created_at, r.id, f.created_at, f.revision, f.id`,
   settings: `SELECT primary_model AS "primaryModel", personality, follow_up AS "followUp",
-      long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", code_execution AS "codeExecution", updated_at AS "updatedAt"
+      long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", code_execution AS "codeExecution",
+      EXISTS (SELECT 1 FROM push_subscriptions s WHERE s.user_id = $1) AS notify, notify_titles AS "notifyTitles", updated_at AS "updatedAt"
     FROM user_settings WHERE user_id = $1`,
 } as const;
 
@@ -4603,7 +4608,7 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
         ...(browserSteps === null ? {} : { browserSteps }),
       })),
       chatRunFiles: await read(ACCOUNT_EXPORT_QUERIES.chatRunFiles),
-      settings: (await read<Omit<UserSettingsRecord, "userId">>(ACCOUNT_EXPORT_QUERIES.settings))[0] ?? null,
+      settings: (await read<NonNullable<AccountExportData["settings"]>>(ACCOUNT_EXPORT_QUERIES.settings))[0] ?? null,
     };
     await client.query("COMMIT");
     return data;
@@ -4680,6 +4685,7 @@ export async function getUserSettingsByUserId(
       long_work_ask as "longWorkAsk",
       code_execution as "codeExecution",
       effort_auto as "effortAuto",
+      notify_titles as "notifyTitles",
       updated_at as "updatedAt"
     from user_settings
     where user_id = ${userId}
@@ -4697,12 +4703,13 @@ export async function upsertUserSettings(input: {
   longWorkAsk?: boolean;
   codeExecution?: UserSettingsRecord["codeExecution"];
   effortAuto?: boolean;
+  notifyTitles?: boolean;
 }): Promise<UserSettingsRecord> {
   await ensureSchema();
   const { rows } = await sql<UserSettingsRecord>`
-    INSERT INTO user_settings(user_id, primary_model, personality, follow_up, long_work_ask, effort_auto, code_execution, updated_at)
+    INSERT INTO user_settings(user_id, primary_model, personality, follow_up, long_work_ask, effort_auto, code_execution, notify_titles, updated_at)
     SELECT id, ${input.primaryModel ?? null}::text, ${input.personality ?? null}::text,
-      ${input.followUp ?? "steer"}::text, ${input.longWorkAsk ?? false}::boolean, ${input.effortAuto ?? true}::boolean, ${input.codeExecution ?? "auto"}::text, now()
+      ${input.followUp ?? "steer"}::text, ${input.longWorkAsk ?? false}::boolean, ${input.effortAuto ?? true}::boolean, ${input.codeExecution ?? "auto"}::text, ${input.notifyTitles ?? false}::boolean, now()
     FROM application_users WHERE id = ${input.userId} FOR SHARE
     ON CONFLICT (user_id) DO UPDATE SET
       primary_model = CASE WHEN ${input.primaryModel !== undefined} THEN excluded.primary_model ELSE user_settings.primary_model END,
@@ -4711,9 +4718,11 @@ export async function upsertUserSettings(input: {
       code_execution = CASE WHEN ${input.codeExecution !== undefined} THEN excluded.code_execution ELSE user_settings.code_execution END,
       long_work_ask = CASE WHEN ${input.longWorkAsk !== undefined} THEN excluded.long_work_ask ELSE user_settings.long_work_ask END,
       effort_auto = CASE WHEN ${input.effortAuto !== undefined} THEN excluded.effort_auto ELSE user_settings.effort_auto END,
+      notify_titles = CASE WHEN ${input.notifyTitles !== undefined} THEN excluded.notify_titles ELSE user_settings.notify_titles END,
       updated_at = now()
     RETURNING user_id AS "userId", primary_model AS "primaryModel", personality,
-      follow_up AS "followUp", long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", code_execution AS "codeExecution", updated_at AS "updatedAt"
+      follow_up AS "followUp", long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", code_execution AS "codeExecution",
+      notify_titles AS "notifyTitles", updated_at AS "updatedAt"
   `;
   if (!rows[0]) throw new Error("Failed to save user settings");
   return rows[0];
@@ -4877,10 +4886,8 @@ export async function updateChatThreadTitleForUser(
 /** A saved-chat list row; `match` says where a searched chat matched, and is absent otherwise. */
 export type ChatThreadListItemRecord = ChatThreadSummaryRecord & {
   taskActive?: true;
-  /** A unified turn is at work in the chat, or waits for its owner to continue it. */
-  activity?: "working" | "needs_you";
   match?: ChatSearchMatch;
-};
+} & ThreadNews;
 
 /**
  * A chat message's text as search sees it: Markdown images (a generated image's link, or a legacy
@@ -4922,7 +4929,8 @@ function searchExcerptSql(source: string, searchParam: string): string {
 
 type ChatThreadListRow = ChatThreadSummaryRecord & {
   taskActive: boolean;
-  activity: ChatThreadListItemRecord["activity"] | null;
+  activity: string | null;
+  unread: boolean;
   matchIn: ChatSearchMatch["in"] | null;
   matchRole: ChatSearchMessageRole | null;
   snippet: string | null;
@@ -4990,11 +4998,8 @@ export async function listChatThreadsByUserId(
       ) as "messageCount",
       exists (select 1 from chat_runs r where r.thread_id=page.id
               and r.completed_at is null and r.status<>'queued') as "taskActive",
-      (select case when r.status='needs_input'
-          or (r.status='waiting' and coalesce(r.wait_reason,'handoff_off')='handoff_off')
-          or (r.status='working' and not $8::boolean and coalesce(r.lease_until<=clock_timestamp(),true))
-          then 'needs_you' else 'working' end
-        from chat_runs r where r.thread_id=page.id and r.completed_at is null and r.runtime_version>=4) as activity,
+      news.activity,
+      news.unread,
       page."matchIn",
       page."totalCount",
       hit.role as "matchRole",
@@ -5006,6 +5011,7 @@ export async function listChatThreadsByUserId(
         t.title,
         t.created_at as "createdAt",
         t.updated_at as "updatedAt",
+        t.seen_at as "seenAt",
         case
           when $2::text is null then null
           when t.title ilike $2::text escape '\\' then 'title'
@@ -5027,9 +5033,10 @@ export async function listChatThreadsByUserId(
       order by m.position desc, m.created_at desc, m.id desc
       limit 1
     ) hit on true
+    ${threadNewsSql({ id: "page.id", seen: 'page."seenAt"', recovers: "$8::boolean", turns: "$9::boolean" })}
     order by page."updatedAt" desc, page.id desc`,
     // A turn that goes on by itself does not ask for its owner.
-    [...params, limit, offset, search, turnHandoffEnabled(userId)],
+    [...params, limit, offset, search, turnHandoffEnabled(userId), turnsEnabled(userId)],
   );
 
   // An empty page past the end carries no count; only then is the count read on its own.
@@ -5047,11 +5054,11 @@ export async function listChatThreadsByUserId(
       : 0;
 
   const data = rows.map(
-    ({ matchIn, matchRole, snippet, totalCount: _totalCount, taskActive, activity, ...fields }): ChatThreadListItemRecord => {
+    ({ matchIn, matchRole, snippet, totalCount: _totalCount, taskActive, activity, unread, ...fields }): ChatThreadListItemRecord => {
       const thread: ChatThreadListItemRecord = {
         ...fields,
         ...(taskActive ? { taskActive } : {}),
-        ...(activity ? { activity } : {}),
+        ...threadNews({ activity, unread }),
       };
       if (matchIn === "title") return { ...thread, match: { in: "title" } };
       if (matchIn === "message") {

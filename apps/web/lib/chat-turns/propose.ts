@@ -72,7 +72,7 @@ async function currentValue(
   contractId: string,
   tool: ContractWriteToolName,
   input: Record<string, unknown>,
-): Promise<{ replaces?: string; updatedAt: unknown; analysisId: string | null } | null> {
+): Promise<{ replaces?: string; unchanged?: string[]; updatedAt: unknown; analysisId: string | null } | null> {
   const contract = await getContractByIdForUser(userId, contractId);
   if (!contract) return null;
   const analysisId = contract.analyses[0]?.id ?? null;
@@ -80,9 +80,13 @@ async function currentValue(
     case "save_notes": {
       const notes = await getContractNotesForUser(userId, contractId);
       if (!notes) return null;
+      const unchanged = (["acceptanceReasons", "openQuestions"] as const).filter(
+        (field) => String(input[field] ?? "").trim() === notes[field].trim(),
+      );
       return {
         analysisId,
         updatedAt: notes.updatedAt,
+        ...(unchanged.length ? { unchanged } : {}),
         ...(notes.acceptanceReasons || notes.openQuestions
           ? { replaces: "Both of the notes saved on this contract now" }
           : {}),
@@ -146,6 +150,7 @@ async function proposeWrite(
         tool,
         contractTitle: revealHidden(contract.title),
         ...(now.replaces ? { replaces: revealHidden(now.replaces) } : {}),
+        ...(now.unchanged ? { unchanged: now.unchanged } : {}),
       },
       target: {
         contractId: contract.id,

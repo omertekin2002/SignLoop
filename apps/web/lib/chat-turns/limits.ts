@@ -107,6 +107,29 @@ export const TURN_LEASE = {
   graceSeconds: 15,
 } as const;
 
+/** Notifications about a turn (notices.ts). */
+export const NOTICE = {
+  /** A page that shows the chat has this long to say so before anything is sent. */
+  graceMs: 5_000,
+  /** One request to a push service. */
+  sendMs: 5_000,
+  /** Older news is not sent any more: only a sweep can find it this late. */
+  maxAgeSeconds: 7_200,
+  /** How long a push service keeps a message for a device that is off. */
+  ttlSeconds: 86_400,
+  /** Turns whose notification one sweep makes up for. */
+  batch: 8,
+  /** Browsers of one account. One more replaces the oldest. */
+  browsers: 10,
+} as const;
+/** The chat list's states (GET /api/chat/threads/activity). */
+export const ACTIVITY = {
+  /** The newest chats that are looked at. */
+  threads: 200,
+  /** A turn counts as being worked on until its host has been gone for this long. */
+  busySeconds: 180,
+} as const;
+
 export const EVENT_FLUSH_MS = 400;
 export const HEARTBEAT_MS = 15_000;
 

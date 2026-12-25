@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createECDH, randomBytes } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { E2E_PORT } from "../placeholder-env";
@@ -115,15 +115,20 @@ export type TaskServerSecrets = {
   toolApprovalSecret: string;
   /** GOOGLE_CALENDAR_ENCRYPTION_KEY: standard base64 of 32 random bytes. */
   calendarEncryptionKey: string;
+  /** Signs notifications (WEB_PUSH_VAPID_PRIVATE_KEY). */
+  pushKey: string;
 };
 
 export function createTaskServerSecrets(): TaskServerSecrets {
   // lib/chat-runs/calendar/credential.ts refuses a key with fewer than 16 distinct byte values.
   let key = randomBytes(32);
   while (new Set(key).size < 16) key = randomBytes(32);
+  const vapid = createECDH("prime256v1");
+  vapid.generateKeys();
   return {
     toolApprovalSecret: randomBytes(32).toString("hex"),
     calendarEncryptionKey: key.toString("base64"),
+    pushKey: vapid.getPrivateKey("base64url"),
   };
 }
 
@@ -178,6 +183,10 @@ export function taskServerEnv(
     CHAT_TASK_TURN_FILES: options.turns ? "1" : "0",
     // Its extra model call has no place in scripts that count steps.
     CHAT_TASK_TURN_REVIEW: "0",
+    CHAT_TASK_TURN_PUSH: options.turns ? "1" : "0",
+    // Made for this run. The specs let no subscription reach the server, so nothing is ever sent.
+    WEB_PUSH_VAPID_PRIVATE_KEY: options.turns ? secrets.pushKey : "",
+    WEB_PUSH_SUBJECT: options.turns ? "https://signloop.test" : "",
     // A machine that runs no code, and files in memory: nothing leaves this computer.
     SIGNLOOP_SANDBOX_FAKE: options.turns ? "local" : "",
     SIGNLOOP_SANDBOX_FAKE_STORE: "",

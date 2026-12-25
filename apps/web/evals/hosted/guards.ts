@@ -73,6 +73,7 @@ const FORBIDDEN_ENV: readonly RegExp[] = [
   /^GOOGLE_CALENDAR_/,
   /^LANGFUSE_/,
   /^R2_/,
+  /^WEB_PUSH_VAPID_PRIVATE_KEY$/,
 ];
 
 /** The names of forbidden variables present in `env`, sorted (values are never read). */

@@ -65,6 +65,7 @@ import {
   useChatTurn,
   useTurnChanges,
 } from "@/components/use-chat-turn";
+import { useSeen } from "@/components/use-seen";
 import { usePrivacyAcknowledged } from "@/components/use-privacy-acknowledged";
 import {
   createChatImageUrls,
@@ -115,6 +116,7 @@ import {
 import {
   openQuestion,
   openRequest,
+  openRequestIds,
   type EffortChoice,
   type QueuedMessage,
 } from "@/lib/chat-turn-events";
@@ -134,7 +136,20 @@ import {
 // chat's cached detail and the live turn (use-chat-turn.ts), never from the runtime itself.
 
 /** What the composer holds when one saved-chat panel takes over from the other. */
-export type CarriedDraft = { text: string; files: File[]; refs?: ChatFileInfo[] };
+export type CarriedDraft = {
+  text: string;
+  files: File[];
+  refs?: ChatFileInfo[];
+  /** A message its owner has already sent, which only this panel can deliver. */
+  question?: CarriedQuestion;
+};
+export type CarriedQuestion = {
+  threadId: string;
+  text: string;
+  /** `id`: the chat already holds the file. */
+  files: { file: File; id?: string }[];
+  focus: ChatThreadFocus | null;
+};
 
 type Pending = {
   /** Where it was sent from: null in a new chat, whose thread is made on the way. */
@@ -169,6 +184,7 @@ const LOST_SEND: ComposerProblem = {
 };
 const TITLE_REFRESH_MS = 5_000;
 const DOUBLE_CLICK_MS = 600;
+const SCROLL_AFTER_MS = 100;
 /** After a reply ended: how often, and how long, the page looks for the next message's reply. */
 const NEXT_LOOK_MS = 700;
 const NEXT_LOOKS = 8;
@@ -259,6 +275,8 @@ export type ChatTurnPanelProps = {
   selectedThreadId?: string | null;
   onThreadSelected?: (threadId: string | null) => void;
   active?: boolean;
+  onScreen?: boolean;
+  focusReplyId?: string;
   focusContract?: ChatThreadFocus | null;
   focusDraft?: string | null;
   copiedDraft?: { text: string };
@@ -271,6 +289,8 @@ export function ChatTurnPanel({
   selectedThreadId = null,
   onThreadSelected,
   active = true,
+  onScreen = true,
+  focusReplyId,
   focusContract = null,
   focusDraft,
   copiedDraft,
@@ -321,7 +341,12 @@ export function ChatTurnPanel({
   /** The contract of chats started here, until the server's detail carries it. */
   const [startedFocus, setStartedFocus] = useState<
     Record<string, ChatThreadFocus>
-  >({});
+  >(() => {
+    const { question } = carried;
+    return question?.focus ? { [question.threadId]: question.focus } : {};
+  });
+  /** The message the other panel could not deliver has not been sent yet. */
+  const [owesQuestion, setOwesQuestion] = useState(Boolean(carried.question));
 
   const thread = useQuery({
     ...turnThreadOptions(threadId),
@@ -1367,6 +1392,10 @@ export function ChatTurnPanel({
   const isUnavailable =
     Boolean(threadId) && thread.isLoadingError && !pendingHere;
 
+  const sendCarried = useRef(send);
+  useLayoutEffect(() => {
+    sendCarried.current = send;
+  });
   // What the composer starts with: the other panel's draft, a draft copied from a temporary chat, or
   // the one a contract's page asked for. None is sent by itself.
   const seeded = useRef<Set<string>>(new Set());
@@ -1382,6 +1411,17 @@ export function ChatTurnPanel({
       cancelled = true;
     };
   }, []);
+  useEffect(() => {
+    const { question } = carried;
+    if (!question) return;
+    return seed("question", () => {
+      for (const { file, id } of question.files)
+        if (id) uploads.current.set(file, { threadId: question.threadId, id });
+      void sendCarried
+        .current({ text: question.text, files: question.files.map(({ file }) => file) })
+        .finally(() => setOwesQuestion(false));
+    });
+  }, [carried, seed]);
   useEffect(() => {
     if (!carried.text && !carried.files.length) return;
     return seed("carried", () => giveBack.current(carried));
@@ -1429,6 +1469,7 @@ export function ChatTurnPanel({
       (!threadId || detail) &&
       !detail?.liveTurn &&
       !pending &&
+      !owesQuestion &&
       !reply &&
       !live.shown,
   );
@@ -1491,6 +1532,36 @@ export function ChatTurnPanel({
       void editQueue(item, { type: "queue_send_now", itemId: item.id });
     },
   };
+
+  const last = savedMessages?.at(-1);
+  const messagesRef = useRef<HTMLDivElement>(null);
+  useSeen({
+    threadId,
+    messages: messagesRef,
+    // A reply that waits for its owner is seen with each thing it asks, and one that ended once.
+    runId: shown
+      ? shown.turn.status === "needs_input"
+        ? shown.turn.runId
+        : null
+      : (last?.turn?.runId ?? null),
+    requests: shown ? openRequestIds(shown.turn).join() : null,
+    onScreen: active && onScreen && !isHydrating,
+  });
+  // A notification names the reply it is about, which need not be the newest any more.
+  const wanted = useRef(focusReplyId);
+  const loaded = Boolean(detail);
+  useEffect(() => {
+    const reply = wanted.current;
+    if (!reply || !loaded) return;
+    wanted.current = undefined;
+    // After the message list has scrolled to its end.
+    const timer = setTimeout(() => {
+      const found = document.querySelector(`[data-message-id="${turnMessageId(reply)}"]`);
+      if (found && found !== [...document.querySelectorAll("[data-message-id]")].at(-1))
+        found.scrollIntoView({ block: "start" });
+    }, SCROLL_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [loaded]);
 
   const threadFocus = threadId ? focusHere : null;
   const scopeFocus = threadFocus ?? newFocus;
@@ -1649,7 +1720,7 @@ export function ChatTurnPanel({
                           signedIn={Boolean(user)}
                         />
                       )}
-                      <div className="mx-auto w-full max-w-3xl">
+                      <div ref={messagesRef} className="mx-auto w-full max-w-3xl">
                         <ThreadPrimitive.Messages
                           components={{ Message: ChatMessage }}
                         />

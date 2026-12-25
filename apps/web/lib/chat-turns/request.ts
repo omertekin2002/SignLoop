@@ -30,6 +30,7 @@ import { turnFromCheckpoint } from "./fold";
 import { dispatchTurn, wakeWaitingTurn } from "./dispatch";
 import type { HostOutcome } from "./host";
 import { runInlineTurn } from "./host-inline";
+import { notifyOwner } from "./notices";
 import {
   endedTurnResponse,
   liveTurnResponse,
@@ -98,6 +99,18 @@ async function afterHost(
   await prune(userId);
 }
 
+/** Keeps the function alive for what follows the response: the turn's work, then its notification. */
+function keepAlive(
+  settled: Promise<void>,
+  ran: { ref: TurnOwner & { id: string }; outcome: HostOutcome },
+  others: readonly unknown[],
+) {
+  // after() starts its work only once the response has ended.
+  after(() =>
+    Promise.all([settled.then(() => notifyOwner(ran.ref, ran.outcome)), ...others]),
+  );
+}
+
 type RequestScope = {
   /** Date.now() when the request arrived. */
   startedAt: number;
@@ -111,6 +124,7 @@ function runAccepted(
 ): Response {
   const { lease, input, userMessage, work, quota, provisionalTitle } = accepted;
   const owner = { userId: lease.userId, threadId: lease.threadId };
+  const ran = { ref: { ...owner, id: lease.id }, outcome: "lost" as HostOutcome };
   const naming = provisionalTitle
     ? nameThread(owner, input.text, provisionalTitle, settings)
     : null;
@@ -161,6 +175,7 @@ function runAccepted(
           startedAt: scope.startedAt,
           onTiming: timings?.mark ?? (() => {}),
         });
+        ran.outcome = outcome;
         if (timings) timings.outcome = outcome === "lost" ? "error" : "success";
       } finally {
         timings?.finish(false);
@@ -169,10 +184,8 @@ function runAccepted(
     },
   );
   // The function must outlive a reader who leaves, until the turn has ended or is parked.
-  // Set now: after() starts its work only once the response has ended, and a host lost before that is
-  // what the alarm is for.
-  const armed = armRecovery(lease);
-  after(() => Promise.all([settled, naming, armed]));
+  // Set now, not in after(): a host lost before the response has ended is what the alarm is for.
+  keepAlive(settled, ran, [naming, armRecovery(lease)]);
   return response;
 }
 
@@ -240,6 +253,10 @@ async function hostClaimed(
     );
   }
   const { lease } = claimed;
+  const ran = {
+    ref: { id, userId, threadId: lease.threadId },
+    outcome: "lost" as HostOutcome,
+  };
   const turn = await claimedTurnView(claimed);
   const { response, settled } = streamTurn(
     {
@@ -257,11 +274,11 @@ async function hostClaimed(
         startedAt: scope.startedAt,
         onTiming: () => {},
       });
+      ran.outcome = outcome;
       await afterHost(lease, outcome);
     },
   );
-  const armed = armRecovery(lease);
-  after(() => Promise.all([settled, armed]));
+  keepAlive(settled, ran, [armRecovery(lease)]);
   return response;
 }
 

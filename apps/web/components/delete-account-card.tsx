@@ -5,6 +5,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { ACCOUNT_DELETION_CONFIRMATION } from "@/lib/account-deletion";
+import { forgetPush } from "@/lib/push-client";
 import { apiClient, getApiErrorMessage } from "@/lib/api-client";
 import { GOOGLE_CONNECTIONS_URL } from "@/components/calendar-connection";
 import {
@@ -50,7 +51,7 @@ const REMOVED_DATA: ReadonlyArray<[key: string, item: ReactNode]> = [
       afterwards, remove it there.
     </>,
   ],
-  ["settings", "your settings"],
+  ["settings", "your settings and notifications"],
   ["sign-in", "your SignLoop sign-in"],
 ];
 
@@ -64,7 +65,7 @@ export function DeleteAccountCard() {
         data: { confirm: ACCOUNT_DELETION_CONFIRMATION },
       }),
     // The route ended the session; a full navigation also drops every cached workspace query.
-    onSuccess: () => window.location.assign("/"),
+    onSuccess: () => void forgetPush().finally(() => window.location.assign("/")),
     onError: (error: unknown) =>
       toast.error(getApiErrorMessage(error, "Failed to delete your account")),
   });

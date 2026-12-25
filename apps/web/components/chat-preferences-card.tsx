@@ -17,42 +17,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { ChatNotifications } from "@/components/chat-notifications";
+import { Check } from "@/components/ui/check";
 import { apiClient } from "@/lib/api-client";
 import { getSettingsErrorMessage, type SettingsResponse } from "@/lib/settings";
 
 type ChatPreferences = NonNullable<SettingsResponse["chat"]>;
-
-function Check({
-  label,
-  description,
-  checked,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  description: string;
-  checked: boolean;
-  disabled: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    <label className="flex items-start gap-3 text-sm [@media(pointer:coarse)]:min-h-11">
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        onChange={(event) => onChange(event.target.checked)}
-        className="mt-0.5 size-4 shrink-0 accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
-      />
-      <span>
-        {label}
-        <span className="block text-caption text-muted-foreground">
-          {description}
-        </span>
-      </span>
-    </label>
-  );
-}
 
 /** How a reply at work deals with its owner. Only shown to accounts whose replies can do this. */
 export function ChatPreferencesCard({ chat }: { chat: ChatPreferences }) {
@@ -147,6 +117,13 @@ export function ChatPreferencesCard({ chat }: { chat: ChatPreferences }) {
             </p>
           </div>
         ) : null}
+        {chat.notifyTitles === undefined ? null : (
+          <ChatNotifications
+            titles={chat.notifyTitles}
+            saving={save.isPending}
+            onTitles={(notifyTitles) => save.mutate({ notifyTitles })}
+          />
+        )}
         <fieldset className="space-y-2">
           <legend className="text-[13px] font-medium text-subtle-foreground">
             Ask before

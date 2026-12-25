@@ -44,6 +44,7 @@ import { toast } from "sonner";
 import { useIsClient } from "@/components/theme-toggle";
 import { DeleteAccountCard } from "@/components/delete-account-card";
 import { ChatPreferencesCard } from "@/components/chat-preferences-card";
+import { useSignOut } from "@/components/use-sign-out";
 import { ExportDataCard } from "@/components/export-data-card";
 import { CalendarConnectionCard } from "@/components/calendar-connection";
 
@@ -66,7 +67,8 @@ const SERVICE_NOTES = {
 } as const;
 
 export default function SettingsPage() {
-  const { user, loading, signOut } = useAuth();
+  const { user, loading } = useAuth();
+  const signOut = useSignOut();
   const isLoaded = !loading;
   const isSignedIn = !!user;
   const queryClient = useQueryClient();
@@ -190,9 +192,7 @@ export default function SettingsPage() {
             </span>
             <Button
               variant="outline"
-              onClick={() =>
-                signOut({ returnTo: `${window.location.origin}/` })
-              }
+              onClick={() => void signOut()}
             >
               <LogOut aria-hidden /> Sign out
             </Button>

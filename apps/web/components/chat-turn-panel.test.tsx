@@ -68,9 +68,9 @@ function Host({ start, ...props }: { start: string | null } & Partial<Parameters
 }
 function open(start: string | null = ids.thread, props: Partial<Parameters<typeof ChatPanel>[0]> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const tree = () => <QueryClientProvider client={client}><Host start={start} {...props} /></QueryClientProvider>;
+  const tree = (more: typeof props = {}) => <QueryClientProvider client={client}><Host start={start} {...props} {...more} /></QueryClientProvider>;
   const view = render(tree());
-  return { ...view, client, again: () => view.rerender(tree()) };
+  return { ...view, client, again: (more?: typeof props) => view.rerender(tree(more)) };
 }
 const box = () => screen.getByRole("textbox", { name: "Chat message" });
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
@@ -565,6 +565,35 @@ describe("Stop, Continue and Keep working", () => {
       // One minute comes before the 90 seconds. Another look, and it starts from one again.
       expect(pauses).toEqual([1, 1]);
     });
+
+    it("stops asking once nobody is there, and asks at the first sign of life", async () => {
+      const pauses = watchPauses(true);
+      liveChat({ status: "waiting", waitReason: "handoff_off" });
+      open();
+      await waitFor(() => expect(server.follows).toHaveLength(1));
+      const left = Date.now();
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => left + 21 * 60_000);
+      await closeFollow(1);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(pauses).toEqual([]);
+      expect(server.follows).toHaveLength(1);
+      window.dispatchEvent(new Event("pointermove"));
+      await waitFor(() => expect(server.follows).toHaveLength(2));
+      clock.mockRestore();
+    });
+
+    it("still looks once at the time a reply said it goes on", async () => {
+      const pauses = watchPauses(true);
+      const left = Date.now();
+      liveChat({ status: "waiting", waitReason: "allowance", resumeAt: new Date(left + 141 * 60_000).toISOString() });
+      open();
+      await waitFor(() => expect(server.follows).toHaveLength(1));
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => left + 21 * 60_000);
+      await closeFollow(1);
+      await waitFor(() => expect(pauses).toHaveLength(1));
+      expect(pauses[0]).toBeCloseTo(120, 0);
+      clock.mockRestore();
+    });
   });
 
   it("says why Continue did not work, on the reply", async () => {
@@ -721,6 +750,107 @@ describe("moving between the two saved-chat panels", () => {
     await waitFor(() => expect(server.sent[0]).toMatchObject({ protocol: 2, messages: [{ content: "Typed early" }] }));
   });
 
+  describe("a message sent before the page knew that the account has turns", () => {
+    /** The server as it answers the older panel, and after that the right one. */
+    const refuseOld = (after: (body: Record<string, unknown>, signal?: AbortSignal | null) => Response) => {
+      server.onChat = (body, signal) =>
+        body.protocol === 2
+          ? after(body, signal)
+          : json({ error: "Update the page to send this message.", code: "update" }, 400);
+    };
+    const accepts = (body: Record<string, unknown>, signal?: AbortSignal | null) => {
+      const stream = openStream(signal);
+      stream.send(server.accept(body));
+      return stream.response;
+    };
+    beforeEach(() => {
+      state.usage = undefined;
+    });
+
+    it("is sent once by the right panel, in the chat made for it, with no error on the way", async () => {
+      refuseOld(accepts);
+      const alerts: string[] = [];
+      const seen = new MutationObserver(() => {
+        for (const alert of screen.queryAllByRole("alert")) alerts.push(alert.textContent ?? "");
+        if (screen.queryByText(/Update (the )?page/)) alerts.push("update");
+      });
+      seen.observe(document.body, { childList: true, subtree: true, characterData: true });
+      open(null);
+      await ask("Asked at once");
+      expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
+      expect(screen.getAllByText("Asked at once")).toHaveLength(1);
+      expect(box()).toHaveValue("");
+      expect(server.sent.filter(({ protocol }) => protocol === 2)).toMatchObject([
+        { threadId: ids.thread, messages: [{ content: "Asked at once" }] },
+      ]);
+      expect(server.sent).toHaveLength(2);
+      expect(server.created).toBe(1);
+      expect(alerts).toEqual([]);
+      seen.disconnect();
+    });
+
+    it("is sent once when the usage answer comes in the same moment", async () => {
+      let refuse = () => {};
+      const page = open(null);
+      server.onChat = (body, signal) =>
+        body.protocol === 2
+          ? accepts(body, signal)
+          : new Promise((resolve) => {
+              refuse = () => resolve(json({ error: "Update the page to send this message.", code: "update" }, 400));
+            });
+      await ask("Asked at once");
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      await userEvent.type(box(), "And one more thing");
+      state.usage = withTurns();
+      // Any change of its props lets the panel read the new answer.
+      page.again({ onScreen: false });
+      await act(async () => refuse());
+      expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
+      expect(server.sent).toHaveLength(2);
+      expect(screen.getAllByText("Asked at once")).toHaveLength(1);
+      // What was typed meanwhile is still being written.
+      await waitFor(() => expect(box()).toHaveValue("And one more thing"));
+    });
+
+    it("keeps its files, which are uploaded once, and the contract it is about", async () => {
+      refuseOld(accepts);
+      const { container } = open(null, { focusContract: { contractId: ids.contract, title: "Lease" }, focusDraft: null });
+      await waitFor(() => expect(box()).toBeEnabled());
+      await userEvent.upload(
+        container.querySelector<HTMLInputElement>('input[type="file"]')!,
+        new File(["terms"], "terms.txt", { type: "text/plain" }),
+      );
+      await ask("Compare these");
+      await waitFor(() => expect(server.sent).toHaveLength(2));
+      expect(server.sent[1]).toMatchObject({
+        protocol: 2,
+        focusContractId: ids.contract,
+        messages: [{ content: "Compare these", fileIds: ["77e3e947-f71f-4ecd-a901-adbf24edbb8a"] }],
+      });
+      expect(server.fetch.mock.calls.filter(([url]) => String(url).startsWith("/api/chat/files"))).toHaveLength(1);
+    });
+
+    it("is not lost when an older usage answer still says there are no turns", async () => {
+      state.usage = { ...withTurns(), turns: undefined };
+      server.chat();
+      refuseOld(accepts);
+      open();
+      await ask("Asked at once");
+      expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
+      expect(server.sent).toHaveLength(2);
+    });
+
+    it("comes back to the composer when the right panel cannot send it either", async () => {
+      server.chat();
+      refuseOld(() => json({ error: "Chat is temporarily unavailable. Please try again shortly." }, 503));
+      open();
+      await ask("Asked at once");
+      expect(await screen.findByRole("alert")).toHaveTextContent("temporarily unavailable");
+      expect(box()).toHaveValue("Asked at once");
+      expect(server.sent).toHaveLength(2);
+    });
+  });
+
   it("gives back a message this page sent the old way before it knew", () => {
     const file = new File(["x"], "x.txt");
     const runtime = (requestError?: object) => ({
@@ -792,4 +922,116 @@ it("announces each phase once, and never a chat's history", async () => {
   watch.disconnect();
   expect(said).toEqual(["Generating reply", "Working on your reply", "Reply ready"]);
   expect(within(status as HTMLElement).queryByText(/Found it/)).toBeNull();
+});
+
+describe("what its owner has seen", () => {
+  const run = (n: number) => `${n}`.repeat(8) + "-f71f-4ecd-a901-adbf24edbb8a";
+  const ended = (runId: string) => server.chat({ messages: [question, settled("Done.", { runId })] });
+
+  it("reports a reply once it is on screen in a focused tab, and only once", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    ended(run(1));
+    open();
+    expect(await screen.findByText("Done.")).toBeVisible();
+    expect(server.seen).toEqual([]);
+    focus.mockReturnValue(true);
+    await show(false);
+    expect(server.seen).toEqual([]);
+    await show(true);
+    expect(server.seen).toEqual([{ threadId: ids.thread, runId: run(1), showing: "reply" }]);
+    await show(true);
+    await act(async () => void window.dispatchEvent(new Event("focus")));
+    expect(server.seen).toHaveLength(1);
+  });
+
+  it("clears the chat's news on the page only when the server holds nothing newer", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const listed = { pages: [{ data: [{ id: ids.thread, unread: true, activity: "failed" }, { id: "x", unread: true }] }], pageParams: [0] };
+    const known = { busy: false, threads: [{ id: ids.thread, unread: true }, { id: "x", unread: true }] };
+    for (const [n, news] of [[6, { unread: true }], [7, {}]] as const) {
+      server.news = news;
+      ended(run(n));
+      const { client, unmount } = open(null);
+      client.setQueryData(["chat-threads"], listed);
+      client.setQueryData(["chat-threads", "activity"], known);
+      act(() => select(ids.thread));
+      await waitFor(() => expect(server.seen).toHaveLength(n - 5));
+      await act(async () => {});
+      const left = "unread" in news;
+      await waitFor(() =>
+        expect(client.getQueryData(["chat-threads", "activity"])).toEqual(left ? known : { busy: false, threads: [{ id: "x", unread: true }] }));
+      expect(client.getQueryData(["chat-threads"])).toEqual(
+        left ? listed : { pages: [{ data: [{ id: ids.thread }, { id: "x", unread: true }] }], pageParams: [0] });
+      expect(client.getQueryState(["chat-threads"])!.isInvalidated).toBe(left);
+      unmount();
+    }
+  });
+
+  it("does not report a chat that another part of the workspace covers", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    ended(run(2));
+    open(ids.thread, { onScreen: false });
+    expect(await screen.findByText("Done.")).toBeInTheDocument();
+    expect(server.seen).toEqual([]);
+  });
+
+  it("waits until the end of the reply is scrolled into view", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    let below = 400;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      // The list of messages goes on below the box that scrolls it.
+      const list = this.querySelector(":scope > [data-message-id]");
+      return new DOMRect(0, 0, 600, list ? 500 + below : 500);
+    });
+    ended(run(8));
+    open();
+    expect(await screen.findByText("Done.")).toBeInTheDocument();
+    await act(() => new Promise((done) => setTimeout(done, 400)));
+    expect(server.seen).toEqual([]);
+    const scroll = () => act(async () => void document.querySelector("[data-message-id]")!.parentElement!.parentElement!.dispatchEvent(new Event("scroll")));
+    below = 200;
+    await scroll();
+    expect(server.seen).toEqual([]);
+    below = 0;
+    await scroll();
+    expect(server.seen).toEqual([{ threadId: ids.thread, runId: run(8), showing: "reply" }]);
+  });
+
+  it("reports each thing a live reply asks, but not its work", async () => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    liveChat({ runId: run(3), answerText: "Half" });
+    const page = open();
+    expect(await screen.findByText("Half")).toBeVisible();
+    expect(server.seen).toEqual([]);
+    page.unmount();
+    const asked = (id: string) =>
+      liveChat({ runId: run(3), status: "needs_input", questions: [{ id, text: "Which one?", options: [], blocking: true }] });
+    asked("a");
+    const { client } = open();
+    await waitFor(() => expect(server.seen).toHaveLength(1));
+    asked("b");
+    await act(() => client.invalidateQueries());
+    await waitFor(() => expect(server.seen).toHaveLength(2));
+    // It names what was on screen, so the server can tell it from what came later.
+    expect(server.seen).toMatchObject([
+      { showing: "requests", requests: ["a"] },
+      { showing: "requests", requests: ["b"] },
+    ]);
+  });
+
+  it("brings the reply a notification names into view when it is not the newest", async () => {
+    const into = vi.fn();
+    Element.prototype.scrollIntoView = into;
+    server.chat({
+      messages: [
+        question,
+        settled("The first.", { runId: run(4) }),
+        message("q2", 3, "user", "And?"),
+        { ...settled("The second.", { runId: run(5) }), id: "a2", position: 4 },
+      ],
+    });
+    open(ids.thread, { focusReplyId: run(4) });
+    await waitFor(() => expect(into).toHaveBeenCalledOnce());
+    expect(into.mock.contexts[0]).toHaveTextContent("The first.");
+  });
 });

@@ -200,6 +200,14 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 | 2,000 | `TURN_LEASE.watchMs` | between checks that the host still holds its turn |
 | 15 | `TURN_LEASE.graceSeconds` | recovery is due this long after a lease ends |
 | 0.8 | `WRAP_UP_AT` | share of the active time after which the model is asked to finish |
+| 5,000 | `NOTICE.graceMs` | a focused page has this long to say it shows the chat before a notification is sent |
+| 5,000 | `NOTICE.sendMs` | one request to a push service |
+| 7,200 | `NOTICE.maxAgeSeconds` | older news is not sent any more |
+| 86,400 | `NOTICE.ttlSeconds` | how long a push service keeps a message for a device that is off |
+| 8 | `NOTICE.batch` | notifications one sweep makes up for |
+| 10 | `NOTICE.browsers` | browsers of one account that get them; one more replaces the oldest |
+| 200 | `ACTIVITY.threads` | newest chats whose state the chat list asks for |
+| 180 | `ACTIVITY.busySeconds` | how long after its host's lease a turn still counts as being worked on |
 | 400 | `EVENT_FLUSH_MS` | streamed text is saved at least this often |
 | 15,000 | `HEARTBEAT_MS` | between keep-alive lines on a quiet stream |
 | 3,600 | `EVENT_RETENTION_SECONDS` | a finished turn's event log is deleted after an hour |
@@ -209,6 +217,15 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 | 60,000 | `TURN_FOLLOW.waitingStreamMs` | then the stream ends, except for a turn that waits for a slot |
 | 270,000 | `TURN_FOLLOW.streamMs` | the longest viewer stream |
 | 500 | `TURN_FOLLOW.batch` | events per read |
+
+**Pages left open.** Each read wakes Neon, which then stays awake for about five minutes, so a page's repeated reads decide how much of the 100 compute hours a month they use (about 400 hours awake at 0.25 CU). The chat list asks every 10 seconds while a turn is being worked on, when the database is awake anyway. Otherwise it asks 1, 3, 7 and 15 minutes after the last news and then every 15 minutes, but only while there was input, focus or news in the last 20 minutes (`AWAY_MS` in [presence.ts](../apps/web/lib/presence.ts)). A hidden tab does not ask.
+
+| A visible page that nobody is at | Database awake because of it |
+| --- | --- |
+| Until phase 10's review: every 15 minutes, for ever | about 20 minutes an hour, 240 hours a month for one window |
+| Now: 5 reads in the first 15 minutes, then none | about 17 minutes once |
+
+A page that shows a waiting reply keeps to the same rule, with one more read at the time the reply said it goes on. The hourly allowance (`/api/usage`) is read once more after everyone left. The first input, focus or return to the tab asks at once. A page someone uses all day still asks every 15 minutes.
 
 ## 10. The Python workspace
 
