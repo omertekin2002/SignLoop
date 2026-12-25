@@ -2,20 +2,13 @@
   "$schema": "https://turborepo.dev/schema.json",
   "ui": "tui",
   "globalEnv": [
-    "NODE_ENV"
-  ],
-  "globalPassThroughEnv": [
-    "VERCEL",
-    "VERCEL_DEPLOYMENT_ID",
-    "VERCEL_ENV",
-    "VERCEL_URL",
-    "VERCEL_BRANCH_URL",
-    "VERCEL_AUTOMATION_BYPASS_SECRET",
+    "NODE_ENV",
     "WORKOS_API_KEY",
     "WORKOS_CLIENT_ID",
     "WORKOS_COOKIE_PASSWORD",
     "WORKOS_COOKIE_NAME",
     "WORKOS_COOKIE_DOMAIN",
+    "NEXT_PUBLIC_WORKOS_REDIRECT_URI",
     "GEMINI_API_KEY",
     "GEMINI_SEARCH_MODEL",
     "WEB_SEARCH_FALLBACK",
@@ -39,6 +32,7 @@
     "LOCAL_STORAGE_PATH",
     "LOCAL_STORAGE_BUCKET",
     "SKIP_SCHEMA_BOOTSTRAP",
+    "NEXT_RUNTIME",
     "LANGFUSE_PUBLIC_KEY",
     "LANGFUSE_SECRET_KEY",
     "LANGFUSE_BASE_URL",
@@ -92,8 +86,20 @@
     "CHAT_TASK_DISPATCH_SECRET",
     "CHAT_TASK_OPERATOR_SECRET",
     "CHAT_TASK_WORKFLOW_UNITS",
+    "WORKFLOW_LOCAL_DATA_DIR",
+    "WORKFLOW_LOCAL_BASE_URL",
+    "WORKFLOW_NODE_HTTP",
+    "WORKFLOW_TARGET_WORLD",
     "CHAT_TOOL_APPROVAL_SECRET",
     "CRON_SECRET"
+  ],
+  "globalPassThroughEnv": [
+    "VERCEL",
+    "VERCEL_DEPLOYMENT_ID",
+    "VERCEL_ENV",
+    "VERCEL_URL",
+    "VERCEL_BRANCH_URL",
+    "VERCEL_AUTOMATION_BYPASS_SECRET"
   ],
   "tasks": {
     "transit": {
@@ -101,16 +107,7 @@
     },
     "build": {
       "dependsOn": ["^build"],
-      "env": [
-        "NEXT_RUNTIME",
-        "NEXT_PUBLIC_WORKOS_REDIRECT_URI",
-        "NEXT_PUBLIC_APP_URL",
-        "WORKFLOW_TARGET_WORLD",
-        "WORKFLOW_LOCAL_DATA_DIR",
-        "WORKFLOW_LOCAL_BASE_URL",
-        "WORKFLOW_NODE_HTTP",
-        "SKIP_NEXT_TYPECHECK"
-      ],
+      "env": ["NEXT_PUBLIC_APP_URL", "SKIP_NEXT_TYPECHECK"],
       "inputs": [
         "$TURBO_DEFAULT$",
         ".env*",
@@ -155,28 +152,7 @@
     },
     "test": {
       "dependsOn": ["^test"],
-      "env": ["SIGNLOOP_TEST_DATABASE_URL"],
-      "inputs": [
-        "$TURBO_DEFAULT$",
-        "!**/README.md",
-        "!AGENTS.md",
-        "!CLAUDE.md",
-        "!.env*.example"
-      ]
-    },
-    "web#test": {
-      "dependsOn": ["^test"],
-      "env": ["SIGNLOOP_TEST_DATABASE_URL"],
-      "inputs": [
-        "$TURBO_DEFAULT$",
-        "!**/README.md",
-        "!AGENTS.md",
-        "!CLAUDE.md",
-        "!.env*.example",
-        "!e2e/**/*.spec.ts",
-        "!tests/**",
-        "!playwright*.ts"
-      ]
+      "env": ["SIGNLOOP_TEST_DATABASE_URL"]
     },
     "dev": {
       "cache": false,
