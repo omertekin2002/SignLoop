@@ -1,5 +1,4 @@
 import {
-  database,
   db,
   setupTaskDatabase,
   taskOwner,
@@ -12,13 +11,15 @@ import {
   getRunSnapshot,
   type Owner,
 } from "@/lib/chat-runs/store";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { readdir, readFile } from "node:fs/promises";
 import {
   afterEach,
   beforeEach,
   beforeAll,
   afterAll,
+  describe,
   expect,
   it,
   onTestFinished,
@@ -78,7 +79,7 @@ import {
   screenshotPng,
 } from "@/lib/chat-runs/browser/fixtures";
 import type { RunSession } from "@/lib/chat-runs/browser/session-types";
-import { runLocalSession } from "./local-session";
+import { closeSharedBrowserServer, runLocalSession } from "./local-session";
 import { GET as snapshot } from "@/app/api/chat/runs/[id]/route";
 import { GET as events } from "@/app/api/chat/runs/[id]/events/route";
 import { POST as command } from "@/app/api/chat/runs/[id]/commands/route";
@@ -295,6 +296,7 @@ async function device(
     hasTouch: width < 400,
     isMobile: width < 400,
     colorScheme: theme,
+    reducedMotion: "reduce",
     serviceWorkers: "block",
   });
   contexts.push(context);
@@ -327,6 +329,20 @@ const input = (page: Page) =>
   page.getByRole("textbox", { name: "Chat message" });
 const card = (page: Page) =>
   page.getByRole("region", { name: "Background task" });
+// Chromium lays out in 1/64 px, but a box inside a dialog centred by a transform comes back through
+// 32-bit floats, so a 40 px button can read 39.9999. Snapping to the layout grid undoes only that.
+async function boxOf(locator: Locator) {
+  const box = await locator.boundingBox();
+  const snap = (value: number) => Math.round(value * 64) / 64;
+  return (
+    box && {
+      x: snap(box.x),
+      y: snap(box.y),
+      width: snap(box.width),
+      height: snap(box.height),
+    }
+  );
+}
 async function visibleControls(page: Page) {
   expect(
     await card(page).evaluate((node) => node.scrollWidth <= node.clientWidth),
@@ -337,7 +353,7 @@ async function visibleControls(page: Page) {
     ),
   ).toBe(true);
   for (const control of await card(page).getByRole("button").all()) {
-    const box = await control.boundingBox();
+    const box = await boxOf(control);
     expect(box).toBeTruthy();
     expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
@@ -364,7 +380,7 @@ async function fitsWidth(page: Page) {
   ).toBe(true);
   for (const control of await card(page).getByRole("button").all()) {
     await control.scrollIntoViewIfNeeded();
-    const box = await control.boundingBox();
+    const box = await boxOf(control);
     expect(box).toBeTruthy();
     expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
@@ -446,20 +462,32 @@ async function proposedChanges(runId: string) {
   return rows;
 }
 
-database("saved tasks on independent devices", () => {
+describe("saved tasks on independent devices", () => {
+  beforeAll(() => {
+    if (!process.env.SIGNLOOP_TEST_DATABASE_URL) {
+      throw new Error(
+        "A disposable test database is required (set SIGNLOOP_TEST_DATABASE_URL).",
+      );
+    }
+  });
   setupTaskDatabase();
   beforeAll(async () => {
     const dir = ".next/static/chunks/";
-    const sheets = (await readdir(dir)).filter((name) => name.endsWith(".css"));
-    css = (
-      await Promise.all(sheets.map((name) => readFile(dir + name, "utf8")))
-    ).join("\n");
+    [css, js, browser] = await Promise.all([
+      readdir(dir).then(async (entries) => {
+        const sheets = entries.filter((name) => name.endsWith(".css"));
+        return (
+          await Promise.all(sheets.map((name) => readFile(dir + name, "utf8")))
+        ).join("\n");
+      }),
+      promisify(execFile)("bun", ["tests/task-browser/bundle.mjs"], {
+        encoding: "buffer",
+        maxBuffer: 8 * 1024 * 1024,
+      }).then(({ stdout }) => stdout),
+      chromium.launch(),
+    ]);
     if (!css.includes("--color-electric-iris"))
       throw Error("Build the web application before the browser test.");
-    js = execFileSync("bun", ["tests/task-browser/bundle.mjs"], {
-      maxBuffer: 8 * 1024 * 1024,
-    });
-    browser = await chromium.launch();
   });
   beforeEach(async () => {
     owner = await taskOwner();
@@ -490,17 +518,20 @@ database("saved tasks on independent devices", () => {
     });
   });
   afterEach(async () => {
-    for (const context of contexts.splice(0)) await context.close();
-    for (const server of servers.splice(0)) {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
+    // Pages first: one still open when its server goes would report failed requests as issues.
+    await Promise.all(contexts.splice(0).map((context) => context.close()));
+    await Promise.all(
+      servers.splice(0).map((server) => {
+        server.closeAllConnections();
+        return new Promise<void>((resolve) => server.close(() => resolve()));
+      }),
+    );
     requests.length = 0;
     vi.unstubAllGlobals();
     expect(issues.splice(0)).toEqual([]);
   });
   afterAll(async () => {
-    await browser?.close();
+    await Promise.all([browser?.close(), closeSharedBrowserServer()]);
   });
 
   it.each([
@@ -524,7 +555,7 @@ database("saved tasks on independent devices", () => {
     await move.waitFor();
     expect(requests).toEqual(["temporary"]);
     for (const control of [move, button(phone, "Copy to saved chat")]) {
-      const bounds = await control.boundingBox();
+      const bounds = await boxOf(control);
       expect(bounds!.height).toBeGreaterThanOrEqual(44);
       expect(bounds!.x).toBeGreaterThanOrEqual(0);
       expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320);
@@ -1256,11 +1287,11 @@ database("saved tasks on independent devices", () => {
       for(let parent=node.parentElement;parent;parent=parent.parentElement) parent.scrollTop=0;
     });
     const outOfView=async(locator:Locator)=>{
-      const box=await locator.boundingBox();
+      const box=await boxOf(locator);
       return !box || box.y<0 || box.y+box.height>phone.viewportSize()!.height;
     };
     expect(await outOfView(button(phone,"Send message"))).toBe(true);
-    const help=(await phone.getByText(/^Describe the meeting in your message/).boundingBox())!;
+    const help=(await boxOf(phone.getByText(/^Describe the meeting in your message/)))!;
     await phone.mouse.move(help.x+help.width/2,help.y+help.height/2);
     await phone.mouse.wheel(0,1000);
     for(const control of [input(phone),button(phone,"Send message")])
@@ -1809,7 +1840,7 @@ database("saved tasks on independent devices", () => {
     const focused = (target: Locator) =>
       target.evaluate((node) => node === document.activeElement);
     const within = async (page: Page, target: Locator, gap = 0) => {
-      const box = (await target.boundingBox())!;
+      const box = (await boxOf(target))!;
       expect(box.x).toBeGreaterThanOrEqual(gap);
       expect(box.x + box.width).toBeLessThanOrEqual(
         page.viewportSize()!.width - gap,
@@ -1848,8 +1879,8 @@ database("saved tasks on independent devices", () => {
       dialog.getByRole("button", { name: "Continue in background" }),
     ];
     const [cancelBox, startBox] = [
-      (await cancel.boundingBox())!,
-      (await start.boundingBox())!,
+      (await boxOf(cancel))!,
+      (await boxOf(start))!,
     ];
     expect(startBox.y + startBox.height).toBeLessThanOrEqual(cancelBox.y);
     expect(startBox.height).toBeGreaterThanOrEqual(40);
