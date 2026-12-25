@@ -1,6 +1,10 @@
 import { database, db, setupTaskDatabase, taskOwner } from "./test-database";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+vi.mock("./retry-policy", async (original) => ({
+  ...(await original<typeof import("./retry-policy")>()),
+  inlinePause: () => 5,
+}));
 import { task } from "./test-worker";
 import { syntheticCalendar } from "./test-calendar";
 import type { VercelPoolClient } from "@vercel/postgres";

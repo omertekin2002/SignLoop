@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, vi } from "vitest";
 import { Pool } from "pg";
 import { randomUUID } from "node:crypto";
 import { runMigrations } from "../../db/migrations.js";
+import { isTestDatabasePremigrated, resolveTestDatabaseUrl } from "../test-database-url";
 const connectionString = process.env.SIGNLOOP_TEST_DATABASE_URL;
 const { pool } = vi.hoisted(() => ({ pool: { current: null as Pool | null } }));
 vi.mock("@vercel/postgres", () => {
@@ -31,13 +32,13 @@ if (process.env.REQUIRE_DB_TESTS === "1" && !connectionString)
 export const database = describe.skipIf(!connectionString);
 export function setupTaskDatabase() {
   beforeAll(async () => {
-    const url = new URL(connectionString!);
-    if (url.hostname !== "localhost" || url.pathname !== "/signloop_test")
-      throw new Error("Disposable local database required.");
-    pool.current = new Pool({ connectionString, max: 12 });
+    const resolvedConnectionString = resolveTestDatabaseUrl(connectionString);
+    pool.current = new Pool({ connectionString: resolvedConnectionString, max: 12 });
     const client = await pool.current.connect();
     try {
-      await runMigrations(client);
+      if (!isTestDatabasePremigrated()) {
+        await runMigrations(client);
+      }
       // The suites of one CI run share a database and, together, make more requests than the
       // service allows in a day.
       await client.query("DELETE FROM chat_request_budgets WHERE bucket='global'");

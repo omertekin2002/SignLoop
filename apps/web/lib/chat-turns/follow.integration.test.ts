@@ -2,6 +2,15 @@ import { database, db, setupTaskDatabase } from "../chat-runs/test-database";
 import { afterwards, resetRoute, signIn, useModel as scriptModel } from "./test-route";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+vi.mock("./limits", async (original) => {
+  const limits = await original<typeof import("./limits")>();
+  return {
+    ...limits,
+    EVENT_FLUSH_MS: 20,
+    TURN_LEASE: { ...limits.TURN_LEASE, watchMs: 50 },
+    TURN_FOLLOW: { ...limits.TURN_FOLLOW, pollMs: 50 },
+  };
+});
 import { POST } from "@/app/api/chat/route";
 import { GET } from "@/app/api/chat/runs/[id]/events/route";
 import { POST as command } from "@/app/api/chat/runs/[id]/commands/route";

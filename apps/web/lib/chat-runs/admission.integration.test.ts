@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { Pool, type PoolClient } from "pg";
 import { randomBytes, randomUUID } from "node:crypto";
 import { runMigrations } from "../../db/migrations.js";
+import { isTestDatabasePremigrated, resolveTestDatabaseUrl } from "../test-database-url";
 
 // Opt in only against the disposable database created by db/test-integration.sh.
 const connectionString = process.env.SIGNLOOP_TEST_DATABASE_URL;
@@ -146,14 +147,14 @@ describe.skipIf(!connectionString)("task admission database integration", () => 
   let admin: Pool | null = null;
 
   beforeAll(async () => {
-    const url = new URL(connectionString!);
-    if (url.hostname !== "localhost" || url.pathname !== "/signloop_test")
-      throw new Error("Integration tests require the disposable local signloop_test database");
-    admin = new Pool({ connectionString, max: 2 });
+    const resolvedConnectionString = resolveTestDatabaseUrl(connectionString);
+    admin = new Pool({ connectionString: resolvedConnectionString, max: 2 });
     const client = await admin.connect();
     const base = await (async () => {
       try {
-        await runMigrations(client);
+        if (!isTestDatabasePremigrated()) {
+          await runMigrations(client);
+        }
         const { rows } = await client.query<{ name: string }>("SELECT current_schema() AS name");
         const name = rows[0]!.name;
         if (!/^[a-z_][a-z0-9_]*$/.test(name))
@@ -168,7 +169,7 @@ describe.skipIf(!connectionString)("task admission database integration", () => 
         client.release();
       }
     })();
-    pool.current = new Pool({ connectionString, max: 8, options: `-c search_path=${schema},${base}` });
+    pool.current = new Pool({ connectionString: resolvedConnectionString, max: 8, options: `-c search_path=${schema},${base}` });
     const { rows } = await pool.current.query<{ name: string }>("SELECT current_schema() AS name");
     if (rows[0]?.name !== schema)
       throw new Error("The task admission suite could not isolate its admission tables");
