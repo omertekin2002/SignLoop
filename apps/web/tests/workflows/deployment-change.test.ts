@@ -32,6 +32,7 @@ import {
 import type { RunRow, RunWork } from "../../lib/chat-runs/types";
 import { admissionLimits } from "../../lib/inference-policy";
 import { getChatFileForUser, getChatTurnByTurnId } from "../../lib/server-db";
+import { resolveTestDatabaseUrl } from "../../lib/test-database-url";
 import {
   compiledAppEnv,
   freePort,
@@ -45,9 +46,9 @@ import {
   type TaskProvider,
 } from "./compiled-app";
 
-// The statement recovery-sweep.integration.test.ts uses: every suite shares this database, and a
-// sweep claims any due run, so open runs of other suites (and this one's leftovers) are made
-// not due for a day. built-task.test.ts's exact sweep counts then hold in any file order.
+// The statement recovery-sweep.integration.test.ts uses: files that run in one worker share its
+// database, and a sweep claims any due run, so open runs of other suites (and this one's
+// leftovers) are made not due for a day. built-task.test.ts's exact sweep counts then hold in any file order.
 const PARK_OPEN_RUNS =
   "UPDATE chat_runs SET recover_at=greatest(recover_at, now()+interval '1 day') WHERE completed_at IS NULL";
 // test-worker.ts's lease expiry: recovery may claim the run, and the old holder's writes are fenced.
@@ -201,7 +202,7 @@ database("deployment change between compiled processes", () => {
   it(
     "C1: a frozen old instance resumes after the new deployment finished and writes nothing",
     async () => {
-      const databaseUrl = process.env.SIGNLOOP_TEST_DATABASE_URL!;
+      const databaseUrl = resolveTestDatabaseUrl();
       const target = new URL(databaseUrl);
       if (target.searchParams.has("host") || !target.password)
         throw Error(
@@ -238,7 +239,7 @@ database("deployment change between compiled processes", () => {
       const models = await startTaskProvider(["A", "B"], script);
       provider = models;
       const launch = async (via: "A" | "B", worldDir: string) => {
-        const app = await startCompiledApp({
+        return startCompiledApp({
           port: await freePort(),
           worldDir,
           watch,
@@ -250,8 +251,14 @@ database("deployment change between compiled processes", () => {
             CHAT_TASK_DISPATCH_SECRET: key,
           },
         });
-        apps.push(app);
-        return app;
+      };
+      const launchBoth = async () => {
+        const both = await Promise.all([
+          launch("A", worldA),
+          launch("B", worldB),
+        ]);
+        apps.push(...both);
+        return both;
       };
       async function until(check: () => Promise<boolean>, waitingFor: string) {
         const end = Date.now() + UNTIL_MS;
@@ -283,8 +290,9 @@ database("deployment change between compiled processes", () => {
               .join(" | "),
         );
       }
+      // Both start now, to save time. B does nothing until its first sweep below.
       // A, the old deployment, claims the run and its first decision is held at A's provider.
-      const a = await launch("A", worldA);
+      const [a, b] = await launchBoth();
       const heldA = models.holdNextDecision("A");
       const first = await a.sweep();
       expect(first.status).toBe(200);
@@ -303,7 +311,6 @@ database("deployment change between compiled processes", () => {
       await db().query("UPDATE chat_runs SET recover_at=now() WHERE id=$1", [
         id,
       ]);
-      const b = await launch("B", worldB);
       const due = await generation(id);
       expect(due).toMatchObject({
         leaseLive: true,
@@ -497,7 +504,7 @@ database("deployment change between compiled processes", () => {
   it(
     "C2: the operator fences a frozen old deployment through the new one's route; resumed, it stops at its first fence check and writes nothing",
     async () => {
-      const databaseUrl = process.env.SIGNLOOP_TEST_DATABASE_URL!;
+      const databaseUrl = resolveTestDatabaseUrl();
       const target = new URL(databaseUrl);
       if (target.searchParams.has("host") || !target.password)
         throw Error(
@@ -541,7 +548,7 @@ database("deployment change between compiled processes", () => {
       const models = await startTaskProvider(["A", "B"], script);
       provider = models;
       const launch = async (via: "A" | "B", worldDir: string) => {
-        const app = await startCompiledApp({
+        return startCompiledApp({
           port: await freePort(),
           worldDir,
           watch,
@@ -555,8 +562,14 @@ database("deployment change between compiled processes", () => {
             VERCEL_DEPLOYMENT_ID: deployments[via],
           },
         });
-        apps.push(app);
-        return app;
+      };
+      const launchBoth = async () => {
+        const both = await Promise.all([
+          launch("A", worldA),
+          launch("B", worldB),
+        ]);
+        apps.push(...both);
+        return both;
       };
       const until = (check: () => Promise<boolean>, waitingFor: string) =>
         pollUntil(
@@ -583,9 +596,10 @@ database("deployment change between compiled processes", () => {
               .join(" | "),
         );
 
+      // Both start now, to save time. B does nothing until the operator calls it below.
       // A, the old deployment, claims the run as itself; its first decision is held at A's
       // provider while A's lease is live.
-      const a = await launch("A", worldA);
+      const [a, b] = await launchBoth();
       const heldA = models.holdNextDecision("A");
       const first = await a.sweep();
       expect(first.status).toBe(200);
@@ -608,10 +622,9 @@ database("deployment change between compiled processes", () => {
         });
       expect(claimedByA.at(-1)?.outcome).toBeNull();
 
-      // B, the new deployment, starts. A is frozen mid-decision, as a function instance suspended
-      // during the deploy, and the operator fences it through B's route: A's lease ends, the run
-      // is released, and B's bounded sweep starts it under a rotated key.
-      const b = await launch("B", worldB);
+      // The operator turns to B, the new deployment. A is frozen mid-decision, as a function
+      // instance suspended during the deploy, and the operator fences it through B's route: A's
+      // lease ends, the run is released, and B's bounded sweep starts it under a rotated key.
       a.freeze();
       const fenced = await b.controls({ fence: deployments.A });
       expect(fenced.status).toBe(200);

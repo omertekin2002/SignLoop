@@ -661,10 +661,13 @@ export async function task(
     web?: FrozenWeb;
     /** A5: each scripted call takes 400 ms, and drain() waits out each sleep in real time. */
     timed?: boolean;
+    /** Other tasks run at the same time, so this one's owner joins the enrolled ones. */
+    overlaps?: boolean;
   } = {},
 ) {
   const owner = options.accepted ?? options.owner ?? (await taskOwner());
-  vi.stubEnv("CHAT_TASK_OWNER_IDS", owner.userId);
+  // taskOwner() has already enrolled this owner beside the others.
+  if (!options.overlaps) vi.stubEnv("CHAT_TASK_OWNER_IDS", owner.userId);
   const turnId = options.accepted?.turnId ?? randomUUID();
   const files: RunInput["files"] = [...(options.files ?? [])];
   if (options.document) {

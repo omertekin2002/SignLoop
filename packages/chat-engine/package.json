@@ -10,7 +10,8 @@
   },
   "scripts": {
     "lint": "eslint --cache --cache-location node_modules/.cache/eslint/.eslintcache --max-warnings 0",
-    "check-types": "tsc --noEmit",
+    "check-types": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
+    "check-types:tsc": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
