@@ -18,6 +18,7 @@ import type { StubTurnRegistration } from "../../e2e/stub-turn-mode";
 import type { TurnStreamLine } from "../../lib/chat-turn-events";
 import { db, taskOwner } from "../../lib/chat-runs/test-database";
 import { admissionLimits } from "../../lib/inference-policy";
+import { resolveTestDatabaseUrl } from "../../lib/test-database-url";
 import { freePort, startCompiledApp, stopAll, type CompiledApp } from "./compiled-app";
 
 /** The part of `jose` used here. It is AuthKit's dependency, not the app's. */
@@ -100,10 +101,10 @@ export type TurnApps = Awaited<ReturnType<typeof startTurnApps>>;
 
 /** One owner with a chat, a stub model, and compiled apps on one database. Call close() at the end. */
 export async function startTurnApps() {
-  const databaseUrl = process.env.SIGNLOOP_TEST_DATABASE_URL!;
+  const databaseUrl = resolveTestDatabaseUrl();
   if (!new URL(databaseUrl).password)
     throw Error("Use a disposable, password-protected localhost PostgreSQL over TCP.");
-  // Every suite shares this database, and a sweep claims whatever is due.
+  // Files that run in one worker share its database, and a sweep claims whatever is due.
   await db().query(
     "UPDATE chat_runs SET recover_at=greatest(recover_at, now()+interval '1 day') WHERE completed_at IS NULL",
   );
