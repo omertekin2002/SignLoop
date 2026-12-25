@@ -9,6 +9,8 @@
     "check-types": "turbo run check-types",
     "check-types:tsc": "turbo run check-types:tsc",
     "test": "turbo run test",
+    "verify": "turbo run lint check-types test",
+    "verify:changed": "turbo run lint check-types test --affected",
     "db:migrate": "bun --filter web db:migrate"
   },
   "devDependencies": {

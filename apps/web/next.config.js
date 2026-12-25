@@ -1,4 +1,5 @@
 import path from "node:path";
+import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants.js";
 import { withWorkflow } from "workflow/next";
@@ -85,6 +86,10 @@ export const nextConfig = (phase) => ({
     // which the LSTM engine never reads.
     "/api/**/*": ["../../node_modules/**/@tesseract.js-data/eng/4.0.0/**"],
   },
+  typescript: {
+    tsconfigPath: "tsconfig.build.json",
+    ignoreBuildErrors: process.env.SKIP_NEXT_TYPECHECK === "1",
+  },
   turbopack: {
     root: path.resolve(__dirname, "../.."),
   },
@@ -93,6 +98,8 @@ export const nextConfig = (phase) => ({
     // or project and the dashboard does not wait on the server each time. Client data has its own
     // freshness (React Query), so this only skips the route's RSC round trip.
     staleTimes: { dynamic: 30 },
+    // Seed a fresh git worktree's Turbopack filesystem cache from the main checkout when absent.
+    turbopackSeedCacheFromWorktree: true,
   },
   async headers() {
     return [
