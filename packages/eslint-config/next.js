@@ -23,14 +23,26 @@ export const nextJsConfig = [
   ]),
   {
     ...pluginReact.configs.flat.recommended,
+    files: ["**/*.{jsx,tsx}"],
+    settings: { react: { version: "19.2" } },
+    rules: {
+      ...pluginReact.configs.flat.recommended.rules,
+      // React scope no longer necessary with new JSX transform.
+      "react/react-in-jsx-scope": "off",
+      // TypeScript validates component props in this workspace.
+      "react/prop-types": "off",
+    },
+  },
+  {
+    files: ["public/push/sw.js"],
     languageOptions: {
-      ...pluginReact.configs.flat.recommended.languageOptions,
       globals: {
         ...globals.serviceworker,
       },
     },
   },
   {
+    files: ["app/**/*.{ts,tsx,js,jsx}", "components/**/*.{ts,tsx,js,jsx}"],
     plugins: {
       "@next/next": pluginNext,
     },
@@ -43,13 +55,8 @@ export const nextJsConfig = [
     plugins: {
       "react-hooks": pluginReactHooks,
     },
-    settings: { react: { version: "detect" } },
     rules: {
       ...pluginReactHooks.configs.recommended.rules,
-      // React scope no longer necessary with new JSX transform.
-      "react/react-in-jsx-scope": "off",
-      // TypeScript validates component props in this workspace.
-      "react/prop-types": "off",
     },
   },
   {

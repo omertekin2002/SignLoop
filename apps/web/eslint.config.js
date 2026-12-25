@@ -20,10 +20,26 @@ const evalForbiddenModules = [
 export default [
   ...nextJsConfig,
   // Playwright writes its HTML report and traces here. public/visuals holds a built library.
-  globalIgnores(["public/visuals/**", "playwright-report/**", "test-results/**", ".workflow-vitest/**", ".workflow-data/**", "app/.well-known/workflow/**"]),
+  globalIgnores([
+    "public/visuals/**",
+    "playwright-report/**",
+    "test-results/**",
+    ".workflow-vitest/**",
+    ".workflow-data/**",
+    "app/.well-known/workflow/**",
+    "tmp/**",
+    "uploads/**",
+    "coverage/**",
+  ]),
   {
     files: ["db/**/*.js", "scripts/**/*.mjs"],
-    languageOptions: { globals: { process: "readonly" } },
+    languageOptions: {
+      globals: {
+        console: "readonly",
+        fetch: "readonly",
+        process: "readonly",
+      },
+    },
   },
   {
     files: ["evals/**/*.ts"],

@@ -9,7 +9,7 @@
     "./*": "./src/*.ts"
   },
   "scripts": {
-    "lint": "eslint --max-warnings 0",
+    "lint": "eslint --cache --cache-location node_modules/.cache/eslint/.eslintcache --max-warnings 0",
     "check-types": "tsc --noEmit",
     "test": "vitest run"
   },
