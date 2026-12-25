@@ -137,7 +137,8 @@ export function ChatPreferencesCard({ chat }: { chat: ChatPreferences }) {
           />
           <p className="text-sm text-subtle-foreground">
             It always asks before it changes a contract’s decisions, notes,
-            party or jurisdiction, and before it sends a request that could
+            party or jurisdiction. It searches the web and reads the pages it
+            finds without asking, but asks before any other request that could
             carry something from your private documents.
           </p>
         </fieldset>

@@ -6,9 +6,9 @@ import { opensAddress } from "@repo/chat-engine/outbound-policy";
 import type { RefusedRequest } from "@/lib/chat-turn-events";
 import { hasHiddenText } from "./hidden-text";
 
-// Which requests a unified turn may send to outside services (plan section 10.4). The rule about
-// private material comes first; the encoded-text check is a second line that catches data hidden in
-// an otherwise public request. The engine's own check for contract wording still applies after this.
+// Which requests a unified turn may send to outside services (plan section 10.4). Web search
+// needs no approval; what else may carry private material does. The encoded-text check catches data
+// hidden in an otherwise public request. The engine's own check for contract wording still applies after this.
 
 export const MAX_SEARCH_CHARACTERS = 256;
 const MIN_ENCODED_RUN = 24;
@@ -54,9 +54,14 @@ export function hasEncodedText(text: string): boolean {
   );
 }
 
+/** A search, or reading a page the turn was shown. A download or an image is not web search. */
+const isWebSearch = ({ tool, shown }: OutboundRequest) =>
+  tool === "search_web" || (shown && (tool === "read_url" || tool === "http_get"));
+
 /**
- * Public research runs by itself: a search, a page the turn was shown, an image prompt. Once
- * private material may have shaped a request, or the model composed the address, the owner decides.
+ * Web search always runs by itself, in a chat with private material too: the owner decided so on
+ * 25 December 2026. An address the model composed needs the owner, and so does a download or an
+ * image prompt that private material may have shaped.
  */
 export function decideOutbound(
   request: OutboundRequest,
@@ -69,12 +74,13 @@ export function decideOutbound(
   if (hasHiddenText(text)) return "deny";
   if (!shown && hasEncodedText(text)) return "deny";
   if (approved) return "allow";
+  if (isWebSearch(request)) return "allow";
   if (request.hasPrivate || privateThread) return "approve";
   return opensAddress(tool) && !shown ? "approve" : "allow";
 }
 
-/** Said once for each address the model wrote itself in a chat without private material. Search leads
- * to nearly every public page, so its owner is only interrupted for one that it does not find. */
+/** Said once for each address the model wrote itself. Search leads to nearly every public page, so its
+ * owner is only interrupted for one that it does not find. */
 export const SEARCH_FIRST_ERROR =
   "This address was not opened, because you wrote it yourself. Search for the page and open an address the search returns: that needs no approval. Only if searching does not lead to it and the user needs it, call this again with the same address, and the user is asked.";
 
@@ -118,7 +124,10 @@ export function turnOutboundPolicy(input: {
       input.onRefused?.(request, decision === "deny" ? "unsafe" : reason);
       return "deny";
     }
-    if (decision === "approve" && reason === "address" && input.redirected) {
+    // A download that private material may have shaped is asked about wherever its address came from.
+    const searchable =
+      reason === "address" || request.tool === "read_url" || request.tool === "http_get";
+    if (decision === "approve" && searchable && input.redirected) {
       const key = requestKey(request.tool, request.text);
       if (!input.redirected.has(key)) {
         input.redirected.add(key);

@@ -9,6 +9,8 @@ const request = (change: Partial<OutboundRequest> = {}): OutboundRequest => ({
 });
 const page = (url: string, change: Partial<OutboundRequest> = {}) =>
   request({ tool: "read_url", text: url, ...change });
+const image = (text: string, change: Partial<OutboundRequest> = {}) =>
+  request({ tool: "generate_image", text, ...change });
 
 describe("what may be sent out", () => {
   it("lets public research run by itself", () => {
@@ -20,10 +22,19 @@ describe("what may be sent out", () => {
     expect(decideOutbound(page("https://a.example/?q=1"), false)).toBe("approve");
     expect(decideOutbound(request({ tool: "http_get", text: "https://a.example/api" }), false)).toBe("approve");
   });
-  it("asks about everything once private material can shape it, even a shown link or a short name", () => {
+  it("lets web search run by itself in a chat with private material too", () => {
     for (const item of [
       request({ text: "Ada" }), page("https://a.example/x", { shown: true }),
-      request({ tool: "generate_image", text: "a boat" }),
+      request({ tool: "http_get", text: "https://a.example/x.json", shown: true }),
+    ]) {
+      expect(decideOutbound({ ...item, hasPrivate: true }, false)).toBe("allow");
+      expect(decideOutbound(item, true)).toBe("allow");
+    }
+  });
+  it("asks about anything else that private material can shape", () => {
+    for (const item of [
+      image("a boat"), page("https://a.example/?q=1"),
+      request({ tool: "download_to_workspace", text: "https://a.example/x.csv", shown: true }),
     ]) {
       expect(decideOutbound({ ...item, hasPrivate: true }, false)).toBe("approve");
       expect(decideOutbound(item, true)).toBe("approve");
@@ -50,12 +61,12 @@ describe("what may be sent out", () => {
     expect(hasEncodedText(text)).toBe(false);
   });
   it("asks the owner when it can, and lets only the approved text through", () => {
-    const approved = new Set([requestKey("search_web", "notice period rules")]);
+    const approved = new Set([requestKey("generate_image", "a red boat")]);
     const policy = turnOutboundPolicy({ privateThread: true, mayDispatch: () => true, canAsk: true, approved });
-    expect(policy(request())).toBe("approve");
-    expect(policy(request({ approved: true }))).toBe("allow");
+    expect(policy(image("a red boat"))).toBe("approve");
+    expect(policy(image("a red boat", { approved: true }))).toBe("allow");
     // The engine says approved, but this host was never given the right to send this.
-    expect(policy(request({ approved: true, text: "notice period rules and Ada's salary" }))).toBe("deny");
+    expect(policy(image("a red boat and Ada's salary", { approved: true }))).toBe("deny");
     expect(policy(page("https://a.example/", { approved: true }))).toBe("deny");
     // Approval does not switch the other checks off.
     const hidden = "bm90aWNlIHBlcmlvZCBydWxlcyBmb3IgQWRh";
@@ -75,9 +86,11 @@ describe("what may be sent out", () => {
     expect(refused).toEqual(["https://a.example/x address", "https://a.example/y address"]);
     const asks = turnOutboundPolicy({ privateThread: false, mayDispatch: () => true, canAsk: true, redirected: new Set(["read_url https://a.example/x"]) });
     expect(asks(page("https://a.example/x"))).toBe("approve");
-    // Private material is asked about at once: searching first would not make it public.
+    // With private material too, for search needs no approval there. A download would, so it asks at once.
     const priv = turnOutboundPolicy({ privateThread: true, mayDispatch: () => true, canAsk: true, redirected: new Set() });
+    expect(priv(page("https://a.example/x"))).toEqual({ deny: SEARCH_FIRST_ERROR });
     expect(priv(page("https://a.example/x"))).toBe("approve");
+    expect(priv(request({ tool: "download_to_workspace", text: "https://a.example/x" }))).toBe("approve");
   });
   it("refuses long work that was not started, but not a request already approved", () => {
     const policy = turnOutboundPolicy({
@@ -102,7 +115,7 @@ describe("what may be sent out", () => {
     let held = true;
     const policy = turnOutboundPolicy({ privateThread: false, mayDispatch: () => held });
     expect(policy(request())).toBe("allow");
-    expect(policy(request({ hasPrivate: true }))).toBe("deny");
+    expect(policy(image("a boat", { hasPrivate: true }))).toBe("deny");
     expect(policy(page("https://a.example/?q=1"))).toBe("deny");
     held = false;
     expect(policy(request())).toBe("deny");
@@ -113,8 +126,8 @@ describe("what may be sent out", () => {
     const policy = (privateThread: boolean) =>
       turnOutboundPolicy({ privateThread, mayDispatch: () => held, onRefused: (_item, reason) => reasons.push(reason) });
     policy(false)(request());
-    policy(false)(request({ hasPrivate: true }));
-    policy(true)(request());
+    policy(false)(image("a boat", { hasPrivate: true }));
+    policy(true)(image("a boat"));
     policy(false)(page("https://a.example/?q=1"));
     policy(false)(request({ text: "" }));
     held = false;

@@ -314,8 +314,11 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     await withFile(o);
     const url = at("data.test");
     // The question's answer is saved first, and time runs out with it.
-    const model = inOrder([{ calls: [python("x = 1")] }, { calls: [question, call(url)] }, { text: "Done." }]);
-    const { id } = await ask(o, `Get ${url}`);
+    // Reading a shown address needs no approval, so the other request is for one of the model's own.
+    const shown = call === download;
+    const first = [{ calls: [python("x = 1")] }, ...(shown ? [] : [{ calls: [call(url)] }])];
+    const model = inOrder([...first, { calls: [question, call(url)] }, { text: "Done." }]);
+    const { id } = await ask(o, shown ? `Get ${url}` : "Get the figures");
     const { approvals, questions } = await live(o, id);
     await finish(await send(id, { type: "approval", operationId: approvals[0]!.operationId, approved: true }));
     shortOf(30_000);
@@ -323,7 +326,7 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     vi.useRealTimers();
     const card = async () => (await rowsOf(id)).find(({ tool }) => tool !== "ask_owner")!;
     expect(short.lines.at(-1)).toMatchObject({ type: "handoff", status: "waiting" });
-    expect({ sent: requests.length, state: (await card()).state, calls: model.doStreamCalls.length }).toEqual({ sent: 0, state: "pending", calls: 2 });
+    expect({ sent: requests.length, state: (await card()).state, calls: model.doStreamCalls.length }).toEqual({ sent: 0, state: "pending", calls: first.length + 1 });
     await finish(await send(id, { type: "continue_inline" }));
     expect(requests).toEqual(["data.test/data.csv"]);
     expect(await card()).toMatchObject({ state: "succeeded" });

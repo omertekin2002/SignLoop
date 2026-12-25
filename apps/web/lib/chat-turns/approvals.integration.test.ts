@@ -42,6 +42,8 @@ vi.mock("./lease", async (original) => {
 });
 
 const search = (query: string) => ({ name: "search_web", input: { query } });
+const open = (url: string) => ({ name: "read_url", input: { url } });
+const OWN = "https://law.example/?q=notice";
 
 database("approvals of a unified turn", { timeout: 20_000 }, () => {
   setupTaskDatabase();
@@ -426,39 +428,59 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
   const webSearch = () => {
     vi.stubEnv("WEB_SEARCH_PROVIDER", "brave");
     vi.stubEnv("BRAVE_SEARCH_API_KEY", "test");
-    const fetchMock = vi.fn(async (_url: unknown) =>
-      Response.json({ web: { results: [{ title: "Rules", url: "https://law.example/rules", description: "Notice" }] } }),
+    const fetchMock = vi.fn(async (url: unknown) =>
+      String(url).startsWith("https://r.jina.ai/")
+        ? Response.json({ code: 200, data: { title: "Rules", content: "One month is usual." } })
+        : Response.json({ web: { results: [{ title: "Rules", url: "https://law.example/rules", description: "Notice" }] } }),
     );
     vi.stubGlobal("fetch", fetchMock);
     return fetchMock;
   };
   const readFirst = (contractId: string) => ({ calls: [{ name: "read_contract", input: { contractId } }] });
 
-  it("shows an outside request that private material may have shaped, and sends exactly it once approved", async () => {
+  it("searches the web and opens what the search returned without asking after it read a contract", async () => {
     const o = await owner();
     const { id: contractId } = await analysedContract(o.userId);
     const fetchMock = webSearch();
     const model = inOrder([
       readFirst(contractId),
       { calls: [search("statutory notice period rules")] },
+      { calls: [open("https://law.example/rules")] },
+      { text: "Here is what I found." },
+    ]);
+    const { id, lines } = await ask(o, "What does the law say?");
+    expect(lines.at(-1)).toMatchObject({ type: "done", status: "completed" });
+    expect(await rowsOf(id)).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(promptText(model.doStreamCalls[3]!)).toContain("One month is usual.");
+  });
+
+  it("shows an address of its own that private material may have shaped, and opens exactly it once approved", async () => {
+    const o = await owner();
+    const { id: contractId } = await analysedContract(o.userId);
+    const fetchMock = webSearch();
+    const model = inOrder([
+      readFirst(contractId),
+      { calls: [open(OWN)] },
+      { calls: [open(OWN)] },
       { text: "Here is what I found." },
     ]);
     const { id, lines } = await ask(o, "What does the law say?");
     expect(lines.at(-1)).toMatchObject({ type: "handoff", status: "needs_input" });
+    expect(promptText(model.doStreamCalls[2]!)).toContain(SEARCH_FIRST_ERROR);
     expect(fetchMock).not.toHaveBeenCalled();
     const [card] = (await live(o, id)).approvals;
-    expect(card).toMatchObject({ kind: "outbound", tool: "search_web", text: "statutory notice period rules", reason: "private" });
+    expect(card).toMatchObject({ kind: "outbound", tool: "read_url", text: OWN, reason: "private" });
     const { lines: rest } = await finish(await send(id, { type: "approval", operationId: card!.operationId, approved: true }));
     expect(rest.at(-1)).toMatchObject({ type: "done", status: "completed" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(new URL(String(fetchMock.mock.calls[0]![0])).searchParams.get("q")).toBe("statutory notice period rules");
-    expect(promptText(model.doStreamCalls[2]!)).toContain("https://law.example/rules");
+    expect(promptText(model.doStreamCalls[3]!)).toContain("One month is usual.");
     expect((await threadOf(o)).messages[1]!.turn!.effects).toEqual([
-      { operationId: card!.operationId, tool: "search_web", state: "succeeded", summary: "Web search — sent as you approved it." },
+      { operationId: card!.operationId, tool: "read_url", state: "succeeded", summary: expect.stringContaining("sent as you approved it.") },
     ]);
   });
 
-  it("has the model search before it asks to open an address of its own in a public chat, and asks before choosing a shown link in a private one", async () => {
+  it("has the model search before it asks to open an address of its own in a public chat", async () => {
     const o = await owner();
     webSearch();
     const own = { calls: [{ name: "http_get", input: { url: "https://law.example/?q=mine" } }] };
@@ -469,16 +491,6 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
       { kind: "outbound", text: "https://law.example/?q=mine", destination: "law.example", reason: "address" },
     ]);
     await send(composed.id, { type: "stop" });
-    const { id: contractId } = await analysedContract(o.userId);
-    inOrder([
-      readFirst(contractId),
-      { calls: [{ name: "read_url", input: { url: "https://law.example/b" } }] },
-      { text: "Fine." },
-    ]);
-    const chosen = await ask(o, "Compare with https://law.example/a or https://law.example/b");
-    expect((await live(o, chosen.id)).approvals).toMatchObject([
-      { kind: "outbound", text: "https://law.example/b", reason: "private" },
-    ]);
   });
 
   it("never offers contract wording, encoded data or invisible text for approval", async () => {
@@ -507,9 +519,9 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     const model = useModel((_call, index) =>
       index === 0
         ? readFirst(contractId)
-        : index === 1
-          ? { calls: [search("notice period rules")] }
-          : index === 2
+        : index < 3
+          ? { calls: [open(OWN)] }
+          : index === 3
             ? { text: "Doomed", hold: new Promise<never>(() => {}) }
             : { text: "I did not get the result." },
     );
@@ -523,7 +535,7 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     await reader.all();
     await finish(await send(id, { type: "continue_inline" }));
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(promptText(model.doStreamCalls[3]!)).toContain("its result was lost");
+    expect(promptText(model.doStreamCalls[4]!)).toContain("its result was lost");
     expect((await threadOf(o)).messages[1]!.turn!.effects).toMatchObject([{ state: "unknown" }]);
   });
 
