@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Pool } from "pg";
 import { STALE_CONTRACT_REPLY, type ContractEvidence } from "./contract-evidence";
 import { countAppliedMigrations, listMigrationFiles, runMigrations } from "../db/migrations.js";
+import { isTestDatabasePremigrated, resolveTestDatabaseUrl } from "./test-database-url";
 import { chatImage } from "./fixtures/chat-image";
 
 // Opt in only against the disposable database created by db/test-integration.sh.
@@ -712,16 +713,14 @@ describe.skipIf(!connectionString)("database integration", () => {
   });
 
   beforeAll(async () => {
-    const url = new URL(connectionString!);
-    if (url.hostname !== "localhost" || url.pathname !== "/signloop_test")
-      throw new Error(
-        "Integration tests require the disposable local signloop_test database",
-      );
-    pool.current = new Pool({ connectionString, max: 8 });
+    const resolvedConnectionString = resolveTestDatabaseUrl(connectionString);
+    pool.current = new Pool({ connectionString: resolvedConnectionString, max: 8 });
     const client = await pool.current.connect();
     try {
       await runMigrations(client);
-      await runMigrations(client);
+      if (!isTestDatabasePremigrated()) {
+        await runMigrations(client);
+      }
       // Owner-rooted inserts require the owner's application_users row, as every signed-in
       // owner has (see deleteAccountForUser).
       await client.query(
@@ -5415,7 +5414,7 @@ describe.skipIf(!connectionString)("database integration", () => {
   it("applies each pending migration once when two runners race, without holding the lock afterwards", async () => {
     const db = pool.current!;
     const lockQuery =
-      "SELECT count(*)::integer AS count FROM pg_locks WHERE locktype = 'advisory' AND classid = 0 AND objid = 736194821";
+      "SELECT count(*)::integer AS count FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND classid = 0 AND objid = 736194821";
     await db.query("DROP SCHEMA IF EXISTS migration_race CASCADE");
     await db.query("CREATE SCHEMA migration_race");
     const gate = await db.connect();

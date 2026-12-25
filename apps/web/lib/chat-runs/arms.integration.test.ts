@@ -1,4 +1,5 @@
 import { database, db, setupTaskDatabase, taskOwner } from "./test-database";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -7,7 +8,6 @@ import type { ChatDecision } from "@repo/chat-engine/chat-decision";
 import { createContractEgressGuard } from "@repo/chat-engine/chat-tools";
 import {
   afterAll,
-  afterEach,
   beforeAll,
   beforeEach,
   describe,
@@ -93,21 +93,27 @@ import {
   type ScriptedCall,
 } from "./test-worker";
 
-const auth = vi.hoisted(() => ({ userId: "" }));
-vi.mock("@/lib/api-auth", () => ({ requireUserId: async () => auth }));
+// An arm's cases overlap, so what a case sets for itself travels with its own calls: who is signed
+// in, the web its reads reach, and whether its jitter is fixed. The switches are the process's, so
+// the arms still run one after the other (`inArm` in test-worker.ts refuses anything else).
+const signedIn = new AsyncLocalStorage<{ userId: string }>();
+vi.mock("@/lib/api-auth", () => ({
+  requireUserId: async () => signedIn.getStore()!,
+}));
+const reading = new AsyncLocalStorage<FrozenWeb>();
 
 // The throttled run retries several reads at once, and each retry's delay carries up to a second
 // of random jitter. Which retries are due at the next wake, and so the groups or researcher waves
 // that read them, would then change from run to run (P read them as 1 + 3 or 2 + 2), and so would
 // its pinned advances, groups and virtual clock. That run draws every jitter as 0, so each retry
 // waits exactly its planned delay; every other run draws as production does.
-const jitter = vi.hoisted(() => ({ fixed: false }));
+const jitter = new AsyncLocalStorage<"fixed">();
 vi.mock("node:crypto", async (importOriginal) => {
   const crypto = await importOriginal<typeof import("node:crypto")>();
   const draw = crypto.randomInt as (...args: unknown[]) => number;
   const randomInt = ((...args: unknown[]) =>
     // randomInt(max) draws from [0, max) and randomInt(min, max) from [min, max).
-    jitter.fixed
+    jitter.getStore()
       ? typeof args[1] === "number"
         ? args[0]
         : 0
@@ -791,12 +797,12 @@ async function childShares(id: string): Promise<Shares> {
 async function downloads(t: Task, files: readonly ChatFileInfo[]) {
   const opened: OpenedFile[] = [];
   for (const [order, file] of files.entries()) {
-    const get = async (userId: string) => {
-      auth.userId = userId;
-      return download(new Request("https://test.invalid" + (file.url ?? "")), {
-        params: Promise.resolve({ id: t.threadId, fileId: file.id }),
-      });
-    };
+    const get = (userId: string) =>
+      signedIn.run({ userId }, () =>
+        download(new Request("https://test.invalid" + (file.url ?? "")), {
+          params: Promise.resolve({ id: t.threadId, fileId: file.id }),
+        }),
+      );
     const owner = await get(t.userId);
     const foreign = await get(stranger.userId);
     opened.push(
@@ -1511,7 +1517,15 @@ async function runCase(arm: Arm, def: CaseDef) {
   });
   for (const [url, text] of Object.entries(def.append ?? {}))
     web.append(url, text);
-  vi.stubGlobal("fetch", web.fetch);
+  return reading.run(web, () => runCaseOn(web, arm, def, script));
+}
+
+async function runCaseOn(
+  web: FrozenWeb,
+  arm: Arm,
+  def: CaseDef,
+  script: ArmScript,
+) {
   const recorder = createRecorder();
   const slots: number[] = [];
   // Every scripted decision runs inside a leased operation: probe the owner's slots there.
@@ -1534,6 +1548,7 @@ async function runCase(arm: Arm, def: CaseDef) {
     script.steps.map((step) => ({ ...step, reply: probed(step.reply) })),
     {
       arm,
+      overlaps: true,
       usage: "proxy",
       recorder,
       web,
@@ -1554,12 +1569,8 @@ async function runCase(arm: Arm, def: CaseDef) {
   };
   const started = performance.now();
   // Only the throttled run retries several reads at once (see `jitter`).
-  jitter.fixed = def.throttle !== undefined;
-  try {
-    await (def.drive ?? drained)(run);
-  } finally {
-    jitter.fixed = false;
-  }
+  const drive = () => (def.drive ?? drained)(run);
+  await (def.throttle === undefined ? drive() : jitter.run("fixed", drive));
   // A run that is only drained is timed as drain() measures it; others from the first advance.
   const wallMs = def.drive ? performance.now() - started : run.drainMs!;
 
@@ -1651,6 +1662,11 @@ database("durable arms: one case set, every arm (design §5)", () => {
   setupTaskDatabase();
   beforeAll(async () => {
     stranger = await taskOwner();
+    vi.stubGlobal("fetch", ((input, init) => {
+      const web = reading.getStore();
+      if (!web) throw new Error("A request was made outside a case");
+      return web.fetch(input, init);
+    }) satisfies typeof fetch);
     pdfInfo.updateInfoDict = function () {
       updateInfoDict.call(this);
       this.setCreationDate(PDF_DATE);
@@ -1659,10 +1675,14 @@ database("durable arms: one case set, every arm (design §5)", () => {
   });
   afterAll(() => {
     pdfInfo.updateInfoDict = updateInfoDict;
+    vi.unstubAllGlobals();
   });
   beforeEach(() => {
     vi.stubEnv("CHAT_TASK_WORKERS", "1");
     vi.stubEnv("CHAT_TASK_STARTS", "1");
+    // Room for every overlapping case's task: tasks may hold half of the service's slots. What one
+    // owner may hold, which the slot probes check, is another limit and stays as it is.
+    vi.stubEnv("CHAT_CONCURRENCY_LIMIT", "32");
     vi.stubEnv("BRAVE_SEARCH_API_KEY", "");
     vi.stubEnv("FIRECRAWL_API_KEY", "");
     vi.stubEnv("GEMINI_API_KEY", "");
@@ -1690,15 +1710,17 @@ database("durable arms: one case set, every arm (design §5)", () => {
     ])
       vi.stubEnv(name, "0");
   });
-  afterEach(() => vi.unstubAllGlobals());
-
   for (const arm of ARMS) {
     describe.skipIf(!ENABLED.includes(arm))(
       ENABLED.includes(arm)
         ? `arm ${arm}`
         : `arm ${arm} (not run: ARMS=${ONLY})`,
       () => {
-        it.each(CASES.map((def) => [def.id, def] as const))(
+        // The timed cases start first: they wait longest, and the others fit beside them.
+        const ordered = [...CASES].sort(
+          (a, b) => Number(b.timed ?? false) - Number(a.timed ?? false),
+        );
+        it.concurrent.each(ordered.map((def) => [def.id, def] as const))(
           "%s",
           async (_id, def) => {
             const { run, summary } = await runCase(arm, def);

@@ -2,6 +2,15 @@ import { database, db, setupTaskDatabase } from "../chat-runs/test-database";
 import { afterwards, signIn, useModel } from "./test-route";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
+vi.mock("./limits", async (original) => {
+  const limits = await original<typeof import("./limits")>();
+  return {
+    ...limits,
+    EVENT_FLUSH_MS: 20,
+    TURN_LEASE: { ...limits.TURN_LEASE, watchMs: 50 },
+    TURN_FOLLOW: { ...limits.TURN_FOLLOW, pollMs: 50 },
+  };
+});
 import { POST } from "@/app/api/chat/route";
 import { createAccountExport } from "../account-export";
 import {
@@ -79,10 +88,10 @@ database("what the owner says to a unified turn", { timeout: 20_000 }, () => {
     const o = await owner();
     const { hold, open } = gate();
     const model = useModel((_call, index) =>
-      index === 0 ? { text: "Looking.", calls: [plan("One")], hold } : { text: "Mid-market it is." },
+      index === 0 ? { calls: [plan("One")], hold } : { text: "Mid-market it is." },
     );
     const { reader, id } = await start(o);
-    await reader.until((line) => line.type === "delta");
+    await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));
     const commandId = randomUUID();
     expect(await (await steer(id, "Focus on mid-market", commandId)).json()).toMatchObject({ ok: true });
     // The same request again adds nothing, and its id takes no other words.
@@ -235,7 +244,7 @@ database("what the owner says to a unified turn", { timeout: 20_000 }, () => {
     const { id: contractId } = await analysedContract(o.userId);
     const { hold, open } = gate();
     const model = useModel((_call, index) =>
-      index === 0 ? { text: "Saving.", calls: [notesCall(contractId)], hold } : { text: "As you wish." },
+      index === 0 ? { calls: [notesCall(contractId)], hold } : { text: "As you wish." },
     );
     const { reader, id } = await start(o);
     await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));

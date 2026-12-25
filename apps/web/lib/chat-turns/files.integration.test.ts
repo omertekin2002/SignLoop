@@ -5,6 +5,15 @@ import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
+vi.mock("./limits", async (original) => {
+  const limits = await original<typeof import("./limits")>();
+  return {
+    ...limits,
+    EVENT_FLUSH_MS: 20,
+    TURN_LEASE: { ...limits.TURN_LEASE, watchMs: 50 },
+    TURN_FOLLOW: { ...limits.TURN_FOLLOW, pollMs: 50 },
+  };
+});
 import { POST } from "@/app/api/chat/route";
 import { GET as download } from "@/app/api/chat/threads/[id]/files/[fileId]/route";
 import { createAccountExport } from "../account-export";
@@ -16,6 +25,7 @@ import { docx, pdf, workbook } from "../turn-files/test-files";
 import { SHARING } from "../turn-files/limits";
 import { versionsForOwner } from "../turn-files/versions";
 import { unzip } from "../test-unzip";
+import { TURN_LEASE } from "./limits";
 import { chatRequest, promptText, readLines, runOf, turnRowOf, type Reply } from "./test-host";
 import { analysedContract, ask, finish, inOrder, live, ownerSuite, queue, send, threadOf } from "./test-owner";
 import type { TurnOwner } from "./types";
@@ -182,11 +192,11 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     let open = () => {};
     const hold = new Promise<void>((resolve) => (open = resolve));
     const model = scriptModel((_call, index): Reply =>
-      index === 0 ? { text: "Reading", hold, calls: [{ name: "list_contracts", input: {} }] } : { text: "Fine." },
+      index === 0 ? { hold, calls: [{ name: "list_contracts", input: {} }] } : { text: "Fine." },
     );
     const reader = readLines(await POST(chatRequest(o, "Look at my contracts")));
     const id = runOf([await reader.until((line) => line.type === "turn")]).id;
-    await reader.until((line) => line.type === "delta");
+    await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));
     // A version that is not this file's is refused, and nothing is added.
     expect((await send(id, { type: "steer", text: "Bold it", artifactRefs: [{ id: v1.id, version: 7 }] })).status).toBe(400);
     expect((await send(id, { type: "steer", text: "Bold it", artifactRefs: [ref(v1)] })).status).toBe(200);
@@ -305,7 +315,7 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     const hold = new Promise<void>((resolve) => (open = resolve));
     const model = scriptModel((_call, index): Reply =>
       [
-        { text: "Looking", hold, calls: [{ name: "list_contracts", input: {} }] },
+        { hold, calls: [{ name: "list_contracts", input: {} }] },
         { text: "About half done: the prices are in." },
         { calls: [python(text("outputs/prices.csv", "a,b\n1,2")), share("outputs/prices.csv")] },
         { text: "The spreadsheet is attached." },
@@ -313,7 +323,7 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
     );
     const reader = readLines(await POST(chatRequest(o, "Make a spreadsheet of the prices")));
     const id = runOf([await reader.until((line) => line.type === "turn")]).id;
-    await reader.until((line) => line.type === "delta");
+    await vi.waitFor(() => expect(model.doStreamCalls).toHaveLength(1));
     await send(id, { type: "steer", text: "How far are you?" });
     open();
     expect((await reader.all()).at(-1)).toMatchObject({ type: "done", status: "completed" });
@@ -350,8 +360,8 @@ database("files of a unified turn", { timeout: 20_000 }, () => {
       if (++calls === 2) {
         const { rows } = await db().query<{ id: string }>("SELECT id FROM chat_runs WHERE thread_id=$1", [o.threadId]);
         await send(rows[0]!.id, { type: "steer", text: "Is it in euros?" });
-        // The host looks for messages every two seconds.
-        await new Promise((resolve) => setTimeout(resolve, 2_300));
+        // Wait past one watch interval so the host sees the message before finishing verification.
+        await new Promise((resolve) => setTimeout(resolve, TURN_LEASE.watchMs * 4));
       }
       return real(name, data);
     });

@@ -102,16 +102,56 @@
     "VERCEL_AUTOMATION_BYPASS_SECRET"
   ],
   "tasks": {
+    "transit": {
+      "dependsOn": ["^transit"]
+    },
     "build": {
       "dependsOn": ["^build"],
-      "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": [".next/**", "!.next/cache/**", "app/.well-known/workflow/**"]
+      "env": ["NEXT_PUBLIC_APP_URL", "SKIP_NEXT_TYPECHECK"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        ".env*",
+        "!**/README.md",
+        "!AGENTS.md",
+        "!CLAUDE.md",
+        "!.env*.example",
+        "!**/*.test.*",
+        "!**/*.spec.*",
+        "!e2e/**",
+        "!tests/**",
+        "!evals/**"
+      ],
+      "outputs": [
+        ".next/**",
+        "!.next/cache/**",
+        "!.next/dev/**",
+        "!.next/workflow-data/**",
+        "!.next/trace*",
+        "app/.well-known/workflow/**"
+      ]
     },
     "lint": {
-      "dependsOn": ["^lint"]
+      "dependsOn": ["transit"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/README.md",
+        "!AGENTS.md",
+        "!CLAUDE.md",
+        "!.env*.example"
+      ]
     },
     "check-types": {
-      "dependsOn": ["^check-types"]
+      "dependsOn": ["transit"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "!**/README.md",
+        "!AGENTS.md",
+        "!CLAUDE.md",
+        "!.env*.example"
+      ]
+    },
+    "check-types:tsc": {
+      "dependsOn": ["^check-types:tsc"]
     },
     "test": {
       "dependsOn": ["^test"],
