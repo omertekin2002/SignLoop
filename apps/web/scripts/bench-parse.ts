@@ -123,13 +123,25 @@ const renderNote =
   `${DRAWN_PAGE_RENDER_BENCH.name}: renderDrawnPage + OCR of the mixed PDF's vector-only pages ` +
   "(characters read per page in brackets); not yet part of parseDocument.";
 
-await bundleChild();
 const workDir = await mkdtemp(path.join(tmpdir(), "signloop-bench-parse-"));
 const results: ParseBenchResult[] = [];
 const failures: string[] = [];
 try {
+  // Everything is ready before the first measurement, and each distinct file is built once (two
+  // entries read the mixed PDF). The children then run one at a time: side by side they would
+  // compete for the CPU and inflate the wall times this measures.
+  const built = new Map<BenchEntry["build"], Promise<Uint8Array>>();
+  const buildAll = async () => {
+    for (const { build } of entries)
+      if (!built.has(build)) {
+        const bytes = build();
+        built.set(build, bytes);
+        await bytes;
+      }
+  };
+  await Promise.all([bundleChild(), buildAll()]);
   for (const fixture of entries) {
-    const bytes = await fixture.build();
+    const bytes = await built.get(fixture.build)!;
     if (fixture.bytesRange) {
       const [min, max] = fixture.bytesRange;
       if (bytes.byteLength < min || bytes.byteLength > max) {

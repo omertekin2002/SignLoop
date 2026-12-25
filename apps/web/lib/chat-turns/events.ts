@@ -4,7 +4,13 @@ import { eventHeaders, missingRun } from "@/lib/chat-runs/http";
 import { ensureSchema } from "@/lib/server-db";
 import type { TurnEvent, TurnFollowLine } from "@/lib/chat-turn-events";
 import { TURN_DUE } from "./due";
-import { HEARTBEAT_MS, TURN_DISPATCH, TURN_FOLLOW } from "./limits";
+import {
+  HEARTBEAT_MS,
+  TURN_DISPATCH,
+  TURN_FOLLOW,
+  turnFollowPollMs,
+  turnFollowWaitingPollMs,
+} from "./limits";
 
 // A viewer's stream of a turn that something else works on. It holds no lease, slot or transaction,
 // and may leave between any two events. It reads, and starts a background host for a turn it finds due.
@@ -70,7 +76,7 @@ function isContinuous(batch: Batch, after: number): boolean {
 export const waitingPause = (quiet: number) =>
   Math.min(
     TURN_FOLLOW.maxWaitingPollMs,
-    TURN_FOLLOW.waitingPollMs * 2 ** quiet,
+    turnFollowWaitingPollMs() * 2 ** quiet,
   );
 
 /**
@@ -144,7 +150,7 @@ export async function followTurnResponse(
           }
           if (!behind)
             await pause(
-              waiting ? waitingPause(quiet++) : TURN_FOLLOW.pollMs,
+              waiting ? waitingPause(quiet++) : turnFollowPollMs(),
               signal,
             );
           if (signal.aborted) break;

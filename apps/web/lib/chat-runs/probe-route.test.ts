@@ -45,6 +45,20 @@ describe("synthetic workflow route", () => {
       expect(api.getHookByToken).not.toHaveBeenCalled();
     },
   );
+  it("offers the short restart trial only to a local server", async () => {
+    expect((await POST(request("restart-local"))).status).toBe(404);
+    expect((await GET(request("restart-local"))).status).toBe(404);
+    vi.stubEnv("VERCEL_ENV", "");
+    expect((await POST(request("restart-local"))).status).toBe(404);
+    expect(api.start).not.toHaveBeenCalled();
+    api.start.mockResolvedValue({ runId: "synthetic" });
+    const local = new Request(
+      "http://127.0.0.1/api/internal/chat-run-probe?mode=restart-local",
+      { headers: { Authorization: "Bearer " + credential } },
+    );
+    expect((await POST(local)).status).toBe(202);
+    expect(api.start.mock.calls[0]![1][1]).toBe("restart-local");
+  });
   it("starts only the selected fixed trial and looks up its owner on status reads", async () => {
     api.start.mockResolvedValue({ runId: "synthetic" });
     const start = await POST(request("quick&runId=other&prompt=private-data"));

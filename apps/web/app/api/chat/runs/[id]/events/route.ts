@@ -2,6 +2,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getRunEvents } from "@/lib/chat-runs/store";
 import { followTurnResponse } from "@/lib/chat-turns/events";
 import { findRun } from "@/lib/chat-turns/store";
+import { runEventsPollMs } from "@/lib/local-timing";
 import {
   eventHeaders,
   missingRun,
@@ -47,7 +48,7 @@ export async function GET(request: Request, context: RunParams) {
             if (batch.finished) break;
             // A comment also flushes headers when there is no backlog.
             if (!batch.events.length) controller.enqueue(encoder.encode(":\n"));
-            await delay(2500, undefined, { signal });
+            await delay(runEventsPollMs(), undefined, { signal });
             batch = await getRunEvents(userId, id, after);
           }
         } catch {

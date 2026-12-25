@@ -10,6 +10,10 @@ const FAILING_IMPACTS = new Set(["serious", "critical"]);
 // axe's best-practice checks of a page's outline, which the WCAG tags leave out: one <main>, an <h1>,
 // and no skipped heading level. They report as moderate, so an opted-in scan fails on any of them.
 const STRUCTURE_RULES = ["landmark-one-main", "page-has-heading-one", "heading-order"];
+const STRUCTURE_RULE_SET = new Set(STRUCTURE_RULES);
+const STRUCTURE_RULE_OPTIONS = Object.fromEntries(
+  STRUCTURE_RULES.map((rule) => [rule, { enabled: true }]),
+);
 
 export const THEMES = ["dark", "light"] as const;
 export type Theme = (typeof THEMES)[number];
@@ -75,16 +79,22 @@ export async function expectNoA11yViolations(
     else await expect(html).not.toHaveClass(hasClass);
   }
 
-  let builder = new AxeBuilder({ page }).withTags(WCAG_TAGS);
+  // One scan for both: axe runs a rule that `rules` enables whatever the tags say, so this is exactly
+  // the WCAG rules and, with `structure`, the outline's.
+  let builder = new AxeBuilder({ page })
+    .options({
+      resultTypes: ["violations"],
+      ...(structure ? { rules: STRUCTURE_RULE_OPTIONS } : {}),
+    })
+    .withTags(WCAG_TAGS);
   for (const selector of exclude) builder = builder.exclude(selector);
   const { violations } = await builder.analyze();
 
-  const failing = violations.filter((violation) => FAILING_IMPACTS.has(violation.impact ?? ""));
-  if (structure) {
-    let outline = new AxeBuilder({ page }).withRules(STRUCTURE_RULES);
-    for (const selector of exclude) outline = outline.exclude(selector);
-    failing.push(...(await outline.analyze()).violations);
-  }
+  const failing = violations.filter(
+    (violation) =>
+      FAILING_IMPACTS.has(violation.impact ?? "") ||
+      (structure && STRUCTURE_RULE_SET.has(violation.id)),
+  );
   // Soft, so a test that scans several states reports every one of them in a single run.
   expect.soft(
     failing.map(formatViolation).join("\n\n"),

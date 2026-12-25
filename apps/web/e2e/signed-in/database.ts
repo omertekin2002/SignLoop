@@ -156,6 +156,14 @@ export async function loseTurnHost(runId: string): Promise<void> {
   );
 }
 
+/** How many hosts have worked on a turn: 1 when the request that accepted it also finished it. */
+export async function turnSegments(runId: string): Promise<number> {
+  return withE2EDatabase(async (client) => {
+    const { rows } = await client.query<{ segment: number }>("SELECT segment FROM chat_runs WHERE id = $1", [runId]);
+    return rows[0]!.segment;
+  });
+}
+
 /** A working turn as the daily allowance leaves it: waiting until `resumeAt`. Workflow units are only
  * counted on Vercel, so this server never gets there by itself. */
 export async function seedAllowanceWait(runId: string, resumeAt: Date): Promise<void> {

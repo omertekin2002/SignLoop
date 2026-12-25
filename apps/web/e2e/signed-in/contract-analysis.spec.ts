@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { expectNoA11yViolations, startInTheme, waitForAnimations } from "../axe";
+import { expectNoA11yViolations, startInTheme } from "../axe";
 import { expectNoCspViolations, recordCspViolations } from "../csp";
 import {
   STUB_ANALYSIS_FLAGS,
@@ -896,7 +896,6 @@ for (const theme of ["light"] as const) {
     await expect(card.getByText(/You are/)).toHaveCount(0);
     await page.waitForLoadState("networkidle");
     // The "Analysis complete" toast, stacked over the jurisdiction's, is measured once it has faded in.
-    await waitForAnimations(page);
     await expectNoA11yViolations(page, { theme });
 
     // One click confirms it.
@@ -952,7 +951,6 @@ for (const theme of ["light"] as const) {
     expect((await box(jurisdiction)).y).toBeGreaterThan((await box(card)).y + (await box(card)).height);
     await page.waitForLoadState("networkidle");
     // The "Jurisdiction confirmed" toast is measured once it has faded in.
-    await waitForAnimations(page);
     await expectNoA11yViolations(page, { theme });
     await setJurisdiction("England and Wales", "Change jurisdiction");
     await expect(jurisdiction).toHaveAttribute("data-compact", "");

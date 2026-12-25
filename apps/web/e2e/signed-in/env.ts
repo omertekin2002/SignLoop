@@ -75,6 +75,9 @@ const UNCONFIGURED = [
 ];
 
 export const AUTH_STATE_PATH = "playwright/.auth/signed-in.json";
+/** INLINE_HOST.detachedMs on these servers. Long enough that a page closed right before its reply ends
+ * still leaves that reply to the request (turn-reload.spec.ts). */
+export const E2E_CHAT_TURN_DETACHED_MS = 5_000;
 
 export function signedInServerEnv(env: SignedInEnv): Record<string, string> {
   return {
@@ -93,6 +96,12 @@ export function signedInServerEnv(env: SignedInEnv): Record<string, string> {
     // local run reaches no real provider or search service either.
     ...Object.fromEntries(UNCONFIGURED.map((name) => [name, ""])),
     NEXT_TELEMETRY_DISABLED: "1",
+    VERCEL_ENV: "",
+    // Waits these servers may shorten (lib/local-timing.ts); ignored wherever VERCEL_ENV is set.
+    CHAT_TURN_DETACHED_MS: String(E2E_CHAT_TURN_DETACHED_MS),
+    CHAT_RUN_EVENTS_POLL_MS: "150",
+    CHAT_TURN_FOLLOW_POLL_MS: "150",
+    CHAT_TURN_FOLLOW_WAITING_POLL_MS: "500",
   };
 }
 

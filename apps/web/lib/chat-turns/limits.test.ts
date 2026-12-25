@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 import {
   ACTIVITY,
@@ -21,7 +21,11 @@ import {
   TURN_LIMITS,
   TURN_REPLAY,
   WRAP_UP_AT,
+  inlineDetachedMs,
+  turnFollowPollMs,
+  turnFollowWaitingPollMs,
 } from "./limits";
+import { runEventsPollMs } from "../local-timing";
 import { LEASE_SECONDS } from "../chat-runs/operations";
 import { maxDuration as chatDuration } from "@/app/api/chat/route";
 import { maxDuration as commandDuration } from "@/app/api/chat/runs/[id]/commands/route";
@@ -80,3 +84,40 @@ it("leaves the request time to save and end before the function does", () => {
   expect(NOTICE.graceMs + NOTICE.sendMs).toBeLessThan(hardReserveMs);
   expect(TURN_LEASE.renewMs * 3).toBeLessThan(TURN_LEASE.seconds * 1_000);
 });
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+const LOCAL_WAITS = [
+  ["CHAT_TURN_DETACHED_MS", inlineDetachedMs, 30_000, 250],
+  ["CHAT_TURN_FOLLOW_POLL_MS", turnFollowPollMs, 1_000, 50],
+  ["CHAT_TURN_FOLLOW_WAITING_POLL_MS", turnFollowWaitingPollMs, 5_000, 100],
+  ["CHAT_RUN_EVENTS_POLL_MS", runEventsPollMs, 2_500, 50],
+] as const;
+
+it.each(LOCAL_WAITS)(
+  "%s only shortens a local server's wait",
+  (name, wait, normal, least) => {
+    expect(INLINE_HOST.detachedMs).toBe(30_000);
+    expect(TURN_FOLLOW).toMatchObject({ pollMs: 1_000, waitingPollMs: 5_000 });
+    vi.stubEnv("VERCEL_ENV", undefined);
+    vi.stubEnv(name, undefined);
+    expect(wait()).toBe(normal);
+    for (const ignored of ["", " ", "0.5", "-1", "1e2", "300ms"]) {
+      vi.stubEnv(name, ignored);
+      expect(wait(), ignored).toBe(normal);
+    }
+    vi.stubEnv(name, "300");
+    expect(wait()).toBe(300);
+    vi.stubEnv(name, "0");
+    expect(wait()).toBe(least);
+    vi.stubEnv(name, "9999999");
+    expect(wait()).toBe(normal);
+    for (const deployed of ["production", "preview", "development"]) {
+      vi.stubEnv("VERCEL_ENV", deployed);
+      vi.stubEnv(name, "300");
+      expect(wait(), deployed).toBe(normal);
+    }
+  },
+);
