@@ -1,5 +1,5 @@
 import { runTurnHost, type HostOutcome } from "./host";
-import { INLINE_HOST } from "./limits";
+import { INLINE_HOST, inlineDetachedMs } from "./limits";
 
 // Runs a turn inside the request that accepted or continued it. Whoever reads the response may
 // leave: the work goes on, here or, once a background host can take it, there.
@@ -13,7 +13,7 @@ export function runInlineTurn({
   startedAt: number;
   gone: () => boolean;
 }): Promise<HostOutcome> {
-  const detachableAt = Date.now() + INLINE_HOST.detachedMs;
+  const detachableAt = Date.now() + inlineDetachedMs();
   return runTurnHost({
     ...input,
     softAt: startedAt + INLINE_HOST.softMs,

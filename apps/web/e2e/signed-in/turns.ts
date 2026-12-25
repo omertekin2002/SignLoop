@@ -34,7 +34,7 @@ export async function waitForHeldTurn(token: string) {
         const response = await stub("GET", `/held?token=${encodeURIComponent(token)}`);
         return ((await response.json()) as { held: number }).held;
       },
-      { message: `the stub holds a reply for ${token}`, timeout: 30_000 },
+      { message: `the stub holds a reply for ${token}`, timeout: 30_000, intervals: [50, 100, 200] },
     )
     .toBeGreaterThanOrEqual(1);
 }

@@ -62,6 +62,7 @@ export async function waitForHeld(token: string, count = 1, timeout = 45_000): P
     .poll(async () => (await heldCount(token)).held, {
       message: `the stub holds a decision for ${token}`,
       timeout,
+      intervals: [50, 100, 200],
     })
     .toBeGreaterThanOrEqual(count);
 }
@@ -382,7 +383,7 @@ export async function waitForStatus(
         latest = await snapshot(page, runId);
         return wanted.includes(latest.status) || isFinished(latest.status);
       },
-      { message: `the run reaches ${wanted.join(" or ")}`, timeout },
+      { message: `the run reaches ${wanted.join(" or ")}`, timeout, intervals: [50, 100, 200] },
     )
     .toBe(true);
   expect(wanted, latest!.message).toContain(latest!.status);
@@ -411,6 +412,7 @@ export async function stopTask(page: Page, runId: string, timeout = 60_000): Pro
     .poll(async () => isFinished((await snapshot(page, runId)).status), {
       message: "the stopped run finishes",
       timeout,
+      intervals: [50, 100, 200],
     })
     .toBe(true);
 }
@@ -437,6 +439,7 @@ export async function expectSlotsFree(page: Page): Promise<void> {
     .poll(async () => (await accountUsage(page)).account.concurrency.inUse, {
       message: "admission slots in use",
       timeout: 10_000,
+      intervals: [50, 100, 200],
     })
     .toBe(0);
 }

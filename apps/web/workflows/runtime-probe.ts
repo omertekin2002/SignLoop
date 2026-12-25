@@ -1,7 +1,9 @@
 import { createHook, sleep } from "workflow";
 import { verifySyntheticFallback } from "../lib/chat-runs/probe-provider";
 
-export type ProbeMode = "quick" | "restart" | "wake" | "half-hour" | "hour";
+// "restart-local" is "restart" with a short sleep, for scripts/test-workflow-restart.mjs. The route
+// refuses it on Vercel.
+export type ProbeMode = "quick" | "restart" | "restart-local" | "wake" | "half-hour" | "hour";
 
 async function checkProvider(): Promise<boolean> {
   "use step";
@@ -22,7 +24,13 @@ export async function runtimeProbe(token: string, mode: ProbeMode) {
   let checks = 0;
   const intervals = mode === "hour" ? 4 : mode === "half-hour" ? 2 : 1;
   const delay =
-    mode === "quick" ? 1_500 : mode === "restart" ? 20_000 : 900_000;
+    mode === "quick"
+      ? 1_500
+      : mode === "restart-local"
+        ? 5_000
+        : mode === "restart"
+          ? 20_000
+          : 900_000;
   for (let i = 0; i <= intervals; i++) {
     if (i > 0) {
       if (mode === "wake") {

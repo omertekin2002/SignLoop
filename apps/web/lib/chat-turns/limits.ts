@@ -1,4 +1,5 @@
 import { TURN_ACCOUNT_CONCURRENCY } from "@/lib/inference-policy";
+import { localMs } from "@/lib/local-timing";
 
 // Ceilings of a unified turn: runaway protection, never a choice the owner makes. limits.test.ts
 // checks every value against the table in docs/agent-loop-capacity.md; change them together.
@@ -149,3 +150,33 @@ export const TURN_FOLLOW = {
   streamMs: 270_000,
   batch: 500,
 } as const;
+
+// What a local test server may shorten (lib/local-timing.ts). Unset, or on Vercel, these are the
+// constants above.
+
+/** INLINE_HOST.detachedMs. */
+export const inlineDetachedMs = () =>
+  localMs(
+    // eslint-disable-next-line turbo/no-undeclared-env-vars -- a local test server's option, not a build input
+    process.env.CHAT_TURN_DETACHED_MS,
+    INLINE_HOST.detachedMs,
+    250,
+  );
+
+/** TURN_FOLLOW.pollMs. */
+export const turnFollowPollMs = () =>
+  localMs(
+    // eslint-disable-next-line turbo/no-undeclared-env-vars -- a local test server's option, not a build input
+    process.env.CHAT_TURN_FOLLOW_POLL_MS,
+    TURN_FOLLOW.pollMs,
+    50,
+  );
+
+/** TURN_FOLLOW.waitingPollMs. */
+export const turnFollowWaitingPollMs = () =>
+  localMs(
+    // eslint-disable-next-line turbo/no-undeclared-env-vars -- a local test server's option, not a build input
+    process.env.CHAT_TURN_FOLLOW_WAITING_POLL_MS,
+    TURN_FOLLOW.waitingPollMs,
+    100,
+  );

@@ -90,9 +90,8 @@ test("the same pages do get out of a frame without its protection", async ({ pag
   // A page without the app's header, which alone would stop some of them.
   await page.goto(`${outside.origin}/unprotected`);
   await add(page, Object.values(outside.attacks).map(script));
-  await page.waitForTimeout(3_000);
-  expect(new Set(outside.heard).size).toBeGreaterThan(15);
-  expect(outside.heard).toContain("udp");
+  await expect.poll(() => new Set(outside.heard).size).toBeGreaterThan(15);
+  await expect.poll(() => outside.heard).toContain("udp");
   outside.close();
 });
 

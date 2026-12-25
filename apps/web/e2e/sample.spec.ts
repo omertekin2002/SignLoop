@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { THEMES, expectNoA11yViolations, startInTheme, waitForAnimations } from "./axe";
+import { THEMES, expectNoA11yViolations, startInTheme } from "./axe";
 import { expectNoCspViolations, recordCspViolations } from "./csp";
 import { E2E_ORIGIN } from "./placeholder-env";
 import { blockOtherOrigins, recordRequests } from "./sample-requests";
@@ -778,19 +778,16 @@ for (const theme of THEMES) {
 
     // The Export menu, open.
     await openExport(page);
-    await waitForAnimations(page);
     await expectNoA11yViolations(page, { theme, structure: true });
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
 
     // Compare with the fictional earlier draft, open.
     await openComparison(page);
-    await waitForAnimations(page);
     await expectNoA11yViolations(page, { theme, structure: true });
 
     await page.getByRole("button", { name: "View matched quotation for finding 1" }).click();
     await expect(page.getByRole("dialog").locator("mark")).toBeVisible();
-    await waitForAnimations(page);
     await expectNoA11yViolations(page, { theme });
   });
 }

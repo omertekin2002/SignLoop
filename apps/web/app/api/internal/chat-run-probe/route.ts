@@ -6,6 +6,7 @@ import { runtimeProbe, type ProbeMode } from "@/workflows/runtime-probe";
 const modes: readonly ProbeMode[] = [
   "quick",
   "restart",
+  "restart-local",
   "wake",
   "half-hour",
   "hour",
@@ -28,8 +29,8 @@ function authorized(request: Request) {
   const actual = createHash("sha256").update(bearer[1]!).digest();
   if (!timingSafeEqual(actual, Buffer.from(digest, "hex"))) return null;
   const mode = modes.find((m) => m === url.searchParams.get("mode"));
-  if (!mode) return null;
-  // Only five controlled trials per deployment credential. GET cannot look up arbitrary runs.
+  if (!mode || (mode === "restart-local" && !local)) return null;
+  // Only five controlled trials per preview credential. GET cannot look up arbitrary runs.
   const token =
     "signloop-probe-" +
     createHash("sha256").update(actual).update(mode).digest("hex");

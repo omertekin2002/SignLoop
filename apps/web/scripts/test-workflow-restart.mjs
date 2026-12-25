@@ -41,7 +41,7 @@ const port = reserved.address().port;
 reserved.close();
 await once(reserved, "close");
 const base = "http://127.0.0.1:" + port;
-const endpoint = base + "/api/internal/chat-run-probe?mode=restart";
+const endpoint = base + "/api/internal/chat-run-probe?mode=restart-local";
 const headers = { Authorization: "Bearer " + key };
 const next = createRequire(import.meta.url).resolve("next/dist/bin/next");
 const node = which("node");
@@ -71,7 +71,7 @@ async function until(ok, timeoutMs = 45_000) {
     if (server.exitCode !== null || server.signalCode)
       throw new Error("Next closed unexpectedly");
     if (await ok()) return;
-    await delay(250);
+    await delay(50);
   }
   throw new Error("Workflow checkpoint was not reached in time.");
 }
@@ -122,6 +122,10 @@ try {
   await until(() => eventCount(first.runId, "wait_created") > 0);
   assert.equal(eventCount(first.runId, "step_completed"), 1);
   await shutdown();
+  // The process died during the sleep: its wait is open and the second step has not begun.
+  assert.equal(eventCount(first.runId, "wait_created"), 1);
+  assert.equal(eventCount(first.runId, "wait_completed"), 0);
+  assert.equal(eventCount(first.runId, "step_completed"), 1);
   await launch();
   // Read the result of automatic recovery. There is no second start or wake.
   let latest;
@@ -133,6 +137,7 @@ try {
   });
   assert.equal(latest.result.ok, true);
   assert.equal(latest.result.checks, 2);
+  assert.equal(eventCount(first.runId, "wait_completed"), 1);
   assert.equal(eventCount(first.runId, "step_completed"), 2);
   assert.deepEqual(await call("POST"), { runId: first.runId, duplicate: true });
   console.log(
