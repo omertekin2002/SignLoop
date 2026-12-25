@@ -1,4 +1,5 @@
 import { CITATION_MARKER } from "./chat-runs/replay-policy";
+import { savedAgentMessages } from "./saved-agent-messages";
 import { LIVE_TURN_SQL, parseLiveTurn } from "./chat-turns/live";
 import { threadNews, threadNewsSql, type ThreadNews } from "./chat-turns/thread-news";
 import { parseQueue, queueSql } from "./chat-turns/queue-rows";
@@ -18,7 +19,6 @@ import {
 } from "@/lib/source-citations";
 import { parseContractEvidence, validateContractReplay, STALE_CONTRACT_REPLY, type ContractEvidence, type CurrentContractRevision } from "@/lib/contract-evidence";
 import {
-  compactAgentMessages,
   parseAgentMessages,
   parseWebSources,
   MAX_AGENT_STATE_CHARACTERS,
@@ -5484,7 +5484,7 @@ export async function appendChatTurnInTransaction(
         metadata: metadata
           ? {
               ...metadata,
-              agentMessages: compactAgentMessages(metadata.agentMessages),
+              agentMessages: savedAgentMessages(metadata.agentMessages, isPausedReplyMetadata(metadata)),
               webSources: parseWebSources(metadata.webSources),
             }
           : null,
@@ -5657,7 +5657,7 @@ export async function replaceEscalatedTurnInTransaction(
     if (!question || !content) return null;
     let metadata: JsonObject = {
       ...answer.metadata,
-      agentMessages: compactAgentMessages(answer.metadata.agentMessages),
+      agentMessages: savedAgentMessages(answer.metadata.agentMessages, false),
       webSources: parseWebSources(answer.metadata.webSources),
     };
     const revisions = await currentContractRevisions(input.userId, [metadata], client);
@@ -5749,7 +5749,7 @@ export async function updateChatAssistantMessageForUser(input: {
   }
   let metadata: JsonObject = {
     ...input.metadata,
-    agentMessages: compactAgentMessages(input.metadata.agentMessages),
+    agentMessages: savedAgentMessages(input.metadata.agentMessages, isPausedReplyMetadata(input.metadata)),
     webSources: parseWebSources(input.metadata.webSources),
   };
 
