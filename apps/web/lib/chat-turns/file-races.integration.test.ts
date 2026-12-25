@@ -1159,6 +1159,9 @@ database("races of shared files", { timeout: 20_000 }, () => {
     ["Ücret tablosu sözleşmenin sonunda, ekte yer alıyor.", []],
     ["I've attached bundle.pdf, which I built from draft.docx.", [{ calls: [file("bundle", "pdf")] }]],
     ["Both are now attached.", [{ calls: [file("seller", "pdf")] }]],
+    // Another file is refused after the one it means, or that one is asked for again by a wrong path.
+    ["The spreadsheet is attached.", [{ calls: [python(text("outputs/final.csv", "a\n1"), text("outputs/raw.csv", "a\n=1")), share("outputs/final.csv", "outputs/raw.csv")] }]],
+    ["final.csv is attached.", [{ calls: [python(text("outputs/final.csv", "a\n1")), share("outputs/final.csv")] }, { calls: [share("final.csv")] }]],
   ])("asks nothing more of a good answer: %s", async (answer, steps) => {
     const o = await owner();
     const model = inOrder([...steps, { text: answer }]);

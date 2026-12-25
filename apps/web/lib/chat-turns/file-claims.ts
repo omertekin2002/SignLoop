@@ -97,8 +97,8 @@ const THERE = "(?:attached|ready|here)(?=\\W*$|[,;:!]| (?:now|above|with)\\b)";
 const has = (names: readonly string[], endings: readonly string[]) =>
   names.some((name) => !endings.length || endings.includes(endingOf(name)));
 
-/** The answer says that this refused file is there, or one of its kind, and `since` holds none. */
-function saysItIsThere(sentence: string, refused: string, since: readonly string[]): boolean {
+/** The answer says that this refused file is there, or one of its kind, and `there` holds none. */
+function saysItIsThere(sentence: string, refused: string, there: readonly string[]): boolean {
   if (CONTRACT_WORDS.test(sentence)) return false;
   const text = lower(sentence);
   const name = escaped(lower(refused));
@@ -108,11 +108,11 @@ function saysItIsThere(sentence: string, refused: string, since: readonly string
     new RegExp(`\\b(?:attached|shared|updated|here is|here's) (?:(?:the|your|an?) )?(?:(?!from|as|than|like|of)[\\p{L}]+ )?\\W?${name}`, "u").test(text))
   )
     return true;
-  if (!since.length && /^\W*(?:it|this)(?:['’]s| is) (?:now )?attached\W*$/u.test(text)) return true;
+  if (!there.length && /^\W*(?:it|this)(?:['’]s| is) (?:now )?attached\W*$/u.test(text)) return true;
   const ending = endingOf(refused) === ".tsv" ? ".csv" : endingOf(refused);
   // The word the answer uses decides what would do: any file for "the file", a PDF for "the PDF".
   return KINDS.some(({ words, turkish, endings, attachedOnly }) => {
-    if ((endings.length ? !endings.includes(ending) : attachedOnly) || has(since, endings)) return false;
+    if ((endings.length ? !endings.includes(ending) : attachedOnly) || has(there, endings)) return false;
     const own = endings.includes(".xlsx") ? `${turkish}|tablo(?:su)?` : turkish;
     return (
       new RegExp(`^\\W*(?:the|your) ${NEWER}(?:${words})(?: is| are)(?: now)? ${THERE}`, "u").test(text) ||
@@ -135,7 +135,9 @@ export function falseFileClaim(answer: string, { delivered, refused, others }: S
       const since = delivered.slice(after);
       if (since.some((item) => lower(item) === lower(name))) continue;
       if (points && others.length) continue;
-      if (saysItIsThere(sentence, name, since)) return { refused: name };
+      // Another file from before can be the one it means. An older version of this one is not.
+      const there = delivered.filter((item, n) => n >= after || lower(item) !== lower(name));
+      if (saysItIsThere(sentence, name, there)) return { refused: name };
     }
     for (const endings of handsOver(sentence, inline))
       if (!has(delivered, endings) && !(points && has(others, endings))) return { missing: true };
