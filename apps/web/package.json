@@ -12,7 +12,7 @@
     "test": "vitest run",
     "db:migrate": "node ./db/migrate.js",
     "test:integration": "bash ./db/test-integration.sh",
-    "test:workflow": "vitest run --config vitest.workflow.config.ts --maxWorkers=1",
+    "test:workflow": "bash ./db/test-workflow.sh",
     "test:workflow:restart": "bun ./scripts/test-workflow-restart.mjs",
     "test:task-sandbox": "vitest run --config vitest.task-sandbox.config.ts --maxWorkers=1",
     "test:task-browser": "vitest run --config vitest.task-browser.config.ts --maxWorkers=3",
