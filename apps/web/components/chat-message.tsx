@@ -13,6 +13,11 @@ import {
   ChatTurnNotice,
   useMessageTurn,
 } from "@/components/chat-turn-activity";
+import {
+  TurnEffects,
+  TurnExchange,
+  TurnRequests,
+} from "@/components/chat-turn-owner";
 import { savedTurnView } from "@/lib/chat-turn-view";
 import { EscalateReplyButton } from "@/components/chat-escalation";
 import type { RunReceipt } from "@/lib/chat-runs/types";
@@ -657,9 +662,19 @@ const ReplyHeader = () => {
   );
 };
 
+const TurnSaid = () => {
+  const turn = useMessageTurn();
+  return turn ? <TurnExchange view={turn} /> : null;
+};
 const TurnNotice = () => {
   const turn = useMessageTurn();
-  return turn ? <ChatTurnNotice view={turn} /> : null;
+  return turn ? (
+    <>
+      <TurnEffects view={turn} />
+      <TurnRequests view={turn} />
+      <ChatTurnNotice view={turn} />
+    </>
+  ) : null;
 };
 
 /** Compose user attachments and assistant text, tool progress, downloads, and recovery controls. */
@@ -686,6 +701,7 @@ export const ChatMessage = () => {
           {/* Dala: assistant copy floats on the void — no bubble, border, or shadow. */}
           <div className="flex w-full flex-col gap-1 py-1 sm:pl-9">
             <SearchActivity />
+            <TurnSaid />
             <MessagePrimitive.Content
               components={{
                 Text: AssistantTextPart,

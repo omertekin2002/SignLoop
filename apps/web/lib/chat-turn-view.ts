@@ -1,5 +1,12 @@
 import { TOOL_ACTIVITY_LABELS } from "@/lib/chat-api-response";
 import { isFinished, isRunStatus, type RunStatus } from "@/lib/chat-runs/types";
+import {
+  openRequest,
+  REFUSED_REQUESTS,
+  type OwnerQuestion,
+  type TurnSteer,
+} from "@/lib/chat-turn-events";
+import type { TurnApproval, TurnEffect } from "@/lib/chat-approval";
 import type {
   EffortEntry,
   EffortLevel,
@@ -31,6 +38,12 @@ export type TurnView = {
   effortTrail: EffortEntry[];
   plan: ChatPlan | null;
   continuation?: SettledTurn["continuation"];
+  steers: TurnSteer[];
+  questions: OwnerQuestion[];
+  approvals: TurnApproval[];
+  effects: TurnEffect[];
+  /** Its first answer was corrected after a check. */
+  revised?: boolean;
 };
 
 export function liveTurnView(turn: LiveTurn, measuredAt: number): TurnView {
@@ -48,6 +61,10 @@ export function liveTurnView(turn: LiveTurn, measuredAt: number): TurnView {
     toolActivity: turn.toolActivity,
     effortTrail: turn.effortTrail,
     plan: turn.plan,
+    steers: turn.steers,
+    questions: turn.questions,
+    approvals: turn.approvals,
+    effects: turn.effects,
   };
 }
 
@@ -64,10 +81,14 @@ export const pendingTurnView = (): TurnView => ({
   toolActivity: [],
   effortTrail: [],
   plan: null,
+  steers: [],
+  questions: [],
+  approvals: [],
+  effects: [],
 });
 
 const isRefusal = (value: unknown): value is RefusedRequest =>
-  value === "private" || value === "address" || value === "unsafe";
+  (REFUSED_REQUESTS as readonly unknown[]).includes(value);
 
 /** Tool calls as saved. Unlike parseToolActivity it keeps the name of a tool this page doesn't know. */
 export function parseTurnActivity(value: unknown): TurnToolActivity[] {
@@ -119,6 +140,11 @@ export function savedTurnView(message: {
     toolActivity: parseTurnActivity(message.toolActivity),
     effortTrail: trail,
     plan: null,
+    steers: turn.steers ?? [],
+    questions: turn.questions ?? [],
+    approvals: [],
+    effects: turn.effects ?? [],
+    ...(turn.revised ? { revised: true } : {}),
     ...(turn.continuation ? { continuation: turn.continuation } : {}),
   };
 }
@@ -195,6 +221,21 @@ export function turnPhase(view: TurnView): TurnPhase {
   }
 }
 
+const NEEDS_LABELS = {
+  question: "Needs your answer",
+  approval: "Waiting for your approval",
+  plan: "Waiting for you to start",
+} as const;
+/** Said once, when a reply begins to wait for its owner. */
+const NEEDS_ANNOUNCEMENTS = {
+  question: "SignLoop has a question for you",
+  approval: "SignLoop needs your approval",
+  plan: "SignLoop has a plan for you to start",
+} as const;
+export const needsAnnouncement = (
+  view: Pick<TurnView, "questions" | "approvals">,
+): string => NEEDS_ANNOUNCEMENTS[openRequest(view) ?? "question"];
+
 /** The header's words, or null when the reply speaks for itself. `time` is the time worked. */
 export function phaseLabel(view: TurnView, time: string): string | null {
   switch (turnPhase(view)) {
@@ -209,7 +250,7 @@ export function phaseLabel(view: TurnView, time: string): string | null {
     case "waiting":
       return "Waiting to continue";
     case "needs_input":
-      return "Needs your answer";
+      return NEEDS_LABELS[openRequest(view) ?? "question"];
     case "stopping":
       return "Stopping…";
     case "completed":
@@ -282,6 +323,9 @@ const REFUSED_REASONS: Record<RefusedRequest, string> = {
   address:
     "SignLoop only opens addresses from your messages or from its search results.",
   unsafe: "This request did not pass a safety check.",
+  declined: "You declined it.",
+  replaced: "You added a message before it was done.",
+  plan: "Long work waits until you start its plan.",
 };
 
 export type TurnRow =
@@ -291,7 +335,7 @@ export type TurnRow =
       /** What it did, in words that already say how it went. */
       label: string;
       target: string;
-      status: "running" | "done" | "failed" | "refused";
+      status: "running" | "done" | "failed" | "refused" | "asking";
       statusLabel: string;
       reason?: string;
     }
@@ -303,9 +347,10 @@ const STATUS_LABELS = {
   done: "Done",
   failed: "Failed",
   refused: "Not sent",
+  asking: "Waiting for you",
 } as const;
 
-function toolRow(activity: TurnToolActivity): TurnRow {
+function toolRow(activity: TurnToolActivity, asking = false): TurnRow {
   const { tool, refused, query, id } = activity;
   const status = refused
     ? "refused"
@@ -313,14 +358,16 @@ function toolRow(activity: TurnToolActivity): TurnRow {
       ? "done"
       : activity.status === "error"
         ? "failed"
-        : "running";
+        : asking
+          ? "asking"
+          : "running";
   const labels =
     tool && Object.hasOwn(TOOL_ACTIVITY_LABELS, tool)
       ? TOOL_ACTIVITY_LABELS[tool]
       : null;
   const name = tool ?? "a tool";
   const label = refused
-    ? (REFUSED_LABELS[tool ?? ""] ?? "Request not sent")
+    ? (REFUSED_LABELS[tool ?? ""] ?? labels?.error ?? "Request not sent")
     : (labels?.[activity.status] ??
       (activity.status === "running" ? `Using ${name}` : `Used ${name}`));
   return {
@@ -329,7 +376,10 @@ function toolRow(activity: TurnToolActivity): TurnRow {
     label,
     target: query,
     status,
-    statusLabel: STATUS_LABELS[status],
+    statusLabel:
+      refused && !Object.hasOwn(REFUSED_LABELS, tool ?? "")
+        ? "Not done"
+        : STATUS_LABELS[status],
     ...(refused ? { reason: REFUSED_REASONS[refused] } : {}),
   };
 }
@@ -361,7 +411,11 @@ export function turnRows(view: TurnView): TurnRow[] {
   for (const activity of view.toolActivity) {
     // A call saved without its step stays after the calls before it.
     step = activity.step ?? step;
-    rows.push({ step, order: 2, row: toolRow(activity) });
+    rows.push({
+      step,
+      order: 2,
+      row: toolRow(activity, view.status === "needs_input"),
+    });
   }
   return rows
     .sort((a, b) => a.step - b.step || a.order - b.order)

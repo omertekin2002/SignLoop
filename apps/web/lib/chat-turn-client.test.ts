@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   openReply,
   sendTurn,
+  sendQueueCommand,
   sendTurnCommand,
   turnEvents,
   TurnRequestError,
@@ -130,10 +131,23 @@ it("reads events, and says why it may not", async () => {
 it("tells a command's stream from its receipt", async () => {
   const commandId = run.turnId;
   const fetcher = respond(Response.json({ ok: true, seq: 9, status: "cancelled" }));
-  expect(await sendTurnCommand(run.id, "stop", commandId, live)).toEqual({ kind: "receipt", status: "cancelled" });
+  expect(await sendTurnCommand(run.id, { type: "stop" }, commandId, live)).toEqual({ kind: "receipt", status: "cancelled" });
   expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toEqual({ commandId, command: { type: "stop" } });
   respond(stream(lines(opening)));
-  expect(await sendTurnCommand(run.id, "continue_inline", commandId, live)).toMatchObject({ kind: "turn" });
+  expect(await sendTurnCommand(run.id, { type: "continue_inline" }, commandId, live)).toMatchObject({ kind: "turn" });
   respond(Response.json({ ok: true }));
-  await expect(sendTurnCommand(run.id, "stop", commandId, live)).rejects.toThrow("not confirmed");
+  await expect(sendTurnCommand(run.id, { type: "stop" }, commandId, live)).rejects.toThrow("not confirmed");
+});
+
+it("tells a queue's stream from its receipt, and keeps a refusal's code", async () => {
+  const fetcher = respond(Response.json({ ok: true }));
+  expect(await sendQueueCommand(run.threadId, { type: "queue", text: "Next" }, run.turnId, live)).toEqual({ kind: "saved" });
+  expect(fetcher.mock.calls[0]![0]).toBe(`/api/chat/threads/${run.threadId}/queue`);
+  expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toEqual({ commandId: run.turnId, command: { type: "queue", text: "Next" } });
+  respond(stream(lines(opening)));
+  expect(await sendQueueCommand(run.threadId, { type: "queue_send_now", itemId: run.id }, run.turnId, live)).toMatchObject({ kind: "turn" });
+  respond(Response.json({ error: "Five messages are already waiting.", code: "queue_full" }, { status: 409 }));
+  await expect(sendQueueCommand(run.threadId, { type: "queue", text: "x" }, run.turnId, live)).rejects.toMatchObject({
+    failure: { status: 409, code: "queue_full" },
+  });
 });

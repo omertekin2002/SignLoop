@@ -8,6 +8,7 @@ import {
   TURN_CONTRACT,
   turnStartsOpen,
 } from "@/lib/chat-runs/runtime-fence";
+import { turnsEnabled } from "@/lib/chat-runs/policy";
 import {
   canonicalDigest,
   digest,
@@ -37,6 +38,7 @@ import { TURN_ADMISSION, TURN_LEASE, TURN_LIMITS } from "./limits";
 import {
   newTurnWork,
   TurnError,
+  type TurnHost,
   type TurnInput,
   type TurnLease,
   type TurnOwner,
@@ -101,6 +103,8 @@ type ThreadFacts = {
   runs: { id: string; turnId: string; digest: string }[];
   leased: boolean;
   empty: boolean;
+  /** A message waits in line and may be sent now. */
+  queued: boolean;
   title: string;
   effort: string | null;
   contract: boolean;
@@ -119,6 +123,8 @@ async function readThread(
       EXISTS (SELECT 1 FROM generation_operations WHERE entity_key='chat:'||$2::text||':'||$1::uuid::text
         AND expires_at>clock_timestamp()) AS leased,
       NOT EXISTS (SELECT 1 FROM chat_messages WHERE thread_id=t.id) AS empty,
+      EXISTS (SELECT 1 FROM chat_thread_queue WHERE thread_id=t.id AND position=0
+        AND (next_wake_at IS NULL OR next_wake_at<=clock_timestamp())) AS queued,
       EXISTS (SELECT 1 FROM contracts WHERE id=$4::uuid AND user_id=$2) AS contract
      FROM chat_threads t WHERE t.id=$1`,
     [owner.threadId, owner.userId, turnId, focusId],
@@ -126,7 +132,7 @@ async function readThread(
   return rows[0]!;
 }
 
-async function readFiles(
+export async function readFiles(
   db: VercelPoolClient,
   threadId: string,
   ids: readonly string[],
@@ -148,13 +154,17 @@ async function readFiles(
   );
 }
 
-/** Accept in the caller's transaction. It must commit at once: the admission lock is held. */
+/** Accept in the caller's transaction. It must commit at once: the admission lock is held. A message
+ * from the queue can be accepted for a background host, which takes its slot when it starts. */
 export async function acceptInTransaction(
   db: VercelPoolClient,
   owner: TurnOwner,
   rawTurnId: string,
   submission: TurnSubmission,
+  origin: { queued?: boolean; host?: TurnHost } = {},
 ): Promise<AcceptedTurn> {
+  const { queued = false, host = "request" } = origin;
+  const inline = host === "request";
   const turnId = rawTurnId.toLowerCase();
   const thread = await lockThread(db, owner).catch((error: unknown) => {
     throw error instanceof RunError ? new TurnError("gone") : error;
@@ -172,6 +182,8 @@ export async function acceptInTransaction(
   }
   // Another turn, a task or a request-bound reply is using the chat.
   if (facts.runs.length || facts.leased) throw new TurnError("conflict");
+  // Messages are answered in the order they were written.
+  if (facts.queued && !queued) throw new TurnError("queued");
   if (requestedFocus) {
     if (thread.focus ? thread.focus !== requestedFocus : !facts.empty)
       throw new TurnError("focus");
@@ -184,7 +196,9 @@ export async function acceptInTransaction(
   )
     throw new TurnError("invalid");
   const identity = currentIdentity();
-  if (!(await turnStartsOpen(db, identity))) return { kind: "degraded" };
+  // Read here too: a queued message is accepted long after the request that wrote it.
+  if (!turnsEnabled(owner.userId) || !(await turnStartsOpen(db, identity)))
+    return { kind: "degraded" };
 
   const files = await readFiles(db, owner.threadId, submission.fileIds);
   // A deleted contract no longer shapes the chat, but a first message keeps naming it.
@@ -237,8 +251,8 @@ export async function acceptInTransaction(
       `INSERT INTO chat_runs(id,thread_id,turn_id,input_json,input_digest,budget_minutes,runtime_version,required_contract,
          status,host,segment,started_at,deadline_at,user_message_id,effort_level,focus_json,work_json,last_message,
          lease_generation,slot_token,lease_until,recover_at)
-       VALUES ($1,$2,$3,$4,$5,NULL,4,$6,'working','request',1,clock_timestamp(),
-         clock_timestamp()+$7::integer*interval '1 millisecond',$8,$9,$10,$11,'Working',1,$12,
+       VALUES ($1,$2,$3,$4,$5,NULL,4,$6,'working',$15,$16,clock_timestamp(),
+         clock_timestamp()+$7::integer*interval '1 millisecond',$8,$9,$10,$11,'Working',$16,$12,
          clock_timestamp()+$13::integer*interval '1 second',clock_timestamp()+$14::integer*interval '1 second')
        RETURNING started_at AS at`,
       [
@@ -254,15 +268,18 @@ export async function acceptInTransaction(
         focus ? JSON.stringify({ contractId: focus }) : null,
         JSON.stringify({ ...newTurnWork(), contracts: focus ? [focus] : [] }),
         slot,
-        TURN_LEASE.seconds,
-        TURN_LEASE.seconds + TURN_LEASE.graceSeconds,
+        // For a background host the lease is over at once, as after a handover.
+        inline ? TURN_LEASE.seconds : 0,
+        inline ? TURN_LEASE.seconds + TURN_LEASE.graceSeconds : 0,
+        host,
+        inline ? 1 : 0,
       ],
     )
     .catch((error: unknown) => {
       // Closed between the check above and this insert.
       throw isTurnStartsClosed(error) ? new TurnError("closed") : error;
     });
-  await openAttempt(db, id, 1);
+  if (inline) await openAttempt(db, id, 1);
   await appendLocked(db, id, [
     { type: "status", status: "working", label: "Working" },
   ]);
@@ -273,13 +290,13 @@ export async function acceptInTransaction(
     [id, TURN_ADMISSION.accountTurns, TURN_ADMISSION.serviceTurns],
   );
   if (!active[0]!.admitted) throw new TurnError("too_many");
-  const busy = await claimTurnSlot(db, owner.userId, slot);
+  const busy = inline ? await claimTurnSlot(db, owner.userId, slot) : null;
   if (busy) throw new TurnError("busy", busy);
   const charged = await chargeTaskRequest(db, owner.userId);
   if ("reason" in charged) throw new TurnError("quota", charged);
   return {
     kind: "accepted",
-    lease: { ...owner, id, turnId, generation: 1, segment: 1, slot, host: "request", identity },
+    lease: { ...owner, id, turnId, generation: 1, segment: 1, slot, host, identity },
     input,
     level,
     startedAt: started[0]!.at,

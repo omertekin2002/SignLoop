@@ -519,7 +519,8 @@ export type ChatEngineOptions = {
    * Decides every search, page read, HTTP request and image prompt before it is sent. "deny"
    * answers the call with an error; "approve" asks the owner through the tool approval flow, and
    * the policy is asked again, with `approved` set, before the approved call runs. The contract
-   * wording check still applies to whatever it allows. Set experimental_toolApprovalSecret too, so
+   * wording check still applies to whatever it allows, and the owner is not asked about a request
+   * that check would refuse. Set experimental_toolApprovalSecret too, so
    * an approval read back from storage is verified.
    */
   outboundPolicy?: OutboundPolicy;
@@ -891,7 +892,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
     tool: OutboundToolName,
     input: unknown,
     approved: boolean,
-  ) => {
+  ): "allow" | "approve" | { deny: string } => {
     const text = outboundText(tool, input);
     const decision = outboundPolicy!({
       tool,
@@ -902,14 +903,18 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       hasPrivate: hasPrivate(),
       approved,
     });
-    return decision === "allow" || (decision === "approve" && approved)
-      ? "allow"
-      : decision === "approve"
-        ? "approve"
-        : "deny";
+    if (typeof decision === "object") return decision;
+    if (decision === "allow" || (decision === "approve" && approved))
+      return "allow";
+    if (decision === "deny") return { deny: OUTBOUND_DENIED_ERROR };
+    const refused = egressGuard.check(text);
+    return refused ? { deny: refused.error } : "approve";
   };
   // Decided when the model makes the call, before its step's other tools can add private text.
-  const outboundDecisions = new Map<string, "allow" | "approve" | "deny">();
+  const outboundDecisions = new Map<
+    string,
+    ReturnType<typeof decideOutbound>
+  >();
   if (research && config.webSearch) {
     const { fenceResults, ...searchConfig } = config.webSearch;
     toolNoteEntries.push({ names: ["search_web"], note: options.selectTools ? SELECTED_RESEARCH_NOTES.search_web : TOOL_NOTES.search_web });
@@ -1113,7 +1118,12 @@ export async function* generateChatReplyStream<TTool extends string = string>(
             : outboundDecisions.get(toolCallId);
           outboundDecisions.delete(toolCallId);
           if (decision !== "allow")
-            return Promise.resolve({ error: OUTBOUND_DENIED_ERROR });
+            return Promise.resolve({
+              error:
+                typeof decision === "object"
+                  ? decision.deny
+                  : OUTBOUND_DENIED_ERROR,
+            });
         }
         if (privateToolNames.has(name)) privateCalled = true;
         const result = execute(input, executeOptions);

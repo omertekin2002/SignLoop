@@ -109,7 +109,19 @@ describe("what a turn is asked", () => {
     const commandId = "0F0E0D0C-0B0A-4908-8706-050403020100";
     for (const type of ["stop", "continue_inline", "keep_working"])
       expect(turnCommandSchema.parse({ commandId, command: { type } }).commandId).toBe(commandId.toLowerCase());
-    for (const command of [{ type: "steer", text: "x" }, { type: "pause" }, { type: "stop", extra: 1 }])
+    const operationId = commandId;
+    for (const command of [
+      { type: "steer", text: "x" }, { type: "answer", questionId: operationId, text: "x" },
+      { type: "approval", operationId, approved: false }, { type: "start_plan", operationId },
+      { type: "change_plan", operationId, text: "x" },
+    ])
+      expect(turnCommandSchema.safeParse({ commandId, command }).success, command.type).toBe(true);
+    // An approval names its operation and nothing else: no input, no card, no list.
+    for (const command of [
+      { type: "pause" }, { type: "stop", extra: 1 }, { type: "steer", text: " " }, { type: "steer", text: "x", files: [] },
+      { type: "approval", operationId, approved: true, input: {} }, { type: "approval", approved: true },
+      { type: "approval", operationId, approved: "yes" }, { type: "approval", operationId: [operationId], approved: true },
+    ])
       expect(turnCommandSchema.safeParse({ commandId, command }).success).toBe(false);
   });
 });

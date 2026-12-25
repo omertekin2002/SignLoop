@@ -1,6 +1,7 @@
 import type { ChatToolActivity } from "@/lib/chat";
 import type { ChatPlan } from "@/lib/chat-plan";
 import type { ChatFileInfo } from "@/lib/chat-files-constants";
+import type { TurnApproval, TurnEffect } from "@/lib/chat-approval";
 import type { EndStatus, RunStatus } from "@/lib/chat-runs/types";
 
 // A unified turn's live events and the state they fold into. The browser and the server use the
@@ -19,10 +20,37 @@ export type EffortEntry = {
 };
 export type TurnCommentary = { step: number; text: string };
 /**
- * Why an outside request was not sent: it could carry private material, SignLoop composed its
- * address, or it looked like hidden data.
+ * Why a call did not run. An outside request: it could carry private material, SignLoop composed its
+ * address, or it looked like hidden data. Any protected call: its owner declined it (`declined`),
+ * added a message before it ran (`replaced`), or has not started long work yet (`plan`).
  */
-export type RefusedRequest = "private" | "address" | "unsafe";
+export const REFUSED_REQUESTS = [
+  "private",
+  "address",
+  "unsafe",
+  "declined",
+  "replaced",
+  "plan",
+] as const;
+export type RefusedRequest = (typeof REFUSED_REQUESTS)[number];
+
+/** A message the owner added while the reply was worked on. `step`: the one that read it. */
+export type TurnSteer = {
+  id: string;
+  text: string;
+  state: "received" | "applied";
+  step?: number;
+};
+/** A question of the reply to its owner. One that does not block is an assumption it goes on with. */
+export type OwnerQuestion = {
+  id: string;
+  text: string;
+  options: string[];
+  blocking: boolean;
+  answer?: string;
+  /** The owner added a message instead, so nobody waits for an answer any more. */
+  withdrawn?: true;
+};
 /** `step` puts a call in order with the notes. Calls saved before it existed carry none. */
 export type TurnToolActivity = ChatToolActivity & {
   step?: number;
@@ -34,7 +62,7 @@ export type TurnToolActivity = ChatToolActivity & {
 export const WAIT_REASONS = ["handoff_off", "allowance", "capacity"] as const;
 export type WaitReason = (typeof WAIT_REASONS)[number];
 
-/** Events of later phases (cells, files' versions, approvals, steers) join with their first writer. */
+/** Events of later phases (cells, files' versions) join with their first writer. */
 export type TurnEventBody =
   | {
       type: "status";
@@ -56,6 +84,13 @@ export type TurnEventBody =
   | { type: "tool"; activity: TurnToolActivity }
   | { type: "plan"; plan: ChatPlan | null }
   | { type: "file"; file: ChatFileInfo }
+  | { type: "steer"; id: string; text: string; state: TurnSteer["state"]; step?: number }
+  | { type: "question"; question: OwnerQuestion }
+  /** Requests wait for the owner (`pending`), or some were answered or carried out. The cards are
+   * only in the turn's snapshot, so a follower loads it again. */
+  | { type: "approval"; pending: number; effects?: TurnEffect[] }
+  /** The chat's queue changed; its messages are in the chat's detail. */
+  | { type: "queue" }
   | { type: "host"; host: "request" | "background"; segment: number }
   | { type: "error"; error: string; retrying: boolean }
   | { type: "done"; status: EndStatus; messageId: string };
@@ -103,7 +138,28 @@ export type LiveTurn = {
   effortTrail: EffortEntry[];
   plan: ChatPlan | null;
   files: ChatFileInfo[];
+  steers: TurnSteer[];
+  questions: OwnerQuestion[];
+  /** Requests waiting for the owner, answered ones included until all of them are. */
+  approvals: TurnApproval[];
+  /** What the owner's approvals led to so far. */
+  effects: TurnEffect[];
 };
+
+/** The question that waits for its answer. */
+export const openQuestion = ({ questions }: Pick<LiveTurn, "questions">) =>
+  questions.find(
+    (item) => item.blocking && item.answer === undefined && !item.withdrawn,
+  );
+
+/** What an owner who is asked for something is asked for first. */
+export function openRequest(
+  turn: Pick<LiveTurn, "questions" | "approvals">,
+): "question" | "plan" | "approval" | null {
+  if (openQuestion(turn)) return "question";
+  const open = turn.approvals.find((item) => !item.decision);
+  return open ? (open.kind === "plan" ? "plan" : "approval") : null;
+}
 
 export const MAX_COMMENTARY = 40;
 export const MAX_COMMENTARY_CHARACTERS = 2_000;
@@ -117,11 +173,11 @@ function clipText(text: string, max: number): string {
   return text.slice(0, end);
 }
 
-/** Apply one event's effect. Pure; the caller checks its sequence number (applyTurnEvent). */
 /** How an image the turn made is written into its text (lib/chat-turns/segment.ts). */
 const TURN_IMAGE =
   /!\[Generated image\]\(\/api\/chat\/threads\/[0-9a-f-]+\/images\/[0-9a-f-]+\)\s*/g;
 
+/** Apply one event's effect. Pure; the caller checks its sequence number (applyTurnEvent). */
 export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
   switch (event.type) {
     case "status": {
@@ -176,6 +232,66 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
         answerText: event.answerText,
         commentary: turn.commentary.filter((item) => item.step < event.step),
         toolActivity: turn.toolActivity.filter((item) => kept.has(item.id)),
+        // The step that read them runs again, and reads them again.
+        steers: turn.steers.map((item) =>
+          item.step !== undefined && item.step >= event.step
+            ? { id: item.id, text: item.text, state: "received" as const }
+            : item,
+        ),
+      };
+    }
+    case "steer": {
+      const { id, text, state, step } = event;
+      const known = turn.steers.find((item) => item.id === id);
+      if (known && state === "received") return turn;
+      const steer: TurnSteer = {
+        id,
+        text,
+        state,
+        ...(step === undefined ? {} : { step }),
+      };
+      return {
+        ...turn,
+        // The message took back everything that was still open (lib/chat-turns/inbox.ts).
+        ...(state === "received"
+          ? {
+              approvals: [],
+              questions: turn.questions.map((item) =>
+                item.blocking && item.answer === undefined
+                  ? { ...item, withdrawn: true as const }
+                  : item,
+              ),
+            }
+          : {}),
+        steers: known
+          ? turn.steers.map((item) => (item.id === id ? steer : item))
+          : [...turn.steers, steer],
+      };
+    }
+    case "question": {
+      const { question } = event;
+      const known = turn.questions.some((item) => item.id === question.id);
+      return {
+        ...turn,
+        questions: known
+          ? turn.questions.map((item) =>
+              item.id === question.id ? { ...item, ...question } : item,
+            )
+          : [...turn.questions, question],
+      };
+    }
+    case "approval": {
+      if (!event.effects?.length) return turn;
+      const done = new Map(
+        event.effects.map((effect) => [effect.operationId, effect]),
+      );
+      return {
+        ...turn,
+        approvals: turn.approvals.filter((item) => !done.has(item.operationId)),
+        effects: [
+          ...turn.effects.filter((item) => !done.has(item.operationId)),
+          ...event.effects,
+        ],
       };
     }
     case "tool": {
@@ -236,4 +352,27 @@ export type SettledTurn = {
   commentary: TurnCommentary[];
   /** "Keep working" on a reply that stopped at a limit: usable once, until it expires. */
   continuation?: { expiresAt: string; usedBy?: string };
+  /** What its owner added and answered while it worked, and what their approvals led to. A steer
+   * still `received` was not read before the reply ended. */
+  steers?: TurnSteer[];
+  questions?: OwnerQuestion[];
+  effects?: TurnEffect[];
+  /** The first answer claimed something SignLoop had not done, and was written again. */
+  revised?: true;
+};
+
+/** A message waiting for its own turn. `blocked` says why the first one has not been sent. */
+export type QueueBlock =
+  | "quota"
+  | "capacity"
+  | "closed"
+  | "handoff_off"
+  | "stopped"
+  | "invalid";
+export type QueuedMessage = {
+  id: string;
+  text: string;
+  files: ChatFileInfo[];
+  blocked?: QueueBlock;
+  retryAt?: string;
 };

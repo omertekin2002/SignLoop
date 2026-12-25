@@ -166,6 +166,13 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 | 4 | `TURN_LIMITS.flatStepsAfterNote` | further such steps before it must answer |
 | 3 | `TURN_LIMITS.identicalCalls` | the same call of one of SignLoop's own tools; the next is refused |
 | 40 | `TURN_LIMITS.segments` | requests and Workflow steps that may work on one turn |
+| 12 | `TURN_LIMITS.steers` | messages the owner may add to one reply |
+| 86,400,000 | `TURN_LIMITS.ownerWaitMs` | a request or question waits a day for the owner; then the turn ends with what it has |
+| 2 | `TURN_LIMITS.repairs` | times an answer that claims something SignLoop did not do is sent back |
+| 3 | `LONG_WORK.freeCalls` | with **Ask before long work** on: searches, reads, requests, images and files before a plan must be started |
+| 3 | `LONG_WORK.planItems` | with it on: a plan this long is shown to the owner at once |
+| 5 | `MAX_QUEUED` | messages waiting in one chat |
+| 120 | `QUEUE_RETRY_SECONDS` | a queued message that found no room, or turns closed, is tried again |
 | 3 | `TURN_LIMITS.faults` | lost hosts and abandoned steps in a row before the turn ends with what it has |
 | 604,800,000 | `TURN_LIMITS.continuationMs` | **Keep working** stays usable for 7 days |
 | 240 | `TURN_REPLAY.messages` | messages a resumed segment replays |

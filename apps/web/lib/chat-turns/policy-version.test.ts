@@ -13,14 +13,17 @@ import { generateTurnSegmentStream } from "../chat";
 import { chatSystemPrompt } from "../chat-context";
 import { chatGenerationOptions } from "../chat-generation-options";
 import { canonicalDigest } from "../chat-runs/store";
-import { TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
+import { askOwnerExtension } from "../turn-tools/ask-owner";
+import { PLAN_FIRST_ERROR } from "../turn-tools/long-work";
+import { addedPrompt } from "./inbox";
+import { LONG_WORK, TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import * as note from "./note";
 import { TURN_POLICY_VERSION } from "./policy-version";
 
-/** For TURN_POLICY_VERSION 1. After an intended change to these inputs, raise the version and update
+/** For TURN_POLICY_VERSION 2. After an intended change to these inputs, raise the version and update
  * this together. Saved tasks have their own pin (chat-runs/policy-version.test.ts). */
-const PINNED_TURN_POLICY_DIGEST = 
-  "b6d62a484434e9fb221bc8acf0715c99427bea0ef857a6cd3966c2870cde5afe";
+const PINNED_TURN_POLICY_DIGEST =
+  "48beccc2503ee6d053f52e414f4c9f49a967c4d7f8c4508a5d26d2729a993298";
 
 /** The instructions and tools the model is sent, for a chat with a document and images on. */
 async function sent() {
@@ -39,7 +42,7 @@ async function sent() {
         { role: "user", content: "Question" },
       ],
       chatGenerationOptions({
-        userId: "owner", temporary: false, focusContract: null, approvalSecret: null,
+        userId: "owner", temporary: false, focusContract: null, approvalSecret: "a-secret-of-at-least-32-characters!!",
         enableWebSearch: true, enableImageGeneration: true,
         documents: [{ id: "0f0e0d0c-0b0a-4908-8706-050403020100", name: "a.txt", mediaType: "text/plain", size: 1, text: "a" }] as never,
         plan: { threadId: "thread", plan: null },
@@ -47,6 +50,7 @@ async function sent() {
       {
         now: () => new Date("2026-12-24T00:00:00.000Z"),
         guardExtension: (extension) => extension,
+        extensions: [askOwnerExtension({ onQuestion: () => {} })],
         onFile: () => {},
         savePlan: async () => ({ status: "not_found" }),
         privatePlan: false,
@@ -61,17 +65,19 @@ async function sent() {
 }
 
 it("pins what a unified turn tells the model, its menu and its limits", async () => {
-  expect(TURN_POLICY_VERSION).toBe(1);
+  expect(TURN_POLICY_VERSION).toBe(2);
   const { instructions, tools } = await sent();
-  // No contract write, and nothing that finds more tools: approvals come with a later phase.
+  // Contract changes are always offered, and only ever proposed. Nothing finds more tools.
   expect(tools.map(({ name }) => name)).toEqual([
     "search_web", "read_url", "http_get", "list_contracts", "read_contract", "get_analysis",
-    "list_decisions", "get_notes", "compare_drafts", "read_file", "create_file", "update_plan",
-    "generate_image",
+    "list_decisions", "get_notes", "compare_drafts", "record_decision", "save_notes", "set_party",
+    "set_jurisdiction", "read_file", "create_file", "update_plan", "ask_owner", "generate_image",
   ]);
   expect(
     canonicalDigest({
-      instructions, tools, notes: { ...note }, limits: TURN_LIMITS, replay: TURN_REPLAY, wrapUp: WRAP_UP_AT,
+      instructions, tools, notes: { ...note, claimNote: note.claimNote(["gap"]), recap: note.recap("done") },
+      added: addedPrompt({ text: "words" }), planFirst: PLAN_FIRST_ERROR, longWork: LONG_WORK,
+      limits: TURN_LIMITS, replay: TURN_REPLAY, wrapUp: WRAP_UP_AT,
     }),
   ).toBe(PINNED_TURN_POLICY_DIGEST);
 });

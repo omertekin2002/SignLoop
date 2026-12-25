@@ -12,7 +12,7 @@ import { HEARTBEAT_MS, TURN_DISPATCH, TURN_FOLLOW } from "./limits";
 type Batch = {
   lastSeq: number;
   finished: boolean;
-  /** The turn waits, or its host is gone. */
+  /** The turn waits, for its owner or for something else, or its host is gone. */
   waiting: boolean;
   /** It waits for a slot, which other work is about to free. */
   soon: boolean;
@@ -44,7 +44,7 @@ export async function readTurnEvents(
   await ensureSchema();
   const { rows } = await sql.query<Batch>(
     `SELECT r.event_seq AS "lastSeq", r.completed_at IS NOT NULL AS finished,
-       r.status='waiting' OR s.abandoned AS waiting, s.abandoned,
+       r.status IN ('waiting','needs_input') OR s.abandoned AS waiting, s.abandoned,
        coalesce(r.wait_reason='capacity',false) AS soon, (${TURN_DUE}) AS due,
        (SELECT coalesce(jsonb_agg(e.body || jsonb_build_object('type', e.kind, 'seq', e.seq) ORDER BY e.seq), '[]')
         FROM (SELECT seq, kind, body FROM chat_turn_events WHERE run_id=r.id AND seq>$3 ORDER BY seq LIMIT $4) e) AS events

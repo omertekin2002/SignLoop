@@ -179,7 +179,7 @@ const workspace: AccountExportData = {
     { runId: "r1", id: "v1", fileId: "file1", revision: 1, filename: "table.txt", mediaType: "text/plain", sizeBytes: draftOne.length, digest: "1".repeat(64), published: false, createdAt: at },
     { runId: "r1", id: "v2", fileId: "file1", revision: 2, filename: "table.txt", mediaType: "text/plain", sizeBytes: draftTwo.length, digest: "2".repeat(64), published: true, createdAt: at },
   ],
-  settings: { primaryModel: null, personality: "bare-llm", updatedAt: at },
+  settings: { primaryModel: null, personality: "bare-llm", followUp: "steer", longWorkAsk: false, updatedAt: at },
 };
 
 function signedIn(data: AccountExportData) {
@@ -354,7 +354,9 @@ describe("GET /api/account/export", () => {
         ],
       },
     ]);
-    expect(json(entries, `${root}/settings.json`)).toEqual({ primaryModel: null, personality: "bare-llm", updatedAt: at });
+    expect(json(entries, `${root}/settings.json`)).toEqual({
+      primaryModel: null, personality: "bare-llm", followUp: "steer", longWorkAsk: false, updatedAt: at,
+    });
 
     expect(entries.get(`${root}/files/contracts/c1/lease.pdf`)!.equals(Buffer.from(contractPdf))).toBe(true);
     expect([...entries.get(`${root}/files/contracts/c1/_lease.pdf`)!]).toEqual([1]);

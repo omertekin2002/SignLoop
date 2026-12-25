@@ -11,6 +11,7 @@ import {
   withQuoteCheckEvidence,
 } from "@/lib/chat-reply-content";
 import { canWork, turnHandoffEnabled } from "@/lib/chat-runs/policy";
+import { sql } from "@vercel/postgres";
 import {
   foldTurnEvent,
   type TurnEventBody,
@@ -18,13 +19,19 @@ import {
 } from "@/lib/chat-turn-events";
 import type { GenerationMilestone } from "@/lib/generation-timings";
 import { resolvePrimaryModel } from "@/lib/llm-client";
+import { readActions } from "./approvals";
+import { commitmentGaps } from "./commitments";
 import type { TurnContext } from "./context";
 import { EventWriter } from "./event-log";
 import { rewindTo } from "./fold";
+import { readAdded } from "./inbox";
+import { claimNote, recap } from "./note";
 import {
   appendTurnEvents,
+  checkLease,
   checkpointTurn,
   isLeaseCurrent,
+  parkForOwner,
   parkTurn,
   releaseTurn,
   renewTurn,
@@ -32,13 +39,14 @@ import {
 } from "./lease";
 import { TURN_LEASE, TURN_LIMITS } from "./limits";
 import { savePlanUnderLease } from "./plan";
+import { continueAfterAnswer, recapNote, resolvePending } from "./resolve";
 import {
   ceilingReached,
   runSegment,
   type SegmentClock,
   type TurnSession,
 } from "./segment";
-import { settleTurn, type TurnReply } from "./settle";
+import { settleTurn, TurnUnreadError, type TurnReply } from "./settle";
 import { loadEnd, loadLiveTurn } from "./store";
 import { TurnFencedError, type TurnInput } from "./types";
 
@@ -50,12 +58,19 @@ export type HostOutcome =
   | "ended"
   | "waiting"
   | "lost"
+  /** It waits for its owner to answer what a step asked. */
+  | "asked"
   /** Handed over. In a Workflow run its next step goes on. */
   | "released"
   /** Handed over with a tool call that needs a function of its own. */
   | "deferred";
 
+/** Ends only the model call: the owner added a message while its answer was being written. */
+class TurnSteered extends Error {}
+
 const MAX_RETRY_WAIT_MS = 10_000;
+const UNMET =
+  "*SignLoop checked this reply: a change or file it mentions was not made. What was done is listed below it.*";
 const CUT_OFF =
   "The model stopped responding before this answer was finished. Ask again to go on from here.";
 const CONTRACT_GONE =
@@ -103,6 +118,7 @@ export async function runTurnHost(input: {
     onSynced: synced,
     onError: (error) => step.abort(error),
   });
+  let steerable = false;
   /** The step in progress has shown something that its checkpoint does not hold. */
   let unsaved = false;
   const emit = (event: TurnEventBody) => {
@@ -119,9 +135,17 @@ export async function runTurnHost(input: {
     watching = true;
     try {
       const renew = Date.now() - renewedAt >= TURN_LEASE.renewMs;
-      const held = renew ? await renewTurn(lease) : await isLeaseCurrent(lease);
-      if (!held) lost.abort(new TurnFencedError());
-      else if (renew) renewedAt = Date.now();
+      const inbox = renew ? await renewTurn(lease) : await checkLease(lease);
+      if (inbox === null) lost.abort(new TurnFencedError());
+      else {
+        if (renew) renewedAt = Date.now();
+        session.inbox = Math.max(session.inbox, inbox);
+        // The answer being written does not know the new message. A tool at work is left alone.
+        if (steerable && inbox > session.heard) {
+          steerable = false;
+          step.abort(new TurnSteered());
+        }
+      }
     } catch {
       // A failed read says nothing about the lease, until it must have run out.
       if (Date.now() - renewedAt >= TURN_LEASE.seconds * 1000)
@@ -154,11 +178,54 @@ export async function runTurnHost(input: {
     send(event);
   };
 
-  /** Publish the answer the last step saved. It needs no model, so a new host can do it too. */
-  const publish = async () => {
+  const parts = {
+    session,
+    writer,
+    emit,
+    checkpoint: async (write: Parameters<typeof checkpointTurn>[1]) => {
+      const saved = await checkpointTurn(lease, write);
+      renewedAt = Date.now();
+      unsaved = false;
+      return saved;
+    },
+  };
+
+  /** What the saved answer claims without a receipt, or left out. */
+  const findGaps = async () => {
+    const { work, turn } = session;
+    const added = work.consumedInbox ? await readAdded(lease.id, 0) : [];
+    return commitmentGaps({
+      requests: [request.text, ...added.map(({ text }) => text)],
+      answer: turn.answerText,
+      actions: work.batch ? await readActions(sql, lease.id) : [],
+      files: turn.files.length,
+      canWrite: Boolean(work.setup?.approvals),
+      first: work.repairs === 0,
+    });
+  };
+
+  /** Publish the answer the last step saved, or null when the turn has to go on first. It needs no
+   * model, so a new host can do it too. */
+  const publish = async (): Promise<HostOutcome | null> => {
+    if (!session.work.limited && session.inbox > session.work.consumedInbox) {
+      await continueAfterAnswer(parts, { type: "added" });
+      return null;
+    }
+    const gaps = await findGaps();
     const { work, turn, saved } = session;
+    const canRepair =
+      !work.limited &&
+      work.repairs < TURN_LIMITS.repairs &&
+      !ceilingReached(work, clock.activeEndsAt);
+    if (gaps.length && canRepair) {
+      await continueAfterAnswer(parts, { type: "repair", note: claimNote(gaps) });
+      return null;
+    }
+    const unmet = gaps.length > 0;
     const state = work.checkpoint!.state;
-    const text = turn.answerText.trim();
+    const text = [turn.answerText.trim(), unmet ? UNMET : ""]
+      .filter(Boolean)
+      .join("\n\n");
     const { provider, model } = work.checkpoint!;
     const { assistantMessage, quoteChecks } = await finishReplyContent({
       reply: {
@@ -191,16 +258,46 @@ export async function runTurnHost(input: {
     return settle(
       work.limited
         ? { status: "partial", reply, offer: true }
-        : { status: "completed", reply },
+        : { status: unmet ? "partial" : "completed", reply },
     );
   };
 
+  /** Requests sent at the start of a step that did not finish may have arrived. They stay with the
+   * saved step, where resolvePending finds them, and are not sent again. */
+  const reopen = () => {
+    if (!session.inFlight) return;
+    session.work = {
+      ...session.work,
+      checkpoint: { ...session.work.checkpoint!, pending: session.inFlight },
+    };
+    session.inFlight = null;
+    session.sending = [];
+  };
+  /** The owner added a message while the answer was written: it is a note now, and the step runs
+   * again with the message. */
+  const steer = async () => {
+    step = new AbortController();
+    emit({
+      type: "step",
+      step: session.work.checkpoint?.step ?? 0,
+      commentary: true,
+    });
+    unsaved = false;
+    session.work = {
+      ...session.work,
+      usage: {
+        ...session.work.usage,
+        modelCalls: session.work.usage.modelCalls + 1,
+      },
+    };
+  };
   /** Give up the step in progress: what it showed is taken back, and it may run again. */
   const giveUpStep = async () => {
     await writer.discard();
     step = new AbortController();
     unsaved = false;
     emit(rewindTo(session.work.checkpoint));
+    reopen();
     session.work = {
       ...session.work,
       faults: session.work.faults + 1,
@@ -209,6 +306,21 @@ export async function runTurnHost(input: {
         modelCalls: session.work.usage.modelCalls + 1,
       },
     };
+  };
+  /** Wait for the owner, or go on at once (null) when they have written meanwhile. */
+  const waitForOwner = async (): Promise<HostOutcome | null> => {
+    let parked = false;
+    let seq = 0;
+    await writer.commit(async (events) => {
+      const result = await parkForOwner(lease, session.work, events);
+      ({ parked, seq } = result);
+      session.inbox = result.inbox;
+      return seq;
+    });
+    if (!parked) return null;
+    emitLast({ type: "status", status: "needs_input", label: "Waiting for you" });
+    send({ type: "handoff", seq, status: "needs_input" });
+    return "asked";
   };
   const pause = async (reason: ChatPauseReason): Promise<HostOutcome> => {
     let seq = 0;
@@ -297,18 +409,39 @@ export async function runTurnHost(input: {
   };
 
   let context: TurnContext | undefined;
+  let recapped = false;
   try {
     for (;;) {
       // Outside the step's error handling: an answer that could not be published stays saved, and
       // the next host publishes it.
-      if (session.work.next === "publish") return await publish();
+      if (session.work.next === "publish")
+        try {
+          const outcome = await publish();
+          if (outcome) return outcome;
+        } catch (error) {
+          // The message is saved, and the answer has not been published: read it first.
+          if (!(error instanceof TurnUnreadError)) throw error;
+          session.inbox = error.inbox;
+          continue;
+        }
       try {
+        if ((await resolvePending({ ...parts, signal: lost.signal })) === "asks") {
+          const outcome = await waitForOwner();
+          if (outcome) return outcome;
+          continue;
+        }
         if (
           ceilingReached(session.work, clock.activeEndsAt) ||
           lease.segment >= TURN_LIMITS.segments
         )
           session.work = { ...session.work, limited: true };
         context ??= await input.loadContext();
+        // It began again from its question, but what its owner approved and answered still holds.
+        if (!session.work.checkpoint && lease.segment > 1 && !recapped) {
+          recapped = true;
+          const done = await recapNote(lease.id);
+          if (done) session.notes.push(recap(done));
+        }
         if (!session.turn.model)
           emit({
             type: "effort",
@@ -318,18 +451,13 @@ export async function runTurnHost(input: {
             by: request.level === "auto" ? "thread" : "owner",
           });
         const result = await runSegment({
-          session,
+          ...parts,
           context,
-          writer,
-          emit,
           clock,
           signal: AbortSignal.any([lost.signal, step.signal]),
           final: Boolean(session.work.limited),
-          checkpoint: async (write) => {
-            const seq = await checkpointTurn(lease, write);
-            renewedAt = Date.now();
-            unsaved = false;
-            return seq;
+          onSteerable: (now) => {
+            steerable = now;
           },
           ...(input.detached && turnHandoffEnabled(lease.userId)
             ? { detached: input.detached }
@@ -344,11 +472,18 @@ export async function runTurnHost(input: {
           session.work = { ...session.work, limited: true };
           continue;
         }
+        // resolvePending puts it to the owner, or finds that nothing is left to ask.
+        if (result.reason === "owner") continue;
         return await pause(result.reason);
       } catch (error) {
+        steerable = false;
         if (lost.signal.aborted || error instanceof TurnFencedError)
           return await reportLoss();
         if (session.work.next === "publish") continue;
+        if (step.signal.reason instanceof TurnSteered) {
+          await steer();
+          continue;
+        }
         const outcome = await onFailure(error);
         if (outcome) return outcome;
       }

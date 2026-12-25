@@ -161,3 +161,35 @@ export function describeTaskEffect(
     return "Outcome unknown. Check the destination before trying again.";
   return summary.slice(0, 500);
 }
+
+/** What a unified turn asks its owner to approve. Built on the server from the saved operation; the
+ * browser only sends back its id. Text a model wrote has its invisible characters spelled out. */
+export type TurnContractApproval = ContractTaskApproval & {
+  /** What the change replaces, as it is now. */
+  replaces?: string;
+};
+export type OutboundTurnApproval = TaskApprovalBase & {
+  kind: "outbound";
+  tool: "search_web" | "read_url" | "http_get" | "generate_image";
+  /** Exactly what would be sent. */
+  text: string;
+  destination: string;
+  reason: "private" | "address";
+};
+export type PlanTurnApproval = TaskApprovalBase & {
+  kind: "plan";
+  tool: "start_plan";
+  items: string[];
+};
+export type TurnApproval =
+  | TurnContractApproval
+  | OutboundTurnApproval
+  | PlanTurnApproval;
+
+/** One approved, declined or cancelled operation of a unified turn, in words. */
+export type TurnEffect = {
+  operationId: string;
+  tool: string;
+  state: "succeeded" | "failed" | "denied" | "unknown" | "obsolete";
+  summary: string;
+};

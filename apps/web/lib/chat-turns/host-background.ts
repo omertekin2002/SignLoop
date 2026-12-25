@@ -11,13 +11,13 @@ import {
 } from "./dispatch";
 import { runTurnHost, type HostOutcome } from "./host";
 import { claimTurn } from "./lease";
-import { LIVE_TURN_SQL, parseLiveTurn } from "./live";
 import { BACKGROUND_HOST, TURN_LEASE, TURN_LIMITS } from "./limits";
+import { afterTurn } from "./queue";
 import { workToResume } from "./resume";
 import { claimedTurnWork, type ClaimedTurn } from "./session";
 import { readTurnSettings } from "./settings";
 import { settleInTransaction } from "./settle";
-import { lockTurn } from "./store";
+import { lockTurn, readLocked } from "./store";
 import { TurnError, type TurnOwner } from "./types";
 
 // Runs one segment of a turn in a step of its Workflow run (workflows/chat-turn.ts). Nobody reads a
@@ -64,11 +64,7 @@ const claim = (
     const work = await workToResume(db, row);
     if (row.lost && work.faults >= TURN_LIMITS.faults) {
       // The same step has lost its host again and again, so another try would too.
-      const { rows } = await db.query<{ turn: unknown }>(
-        `SELECT ${LIVE_TURN_SQL} AS turn FROM chat_runs r WHERE r.id=$1`,
-        [row.id],
-      );
-      const turn = parseLiveTurn(rows[0]!.turn);
+      const turn = await readLocked(db, row.id);
       await settleInTransaction(db, row, {
         status: work.checkpoint || turn.answerText.trim() ? "partial" : "failed",
         cut: true,
@@ -121,7 +117,7 @@ export async function advanceTurn(
   if (claimed.kind === "held")
     return { state: "held", delayMs: (TURN_LEASE.seconds + 1) * 1000 };
   if (claimed.kind !== "claimed") {
-    if (claimed.kind === "ended") await wakeWaitingTurn(owner.userId);
+    if (claimed.kind === "ended") await afterTurn(owner);
     return { state: "done" };
   }
   const outcome: HostOutcome = await runTurnHost({
@@ -132,6 +128,7 @@ export async function advanceTurn(
   });
   if (outcome === "released") return { state: "advance" };
   if (outcome === "deferred") await dispatchTurn(worker.id);
+  else if (outcome === "ended") await afterTurn(owner);
   else await wakeWaitingTurn(owner.userId);
   return { state: "done" };
 }

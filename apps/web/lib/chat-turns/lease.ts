@@ -6,6 +6,7 @@ import {
   currentIdentity,
   enterWorkerScope,
   isWorkerFenced,
+  OWNER_CONTRACT,
 } from "@/lib/chat-runs/runtime-fence";
 import { runTransaction } from "@/lib/chat-runs/store";
 import { isFinished } from "@/lib/chat-runs/types";
@@ -14,6 +15,12 @@ import {
   type AdmissionRejection,
 } from "@/lib/inference-policy";
 import { ensureSchema } from "@/lib/server-db";
+import {
+  cancelOpenActions,
+  finishOutbound,
+  insertActions,
+  type NewAction,
+} from "./approvals";
 import type { StoredBody } from "./bodies";
 import { rewindTo } from "./fold";
 import {
@@ -22,6 +29,7 @@ import {
   TURN_ADMISSION,
   TURN_DISPATCH,
   TURN_LEASE,
+  TURN_LIMITS,
 } from "./limits";
 import { lockTurn } from "./store";
 import {
@@ -83,6 +91,19 @@ export type CheckpointWrite = {
   bodies: readonly StoredBody[];
   files: readonly GeneratedChatFile[];
   images: readonly { id: string; base64: string }[];
+  /** What the step asked its owner, saved with it. */
+  actions?: readonly NewAction[];
+  /** Approved requests whose results are in this step. */
+  sent?: readonly { id: string; ok: boolean }[];
+  /** The approved plan that starts with this checkpoint, whose work already says so. */
+  startPlan?: string;
+};
+/** What the turn's log and inbox had reached when the checkpoint was saved. */
+export type Saved = {
+  seq: number;
+  inbox: number;
+  /** False when a message withdrew the plan after its approval was read: it did not start. */
+  planStarted?: boolean;
 };
 
 /** A contract this turn read was deleted while it worked. */
@@ -100,18 +121,20 @@ export class TurnContractError extends Error {
 export async function checkpointTurn(
   lease: TurnLease,
   write: CheckpointWrite,
-): Promise<number> {
-  const { work, events, bodies, files, images } = write;
-  const save = async (db: Pick<VercelPoolClient, "query">) => {
-    const { rows } = await db.query<{ seq: number }>(
+): Promise<Saved> {
+  const { events, bodies, files, images, actions = [], sent = [], startPlan } = write;
+  let { work } = write;
+  const save = async (db: Pick<VercelPoolClient, "query">): Promise<Saved> => {
+    const { rows } = await db.query<Saved>(
       `WITH saved AS (UPDATE chat_runs r SET previous_work=work_json, event_seq=event_seq+$3::integer,
-           work_json=jsonb_set($5::jsonb,'{checkpoint,throughSeq}',to_jsonb(event_seq+$3::integer)), ${RENEW}
-         WHERE ${HELD} RETURNING r.id, r.event_seq, r.lease_generation),
+           work_json=jsonb_set($5::jsonb,'{checkpoint,throughSeq}',to_jsonb(event_seq+$3::integer)),
+           required_contract=greatest(required_contract,$7::integer), ${RENEW}
+         WHERE ${HELD} RETURNING r.id, r.event_seq, r.lease_generation, r.inbox_seq),
        bodies AS (INSERT INTO chat_turn_bodies(run_id,body,digest)
          SELECT saved.id, b.body, b.digest FROM saved, jsonb_to_recordset($6::jsonb) AS b(body text,digest text)
          ON CONFLICT (run_id,digest) DO NOTHING),
        events AS (${INSERT_EVENTS("$3", "$4")})
-       SELECT event_seq AS seq FROM saved`,
+       SELECT event_seq AS seq, inbox_seq AS inbox FROM saved`,
       [
         lease.id,
         lease.generation,
@@ -119,12 +142,20 @@ export async function checkpointTurn(
         JSON.stringify(events),
         JSON.stringify(work),
         JSON.stringify(bodies),
+        work.checkpoint?.pending || work.checkpoint?.deferred ? OWNER_CONTRACT : 0,
       ],
     );
     if (!rows[0]) throw new TurnFencedError();
-    return rows[0].seq;
+    return rows[0];
   };
-  if (!work.contracts.length && !files.length && !images.length)
+  if (
+    !work.contracts.length &&
+    !files.length &&
+    !images.length &&
+    !actions.length &&
+    !sent.length &&
+    !startPlan
+  )
     return save(sql);
   return runTransaction(async (db) => {
     // Contract deletion holds this row for update, so it either sees these contract ids on the run,
@@ -139,7 +170,22 @@ export async function checkpointTurn(
       );
       if (rows[0]!.n !== work.contracts.length) throw new TurnContractError();
     }
-    const seq = await save(db);
+    let planStarted: boolean | undefined;
+    if (startPlan) {
+      // Together with the checkpoint: until a host has saved that it started, a message can still
+      // withdraw it.
+      await lockHeldTurn(db, lease);
+      const { rowCount } = await db.query(
+        `UPDATE chat_run_actions SET state='succeeded',updated_at=clock_timestamp()
+         WHERE run_id=$1 AND id=$2 AND state='pending' AND approved`,
+        [lease.id, startPlan],
+      );
+      planStarted = Boolean(rowCount);
+      if (!planStarted) work = { ...work, longWork: { ...work.longWork, started: false } };
+    }
+    const saved = await save(db);
+    await insertActions(db, lease.id, actions);
+    await finishOutbound(db, lease.id, sent);
     for (const image of images)
       await db.query(
         "INSERT INTO chat_attachments(id,thread_id,image_data) VALUES ($1,$2,decode($3,'base64'))",
@@ -150,26 +196,30 @@ export async function checkpointTurn(
         "INSERT INTO chat_files(id,thread_id,filename,media_type,file_data,text_content) VALUES ($1,$2,$3,$4,decode($5,'base64'),$6)",
         [file.id, lease.threadId, file.name, file.mediaType, file.data, file.text],
       );
-    return seq;
+    return { ...saved, planStarted };
   });
 }
 
-export async function isLeaseCurrent(lease: TurnLease): Promise<boolean> {
+/** How many messages the owner has added, or null once the lease is lost. */
+export async function checkLease(lease: TurnLease): Promise<number | null> {
   await ensureSchema();
-  const { rowCount } = await sql.query(
-    `SELECT 1 FROM chat_runs r WHERE ${HELD}`,
+  const { rows } = await sql.query<{ inbox: number }>(
+    `SELECT r.inbox_seq AS inbox FROM chat_runs r WHERE ${HELD}`,
     [lease.id, lease.generation],
   );
-  return Boolean(rowCount);
+  return rows[0]?.inbox ?? null;
 }
 
-/** False once the lease is lost. A lease that ran out is never revived. */
-export async function renewTurn(lease: TurnLease): Promise<boolean> {
-  const { rowCount } = await sql.query(
-    `UPDATE chat_runs r SET ${RENEW} WHERE ${HELD}`,
+export const isLeaseCurrent = async (lease: TurnLease): Promise<boolean> =>
+  (await checkLease(lease)) !== null;
+
+/** As checkLease, and holds the turn for longer. A lease that ran out is never revived. */
+export async function renewTurn(lease: TurnLease): Promise<number | null> {
+  const { rows } = await sql.query<{ inbox: number }>(
+    `UPDATE chat_runs r SET ${RENEW} WHERE ${HELD} RETURNING r.inbox_seq AS inbox`,
     [lease.id, lease.generation],
   );
-  return Boolean(rowCount);
+  return rows[0]?.inbox ?? null;
 }
 
 export async function closeAttempt(
@@ -245,6 +295,68 @@ export async function parkTurn(
     await closeAttempt(db, row, "saved", work.usage);
     return waitLocked(db, row, work, { reason: "handoff_off" }, events);
   });
+}
+
+/**
+ * The host stops until its owner has answered what the last step asked. The clock stops, and the
+ * lease and the slot are free. Not parked when a message arrived meanwhile: it cancels the requests,
+ * so the host goes on and reads it.
+ */
+export async function parkForOwner(
+  lease: TurnLease,
+  work: TurnWork,
+  events: readonly TurnEventBody[],
+): Promise<{ parked: boolean; seq: number; inbox: number }> {
+  return runTransaction(async (db) => {
+    const row = await lockHeldTurn(db, lease);
+    if (row.inboxSeq !== work.consumedInbox) {
+      // The message came before these requests were saved, so it did not cancel them itself.
+      await cancelOpenActions(db, row.id);
+      return {
+        parked: false,
+        inbox: row.inboxSeq,
+        seq: events.length ? await appendLocked(db, row.id, events) : row.lastSeq,
+      };
+    }
+    await closeAttempt(db, row, "saved", work.usage);
+    await db.query(
+      `UPDATE chat_runs SET status='needs_input',frozen_at=clock_timestamp(),
+         next_wake_at=clock_timestamp()+$3::bigint*interval '1 millisecond',
+         recover_at=clock_timestamp()+$3::bigint*interval '1 millisecond',
+         delivery_until=NULL,delivery_attempts=0,lease_until=NULL,slot_token=NULL,work_json=$2,
+         state_version=state_version+1,last_message='Waiting for you' WHERE id=$1`,
+      [row.id, JSON.stringify(work), TURN_LIMITS.ownerWaitMs],
+    );
+    return {
+      parked: true,
+      inbox: row.inboxSeq,
+      seq: await appendLocked(db, row.id, [
+        ...events,
+        { type: "status", status: "needs_input", label: "Waiting for you" },
+      ]),
+    };
+  });
+}
+
+/**
+ * The owner has answered, or added a message: the turn is due now, for this request or for a
+ * background host. Its clock goes on when one of them takes it.
+ */
+export async function wakeForOwner(
+  db: VercelPoolClient,
+  row: TurnRow,
+  background: boolean,
+) {
+  // A lease that ended just now, as after a handover, because the clock stops where a lease does.
+  await db.query(
+    `UPDATE chat_runs SET status='working',wait_reason=NULL,
+       deadline_at=deadline_at+(clock_timestamp()-frozen_at),frozen_at=NULL,
+       host=CASE WHEN $2 THEN 'background' ELSE 'request' END,lease_until=clock_timestamp(),
+       slot_token=gen_random_uuid(),next_wake_at=clock_timestamp(),recover_at=clock_timestamp(),
+       delivery_until=NULL,delivery_attempts=0,state_version=state_version+1,last_message='Working'
+     WHERE id=$1 AND status='needs_input'`,
+    [row.id, background],
+  );
 }
 
 /**

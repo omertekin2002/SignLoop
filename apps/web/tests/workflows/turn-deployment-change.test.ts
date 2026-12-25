@@ -1,7 +1,8 @@
 import { database, db, setupTaskDatabase } from "../../lib/chat-runs/test-database";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, expect, it } from "vitest";
+import { createContractForUser } from "../../lib/server-db";
 import {
   charges,
   expireLease,
@@ -81,6 +82,53 @@ database("a deployment change in the middle of a turn", () => {
     const { rows: ends } = await db().query("SELECT 1 FROM chat_turn_events WHERE run_id=$1 AND kind='done'", [id]);
     expect(ends).toHaveLength(1);
     expect(await charges(turns.owner.userId)).toBe(1);
+    expect([...old.leaked(), ...next.leaked()]).toEqual([]);
+  }, 180_000);
+
+  it("does not repeat an approved change when its deployment is replaced right after it", async () => {
+    const turns = await startTurnApps();
+    apps = turns;
+    const { id: contractId } = await createContractForUser({ userId: turns.owner.userId, title: "Lease" });
+    await db().query("UPDATE contracts SET text_content='The rent is due monthly.' WHERE id=$1", [contractId]);
+    const notes = async () =>
+      (await db().query("SELECT open_questions, created_at, updated_at FROM contract_notes WHERE contract_id=$1", [contractId])).rows;
+    const token = "APPROVED-" + randomUUID();
+    const input = { contractId, acceptanceReasons: "", openQuestions: "Who pays?", expectedUpdatedAt: null };
+    await turns.register({
+      token,
+      script: { kind: "hold", at: "answer", steps: [{ calls: [{ name: "save_notes", input }] }], answer: "The note is there." },
+    });
+    const env = { CHAT_TOOL_APPROVAL_SECRET: randomBytes(32).toString("hex") };
+    const old = await turns.launch("dpl_old", env);
+    const { id } = await turns.ask(old, `Note who pays. ${token}`);
+    await until(async () => (await turnState(id)).status === "needs_input", "the request for approval");
+    expect(await notes()).toEqual([]);
+    const { rows: [action] } = await db().query<{ id: string }>("SELECT id FROM chat_run_actions WHERE run_id=$1", [id]);
+    const answer = { commandId: randomUUID(), command: { type: "approval", operationId: action!.id, approved: true } };
+    const resumed = await turns.request(old, `/api/chat/runs/${id}/commands`, answer);
+    expect(resumed.status).toBe(200);
+    // The change is made, and the old deployment waits for the model's last words.
+    await turns.heldStep(token);
+    const saved = await notes();
+    expect(saved).toHaveLength(1);
+
+    const next = await turns.launch("dpl_new", env);
+    old.freeze();
+    // Fencing ends the lease of the request the frozen process was serving, and sweeps.
+    expect(await next.controls({ fence: "dpl_old" })).toMatchObject({ status: 200, body: { released: { leasesEnded: 1 } } });
+    await until(async () => turns.steps(token).length === 3, "the new deployment's segment");
+    // The answer sent again, now to the new deployment.
+    expect((await turns.request(next, `/api/chat/runs/${id}/commands`, answer)).status).toBe(200);
+    await turns.release(token);
+    old.resume();
+    await until(async () => (await turnState(id)).ended, "the turn to end");
+    await delay(4_000);
+    expect(await notes()).toEqual(saved);
+    const { rows } = await db().query("SELECT state, approved FROM chat_run_actions WHERE run_id=$1", [id]);
+    expect(rows).toEqual([{ state: "succeeded", approved: true }]);
+    const messages = await savedReply(turns.owner.threadId);
+    expect(messages.map(({ content }) => content)).toEqual([`Note who pays. ${token}`, "The note is there."]);
+    expect((messages[1]!.metadata as unknown as { turn: { effects: object[] } }).turn.effects).toMatchObject([{ state: "succeeded" }]);
     expect([...old.leaked(), ...next.leaked()]).toEqual([]);
   }, 180_000);
 });

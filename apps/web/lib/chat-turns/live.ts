@@ -2,6 +2,7 @@ import type { LiveTurn, TurnEvent } from "@/lib/chat-turn-events";
 import { turnHandoffEnabled } from "@/lib/chat-runs/policy";
 import { foldLiveTurn } from "./fold";
 import { TURN_LIMITS } from "./limits";
+import { OWNER_ITEMS_SQL, parseOwnerItems } from "./owner-items";
 
 // The one snapshot a viewer sees of a turn that has not ended. Imports no database code, because
 // lib/server-db.ts reads it with the rest of a chat.
@@ -22,24 +23,35 @@ export const LIVE_TURN_SQL = `jsonb_build_object(
   'activeMs', ${ACTIVE_MS}, 'leaseLive', coalesce(r.lease_until > clock_timestamp(), false),
   'waitReason', r.wait_reason,
   'resumeAt', CASE WHEN r.wait_reason='allowance' AND isfinite(r.next_wake_at) THEN r.next_wake_at END,
+  'owner', ${OWNER_ITEMS_SQL},
   'ownerId', (SELECT user_id FROM chat_threads WHERE id=r.thread_id),
   'checkpoint', CASE WHEN jsonb_typeof(r.work_json->'checkpoint')='object'
-    THEN (r.work_json->'checkpoint') - 'steps' - 'state' END,
+    THEN (r.work_json->'checkpoint') - 'steps' - 'state' - 'pending' - 'deferred' END,
   'events', (SELECT coalesce(jsonb_agg(e.body || jsonb_build_object('type', e.kind, 'seq', e.seq) ORDER BY e.seq), '[]')
     FROM chat_turn_events e WHERE e.run_id=r.id
       AND e.seq > coalesce((r.work_json#>>'{checkpoint,throughSeq}')::integer, 0)))`;
 
-type LiveTurnRow = Omit<Parameters<typeof foldLiveTurn>[0], "recovers"> & {
+type LiveTurnRow = Omit<
+  Parameters<typeof foldLiveTurn>[0],
+  "recovers" | "owner"
+> & {
+  owner: unknown;
   ownerId: string;
   lastSeq: number;
   events: TurnEvent[];
 };
 
 export function parseLiveTurn(value: unknown): LiveTurn {
-  const { events, lastSeq, level, ownerId, ...row } = value as LiveTurnRow;
+  const { events, lastSeq, level, owner, ownerId, ...row } =
+    value as LiveTurnRow;
   return {
     ...foldLiveTurn(
-      { ...row, level: level ?? "instant", recovers: turnHandoffEnabled(ownerId) },
+      {
+        ...row,
+        level: level ?? "instant",
+        owner: parseOwnerItems(owner),
+        recovers: turnHandoffEnabled(ownerId),
+      },
       events,
     ),
     lastSeq,

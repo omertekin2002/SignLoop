@@ -90,22 +90,24 @@ vi.mock("@/lib/chat-turns/context", () => ({
   loadTurnContext: async () => ({
     messages: [{ role: "user", content: "Write a haiku." }],
     documents: [],
-    setup: { personality: "default", primaryModel: null, imageInput: false, images: false, plan: null, focus: null, privateThread: false },
+    setup: { personality: "default", primaryModel: null, imageInput: false, images: false, plan: null, focus: null, privateThread: false, approvals: false, longWorkAsk: false },
   }),
 }));
 vi.mock("@/lib/chat-turns/lease", () => {
   let seq = 1;
   return {
     appendTurnEvents: async () => ++seq,
-    checkpointTurn: async () => ++seq,
+    checkpointTurn: async () => ({ seq: ++seq, inbox: 0 }),
+    checkLease: async () => 0,
     isLeaseCurrent: async () => true,
-    renewTurn: async () => true,
+    renewTurn: async () => 0,
     TurnContractError: class extends Error {},
   };
 });
 vi.mock("@/lib/chat-turns/settle", () => ({
   settleTurn: async () => ({ message: { id: "reply" }, seq: 99 }),
   pruneTurnEvents: async () => {},
+  TurnUnreadError: class extends Error {},
 }));
 vi.mock("@/lib/chat-runs/dispatch", () => ({ dispatchTask }));
 

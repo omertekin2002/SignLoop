@@ -1,6 +1,7 @@
 import { sql } from "@vercel/postgres";
 import type { ChatDocument } from "@/lib/chat-files-shared";
 import type { ChatMessage } from "@/lib/chat";
+import { chatToolApprovalSecret } from "@/lib/chat-engine-config";
 import {
   chatSystemPrompt,
   loadContextFiles,
@@ -15,7 +16,9 @@ import {
   getChatThreadFocusForUser,
   getChatThreadPlanForUser,
   getRecentChatMessagesForThreadForUser,
+  type ChatMessageRecord,
 } from "@/lib/server-db";
+import { addedPrompt } from "./inbox";
 import { TURN_NOTE } from "./note";
 import type { TurnInput, TurnOwner, TurnSetup } from "./types";
 
@@ -31,7 +34,7 @@ export type TurnContext = {
 /** Settings and models as the request found them; a resumed turn keeps its first segment's. */
 export type TurnSettings = Pick<
   TurnSetup,
-  "personality" | "primaryModel" | "imageInput" | "images"
+  "personality" | "primaryModel" | "imageInput" | "images" | "longWorkAsk"
 >;
 
 /** Whether an uploaded file or a contract has reached this chat, the question included. */
@@ -62,7 +65,28 @@ async function newSetup(
     focus: focus?.contract ?? null,
     plan: plan ?? null,
     privateThread,
+    approvals: chatToolApprovalSecret() !== null,
   };
+}
+
+/** What the owner added or answered while an earlier reply was worked on, before that reply. A
+ * question is the assistant's: an address in it must not count as one the owner gave. */
+function ownerWords({ turn }: ChatMessageRecord): ChatMessage[] {
+  return [
+    ...(turn?.questions ?? []).flatMap(({ text, answer }): ChatMessage[] =>
+      answer
+        ? [
+            { role: "assistant", content: text },
+            { role: "user", content: answer },
+          ]
+        : [],
+    ),
+    ...(turn?.steers ?? []).flatMap((item): ChatMessage[] =>
+      item.state === "applied"
+        ? [{ role: "user", content: addedPrompt(item) }]
+        : [],
+    ),
+  ];
 }
 
 export async function loadTurnContext(
@@ -90,7 +114,10 @@ export async function loadTurnContext(
   };
   const conversation = [
     ...boundCanonicalChatHistory(
-      earlier.map(toEarlierHistoryMessage),
+      earlier.flatMap((message) => [
+        ...ownerWords(message),
+        toEarlierHistoryMessage(message),
+      ]),
       question.content.length,
     ),
     question,

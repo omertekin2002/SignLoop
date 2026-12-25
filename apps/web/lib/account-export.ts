@@ -16,7 +16,7 @@ export function exportFileName(exportedAt: Date): string {
   return `${EXPORT_ROOT}-${exportedAt.toISOString().slice(0, 10)}.zip`;
 }
 
-function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurns: boolean): string {
+function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurns: boolean, hasQueue: boolean): string {
   const lines = [
     "SignLoop data export",
     `Exported: ${exportedAt.toISOString()}`,
@@ -56,11 +56,20 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurn
           '                 "turns" lists the replies a chat worked on: how each ended, when, and at',
           "                 which thinking levels. Their text is in the messages. A reply still in",
           '                 progress has a "path" to live-reply.json with what it had written.',
+          '                 "addedMessages" are what you wrote while it worked, "questions" what it',
+          '                 asked you and your answers, and "approvals" the exact changes and',
+          "                 requests it asked you to approve, with your decision and its time.",
+        ]
+      : []),
+    ...(hasQueue
+      ? [
+          '                 "queued" has a "path" to queued.json: messages you lined up that had',
+          "                 not been sent yet.",
         ]
       : []),
     "calendar.json    Your connected Google Calendar account and permission, if present.",
     "                 Credentials and sign-in details are excluded.",
-    "settings.json    Your model and personality settings (null if you never changed them).",
+    "settings.json    Your model, personality and chat settings (null if you never changed them).",
     "",
     "files/contracts/<contract id>/   Original contract uploads.",
     "files/projects/<project id>/     Original project reference documents.",
@@ -164,6 +173,7 @@ export function createAccountExport(input: {
   const chatImages = groupBy(data.chatImages, "threadId");
   const runs = groupBy(data.chatRuns, "threadId");
   const turns = groupBy(data.chatTurns ?? [], "threadId");
+  const queue = groupBy(data.chatQueue ?? [], "threadId");
   const instructions = groupBy(data.chatRunInstructions, "runId");
   const progress = groupBy(data.chatRunProgress, "runId");
   const actions = groupBy(data.chatRunActions, "runId");
@@ -201,6 +211,15 @@ export function createAccountExport(input: {
                 }
               : {}),
           })),
+        }
+      : {}),
+    ...(queue.has(thread.id)
+      ? {
+          queued: {
+            path: archive.addFile(["files", "chats", thread.id], "queued.json", async () =>
+              Buffer.from(JSON.stringify(queue.get(thread.id), null, 2)),
+            ),
+          },
         }
       : {}),
     tasks: (runs.get(thread.id) ?? []).map(({ requestText, requestFiles, ...run }) => ({
@@ -260,6 +279,6 @@ export function createAccountExport(input: {
       ...(data.calendarConnection ? { "calendar.json": data.calendarConnection } : {}),
       "settings.json": data.settings,
     },
-    readme: (missing) => readme(exportedAt, missing, unlinked, Boolean(data.chatTurns?.length)),
+    readme: (missing) => readme(exportedAt, missing, unlinked, Boolean(data.chatTurns?.length), Boolean(data.chatQueue?.length)),
   });
 }

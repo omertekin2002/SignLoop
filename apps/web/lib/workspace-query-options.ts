@@ -131,6 +131,8 @@ export type ChatThreadDetail = {
   focus?: ChatThreadFocus | null;
   /** The assistant's working checklist for this chat; absent from detail cached before it loads. */
   plan?: import("@/lib/chat-plan").ChatPlan | null;
+  /** Messages waiting for a reply of their own, in order. */
+  queue?: import("@/lib/chat-turn-events").QueuedMessage[];
 };
 
 // Inherit freshness/retry policy from the identity-scoped QueryClient for both

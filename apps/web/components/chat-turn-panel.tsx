@@ -44,8 +44,11 @@ import {
   TurnActionsContext,
   type TurnActions,
 } from "@/components/chat-turn-activity";
+import { ChatQueue } from "@/components/chat-queue";
+import { REQUEST_HEADING } from "@/components/chat-turn-owner";
 import {
   TurnComposer,
+  type AddMode,
   type ComposerProblem,
 } from "@/components/chat-turn-composer";
 import { ChatTaskCard } from "@/components/chat-task-card";
@@ -61,6 +64,7 @@ import {
   type ChatApiStreamSnapshot,
 } from "@/lib/chat-api-response";
 import { chatAttachmentAdapter, uploadChatFile } from "@/lib/chat-files-client";
+import { isContractWriteToolName } from "@/lib/chat-approval";
 import { isChatImage } from "@/lib/chat-files-constants";
 import {
   ATTACHMENT_UPLOAD_CONCURRENCY,
@@ -71,21 +75,29 @@ import { chatRequestFailure } from "@/lib/chat-request-error";
 import {
   openedTurn,
   openReply,
+  sendQueueCommand,
   sendTurn,
   sendTurnCommand,
   TurnRequestError,
-  type TurnCommandType,
+  type QueueCommandBody,
+  type TurnCommandBody,
   type TurnReplyStream,
 } from "@/lib/chat-turn-client";
 import {
   AUTO_WAIT_ANNOUNCEMENT,
   needsContinue,
   liveTurnView,
+  needsAnnouncement,
   pendingTurnView,
   PHASE_ANNOUNCEMENTS,
   turnPhase,
   type TurnView,
 } from "@/lib/chat-turn-view";
+import {
+  openQuestion,
+  openRequest,
+  type QueuedMessage,
+} from "@/lib/chat-turn-events";
 import { contractChatDraft } from "@/lib/clarify-ask";
 import { invalidateAfterWrite } from "@/lib/invalidate-after-write";
 import { composerUsageNote, syncUsage, useUsage } from "@/lib/usage-client";
@@ -135,6 +147,17 @@ const LOST_SEND: ComposerProblem = {
 };
 const TITLE_REFRESH_MS = 5_000;
 const DOUBLE_CLICK_MS = 600;
+/** After a reply ended: how often, and how long, the page looks for the next message's reply. */
+const NEXT_LOOK_MS = 700;
+const NEXT_LOOKS = 8;
+/** The longest message that can join or follow a reply (lib/chat-turns/inbox.ts). */
+const MAX_ADDED_CHARACTERS = 8_000;
+
+const REVIEW_TEXT = {
+  question: "SignLoop has a question for you",
+  approval: "Waiting for your approval",
+  plan: "Waiting for you to start the plan",
+} as const;
 
 /** Keep older pages the reader has loaded when the chat's latest messages are read again. */
 export function mergeThread(previous: unknown, next: unknown): ChatThreadDetail {
@@ -251,6 +274,10 @@ export function ChatTurnPanel({
     useState<ChatApprovalContextValue["busyApproval"]>(null);
   const [errorApproval, setErrorApproval] =
     useState<ChatApprovalContextValue["errorApproval"]>(null);
+  const [ownerRequest, setRequest] = useState<TurnActions["request"]>(null);
+  /** What the owner's next message changes in the plan of this turn. */
+  const [planChange, setPlanChange] = useState<string | null>(null);
+  const [queueBusy, setQueueBusy] = useState<string | null>(null);
   const [busyContinue, setBusyContinue] = useState(false);
   const [continueError, setContinueError] = useState<string | null>(null);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
@@ -284,6 +311,28 @@ export function ChatTurnPanel({
       ).catch(() => {}),
     [queryClient],
   );
+  /** An approved change may be on screen elsewhere in the app. */
+  const refreshContracts = useCallback(
+    (id: string) => {
+      const chat = queryClient.getQueryData<ChatThreadDetail>(["chat-thread", id]);
+      const effects = [
+        ...(chat?.messages.at(-1)?.turn?.effects ?? []),
+        ...(chat?.liveTurn?.effects ?? []),
+      ];
+      if (!effects.some(({ tool, state }) => state === "succeeded" && isContractWriteToolName(tool)))
+        return;
+      void invalidateAfterWrite(
+        queryClient,
+        ["contracts"],
+        ["contract"],
+        ["clarify-decisions"],
+        ["contract-notes"],
+      );
+    },
+    [queryClient],
+  );
+  /** Chats whose reply ended while this page showed them. */
+  const ended = useRef(new Set<string>());
   const onEnded = useCallback(
     (id: string) => {
       // What was refused only because of this reply can be sent now.
@@ -293,8 +342,15 @@ export function ChatTurnPanel({
       announceTurnChange(id);
       // The first reply's chat gets a better title a little later.
       setTimeout(refreshList, TITLE_REFRESH_MS);
+      refreshContracts(id);
+      ended.current.add(id);
     },
-    [queryClient, refreshList],
+    [queryClient, refreshContracts, refreshList],
+  );
+  const onQueue = useCallback(
+    (id: string) =>
+      void queryClient.invalidateQueries({ queryKey: ["chat-thread", id] }),
+    [queryClient],
   );
   const live = useChatTurn({
     threadId,
@@ -303,6 +359,7 @@ export function ChatTurnPanel({
     active,
     load,
     onEnded,
+    onQueue,
   });
   useTurnChanges((id) => {
     if (id === threadId && !live.streaming)
@@ -336,6 +393,8 @@ export function ChatTurnPanel({
   const uncertain = useRef<{ key: string; turnId: string } | null>(null);
   const commandIds = useRef(new Map<string, string>());
   const commandedAt = useRef(new Map<string, number>());
+  const adding = useRef(false);
+  const looking = useRef<string | null>(null);
 
   // A request-bound reply belongs to the page that reads it, so leaving ends it, as it always did.
   const endRequestReply = useCallback(() => {
@@ -353,6 +412,9 @@ export function ChatTurnPanel({
     setContinueError(null);
     setStopping(false);
     setUnsaved(false);
+    setRequest(null);
+    setPlanChange(null);
+    setQueueBusy(null);
   }, [endRequestReply, threadId]);
   useEffect(() => endRequestReply, [endRequestReply]);
 
@@ -456,6 +518,15 @@ export function ChatTurnPanel({
     } else returned.set(sent.threadId ?? NEW_CHAT, { draft, problem: why });
   };
 
+  /** Read the chat after the server confirmed a change. The change stands when this fails, so it must
+   * not look refused; following the reply reads the chat again. */
+  const loadAfter = async (id: string) => {
+    await load(id).catch(() => {
+      void queryClient.invalidateQueries({ queryKey: ["chat-thread", id] });
+      if (isHere(id) && !live.streaming) live.refresh();
+    });
+  };
+
   /** Show a turn this page's request opened, and follow it while its chat stays on screen. */
   const followOpened = async (
     id: string,
@@ -469,7 +540,7 @@ export function ChatTurnPanel({
     // A repeat of a request the server already had: the chat itself says how it stands.
     if (!question && !opening.liveTurn) {
       controller.abort();
-      await load(id);
+      await loadAfter(id);
       return;
     }
     const turn = openedTurn(opening, question?.id ?? "");
@@ -566,6 +637,16 @@ export function ChatTurnPanel({
     return payload.data.id;
   };
 
+  /** The ids of these files in the chat, each uploaded once however often its message is sent. */
+  const uploadAll = (id: string, files: readonly File[], signal: AbortSignal) =>
+    mapWithConcurrency([...files], ATTACHMENT_UPLOAD_CONCURRENCY, async (file) => {
+      const known = uploads.current.get(file);
+      if (known?.threadId === id) return known.id;
+      const { id: fileId } = await uploadChatFile(file, id, signal);
+      uploads.current.set(file, { threadId: id, id: fileId });
+      return fileId;
+    });
+
   /** After a lost answer: whether the server has this turn, live or saved. */
   const holdsTurn = (found: ChatThreadDetail | null, turnId: string) =>
     found?.liveTurn?.turnId === turnId ||
@@ -632,17 +713,7 @@ export function ChatTurnPanel({
         }
         refreshList();
       }
-      const fileIds = await mapWithConcurrency(
-        question.files,
-        ATTACHMENT_UPLOAD_CONCURRENCY,
-        async (file) => {
-          const known = uploads.current.get(file);
-          if (known?.threadId === id) return known.id;
-          const { id: fileId } = await uploadChatFile(file, id, signal);
-          uploads.current.set(file, { threadId: id, id: fileId });
-          return fileId;
-        },
-      );
+      const fileIds = await uploadAll(id, question.files, signal);
       const ids = [...(question.saved ?? []).map((file) => file.id), ...fileIds];
       const key = JSON.stringify([id, sent.text, ids]);
       turnId =
@@ -702,7 +773,13 @@ export function ChatTurnPanel({
         // Another tab or device started a reply here: show it.
         if (error.failure.status === 409 && sent.threadId)
           void load(sent.threadId).catch(() => {});
-        returnDraft(draft, error.failure);
+        const line =
+          error.failure.code === "queued" && sent.threadId && draft.text
+            ? { type: "queue" as const, text: draft.text, files: [...(await uploadAll(sent.threadId, question.files, signal))] }
+            : null;
+        // Another device put a message in line first, so this one goes behind it.
+        const why = line ? await changeQueue(sent.threadId!, line) : error.failure;
+        if (why) returnDraft(draft, why);
       } else if (own.phase === "preparing") {
         returnDraft(
           draft,
@@ -822,8 +899,167 @@ export function ChatTurnPanel({
     }
   };
 
+  /** The next thing that waits for the owner, or the composer when nothing does any more. */
+  const focusNextRequest = () => {
+    // The card that was answered is still on screen until the page has rendered again.
+    setTimeout(() => {
+      const next = document.querySelector<HTMLElement>(REQUEST_HEADING);
+      if (next) next.focus();
+      else inputRef.current?.focus();
+    }, 0);
+  };
+  const review = () => {
+    const next = document.querySelector<HTMLElement>(REQUEST_HEADING);
+    next?.scrollIntoView({ block: "center" });
+    next?.focus({ preventScroll: true });
+  };
+
+  /**
+   * Send what the owner said to the live reply. When that lets it go on, this request answers with
+   * the rest of it. Throws a TurnRequestError when it was refused.
+   */
+  const say = async (id: string, runId: string, body: TurnCommandBody) => {
+    // An answer that got lost on the way is sent again under the same id.
+    const key = JSON.stringify([runId, body]);
+    const commandId = commandIds.current.get(key) ?? crypto.randomUUID();
+    commandIds.current.set(key, commandId);
+    const controller = new AbortController();
+    try {
+      const result = await sendTurnCommand(runId, body, commandId, controller.signal);
+      commandIds.current.delete(key);
+      if (result.kind === "turn") await followOpened(id, result, controller);
+      else {
+        // The reply this page is reading does not say what reached it meanwhile.
+        if (body.type === "steer" && result.added && isHere(id))
+          live.note({ type: "steer", id: result.added, text: body.text, state: "received" });
+        await loadAfter(id);
+        if (isHere(id) && !live.streaming) live.refresh();
+      }
+      announceTurnChange(id);
+    } catch (error) {
+      if (error instanceof TurnRequestError && error.failure.status < 500) {
+        commandIds.current.delete(key);
+        // Answered elsewhere, or the reply has moved on: show how it stands.
+        void load(id).then(() => isHere(id) && live.refresh()).catch(() => {});
+      }
+      throw error;
+    }
+  };
+
+  /** Answer a question or requests of the live reply, one after another. */
+  const respond = async (
+    runId: string,
+    items: { id: string; approved: boolean; body: TurnCommandBody }[],
+  ) => {
+    const id = threadId;
+    if (!id || ownerRequest?.busy) return;
+    for (const { id: item, approved, body } of items) {
+      const now = { runId, id: item, approved };
+      setRequest({ ...now, busy: true });
+      try {
+        await say(id, runId, body);
+        setRequest(null);
+      } catch (error) {
+        if (isHere(id))
+          setRequest({
+            ...now,
+            busy: false,
+            error:
+              error instanceof TurnRequestError
+                ? error.failure.message
+                : "SignLoop could not be reached. Your answer was not confirmed, so try again.",
+          });
+        return;
+      }
+    }
+    if (isHere(id)) focusNextRequest();
+  };
+
+  /** Change the chat's queue. When nothing is at work the next message is answered in this request. */
+  const changeQueue = async (
+    id: string,
+    body: QueueCommandBody,
+  ): Promise<ComposerProblem | null> => {
+    const key = JSON.stringify([id, body]);
+    const commandId = commandIds.current.get(key) ?? crypto.randomUUID();
+    commandIds.current.set(key, commandId);
+    const controller = new AbortController();
+    try {
+      const result = await sendQueueCommand(id, body, commandId, controller.signal);
+      commandIds.current.delete(key);
+      if (result.kind === "turn") await followOpened(id, result, controller);
+      else await loadAfter(id);
+      announceTurnChange(id);
+      return null;
+    } catch (error) {
+      void load(id).catch(() => {});
+      if (!(error instanceof TurnRequestError))
+        return { message: "SignLoop could not be reached. Try again." };
+      commandIds.current.delete(key);
+      return error.failure;
+    }
+  };
+
+  /** Take the composer's message for the reply at work, or for the line behind it. */
+  const add = async (mode: AddMode) => {
+    const turn = shown?.turn;
+    const id = threadId;
+    if (!id || !turn || adding.current) return;
+    const { composer } = runtime.thread;
+    const { text: typed, attachments } = composer.getState();
+    const text = typed.trim();
+    const files = attachments.flatMap(({ file }) => (file ? [file] : []));
+    if (!text) return;
+    if (text.length > MAX_ADDED_CHARACTERS) {
+      setProblem({
+        message: "This message is too long to add now. Send it once the reply has ended.",
+      });
+      return;
+    }
+    adding.current = true;
+    setProblem(null);
+    composer.setText("");
+    // Only a message of its own can take files, so they stay for the next one.
+    if (mode === "queue") void composer.clearAttachments();
+    const question = openQuestion(turn);
+    try {
+      if (mode === "queue") {
+        const uploaded = await uploadAll(id, files, new AbortController().signal);
+        const why = await changeQueue(id, { type: "queue", text, files: uploaded });
+        if (why) returnDraft({ from: id, threadId: id, text, files }, why);
+        return;
+      }
+      const body: TurnCommandBody =
+        mode === "answer" && question
+          ? { type: "answer", questionId: question.id, text }
+          : mode === "plan" && planChange
+            ? { type: "change_plan", operationId: planChange, text }
+            : { type: "steer", text };
+      await say(id, turn.runId, body);
+      setPlanChange(null);
+    } catch (error) {
+      returnDraft(
+        { from: id, threadId: id, text, files: mode === "queue" ? files : [] },
+        error instanceof TurnRequestError
+          ? error.failure
+          : {
+              message:
+                error instanceof Error && error.name === "Error"
+                  ? error.message
+                  : LOST_SEND.message,
+            },
+      );
+    } finally {
+      adding.current = false;
+    }
+  };
+
   /** Give a turn a command. One that was not answered keeps its id, so a second try is the same. */
-  const command = async (type: TurnCommandType, runId: string, id: string) => {
+  const command = async (
+    type: "stop" | "continue_inline" | "keep_working",
+    runId: string,
+    id: string,
+  ) => {
     const key = `${type}:${runId}`;
     // A double click is one command, also when the first is answered before the button is gone.
     if (Date.now() - (commandedAt.current.get(key) ?? 0) < DOUBLE_CLICK_MS) return;
@@ -848,14 +1084,14 @@ export function ChatTurnPanel({
     try {
       const result = await sendTurnCommand(
         runId,
-        type,
+        { type },
         commandId,
         controller.signal,
       );
       commandIds.current.delete(key);
       if (result.kind === "turn") await followOpened(id, result, controller);
       else {
-        await load(id);
+        await loadAfter(id);
         if (isHere(id)) live.refresh();
         announceTurnChange(id);
       }
@@ -882,7 +1118,8 @@ export function ChatTurnPanel({
     // The button is about to go; the next thing to do is to write.
     inputRef.current?.focus();
     const now = request.current;
-    if (now) {
+    // Another chat's message may still be on its way.
+    if (now && now.threadId === threadId) {
       now.stopped = true;
       setStopping(true);
       // Once it is sent only the server can stop it, as soon as the turn has a name.
@@ -931,6 +1168,51 @@ export function ChatTurnPanel({
       for (const file of files) void composer.addAttachment(file).catch(() => {});
     };
   }, [runtime]);
+
+  // The next message in line starts by itself where there is background work. Without it, the page
+  // that saw the reply end sends it.
+  const queue = detail?.queue;
+  const head = queue?.[0];
+  const idle = !shown && !pendingHere && !replyHere;
+  const look = useRef<(id: string) => Promise<void>>(async () => {});
+  useLayoutEffect(() => {
+    look.current = async (id) => {
+      if (looking.current === id) return;
+      looking.current = id;
+      try {
+        for (let tries = 0; tries < NEXT_LOOKS && isHere(id); tries += 1) {
+          await new Promise((resolve) => setTimeout(resolve, NEXT_LOOK_MS));
+          if (!isHere(id)) return;
+          const now = await load(id).catch(() => null);
+          const first = now?.queue?.[0];
+          if (!now || now.liveTurn || !first) return;
+          const due = first.retryAt && Date.parse(first.retryAt) <= Date.now();
+          if ((first.blocked === "handoff_off" && ended.current.has(id)) || due) {
+            await changeQueue(id, { type: "queue_send_now", itemId: first.id });
+            return;
+          }
+          if (first.blocked) return;
+        }
+      } finally {
+        looking.current = null;
+      }
+    };
+  });
+  const headId = head?.id;
+  const waitsByItself = head && (!head.blocked || head.blocked === "handoff_off");
+  const headRetry = head?.retryAt;
+  useEffect(() => {
+    if (!threadId || !active || !idle || !headId) return;
+    if (waitsByItself) {
+      void look.current(threadId);
+      return;
+    }
+    if (!headRetry) return;
+    const wait = Math.max(0, Date.parse(headRetry) - Date.now()) + 2_000;
+    // A timer longer than this would fire at once.
+    const timer = setTimeout(() => void look.current(threadId), Math.min(wait, 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  }, [active, headId, headRetry, idle, threadId, waitsByItself]);
 
   const isHydrating =
     Boolean(threadId) && thread.isLoading && !pendingHere && !detail;
@@ -1041,6 +1323,27 @@ export function ChatTurnPanel({
     }
   };
 
+  const editQueue = async (item: QueuedMessage, body: QueueCommandBody) => {
+    if (!threadId || queueBusy) return false;
+    setQueueBusy(item.id);
+    const why = await changeQueue(threadId, body);
+    setQueueBusy(null);
+    if (isHere(threadId)) setProblem(why);
+    return !why;
+  };
+  const queueActions = {
+    update: (item: QueuedMessage, text: string) =>
+      editQueue(item, { type: "queue_update", itemId: item.id, text }),
+    remove: (item: QueuedMessage) => {
+      inputRef.current?.focus();
+      void editQueue(item, { type: "queue_delete", itemId: item.id });
+    },
+    sendNow: (item: QueuedMessage) => {
+      inputRef.current?.focus();
+      void editQueue(item, { type: "queue_send_now", itemId: item.id });
+    },
+  };
+
   const threadFocus = threadId
     ? (detail?.focus ?? startedFocus[threadId] ?? null)
     : null;
@@ -1062,10 +1365,14 @@ export function ChatTurnPanel({
     !privacyAcknowledged || isHydrating || isUnavailable || unsaved;
   const plan = shown?.turn.plan;
   const steps = plan ? planProgress(plan) : null;
+  const asks = shown?.turn.status === "needs_input" ? openRequest(shown.turn) : null;
   const caption = (() => {
     if (isHydrating)
       return "Conversation history is loading. Sending is disabled until it finishes.";
     if (live.connection) return live.connection;
+    if (asks === "approval")
+      return "A new message withdraws these requests. The reply goes on once each has an answer.";
+    if (asks) return "This reply goes on as soon as you answer.";
     if (shown?.turn.status === "waiting")
       return needsContinue(shown.turn)
         ? "This reply waits for you to continue or stop it."
@@ -1105,7 +1412,39 @@ export function ChatTurnPanel({
     run: (runId, type) => {
       if (threadId) void command(type, runId, threadId);
     },
+    request: ownerRequest,
+    answer: (runId, questionId, text) =>
+      void respond(runId, [
+        { id: questionId, approved: true, body: { type: "answer", questionId, text } },
+      ]),
+    decide: (runId, approvals, approved) =>
+      void respond(
+        runId,
+        approvals.map(({ operationId, kind }) => ({
+          id: operationId,
+          approved,
+          body:
+            kind === "plan"
+              ? { type: "start_plan" as const, operationId }
+              : { type: "approval" as const, operationId, approved },
+        })),
+      ),
+    changePlan: () => {
+      const plan = shown?.turn.approvals.find(({ kind }) => kind === "plan");
+      if (!plan) return;
+      setPlanChange(plan.operationId);
+      inputRef.current?.focus();
+    },
   };
+  const addMode: AddMode | null = !shown
+    ? null
+    : asks === "question"
+      ? "answer"
+      : asks === "plan" && planChange
+        ? "plan"
+        : usage?.turns?.followUp === "queue"
+          ? "queue"
+          : "steer";
 
   return (
     <Card className="relative isolate flex h-full min-h-0 w-full flex-col overflow-hidden rounded-none border-0 bg-transparent">
@@ -1173,6 +1512,28 @@ export function ChatTurnPanel({
                     disabled={disabled}
                     canSend={usage?.account.remaining !== 0}
                     running={isRunning}
+                    adding={addMode}
+                    onAdd={(mode) => void add(mode)}
+                    review={
+                      asks
+                        ? {
+                            text: REVIEW_TEXT[asks],
+                            open: review,
+                          }
+                        : null
+                    }
+                    queue={
+                      queue?.length ? (
+                        <ChatQueue
+                          queue={queue}
+                          live={Boolean(shown)}
+                          actions={{
+                            busy: queueBusy,
+                            ...queueActions,
+                          }}
+                        />
+                      ) : null
+                    }
                     stopping={stopping}
                     onStop={stop}
                     problem={problem}
@@ -1200,7 +1561,13 @@ export function ChatTurnPanel({
                         ? "Loading conversation..."
                         : isUnavailable
                           ? "Conversation unavailable"
-                          : "Ask SignLoop or paste contract text…"
+                          : addMode === "answer"
+                            ? "Answer SignLoop’s question…"
+                            : addMode === "plan"
+                              ? "What should change in the plan?"
+                              : addMode
+                                ? "Add to this reply or line up the next message…"
+                                : "Ask SignLoop or paste contract text…"
                     }
                     caption={caption}
                     usageNote={composerUsageNote(usage?.account)}
@@ -1247,6 +1614,7 @@ function TurnAnnouncer({
   const followed = useRef(false);
   const [announcement, setAnnouncement] = useState("");
   const phase = view ? turnPhase(view) : null;
+  const needs = view ? needsAnnouncement(view) : "";
   const needsPress = !view || needsContinue(view);
   const inRequest = Boolean(reply);
   const lastStatus = last?.role === "assistant" ? last.turn?.status : undefined;
@@ -1267,7 +1635,9 @@ function TurnAnnouncer({
       setAnnouncement(
         phase === "waiting" && !needsPress
           ? AUTO_WAIT_ANNOUNCEMENT
-          : PHASE_ANNOUNCEMENTS[phase],
+          : phase === "needs_input"
+            ? needs
+            : PHASE_ANNOUNCEMENTS[phase],
       );
     } else if (inRequest) followed.current = true;
     else if (followed.current) {
@@ -1292,7 +1662,7 @@ function TurnAnnouncer({
                   : PHASE_ANNOUNCEMENTS.completed,
       );
     }
-  }, [inRequest, lastAsks, lastBroken, lastPaused, lastStatus, needsPress, phase, threadId]);
+  }, [inRequest, lastAsks, lastBroken, lastPaused, lastStatus, needs, needsPress, phase, threadId]);
   return (
     <div role="status" aria-live="polite" className="sr-only">
       {announcement}

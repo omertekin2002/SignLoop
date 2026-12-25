@@ -26,6 +26,22 @@ const REFUSALS: Record<
     status: 409,
     error: "This reply has changed. Reload the chat to see where it stands.",
   },
+  answered: {
+    status: 409,
+    error: "Already answered, perhaps on another device.",
+  },
+  steers: {
+    status: 409,
+    error: "This reply can't take more messages. Send yours after it.",
+  },
+  queued: {
+    status: 409,
+    error: "Other messages are waiting in this chat. Yours goes after them.",
+  },
+  queue_full: {
+    status: 409,
+    error: "Five messages are already waiting. Remove one, or wait until one is sent.",
+  },
   closed: { status: 409, error: "This reply can't continue right now. Try again later." },
 };
 

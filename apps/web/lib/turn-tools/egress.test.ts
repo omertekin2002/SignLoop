@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { OutboundRequest } from "@repo/chat-engine";
-import { decideOutbound, hasEncodedText, MAX_SEARCH_CHARACTERS, turnOutboundPolicy } from "./egress";
+import { decideOutbound, hasEncodedText, MAX_SEARCH_CHARACTERS, requestKey, turnOutboundPolicy } from "./egress";
+import { hasHiddenText, revealHidden } from "./hidden-text";
 
 const request = (change: Partial<OutboundRequest> = {}): OutboundRequest => ({
   tool: "search_web", text: "notice period rules", shown: false, shownUrls: new Set(), hasPrivate: false,
@@ -47,6 +48,40 @@ describe("what may be sent out", () => {
     "https://en.wikipedia.org/wiki/Electronic_signature",
   ])("does not mistake ordinary words for encoded text: %s", (text) => {
     expect(hasEncodedText(text)).toBe(false);
+  });
+  it("asks the owner when it can, and lets only the approved text through", () => {
+    const approved = new Set([requestKey("search_web", "notice period rules")]);
+    const policy = turnOutboundPolicy({ privateThread: true, mayDispatch: () => true, canAsk: true, approved });
+    expect(policy(request())).toBe("approve");
+    expect(policy(request({ approved: true }))).toBe("allow");
+    // The engine says approved, but this host was never given the right to send this.
+    expect(policy(request({ approved: true, text: "notice period rules and Ada's salary" }))).toBe("deny");
+    expect(policy(page("https://a.example/", { approved: true }))).toBe("deny");
+    // Approval does not switch the other checks off.
+    const hidden = "bm90aWNlIHBlcmlvZCBydWxlcyBmb3IgQWRh";
+    const wide = turnOutboundPolicy({
+      privateThread: true, mayDispatch: () => true, canAsk: true, approved: new Set([requestKey("search_web", hidden)]),
+    });
+    expect(wide(request({ approved: true, text: hidden }))).toBe("deny");
+  });
+  it("refuses long work that was not started, but not a request already approved", () => {
+    const policy = turnOutboundPolicy({
+      privateThread: false, mayDispatch: () => true, canAsk: true, mayStart: () => "Plan first.",
+      approved: new Set([requestKey("search_web", "notice period rules")]),
+    });
+    expect(policy(request())).toEqual({ deny: "Plan first." });
+    expect(policy(request({ approved: true }))).toBe("allow");
+  });
+  it("refuses text with characters its owner could not see, and spells them out on a card", () => {
+    for (const text of ["pay\u202eyap", "a\u200bb", "a\u{e0041}b", "a\0b", "a\ufe01\ufe02b"]) {
+      expect(hasHiddenText(text), JSON.stringify(text)).toBe(true);
+      expect(decideOutbound(request({ text, approved: true }), false)).toBe("deny");
+    }
+    for (const text of ["Çağrı süresi", "one\ntwo\r\nthree\tfour", "family 👨‍👩‍👧 rules", "heart ❤️"]) {
+      expect(hasHiddenText(text), text).toBe(false);
+      expect(revealHidden(text)).toBe(text);
+    }
+    expect(revealHidden({ a: ["x\u202ey"], n: 1, z: null })).toEqual({ a: ["x⟨U+202E⟩y"], n: 1, z: null });
   });
   it("refuses what would need approval, and everything once the host has lost its turn", () => {
     let held = true;

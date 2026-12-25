@@ -38,6 +38,10 @@ export type TurnSetup = {
   focus: ChatFocusContractRecord | null;
   /** Private material had already reached this chat when the turn started. */
   privateThread: boolean;
+  /** Protected calls can be put to the owner. Without a signing secret they are refused. */
+  approvals: boolean;
+  /** The owner starts long work (user_settings.long_work_ask). */
+  longWorkAsk: boolean;
 };
 
 export type TurnUsage = {
@@ -85,7 +89,21 @@ export type TurnCheckpoint = {
   /** Calls of the last step that did not fit its host, in order. They run before the next model call
    * and take the place of their placeholder results. */
   deferred?: DeferredCall[];
+  /** What the last step asked its owner. The turn goes on once each has an answer. */
+  pending?: PendingBatch;
 };
+
+/** One call, or the plan, that waits for the owner. Its operation is the chat_run_actions row `id`. */
+export type PendingCall = {
+  id: string;
+  kind: "write" | "outbound" | "question" | "plan";
+  tool: string;
+  /** Absent for a plan, which no call waits for. */
+  callId?: string;
+  /** The engine's own approval request, for an outside request. */
+  approvalId?: string;
+};
+export type PendingBatch = { batch: number; calls: PendingCall[] };
 
 export type DeferredCall = { callId: string; tool: string; input: unknown };
 
@@ -96,13 +114,21 @@ export type TurnWork = {
   next: "segment" | "publish";
   checkpoint: TurnCheckpoint | null;
   setup: TurnSetup | null;
+  /** The last message the owner added that a saved step has read, and the step that read each. */
   consumedInbox: number;
+  steerSteps: Record<string, number>;
   usage: TurnUsage;
   progress: { lastDigest: string; flatSteps: number };
   /** How often each of SignLoop's own tools was called with the same input, by digest. */
   calls: Record<string, number>;
   /** Hosts lost and steps given up since the last saved step. */
   faults: number;
+  /** Batches of requests to the owner so far. */
+  batch: number;
+  /** Answers sent back because they claimed something that was not done. */
+  repairs: number;
+  /** Only with setup.longWorkAsk. `declined`: the digest of a plan the owner did not start. */
+  longWork: { calls: number; started: boolean; refused: boolean; declined?: string };
   /** A ceiling was reached: the answer that follows is the turn's last, and it is partial. */
   limited?: true;
   /** Lowercase ids of the contracts this turn read. Kept after it ends, for deletion. */
@@ -117,6 +143,10 @@ export const newTurnWork = (): TurnWork => ({
   checkpoint: null,
   setup: null,
   consumedInbox: 0,
+  steerSteps: {},
+  batch: 0,
+  repairs: 0,
+  longWork: { calls: 0, started: false, refused: false },
   // The first model call is counted before it is made, as every later one is.
   usage: { ...NO_USAGE, modelCalls: 1 },
   progress: { lastDigest: "", flatSteps: 0 },
@@ -161,6 +191,9 @@ export type TurnRow = TurnOwner & {
   lastSeq: number;
   commandSeq: number;
   inboxSeq: number;
+  authorityVersion: number;
+  /** It has waited for its owner as long as it may. */
+  expired: boolean;
   waitReason: WaitReason | null;
   startedAt: Date;
   /** Active time used, frozen while the turn waits. */
@@ -182,7 +215,14 @@ export type TurnErrorCode =
   /** The turn is not in a state this command applies to, or its offer was used or ran out. */
   | "stale"
   /** The operator's controls refuse this deployment. */
-  | "closed";
+  | "closed"
+  /** A request that was answered before, perhaps on another device. */
+  | "answered"
+  /** The reply took as many added messages as it may. */
+  | "steers"
+  /** Messages already wait in this chat, so a new one goes behind them. */
+  | "queued"
+  | "queue_full";
 
 export class TurnError extends Error {
   constructor(

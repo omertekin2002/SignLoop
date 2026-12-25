@@ -377,3 +377,50 @@ bun --no-env-file run trial:hosted teardown
 6. **Trial draft pull request closed:** if the trial opened a draft pull request (`plan.pullRequest`), closes it with `gh pr close <number>` (never touches any non-trial pull request).
 7. **Workflow runs (optional):** finished Workflow runs may optionally be deleted; their payloads are already expired by `experimental_retention: 0`.
 8. **Private local state removed:** if every check above passed (and `--keep-secrets` was not passed), deletes `secrets/`, `workflow/`, and `logs/` from `~/.local/state/signloop-trials/<trialId>/` while keeping `summary.json`, `summary.md`, and the non-secret trial records. If any step failed, `secrets/` is kept and teardown exits `2` so the failed steps can be retried.
+
+## 10. M1 trial checklist (unified chat)
+
+Milestone M1 of [the unified chat plan](unified-agent-chat-plan.md) is one chat with background work, steer, queue, questions and approvals. Nothing of it has run on Vercel yet. This trial is done by hand and needs the owner's approval for its date and its spending. The driver above does not cover it.
+
+**Before.** Production's task switches are off, so that only one database has them on. Use a preview of one branch with its own Neon branch, WorkOS Staging and made-up documents. Write down the commit, the Workflow units and Neon compute hours used so far this month, and the time.
+
+**Switches**, as Preview variables of that branch only:
+
+| Variable | Value |
+|---|---|
+| `CHAT_TASK_WORKERS` | `1` |
+| `CHAT_TASK_OWNER_IDS` | the application id of the one trial account |
+| `CHAT_TASK_TURNS` | `1` |
+| `CHAT_TASK_TURN_HANDOFF` | `0` for the first round, then `1` with a new deployment |
+| `CHAT_TOOL_APPROVAL_SECRET`, `CHAT_TASK_DISPATCH_SECRET`, `CRON_SECRET` | generated for the trial |
+| `CHAT_TASK_ALARM_URL`, `CHAT_TASK_ALARM_SECRET` | only if the alarm Worker is deployed for the trial |
+
+Leave every other `CHAT_TASK_*` switch off, `CHAT_TASK_STARTS` included. Vercel's system variables must stay exposed.
+
+**Try**, on a computer and a phone:
+
+1. A haiku, a question that needs a search, and one about a contract.
+2. A long question. Add a message while it searches and another while it writes. Queue two more, edit one, close the tab, and come back after ten minutes.
+3. "Record a decision that we accept the late-payment clause" in a chat that is not about a contract. Approve on the phone while the computer shows the card. Do it again and decline. Do it again and send a message instead.
+4. A web question after reading a contract: read the card, approve one request and decline one.
+5. A question back from SignLoop, answered after an hour.
+6. **Ask before long work** on: start one plan and change another.
+7. Stop during a search, during an approval and with a queue.
+8. Deploy again while a reply works in the background, and once right after an approval.
+
+**Measure:**
+
+| What | How | Expect |
+|---|---|---|
+| `after()` once the reader has left | step 2 with handoff off: does the reply finish with the tab closed? | it does, within the request's 270 seconds |
+| `getDeadline()` in a Workflow step | how long background segments run, from `chat_run_attempts` (`started_at` to `finished_at`) | they pause at about 200 seconds, and none is cut off at 300 |
+| A step of 270 seconds | one segment whose model call or read runs past 200 seconds | it ends itself, saved, before Vercel ends it |
+| Quality after a handover | ten research and contract questions, each asked with and without handoff, judged without knowing which (plan §15.5) | the handed-over answer loses at most one |
+| Workflow units | `chat_request_budgets`, bucket `workflow`, per long reply | 1 for the start and 1 a segment |
+| Neon time | compute hours before and after, also for an hour with a waiting reply open in a tab | the database sleeps while a reply waits |
+| First words | haiku, ten times, against the same preview with turns off | at most 10 % later at the median |
+| Recovery | with a page open, and without one | under 3 minutes, and under 4 with the alarm |
+
+**Stop at once** if a contract changes without an approval or twice, an outside request leaves without its card, another account's text shows up anywhere, a reply appears twice, or a charge repeats. Also stop at 150 Workflow units in a day, or when Neon has used 5 compute hours. To stop: `SELECT * FROM set_chat_turn_controls(false, 'M1 trial stopped');`, then **Stop** on each live reply.
+
+**Afterwards.** Stop every live reply, delete the trial account through Settings, remove the branch's Preview variables, delete its deployments (which removes the Neon branch), and the alarm Worker with its secrets if there was one. Check that `vercel env ls preview <branch>` lists nothing and that production's switches are as before. Record commit, numbers and what went wrong in [the validation record](agent-loop-validation.md). Turning anything on in production is a separate decision of the owner.

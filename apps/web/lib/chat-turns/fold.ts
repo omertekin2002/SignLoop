@@ -4,6 +4,7 @@ import {
   type TurnEvent,
   type TurnEventBody,
 } from "@/lib/chat-turn-events";
+import type { OwnerItems } from "./owner-items";
 import type { TurnCheckpoint, TurnRow } from "./types";
 
 // A live turn is its checkpoint plus the events saved after it. The host keeps the same LiveTurn
@@ -26,6 +27,8 @@ type FoldedRow = Pick<
   /** Background work is on, so a turn between two hosts goes on by itself. */
   recovers?: boolean;
   checkpoint: Omit<TurnCheckpoint, "steps" | "state"> | null;
+  /** Absent for a turn that has just been accepted. */
+  owner?: OwnerItems;
 };
 
 export function turnFromCheckpoint(row: FoldedRow): LiveTurn {
@@ -60,6 +63,10 @@ export function turnFromCheckpoint(row: FoldedRow): LiveTurn {
     effortTrail: saved?.effortTrail ?? [],
     plan: saved?.plan ?? null,
     files: saved?.files ?? [],
+    steers: row.owner?.steers ?? [],
+    questions: row.owner?.questions ?? [],
+    approvals: row.owner?.approvals ?? [],
+    effects: row.owner?.effects ?? [],
   };
 }
 
@@ -77,6 +84,9 @@ export function foldLiveTurn(
   const { waitReason: _folded, resumeAt: _then, ...rest } = folded;
   return {
     ...rest,
+    // The rows are newer than any event about them.
+    approvals: start.approvals,
+    effects: start.effects,
     status: start.status,
     ...(start.waitReason ? { waitReason: start.waitReason } : {}),
     ...(start.resumeAt ? { resumeAt: start.resumeAt } : {}),

@@ -1631,7 +1631,7 @@ Build behind switches. At each §13.5 milestone, update the relevant documents, 
 - with two turns working in the background, a new question in another chat starts streaming normally. On handoff it waits for a background slot and resumes without another charge;
 - in §15.5’s blind comparisons the forced handoff loses at most 10 % of matched research and contract cases.
 
-**5.2 Deployment change.** `turn-deployment-change.test.ts`: two `next start` processes on one database, the second fencing the first while a turn is mid-segment. **Pass when** the turn finishes on the second with no duplicate text or settlement. Repeat with approved writes in 6.2.
+**5.2 Deployment change.** `turn-deployment-change.test.ts`: two `next start` processes on one database, the second fencing the first while a turn is mid-segment. **Pass when** the turn finishes on the second with no duplicate text or settlement. Repeated with an approved write in 6.2.
 
 **Built 24 December 2026**, off by default, except the blind comparison of §15.5, which needs live models and is open for the M1 trial. `host.ts` holds the one loop both hosts run; `dispatch.ts` starts, wakes, recovers and prunes; `workflows/chat-turn.ts` runs one segment per step. Tests: `lib/chat-turns/handoff.integration.test.ts`, `alarm.test.ts` and the unit tests beside them, `tests/workflows/turn-{handoff,deployment-change}.test.ts`, the signed-in `turn-close-tab`, and `apps/turn-alarm`. With real leases on a laptop, a killed host was replaced after 137 seconds, both with a reader and by the alarm's calls alone. The alarm Worker ran in the local Workers runtime and is not deployed. Not verified on Vercel: `getDeadline()` in a Workflow step, a step of 270 seconds, and `after()` once a reader has left. Where the code differs from the sections above:
 
@@ -1659,6 +1659,32 @@ One fault of phase 3 was fixed: when a turn lost its host twice without saving a
 **6.1 Steer and queue.** **Pass when** a steer during a tool step is applied at the next boundary without aborting the tool; a steer during answer streaming rewinds and re-runs that step; a checkpoint cannot erase a steer; queued items stay visible with no live turn, survive reload, and run in order, each charged once; starts closing during settlement still commits the answer; a blocked head promotes once after reset with no viewer. Check queue and steer export and deletion.
 
 **6.2 Typed grants, approvals and `ask_owner`.** M1 cannot ship before this handler can authorize writes. Implement outbound checks, write receipts and commitment checks for M1 here. **Pass when** a contract write in an unfocused kind-4 turn, with legacy contract and approval switches off, shows a `TaskApproval` card inline plus the waiting bar; an approved write executes once across a forced crash between the write and the checkpoint; a reused operation id with different input is refused; a blocking `ask_owner` freezes the clock and resumes on the owner's message; old signed approvals still resume; **Start** and **Change plan** gate protected work before the first protected call. Test a steer during approval, a deployment change during an approved write and missing tool calls. Check owner-answer export. Run M1 trials (§13.5).
+
+**Built 24 December 2026**, off by default, except the M1 trials, which need the owner. The [M1 trial checklist](hosted-trials.md#10-m1-trial-checklist-unified-chat) says how to run them. Tests: `lib/chat-turns/{steer,queue,approvals}.integration.test.ts`, the unit tests beside them and in `lib/turn-tools/`, `components/chat-turn-owner.test.tsx`, the signed-in `turn-steer`, `turn-queue` and `turn-approval`, and an approved write in `tests/workflows/turn-deployment-change.test.ts`. No migration was needed. `TURN_POLICY_VERSION` is 2.
+
+How it fits together: `inbox.ts` adds a message under the turn's lock and cancels every open request with it. `propose.ts` turns the calls of a step that need the owner into cards, from the owner's records or the exact text that would be sent. `approvals.ts` saves them as `chat_run_actions` rows and signs each. `resolve.ts` goes on after the answers, and `execute.ts` is the only code that carries one out. `queue.ts` promotes the next message after a reply is saved. `owner-items.ts` reads all of it for the page from the rows, never from the event log. Where the code differs from the sections above:
+
+| Section | Difference | Reason |
+|---|---|---|
+| 4.8 | Commitments are checked by words, against the receipts of the turn. A claim without a receipt is sent back at most twice, then published as partly done with a line that says so. Something plainly asked for and not tried is pointed out once | Files of a workspace and charts come with phases 8 and 9. What was really done is listed below the reply from its receipts, whatever its text says |
+| 4.8 | The correction clears the answer and writes it again. There is no `verifying` status | The check takes no model call, so there is nothing to wait for |
+| 4.9 | A message with files always waits for the next reply | A turn reads its files when it starts. Files that join a turn are phase 9 |
+| 4.9 | **Stop** holds the queue until the owner sends the next message or presses **Send now** | Someone who stops a reply does not expect another one to start |
+| 4.9 | A message that a stopped reply did not read stays on that reply and is not sent. One that a failed or limited reply did not read goes first in line | The same reason. The second kind was not refused by its owner |
+| 4.9 | An answer, or the last decision of a batch, always continues the turn in its own request, also with background work on. If no slot is free, a background host takes it, or it waits for **Continue** | The request is there anyway: the reply starts at once and costs no Workflow unit |
+| 4.9 | A plan is started with `start_plan {operationId}` and declined with `change_plan {operationId, text}`, which is also the message that says what to change | Both name the exact plan. A plain `approval` does not start one |
+| 4.9 | With **Ask before long work** on, a reply may make three searches, page reads, requests, images or files before its plan must be started. A plan of three or more steps is shown at once. Started once, later edits of the plan do not ask again | The server has to know what long work is without asking the model. §4.9 gives no number |
+| 4.9 | `queue_send_now` during a reply adds the message to that reply | "Now" can only mean the reply at work |
+| 4.9 | Without background work, the page that saw a reply end sends the next message. A page opened later offers **Send now** | An old chat should not start to work because someone looks at it |
+| 4.9 | An approved outside request is claimed before it leaves. If its host is lost before the result is saved, it is not sent again, and the reply says that the result is not certain | It must run at most once, and another service cannot be asked whether it did |
+| 4.9 | A request prepared from an older value goes back to the model instead of to the owner | The owner would approve something that can only fail |
+| 4.12 | `approval` events carry a count and the outcomes, not the cards. The page then loads the turn again | A note can be larger than an event, and the rows say what other devices decided |
+| 4.12, 7.4 | `accept_effort` and `interrupt_cell` are not accepted yet | Phases 7 and 8 |
+| 10.4 | An address or search with invisible characters is refused, and a card spells them out | They could show the owner one thing and send another |
+| 10.4 | A request that contract wording or encoded data rules out is refused before anyone is asked. This is an engine change that only a policy turns on | An approval could not make it pass |
+| 11.4 | The way to **Queue** beside Send appears once something is typed. Added messages stand above the answer as "You: …", not inside the steps, which fold | The owner's own words should not disappear with the steps |
+
+Two faults of earlier phases were fixed. The page followed a turn that waits for its owner once a second, which would have kept the database awake for a day; it now asks ever more rarely, as for other waits. And a test of phase 5 assumed which of two background turns asks its model first, and hung when it was the other.
 
 ### Phase 7. Effort
 
