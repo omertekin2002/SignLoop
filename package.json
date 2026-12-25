@@ -8,6 +8,8 @@
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
     "check-types": "turbo run check-types",
     "test": "turbo run test",
+    "verify": "turbo run lint check-types test",
+    "verify:changed": "turbo run lint check-types test --affected",
     "db:migrate": "bun --filter web db:migrate"
   },
   "devDependencies": {

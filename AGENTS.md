@@ -12,14 +12,17 @@
 
 From the repository root:
 
-| Command               | Behavior                                                                              |
-| --------------------- | ------------------------------------------------------------------------------------- |
-| `bun run dev`         | Starts the Next.js web app on port 3000 through Turbo (web only).                     |
-| `bun run build`       | Runs workspace build tasks; the web app is the only buildable workspace (no gateway). |
-| `bun run lint`        | Runs workspace linting (web JSX includes accessibility rules); warnings fail it.      |
-| `bun run check-types` | Checks TypeScript in every workspace; the web script first generates route types.     |
-| `bun run test`        | Runs workspace Vitest tests (web, gateway, and chat engine) through Turbo.            |
-| `bun run db:migrate`  | Applies migrations to the configured database; this is not a validation-only command. |
+| Command                               | Behavior                                                                                                                             |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `bun run dev`                         | Starts the Next.js web app on port 3000 through Turbo (web only).                                                                    |
+| `bun run build`                       | Runs workspace build tasks; the web app is the only buildable workspace (no gateway).                                                |
+| `SKIP_NEXT_TYPECHECK=1 bun run build` | Builds `web` without repeating Next.js's TypeScript pass when `bun run check-types` has already run (default/Vercel builds check).   |
+| `bun run lint`                        | Runs workspace linting (web JSX includes accessibility rules); warnings fail it.                                                     |
+| `bun run check-types`                 | Checks TypeScript in every workspace; the web script first generates route types.                                                    |
+| `bun run test`                        | Runs workspace Vitest tests (web, gateway, and chat engine) through Turbo.                                                           |
+| `bun run verify`                      | Runs `lint`, `check-types`, and `test` in parallel across every workspace through Turbo.                                             |
+| `bun run verify:changed`              | Runs `lint`, `check-types`, and `test` in parallel only for workspaces affected by local changes (`--affected`).                     |
+| `bun run db:migrate`                  | Applies migrations to the configured database; this is not a validation-only command.                                                |
 
 From `apps/web`:
 
