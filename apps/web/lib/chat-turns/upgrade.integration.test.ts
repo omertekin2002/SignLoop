@@ -9,6 +9,7 @@ import {
   runMigrations,
 } from "../../db/migrations.js";
 import { insertRow } from "./test-turns";
+import { resolveTestDatabaseUrl } from "../test-database-url";
 
 // Migrations 044-050 applied to a database that stopped at 043 and holds rows of every kind, then
 // used by the statements the build before them sends: the deploy, and a code rollback after it.
@@ -100,10 +101,11 @@ describe.skipIf(!connectionString)("upgrading from migration 043", () => {
     );
 
   beforeAll(async () => {
-    const url = new URL(connectionString!);
-    if (url.hostname !== "localhost" || url.pathname !== "/signloop_test")
-      throw new Error("Disposable local database required.");
-    admin = new Client({ connectionString });
+    const adminConnectionString = resolveTestDatabaseUrl(connectionString, {
+      perWorker: false,
+    });
+    const url = new URL(adminConnectionString);
+    admin = new Client({ connectionString: adminConnectionString });
     await admin.connect();
     await admin.query(`CREATE DATABASE ${name}`);
     url.pathname = "/" + name;

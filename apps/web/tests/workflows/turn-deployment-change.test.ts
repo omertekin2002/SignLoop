@@ -41,7 +41,8 @@ database("a deployment change in the middle of a turn", () => {
         answer: "One answer.",
       },
     });
-    const old = await turns.launch("dpl_old");
+    // Both start now, to save time. The new one does nothing until the operator calls it.
+    const [old, next] = await Promise.all([turns.launch("dpl_old"), turns.launch("dpl_new")]);
     const { id } = await turns.ask(old, `Survive a deploy. ${token}`);
     await turns.heldStep(token);
     // Into the background on the old deployment, where a Workflow step now holds it.
@@ -52,7 +53,6 @@ database("a deployment change in the middle of a turn", () => {
       return state.host === "background" && state.leaseLive && turns.steps(token).length === 4;
     }, "a background segment on the old deployment");
 
-    const next = await turns.launch("dpl_new");
     old.freeze();
     const fenced = await next.controls({ fence: "dpl_old" });
     expect(fenced).toMatchObject({ status: 200, body: { released: { leasesEnded: 1, schedulersReleased: 1 } } });
@@ -99,7 +99,7 @@ database("a deployment change in the middle of a turn", () => {
       script: { kind: "hold", at: "answer", steps: [{ calls: [{ name: "save_notes", input }] }], answer: "The note is there." },
     });
     const env = { CHAT_TOOL_APPROVAL_SECRET: randomBytes(32).toString("hex") };
-    const old = await turns.launch("dpl_old", env);
+    const [old, next] = await Promise.all([turns.launch("dpl_old", env), turns.launch("dpl_new", env)]);
     const { id } = await turns.ask(old, `Note who pays. ${token}`);
     await until(async () => (await turnState(id)).status === "needs_input", "the request for approval");
     expect(await notes()).toEqual([]);
@@ -112,7 +112,6 @@ database("a deployment change in the middle of a turn", () => {
     const saved = await notes();
     expect(saved).toHaveLength(1);
 
-    const next = await turns.launch("dpl_new", env);
     old.freeze();
     // Fencing ends the lease of the request the frozen process was serving, and sweeps.
     expect(await next.controls({ fence: "dpl_old" })).toMatchObject({ status: 200, body: { released: { leasesEnded: 1 } } });

@@ -19,6 +19,7 @@ import { startNeonLocalProxy } from "../../e2e/neon-local-proxy";
 import { acceptRun, getRunSnapshot } from "../../lib/chat-runs/store";
 import { submitCommand } from "../../lib/chat-runs/commands";
 import { getChatTurnByTurnId, getChatFileForUser } from "../../lib/server-db";
+import { resolveTestDatabaseUrl } from "../../lib/test-database-url";
 import type { RunWork } from "../../lib/chat-runs/types";
 
 async function freePort() {
@@ -39,7 +40,7 @@ async function freePort() {
 database("compiled chat worker in Next", () => {
   setupTaskDatabase();
   it("claims the outbox, stops between processes, rebinds on a lost wake and delivers one checked file", async () => {
-    const databaseUrl = process.env.SIGNLOOP_TEST_DATABASE_URL!;
+    const databaseUrl = resolveTestDatabaseUrl();
     const target = new URL(databaseUrl);
     if (target.searchParams.has("host") || !target.password)
       throw Error(
