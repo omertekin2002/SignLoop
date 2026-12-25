@@ -1,7 +1,7 @@
 import { CITATION_MARKER } from "./chat-runs/replay-policy";
 import { LIVE_TURN_SQL, parseLiveTurn } from "./chat-turns/live";
 import { parseQueue, queueSql } from "./chat-turns/queue-rows";
-import type { EffortEntry, LiveTurn, QueuedMessage, SettledTurn } from "./chat-turn-events";
+import type { EffortEntry, LiveTurn, QueuedMessage, SettledTurn, ThreadEffort } from "./chat-turn-events";
 import { turnHandoffEnabled } from "./chat-runs/policy";
 import { MAX_SCREENSHOT, validScreenshot } from "./chat-runs/browser/png";
 import {
@@ -630,6 +630,8 @@ export type UserSettingsRecord = {
   followUp: FollowUp;
   /** The owner starts long work, from its plan. */
   longWorkAsk: boolean;
+  /** A reply on Auto may raise its thinking level by itself. */
+  effortAuto: boolean;
   updatedAt: string;
 };
 export type FollowUp = "steer" | "queue";
@@ -700,6 +702,8 @@ export type ChatThreadDetailRecord = {
   activeRun?: { id: string; turnId: string };
   /** The unified turn at work or waiting in this chat, as of this read. */
   liveTurn?: LiveTurn;
+  /** Absent from a chat without unified turns. */
+  effort?: ThreadEffort;
   id: string;
   userId: string;
   title: string;
@@ -3822,6 +3826,8 @@ type QueuedExport = {
   threadId: string;
   text: string;
   files: ChatFileInfo[];
+  /** The level it waits to be answered at; null for Auto. */
+  level: string | null;
   createdAt: string;
 };
 
@@ -4180,7 +4186,7 @@ const ACCOUNT_EXPORT_QUERIES = {
     FROM context_documents d JOIN projects p ON p.id = d.project_id
     WHERE p.user_id = $1 ORDER BY d.created_at, d.id`,
   chatThreads: `SELECT id, title, created_at AS "createdAt", updated_at AS "updatedAt",
-      plan_json AS plan, plan_updated_at AS "planUpdatedAt"
+      plan_json AS plan, plan_updated_at AS "planUpdatedAt", effort_level AS "thinkingLevel"
     FROM chat_threads WHERE user_id = $1 ORDER BY created_at, id`,
   // The model's private tool transcript (agentMessages) is replay state, not conversation.
   chatMessages: `SELECT m.id, m.thread_id AS "threadId", m.role, m.content, m.position,
@@ -4230,7 +4236,7 @@ const ACCOUNT_EXPORT_QUERIES = {
         FROM chat_run_actions a WHERE a.run_id = r.id AND a.approval_json IS NOT NULL) AS approvals
     FROM chat_runs r JOIN chat_threads t ON t.id = r.thread_id
     WHERE t.user_id = $1 AND r.runtime_version >= 4 ORDER BY r.created_at, r.id`,
-  chatQueue: `SELECT q.thread_id AS "threadId", q.text, q.files_json AS files, q.created_at AS "createdAt"
+  chatQueue: `SELECT q.thread_id AS "threadId", q.text, q.level, q.files_json AS files, q.created_at AS "createdAt"
     FROM chat_thread_queue q JOIN chat_threads t ON t.id = q.thread_id
     WHERE t.user_id = $1 ORDER BY q.thread_id, q.position`,
   chatRunInstructions: `SELECT c.run_id AS "runId", c.body->>'type' AS kind,
@@ -4281,7 +4287,7 @@ const ACCOUNT_EXPORT_QUERIES = {
     FROM chat_run_files f JOIN chat_runs r ON r.id = f.run_id JOIN chat_threads t ON t.id = r.thread_id
     WHERE t.user_id = $1 ORDER BY r.created_at, r.id, f.created_at, f.revision, f.id`,
   settings: `SELECT primary_model AS "primaryModel", personality, follow_up AS "followUp",
-      long_work_ask AS "longWorkAsk", updated_at AS "updatedAt"
+      long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", updated_at AS "updatedAt"
     FROM user_settings WHERE user_id = $1`,
 } as const;
 
@@ -4352,9 +4358,11 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
           updatedAt: string;
           plan: unknown;
           planUpdatedAt: unknown;
+          thinkingLevel: string | null;
         }>(ACCOUNT_EXPORT_QUERIES.chatThreads)
-      ).map(({ plan, planUpdatedAt, ...thread }) => ({
+      ).map(({ plan, planUpdatedAt, thinkingLevel, ...thread }) => ({
         ...thread,
+        ...(thinkingLevel ? { thinkingLevel } : {}),
         plan: toChatPlan({ plan, planUpdatedAt }),
       })),
       chatMessages: (
@@ -4507,6 +4515,7 @@ export async function getUserSettingsByUserId(
       personality as "personality",
       follow_up as "followUp",
       long_work_ask as "longWorkAsk",
+      effort_auto as "effortAuto",
       updated_at as "updatedAt"
     from user_settings
     where user_id = ${userId}
@@ -4522,21 +4531,23 @@ export async function upsertUserSettings(input: {
   personality?: PersonalityMode;
   followUp?: FollowUp;
   longWorkAsk?: boolean;
+  effortAuto?: boolean;
 }): Promise<UserSettingsRecord> {
   await ensureSchema();
   const { rows } = await sql<UserSettingsRecord>`
-    INSERT INTO user_settings(user_id, primary_model, personality, follow_up, long_work_ask, updated_at)
+    INSERT INTO user_settings(user_id, primary_model, personality, follow_up, long_work_ask, effort_auto, updated_at)
     SELECT id, ${input.primaryModel ?? null}::text, ${input.personality ?? null}::text,
-      ${input.followUp ?? "steer"}::text, ${input.longWorkAsk ?? false}::boolean, now()
+      ${input.followUp ?? "steer"}::text, ${input.longWorkAsk ?? false}::boolean, ${input.effortAuto ?? true}::boolean, now()
     FROM application_users WHERE id = ${input.userId} FOR SHARE
     ON CONFLICT (user_id) DO UPDATE SET
       primary_model = CASE WHEN ${input.primaryModel !== undefined} THEN excluded.primary_model ELSE user_settings.primary_model END,
       personality = CASE WHEN ${input.personality !== undefined} THEN excluded.personality ELSE user_settings.personality END,
       follow_up = CASE WHEN ${input.followUp !== undefined} THEN excluded.follow_up ELSE user_settings.follow_up END,
       long_work_ask = CASE WHEN ${input.longWorkAsk !== undefined} THEN excluded.long_work_ask ELSE user_settings.long_work_ask END,
+      effort_auto = CASE WHEN ${input.effortAuto !== undefined} THEN excluded.effort_auto ELSE user_settings.effort_auto END,
       updated_at = now()
     RETURNING user_id AS "userId", primary_model AS "primaryModel", personality,
-      follow_up AS "followUp", long_work_ask AS "longWorkAsk", updated_at AS "updatedAt"
+      follow_up AS "followUp", long_work_ask AS "longWorkAsk", effort_auto AS "effortAuto", updated_at AS "updatedAt"
   `;
   if (!rows[0]) throw new Error("Failed to save user settings");
   return rows[0];
@@ -5052,6 +5063,8 @@ export async function getChatThreadByIdForUser(
     planUpdatedAt: unknown;
     activeRun: ChatThreadDetailRecord["activeRun"] | null;
     liveTurn: unknown;
+    effortLevel: ThreadEffort["level"] | null;
+    effortChoice: ThreadEffort["choice"] | null;
     queue: unknown;
     messageId: string | null;
     role: string | null;
@@ -5074,6 +5087,9 @@ export async function getChatThreadByIdForUser(
       (select ${LIVE_TURN_SQL}
        from chat_runs r where r.thread_id=t.id and r.completed_at is null
        and r.runtime_version>=4) as "liveTurn",
+      nullif(t.effort_level, 'auto') as "effortLevel",
+      (select r.input_json->>'level' from chat_runs r
+       where r.thread_id=t.id and r.runtime_version>=4 order by r.created_at desc limit 1) as "effortChoice",
       ${queueSql("t.id")} as queue,
       m.id as "messageId",
       m.role,
@@ -5140,6 +5156,9 @@ export async function getChatThreadByIdForUser(
     plan: toChatPlan(first),
     ...(first.activeRun ? { activeRun: first.activeRun } : {}),
     ...(first.liveTurn ? { liveTurn: parseLiveTurn(first.liveTurn) } : {}),
+    ...(first.effortLevel
+      ? { effort: { choice: first.effortChoice ?? "auto", level: first.effortLevel } }
+      : {}),
     ...(queue.length ? { queue } : {}),
   };
 }

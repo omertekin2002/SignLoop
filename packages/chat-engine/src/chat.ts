@@ -315,7 +315,8 @@ export type ChatReply<TTool extends string = string> = {
   effort?: ChatStepEffort[];
 };
 
-/** Who answered a step, and at which level; null when that candidate has no setting for it. */
+/** Who answered a step, and at which level: the lowest one with the settings that were sent, or null
+ * when that candidate has no setting for it. */
 export type ChatStepEffort = {
   step: number;
   provider: string;

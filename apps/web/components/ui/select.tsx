@@ -70,7 +70,9 @@ SelectScrollDownButton.displayName =
 // Closed items live in a detached fragment so their labels can populate the trigger.
 function isolateListbox(viewport: HTMLDivElement | null) {
   if (!viewport?.isConnected) return;
-  const page = viewport.ownerDocument.querySelector<HTMLElement>(".app-page");
+  const page = viewport.ownerDocument.querySelector<HTMLElement>(
+    ".app-page, [data-app-page]",
+  );
   if (!page || page.inert || page.contains(viewport)) return;
   page.inert = true;
   return () => {

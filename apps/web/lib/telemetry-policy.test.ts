@@ -259,6 +259,8 @@ describe("model call sites", () => {
         "generateChatTitle",
       ],
       "lib/chat.ts": ["generateChatReplyStream"],
+      // A development set with scripted models only, under a turn's untraced policy.
+      "evals/turns/effort-dev/run.ts": ["generateTurnSegmentStream"],
       // Contract analysis on Claude, under the tasks' untraced policy.
       "lib/anthropic-provider.ts": ["streamText"],
       // Names a saved chat under lib/chat.ts's saved-chat policy (it passes no recordTelemetry).

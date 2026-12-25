@@ -610,14 +610,16 @@ describe("chat settings", () => {
 
   it("shows them only to an account whose replies run as turns", async () => {
     auth.mockResolvedValue({ userId: "owner" });
-    getUserSettingsByUserId.mockResolvedValue(savedRecord({ followUp: "queue", longWorkAsk: true }));
+    getUserSettingsByUserId.mockResolvedValue(savedRecord({ followUp: "queue", longWorkAsk: true, effortAuto: false }));
     getModelAvailabilitySnapshot.mockResolvedValue(snapshot());
     const read = async () => (await GET(new Request(settingsUrl))).json();
     expect(await read()).not.toHaveProperty("chat");
     vi.stubEnv("CHAT_TASK_TURNS", "1");
     vi.stubEnv("CHAT_TASK_WORKERS", "1");
     vi.stubEnv("CHAT_TASK_OWNER_IDS", "owner");
-    expect(await read()).toMatchObject({ chat: { followUp: "queue", longWorkAsk: true } });
+    expect(await read()).toMatchObject({ chat: { followUp: "queue", longWorkAsk: true, effortAuto: false } });
+    getUserSettingsByUserId.mockResolvedValue(null);
+    expect(await read()).toMatchObject({ chat: { effortAuto: true } });
   });
 
   it("saves one without the others, and refuses anything else", async () => {
@@ -625,8 +627,11 @@ describe("chat settings", () => {
     upsertUserSettings.mockResolvedValue(savedRecord({ followUp: "queue", longWorkAsk: false }));
     expect((await PUT(putJson({ followUp: "queue" }))).status).toBe(200);
     expect(upsertUserSettings).toHaveBeenCalledWith({ userId: "owner", followUp: "queue" });
-    for (const body of [{ followUp: "later" }, { longWorkAsk: "yes" }, { followUp: null }])
+    for (const body of [{ followUp: "later" }, { longWorkAsk: "yes" }, { effortAuto: 1 }, { followUp: null }])
       expect((await PUT(putJson(body))).status).toBe(400);
     expect(upsertUserSettings).toHaveBeenCalledTimes(1);
+    upsertUserSettings.mockResolvedValue(savedRecord({ effortAuto: false }));
+    expect(await (await PUT(putJson({ effortAuto: false }))).json()).toMatchObject({ effortAuto: false });
+    expect(upsertUserSettings).toHaveBeenLastCalledWith({ userId: "owner", effortAuto: false });
   });
 });

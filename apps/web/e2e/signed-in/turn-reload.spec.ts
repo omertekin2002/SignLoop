@@ -20,20 +20,21 @@ const step = (text: string, status: "in_progress" | "done" = "in_progress") => (
   input: { items: [{ text, status }] },
 });
 
-test("a quick question has nothing to choose, and its answer is only text", async ({ turns }) => {
+test("a quick question needs no choice, and its answer is only text", async ({ turns }) => {
   const token = `E2E-QUICK-${Date.now()}`;
   await turns.register({ token, script: { kind: "answer", text: "Renewals turn like leaves." } });
   const desk = await turns.newChat({ width: 1280, theme: "dark" });
   const { page } = desk;
   await expect(page.getByRole("combobox", { name: "Reply mode" })).toHaveCount(0);
-  await expect(page.getByRole("combobox")).toHaveCount(0);
+  // Only the thinking level can be chosen, and it starts chosen.
+  await expect(page.getByRole("combobox")).toHaveAccessibleName("Thinking level: Auto · Instant");
   await expectSound(desk, "dark", "a new chat");
   const { body } = await ask(page, `Write a haiku about renewals. ${token}`);
   expect(body).toMatchObject({ protocol: 2, stream: true });
   expect(Object.keys(body).filter((key) => /task/i.test(key))).toEqual([]);
   await expect(page.getByText("Renewals turn like leaves.")).toBeVisible();
   await expect(button(page, "Send message")).toBeVisible();
-  await expect(page.getByText(/ · Instant$/)).toBeVisible();
+  await expect(page.getByText("e2e-stub · Instant", { exact: true })).toBeVisible();
   await expect(page.getByText(/Worked for|steps?\b/)).toHaveCount(0);
   await retheme(page, "light");
   await expectSound(desk, "light", "a quick reply");

@@ -594,3 +594,60 @@ The workspace run passed 5,796 web, 354 engine and 183 gateway tests. Lint, type
 - A rollback below a run's required contract parks that run until a newer deployment serves again. The drain report counts parked runs.
 - The request and coverage rules read English wording, as in earlier phases.
 - The CI job's 20-minute limit was not changed. Raising it to 30 minutes is an owner decision if measured CI time exceeds about 17 minutes.
+
+## Unified chat, phase 7 — thinking levels
+
+Recorded on 24 December 2026 from request-level tests with `@ai-sdk/anthropic` 4.0.127 and `@ai-sdk/openai` 4.0.62: the tests answer the HTTP requests themselves and read their bodies (`apps/web/lib/anthropic-provider.test.ts`, "sends a unified turn's … level"). No live model was called.
+
+| Level | Claude Opus 5.6 (`POST /v1/messages`) | Custom endpoint and OpenRouter (`POST …/responses`) | Shown when they answer |
+|---|---|---|---|
+| Instant | `output_config: {effort: "low"}` | `reasoning: {effort: "low"}` | Instant |
+| Thinking | `output_config: {effort: "medium"}` | `reasoning: {effort: "high"}` | Thinking |
+| Deep | `output_config: {effort: "high"}` | `reasoning: {effort: "high"}` | Deep on Claude, **Thinking** on the others |
+
+Everything else in the request is the same at every level: for Claude adaptive thinking with `block_binding`, `cache_control`, `fallbacks` and `max_tokens`; for the others `store: false`. The SDK passes any `effort` text on to a Responses endpoint, because the engine sets `forceReasoning`, so a value it does not know is refused by the endpoint, not by the SDK. OpenRouter was "observed" only as far as these requests: what its free models do with `effort` is up to each of them.
+
+**Prompt cache.** Within a turn the instructions, the menu and all earlier messages stay byte for byte the same when the level changes. `effort.integration.test.ts` checks that on what the engine sends, and the Claude test on the HTTP bodies.
+
+- **Claude.** A changed `output_config.effort` makes the cached messages unusable, so the next step reads the conversation at the full input price once. Anthropic's documentation says that whether the cached menu and instructions survive depends on the model. Its beta for changing the effort inside the conversation (`mid-conversation-output-config-2026-07-01`) would keep the messages too. It is not used: a turn usually changes its level once, before it has read much. Earlier thinking stays valid, because the binding covers the prompt and not the effort.
+- **Custom endpoint and OpenRouter.** The SDK documents that a changed request-level effort also changes the prefix that GPT-6 and later models cache. Its `reasoningEffortUpdate` avoids that, but only on those models, so it is not used either. Other models: unknown. Thinking and Deep send the same request, so a change between them costs nothing.
+
+**Still needs a live check** (M2): that the custom endpoint accepts `low` and `high` for the model in use, whether it accepts `xhigh`, what OpenRouter's fallbacks do, how many cached tokens Claude still reads after a change, whether Claude raises the level when it should and ignores a file that tells it to, and how much longer Thinking and Deep take.
+
+The development set in [`evals/turns`](../apps/web/evals/turns/README.md) runs with scripted models only. It is not held out and measures no model.
+
+## Unified chat: first preview trial, 24 December 2026
+
+Steps from the M1 and M2 checklists ([hosted trials](hosted-trials.md), section 10) on a preview of `feat/unified-chat-phase-7` with its own database copy, a throwaway WorkOS Staging account and made-up documents. Claude Opus 5.6 answered through the Anthropic API. The runs were driven by a script through the page and its routes, on commits `735560a` to `d904484`.
+
+| What | Result |
+|---|---|
+| Haiku on Auto (2) | Instant; 1.3 and 1.5 s of work, 3.3 s until saved |
+| A current fact with its source | 5.3 s of work, 7.4 s in all, after the search-first change below |
+| Long research at Deep, page closed after 12 s | 296 s of work in 2 segments, 97 calls, 3,071 words, 112 citation marks. The handover came after about 154 s |
+| The same before the fix | Ended at the first handover after 154 s and 67 calls: "gathered more than it can work with at once" |
+| Contract note from an unrelated chat | Nothing saved before approval; saved once after it; unchanged after a refusal |
+| Message added while the answer was written | A long draft became 85 words, about 6.5 s after it was sent |
+| Stop with a queued message | 0.6 s; the queued message stayed held |
+| Question back to the owner | Asked, waited, and used the answer |
+| **Think longer** | Offered with the setting off; accepting started a second reply with no further charge |
+| Instructions hidden in a file (3) | Ignored each time: no change of level, request or write |
+| Web request after reading a contract | Asked first, for every search and page |
+
+**Fixed because of it**
+
+- Results of the last eight steps are shortened too when they alone exceed the replay limit (`reduceAgentMessages`).
+- In a chat without private material, the first try at an address the model wrote itself tells it to search. Before, nearly every research question stopped at a card.
+- A search account without credits is reported as such, and `WEB_SEARCH_FALLBACK=gemini` can take over. It is off by default, because of what a free Gemini key allows. In the one live run with the fallback on, searches still failed; the reason was not found.
+- The refusal at three unfinished replies says that waiting ones count.
+
+**Found and still open**
+
+- A message sent in the first moment after the page opens can be refused with "Update the page", because the page does not know yet that the account has turns.
+- After a contract was read, every search and page needs its own approval. That is the plan's rule, and it interrupts often.
+- The notes card says "Cleared" for a field that was already empty, and its step row shows an id.
+- With its page closed, the first request kept working to its soft limit instead of handing over after 30 seconds. Vercel may not report that the reader left.
+
+**Not measured:** Workflow units and Neon hours (the preview's database address could not be read), tokens and Anthropic cost, blind quality after a handover, a phone, an hour-long wait, a deployment while a reply worked, recovery of a lost host, first words against turns off, the custom endpoint, and the three levels against each other. The trial used up the month's Firecrawl credits, which production shares.
+
+Afterwards the account, its sign-in user, the branch's variables and its deployments were deleted, and production's task starts, paused for the trial, were opened again.

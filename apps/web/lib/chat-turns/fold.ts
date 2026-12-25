@@ -55,7 +55,8 @@ export function turnFromCheckpoint(row: FoldedRow): LiveTurn {
     segment: row.segment,
     startedAt: new Date(row.startedAt).toISOString(),
     activeMs: row.activeMs,
-    level: row.level,
+    // The row keeps the level the turn began with.
+    level: saved?.effortTrail.at(-1)?.level ?? row.level,
     model: saved?.model ?? "",
     answerText: saved?.answerText ?? "",
     commentary: saved?.commentary ?? [],

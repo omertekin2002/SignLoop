@@ -96,6 +96,13 @@ const ROW_ICONS = {
   asking: CircleDot,
 } as const;
 
+const LevelText = ({ text }: { text: string }) => (
+  <>
+    <Gauge aria-hidden="true" className="mt-px size-3.5 shrink-0" />
+    <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+  </>
+);
+
 function StepRow({ row, live }: { row: TurnRow; live: boolean }) {
   if (row.kind === "note")
     return (
@@ -105,9 +112,8 @@ function StepRow({ row, live }: { row: TurnRow; live: boolean }) {
     );
   if (row.kind === "level")
     return (
-      <li className="flex items-center gap-2 py-1 text-xs text-muted-foreground">
-        <Gauge aria-hidden="true" className="size-3.5 shrink-0" />
-        {row.text}
+      <li className="flex items-start gap-2 py-1 text-xs text-muted-foreground">
+        <LevelText text={row.text} />
       </li>
     );
   const running = row.status === "running" && live;
@@ -164,11 +170,24 @@ export function ChatTurnActivity({ view }: { view: TurnView }) {
   const [choice, setChoice] = useState<{ open: boolean; live: boolean } | null>(null);
   const [allSteps, setAllSteps] = useState(false);
   const plan = live && view.plan ? <ChatPlanCard plan={view.plan} /> : null;
-  if (!view.toolActivity.length) return plan;
+  const rows = turnRows(view);
+  const levels = rows.filter((row) => row.kind === "level");
+  if (!view.toolActivity.length)
+    return levels.length ? (
+      <div className="mb-1 text-sm">
+        {plan}
+        <ol aria-label="Steps of this reply">
+          {rows.map((row) => (
+            <StepRow key={row.id} row={row} live={live} />
+          ))}
+        </ol>
+      </div>
+    ) : (
+      plan
+    );
 
   const compact = isCompact(view);
   const open = choice?.live === live ? choice.open : live && !compact;
-  const rows = turnRows(view);
   const earlier =
     live && !allSteps ? Math.max(0, rows.length - VISIBLE_STEPS) : 0;
   const earlierSteps = rows
@@ -184,6 +203,8 @@ export function ChatTurnActivity({ view }: { view: TurnView }) {
       : `${view.toolActivity.length} steps`;
   // While the list is closed, the newest progress note still says what is going on.
   const caption = live && !open ? view.commentary.at(-1)?.text : undefined;
+  // So does the newest change of level, which a short reply keeps in sight.
+  const change = !open && (live || compact) ? levels.at(-1) : undefined;
   return (
     <div className="mb-1 text-sm">
       {plan}
@@ -208,6 +229,11 @@ export function ChatTurnActivity({ view }: { view: TurnView }) {
       {caption ? (
         <p className="line-clamp-2 break-words text-subtle-foreground">
           {caption}
+        </p>
+      ) : null}
+      {change?.kind === "level" ? (
+        <p className="flex items-start gap-2 py-1 text-xs text-muted-foreground">
+          <LevelText text={change.text} />
         </p>
       ) : null}
       <div
@@ -243,10 +269,12 @@ export function ChatTurnActivity({ view }: { view: TurnView }) {
 
 /** What the owner can do about a reply from its message. Null where replies are only shown. */
 export type TurnActions = {
-  busy: "continue_inline" | "keep_working" | null;
+  busy: "continue_inline" | "keep_working" | "accept_effort" | "decline_effort" | null;
   /** Why the last of them did not work, on this reply. */
   failure: { runId: string; message: string } | null;
   run: (runId: string, type: "continue_inline" | "keep_working") => void;
+  /** Answers a reply's offer to think longer. */
+  offer: (runId: string, offerId: string, accepted: boolean) => void;
   /** The answer being sent, or why the last one did not go through. */
   request: {
     runId: string;

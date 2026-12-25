@@ -191,7 +191,7 @@ database("unified turn rows and controls", () => {
   });
 
   it("lets no worker below contract 4 claim a turn", async () => {
-    expect([TASK_WORKER_CONTRACT, TURN_CONTRACT]).toEqual([5, 4]);
+    expect([TASK_WORKER_CONTRACT, TURN_CONTRACT]).toEqual([6, 4]);
     const run = await seedTurn(db(), await thread());
     for (const contract of [0, 3])
       expect(isWorkerFenced(await refusal(claimAs(contract, run.id)))).toBe(

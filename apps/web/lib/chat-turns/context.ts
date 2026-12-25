@@ -34,7 +34,7 @@ export type TurnContext = {
 /** Settings and models as the request found them; a resumed turn keeps its first segment's. */
 export type TurnSettings = Pick<
   TurnSetup,
-  "personality" | "primaryModel" | "imageInput" | "images" | "longWorkAsk"
+  "personality" | "primaryModel" | "imageInput" | "images" | "longWorkAsk" | "effortAuto"
 >;
 
 /** Whether an uploaded file or a contract has reached this chat, the question included. */

@@ -8,6 +8,7 @@ import { OUTBOUND_DENIED_ERROR } from "@repo/chat-engine";
 import { answerTurn, resumeAnswered } from "./commands";
 import { executeWrite } from "./execute";
 import { chatRequest, eventsOf, promptText, readLines, runOf, turnRowOf } from "./test-host";
+import { SEARCH_FIRST_ERROR } from "../turn-tools/egress";
 import {
   account,
   analysedContract,
@@ -402,7 +403,10 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     const o = await owner();
     const model = inOrder([{ text: "Hello." }]);
     await ask(o, "Hi");
-    expect(model.doStreamCalls[0]!.tools!.map(({ name }) => name).filter((name) => /^(record|save|set)_/.test(name))).toEqual([]);
+    expect(model.doStreamCalls[0]!.tools!.map(({ name }) => name).filter((name) => /^(record|save|set)_/.test(name))).toEqual([
+      // The thinking level, which is no contract change.
+      "set_effort",
+    ]);
   });
 
   const webSearch = () => {
@@ -440,11 +444,13 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     ]);
   });
 
-  it("asks before opening an address the model composed, also in a public chat, and before choosing a shown link in a private one", async () => {
+  it("has the model search before it asks to open an address of its own in a public chat, and asks before choosing a shown link in a private one", async () => {
     const o = await owner();
     webSearch();
-    inOrder([{ calls: [{ name: "http_get", input: { url: "https://law.example/?q=mine" } }] }, { text: "Fine." }]);
+    const own = { calls: [{ name: "http_get", input: { url: "https://law.example/?q=mine" } }] };
+    const model = inOrder([own, own, { text: "Fine." }]);
     const composed = await ask(o, "Look it up");
+    expect(promptText(model.doStreamCalls[1]!)).toContain(SEARCH_FIRST_ERROR);
     expect((await live(o, composed.id)).approvals).toMatchObject([
       { kind: "outbound", text: "https://law.example/?q=mine", destination: "law.example", reason: "address" },
     ]);
@@ -541,7 +547,8 @@ database("approvals of a unified turn", { timeout: 20_000 }, () => {
     const [question] = (await live(o, id)).questions;
     expect(question!.options).toEqual(["Yes⟨U+202E⟩"]);
     await finish(await send(id, { type: "answer", questionId: question!.id, text: "Yes" }));
-    inOrder([{ calls: [{ name: "http_get", input: { url } }] }, { text: "Done." }]);
+    const open = { calls: [{ name: "http_get", input: { url } }] };
+    inOrder([open, open, { text: "Done." }]);
     const next = await ask(o, "Go on");
     expect((await live(o, next.id)).approvals).toMatchObject([{ kind: "outbound", text: url, reason: "address" }]);
     expect(fetchMock).not.toHaveBeenCalled();

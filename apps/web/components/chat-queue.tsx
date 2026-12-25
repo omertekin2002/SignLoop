@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, Pencil, SendHorizontal, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { QueueBlock, QueuedMessage } from "@/lib/chat-turn-events";
+import { LEVEL_LABELS } from "@/lib/chat-turn-view";
 import { cn } from "@/lib/utils";
 
 // The messages waiting in a chat, above its composer. They stay there with no reply at work, and say
@@ -116,6 +117,9 @@ function Item({
           <p className="truncate text-xs text-muted-foreground">
             {item.files.map(({ name: file }) => file).join(", ")}
           </p>
+        ) : null}
+        {item.level ? (
+          <p className="text-xs text-muted-foreground">{LEVEL_LABELS[item.level]}</p>
         ) : null}
         {item.blocked && index === 0 ? (
           <p className="text-xs text-muted-foreground">

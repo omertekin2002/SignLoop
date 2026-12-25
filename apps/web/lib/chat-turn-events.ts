@@ -17,6 +17,8 @@ export type EffortEntry = {
   model: string;
   level: EffortLevel;
   by: "model" | "owner" | "thread";
+  /** Why the model changed it. */
+  reason?: string;
 };
 export type TurnCommentary = { step: number; text: string };
 /**
@@ -193,7 +195,7 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
     }
     case "effort": {
       // Named fields: an event read from the log also carries its sequence number.
-      const { step, model, level, by } = event;
+      const { step, model, level, by, reason } = event;
       return {
         ...turn,
         level: event.level,
@@ -201,7 +203,7 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
         // A step served by another model than expected corrects that step's entry.
         effortTrail: [
           ...turn.effortTrail.filter((item) => item.step !== event.step),
-          { step, model, level, by },
+          { step, model, level, by, ...(reason ? { reason } : {}) },
         ].slice(-MAX_EFFORT_TRAIL),
       };
     }
@@ -227,8 +229,12 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
       return { ...turn, answerText: event.text };
     case "rewind": {
       const kept = new Set(event.activityIds);
+      // The step before announces a change, so the entry of `step` itself stays.
+      const effortTrail = turn.effortTrail.filter((item) => item.step <= event.step);
       return {
         ...turn,
+        effortTrail,
+        level: effortTrail.at(-1)?.level ?? turn.level,
         answerText: event.answerText,
         commentary: turn.commentary.filter((item) => item.step < event.step),
         toolActivity: turn.toolActivity.filter((item) => kept.has(item.id)),
@@ -343,6 +349,19 @@ export function applyTurnEvent(
   return { ...foldTurnEvent(turn, event), lastSeq: event.seq };
 }
 
+export type EffortOffer = {
+  id: string;
+  from: EffortLevel;
+  to: EffortLevel;
+  reason: string;
+  expiresAt: string;
+  usedBy?: string;
+  declined?: true;
+};
+
+/** What a chat's next message starts from: the choice of its last one, and the level Auto goes on at. */
+export type ThreadEffort = { choice: EffortChoice; level: EffortLevel };
+
 /** What a finished turn leaves on its saved reply, beside the answer. */
 export type SettledTurn = {
   runId: string;
@@ -352,6 +371,9 @@ export type SettledTurn = {
   commentary: TurnCommentary[];
   /** "Keep working" on a reply that stopped at a limit: usable once, until it expires. */
   continuation?: { expiresAt: string; usedBy?: string };
+  /** It could have thought longer, and its owner decides ("Think longer automatically" is off):
+   * usable once, until it expires. */
+  effortOffer?: EffortOffer;
   /** What its owner added and answered while it worked, and what their approvals led to. A steer
    * still `received` was not read before the reply ended. */
   steers?: TurnSteer[];
@@ -373,6 +395,8 @@ export type QueuedMessage = {
   id: string;
   text: string;
   files: ChatFileInfo[];
+  /** Absent: Auto. */
+  level?: EffortLevel;
   blocked?: QueueBlock;
   retryAt?: string;
 };

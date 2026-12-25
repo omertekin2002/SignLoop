@@ -318,6 +318,9 @@ export class ReplayLimitError extends Error {
 const KEPT_REPLAY_STEPS = 8;
 const SHORTENED_RESULT_CHARACTERS = 400;
 const SHORTEN_RESULTS_OVER = 1_000;
+/** What a long result of the last eight steps keeps when they alone are too large, tried in turn: a
+ * model can open a dozen pages in one step. */
+const RECENT_RESULT_CHARACTERS = [24_000, 12_000, 6_000, 3_000, 1_000, SHORTENED_RESULT_CHARACTERS];
 
 type ReplayGroup = {
   messages: ModelMessage[];
@@ -332,18 +335,21 @@ function resultText(output: { type: string; value?: unknown }): string {
     : JSON.stringify(output.value ?? output);
 }
 
-function shortenResult(output: { type: string; value?: unknown }) {
+function shortenResult(
+  output: { type: string; value?: unknown },
+  kept = SHORTENED_RESULT_CHARACTERS,
+) {
   const text = resultText(output);
   const value = isRecord(output.value) ? output.value : {};
   const again =
     typeof value.number === "number" && typeof value.url === "string"
       ? `Read source [${value.number}] at ${value.url} again for the rest.`
       : "Call the tool again with the same input for the rest.";
-  const removed = text.length - SHORTENED_RESULT_CHARACTERS;
+  const removed = text.length - kept;
   return {
     type: "text" as const,
     // The cut can remove the closing marker of fenced page text, so fence the excerpt itself.
-    value: `${fenceUntrusted(text.slice(0, SHORTENED_RESULT_CHARACTERS))}\n[Shortened to fit: ${removed} characters removed. ${again}]`,
+    value: `${fenceUntrusted(text.slice(0, kept))}\n[Shortened to fit: ${removed} characters removed. ${again}]`,
   };
 }
 
@@ -368,9 +374,10 @@ function removedStepsNote(groups: readonly ReplayGroup[]): ModelMessage {
 /**
  * The replay of a turn's own work when it resumes: every message in order with full tool results,
  * including messages the user added while it ran. Only a turn over its limits loses anything, and
- * the oldest work goes first: long results are shortened, then whole steps become a note. The last
- * eight steps, results of protected tools, open approvals and the user's messages are always kept;
- * ReplayLimitError is thrown when those alone do not fit.
+ * the oldest work goes first: long results are shortened, then whole steps become a note. If the last
+ * eight steps are too large by themselves, their long results are shortened too, step by step and the
+ * newest last. The calls of those steps, results of protected tools, open approvals and the user's
+ * messages are always kept; ReplayLimitError is thrown when those alone do not fit.
  */
 export function reduceAgentMessages(
   value: unknown,
@@ -424,26 +431,34 @@ export function reduceAgentMessages(
   const size = (messages: readonly ModelMessage[]) =>
     JSON.stringify(messages).length;
   const protectedTools = new Set(limits.protectedTools ?? []);
-  const older = kept.filter((group) => group.step).slice(0, -KEPT_REPLAY_STEPS);
-
-  let characters = size(build());
-  for (const group of older) {
-    if (characters <= limits.characters) break;
-    const before = size(group.messages);
-    group.messages = group.messages.map((message) =>
+  const stepGroups = kept.filter((group) => group.step);
+  const older = stepGroups.slice(0, -KEPT_REPLAY_STEPS);
+  const recent = stepGroups.slice(-KEPT_REPLAY_STEPS);
+  const shorten = (
+    messages: readonly ModelMessage[],
+    over = SHORTEN_RESULTS_OVER,
+    keep = SHORTENED_RESULT_CHARACTERS,
+  ) =>
+    messages.map((message) =>
       message.role === "tool"
         ? {
             ...message,
             content: message.content.map((part) =>
               part.type === "tool-result" &&
               !protectedTools.has(part.toolName) &&
-              resultText(part.output).length > SHORTEN_RESULTS_OVER
-                ? { ...part, output: shortenResult(part.output) }
+              resultText(part.output).length > over
+                ? { ...part, output: shortenResult(part.output, keep) }
                 : part,
             ),
           }
         : message,
     );
+
+  let characters = size(build());
+  for (const group of older) {
+    if (characters <= limits.characters) break;
+    const before = size(group.messages);
+    group.messages = shorten(group.messages);
     characters -= before - size(group.messages);
   }
 
@@ -467,6 +482,14 @@ export function reduceAgentMessages(
     group.removed = true;
     result = build();
   }
+  const full = recent.map((group) => group.messages);
+  for (const keep of RECENT_RESULT_CHARACTERS)
+    for (const [index, group] of recent.entries()) {
+      if (result.length > limits.messages || fits()) break;
+      // The text added in place of the rest must not make a result longer.
+      group.messages = shorten(full[index]!, keep + 600, keep);
+      result = build();
+    }
   if (!fits())
     throw new ReplayLimitError(
       result.length > limits.messages ? "messages" : "characters",

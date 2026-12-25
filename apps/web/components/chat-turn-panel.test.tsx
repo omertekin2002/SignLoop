@@ -104,7 +104,9 @@ describe("sending", () => {
     const next = acceptNext();
     open(null);
     await screen.findByRole("button", { name: "Send message" });
-    expect(screen.queryByRole("combobox")).toBeNull();
+    // The thinking level is the only thing that can be chosen, and it starts chosen.
+    expect(screen.getAllByRole("combobox")).toHaveLength(1);
+    expect(screen.getByRole("combobox", { name: "Thinking level: Auto · Instant" })).toBeVisible();
     expect(screen.queryByText(/minutes|offline/i)).toBeNull();
     await ask("Write a haiku");
     expect(await screen.findByText("Thinking…")).toBeVisible();

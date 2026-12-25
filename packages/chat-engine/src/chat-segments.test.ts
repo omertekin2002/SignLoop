@@ -27,7 +27,7 @@ import {
 import { mergeAgentMessages } from "./chat-prompt";
 import { CONTRACT_EGRESS_ERROR } from "./chat-tools";
 import { OUTBOUND_DENIED_ERROR, type OutboundRequest } from "./outbound-policy";
-import type { ChatProviderCandidate } from "./routing";
+import { servedEffortLevel, type ChatProviderCandidate } from "./routing";
 
 // The options for callers that run one turn in several resumable segments.
 
@@ -559,6 +559,15 @@ describe("reasoningEffort", () => {
     expect(reply.effort).toEqual([
       { step: 0, provider: "second", model: "mock", level: null },
     ]);
+  });
+
+  it("names the lowest level with the settings a candidate was sent", () => {
+    const endpoint = { kind: "openai-responses", provider: "p", model: "m", baseURL: "https://p.test" } as const;
+    const levels = ["instant", "thinking", "deep"] as const;
+    // It has nothing stronger than "high", so a deep step is a thinking one there.
+    expect(levels.map((level) => servedEffortLevel(endpoint, level))).toEqual(["instant", "thinking", "thinking"]);
+    const stronger = { ...endpoint, effortOptions: { deep: { openai: { reasoningEffort: "xhigh" } } } };
+    expect(servedEffortLevel(stronger, "deep")).toBe("deep");
   });
 
   it("leaves whole-key candidate options and the reply unchanged when unset", async () => {

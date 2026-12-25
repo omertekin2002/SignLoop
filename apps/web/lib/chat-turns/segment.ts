@@ -18,6 +18,7 @@ import { chatGenerationOptions } from "@/lib/chat-generation-options";
 import { canonicalDigest, digest } from "@/lib/chat-runs/store";
 import { clip } from "@/lib/chat-runs/text";
 import type {
+  EffortLevel,
   LiveTurn,
   RefusedRequest,
   TurnEventBody,
@@ -49,9 +50,11 @@ import {
 } from "./propose";
 import { guardTools } from "@/lib/turn-tools/grants";
 import { deferrableTools } from "@/lib/turn-tools/deferrable";
+import { effortExtension } from "@/lib/turn-tools/effort-tool";
 import { encodeStep, loadSteps, type StepBody } from "./bodies";
 import type { TurnContext } from "./context";
 import { deferrableExtension, inCallOrder, runDeferred, withResult } from "./deferred";
+import { expectedLevel, type TurnEffort } from "./effort";
 import type { EventWriter } from "./event-log";
 import type { CheckpointWrite, Saved } from "./lease";
 import { TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
@@ -86,6 +89,8 @@ export type TurnSession = {
   inFlight: PendingBatch | null;
   /** Operations the owner declined in this turn, by digest. */
   declined: Set<string>;
+  /** Addresses it was told to search for first (egress.ts). A new host may say so once more. */
+  redirected: Set<string>;
 };
 
 export type SegmentClock = {
@@ -158,6 +163,8 @@ export type SegmentInput = {
   signal: AbortSignal;
   /** Answer without tools: a ceiling was reached. */
   final: boolean;
+  /** The owner chose the level of this message, so the model cannot change it. */
+  levelFixed: boolean;
   /** Whether a message of the owner may end the model call now: its answer has begun, and nothing it
    * started could be lost. */
   onSteerable: (steerable: boolean) => void;
@@ -290,6 +297,9 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   const steerSteps = { ...session.work.steerSteps };
   let answering = false;
   let planSaved = false;
+  let effort: TurnEffort = session.work.effort;
+  /** The change the step in progress made. The next step is the first at that level. */
+  let raised: { level: EffortLevel; reason: string } | null = null;
 
   const refused = new Map<string, RefusedRequest>();
   const refusalOf = ({ tool, query }: TurnToolActivity) => {
@@ -405,15 +415,23 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     // The step's last events and its checkpoint are saved together.
     input.writer.hold();
     const level = done.effort?.level ?? session.turn.level;
+    const entry = session.turn.effortTrail.at(-1);
     if (done.model !== session.turn.model || level !== session.turn.level)
       emit({
         type: "effort",
         step,
         model: done.model,
         level,
-        by: session.turn.effortTrail.at(-1)?.by ?? "thread",
+        by: entry?.by ?? "thread",
+        ...(entry?.step === step && entry.reason ? { reason: entry.reason } : {}),
       });
     emit({ type: "step", step, commentary: toolStep });
+    if (raised) {
+      const next = expectedLevel(setup, raised.level, done);
+      // A provider without a stronger setting goes on as before, so there is nothing to announce.
+      if (next !== level)
+        emit({ type: "effort", step: step + 1, model: done.model, level: next, by: "model", reason: raised.reason });
+    }
     for (const file of files)
       emit({ type: "file", file: savedChatFile(file, lease.threadId) });
     if (imageLinks) emit({ type: "delta", step: step + 1, text: imageLinks });
@@ -482,6 +500,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       next: toolStep || !session.turn.answerText.trim() ? "segment" : "publish",
       setup,
       usage: { ...usage },
+      effort,
       calls: { ...calls },
       longWork: { ...longWork },
       batch: asked.batch,
@@ -549,6 +568,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     deferred = [];
     questions = [];
     planSaved = false;
+    raised = null;
   };
 
   /** What the prompt gains before a step: first the owner's words, then the application's notes. */
@@ -632,7 +652,9 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       now: () => new Date(session.turn.startedAt),
       deadlineAt: clock.hardAt,
       maxSteps: final ? 1 : TURN_LIMITS.steps - step,
-      reasoningEffort: session.turn.level,
+      // Asked before every step, so a change counts from the next one. The prompt, the menu and the
+      // messages before it stay as they are.
+      reasoningEffort: () => effort.level,
       replayLimits: TURN_REPLAY,
       ...(start
         ? {
@@ -676,6 +698,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         onRefused: ({ tool, text }, reason) =>
           refused.set(requestKey(tool, shownInput(tool, text)), reason),
         canAsk: setup.approvals && !final && Boolean(chatToolApprovalSecret()),
+        redirected: session.redirected,
         approved: new Set(sending.map(({ key }) => key)),
         ...(mayStart ? { mayStart } : {}),
       }),
@@ -697,6 +720,15 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         askOwnerExtension({
           onQuestion: (callId, question) => {
             questions.push({ callId, question });
+          },
+        }),
+        effortExtension({
+          effort: () => (raised ? null : effort),
+          fixed: input.levelFixed,
+          auto: setup.effortAuto !== false,
+          onChange: (next, change) => {
+            effort = next;
+            raised = change;
           },
         }),
         ...(extraTools.length
@@ -723,6 +755,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         // A tool may be at work now, and only a finished step keeps its result.
         answering = false;
         input.onSteerable(false);
+        // The divider says it, with its reason. A wish that changed nothing is not news.
+        if (chunk.activity.tool === "set_effort") break;
         emit({
           type: "tool",
           activity: {

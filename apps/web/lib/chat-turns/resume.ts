@@ -80,6 +80,8 @@ async function restart(
     setup: null,
     consumedInbox: 0,
     steerSteps: {},
+    // The reason of an offer can quote the old text.
+    effort: { ...work.effort, offer: undefined },
   };
 }
 

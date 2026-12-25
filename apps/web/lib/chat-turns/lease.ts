@@ -6,6 +6,7 @@ import {
   currentIdentity,
   enterWorkerScope,
   isWorkerFenced,
+  EFFORT_CONTRACT,
   OWNER_CONTRACT,
 } from "@/lib/chat-runs/runtime-fence";
 import { runTransaction } from "@/lib/chat-runs/store";
@@ -142,7 +143,11 @@ export async function checkpointTurn(
         JSON.stringify(events),
         JSON.stringify(work),
         JSON.stringify(bodies),
-        work.checkpoint?.pending || work.checkpoint?.deferred ? OWNER_CONTRACT : 0,
+        work.effort.changed.length || work.effort.offer
+          ? EFFORT_CONTRACT
+          : work.checkpoint?.pending || work.checkpoint?.deferred
+            ? OWNER_CONTRACT
+            : 0,
       ],
     );
     if (!rows[0]) throw new TurnFencedError();

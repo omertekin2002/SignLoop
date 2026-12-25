@@ -178,8 +178,8 @@ database("review races", { timeout: 20_000 }, () => {
   it("a second promoter delayed after its stopped check cannot undo Stop", async () => {
     const o = await owner();
     // State after the first turn has settled, before its queue is promoted.
-    await changeQueue(o, randomUUID(), { type: "queue", text: "First", files: [] });
-    await changeQueue(o, randomUUID(), { type: "queue", text: "Second", files: [] });
+    await changeQueue(o, randomUUID(), { type: "queue", text: "First", files: [], level: "auto" });
+    await changeQueue(o, randomUUID(), { type: "queue", text: "Second", files: [], level: "auto" });
     const query = sql.query.bind(sql);
     let stopped = false;
     const spy = vi.spyOn(sql, "query").mockImplementation(async (...args: Parameters<typeof query>) => {
@@ -204,7 +204,7 @@ database("review races", { timeout: 20_000 }, () => {
     await db().query("UPDATE chat_runs SET next_wake_at=clock_timestamp() WHERE id=$1", [id]);
     const another = await owner();
     const item = randomUUID();
-    await changeQueue(another, item, { type: "queue", text: "Later", files: [] });
+    await changeQueue(another, item, { type: "queue", text: "Later", files: [], level: "auto" });
     const lock = await db().connect();
     try {
       await lock.query("BEGIN");

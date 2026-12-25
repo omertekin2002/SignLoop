@@ -64,7 +64,7 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurn
     ...(hasQueue
       ? [
           '                 "queued" has a "path" to queued.json: messages you lined up that had',
-          "                 not been sent yet.",
+          "                 not been sent yet, each with its thinking level (null means Auto).",
         ]
       : []),
     "calendar.json    Your connected Google Calendar account and permission, if present.",

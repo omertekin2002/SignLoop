@@ -2,7 +2,8 @@
 export const TEXT_REASONING_EFFORT = "high" as const;
 
 /** How hard a turn thinks. Each provider candidate maps a level to its own setting. */
-export type EffortLevel = "instant" | "thinking" | "deep";
+export const EFFORT_LEVELS = ["instant", "thinking", "deep"] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
 /** Reasoning effort of an OpenAI-compatible candidate that declares no effortOptions of its own. */
 export const DEFAULT_OPENAI_EFFORTS = {

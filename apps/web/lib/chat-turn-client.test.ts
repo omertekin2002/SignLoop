@@ -95,9 +95,9 @@ describe("openReply", () => {
 
 it("sends one message with protocol 2, and never a task field", async () => {
   const fetcher = respond(stream(lines(opening)));
-  await sendTurn({ threadId: run.threadId, turnId: run.turnId, text: "Hi", fileIds: ["f"], focusContractId: "c" }, live);
+  await sendTurn({ threadId: run.threadId, turnId: run.turnId, text: "Hi", fileIds: ["f"], level: "deep", focusContractId: "c" }, live);
   expect(JSON.parse(String(fetcher.mock.calls[0]![1]!.body))).toEqual({
-    protocol: 2, stream: true, threadId: run.threadId, turnId: run.turnId, focusContractId: "c",
+    protocol: 2, stream: true, threadId: run.threadId, turnId: run.turnId, level: "deep", focusContractId: "c",
     messages: [{ role: "user", content: "Hi", fileIds: ["f"] }],
   });
 });
@@ -110,12 +110,12 @@ it.each([
   [404, "contract", "Contract not found"],
   [409, "conflict", "A reply is already running in this chat."],
   [409, "focus", "This chat is not about that contract."],
-  [409, "too_many", "Too many replies are in progress."],
+  [409, "too_many", "Three of your replies are unfinished."],
   [409, "closed", "This reply can't continue right now."],
   [503, undefined, "Chat is temporarily unavailable. Please try again shortly."],
 ])("keeps the words and the code of a %i %s refusal", async (status, code, error) => {
   respond(Response.json({ error, code }, { status }));
-  const refusal = await sendTurn({ ...run, text: "Hi", fileIds: [] }, live).catch((reason: unknown) => reason);
+  const refusal = await sendTurn({ ...run, text: "Hi", fileIds: [], level: "auto" }, live).catch((reason: unknown) => reason);
   expect(refusal).toBeInstanceOf(TurnRequestError);
   expect((refusal as TurnRequestError).failure).toMatchObject({ status, message: error, ...(code ? { code } : {}) });
 });

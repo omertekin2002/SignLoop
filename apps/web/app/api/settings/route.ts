@@ -56,6 +56,7 @@ export async function GET(req: Request) {
           chat: {
             followUp: settings?.followUp ?? "steer",
             longWorkAsk: settings?.longWorkAsk ?? false,
+            effortAuto: settings?.effortAuto ?? true,
           },
         }
       : {}),
@@ -72,6 +73,7 @@ export async function PUT(req: Request) {
     personality?: string;
     followUp?: unknown;
     longWorkAsk?: unknown;
+    effortAuto?: unknown;
   }>(req);
   if (!body) {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
@@ -81,10 +83,11 @@ export async function PUT(req: Request) {
   const personalityInput =
     typeof body.personality === "string" ? body.personality.trim() : "";
 
-  const { followUp, longWorkAsk } = body;
+  const { followUp, longWorkAsk, effortAuto } = body;
   if (
     (followUp !== undefined && followUp !== "steer" && followUp !== "queue") ||
-    (longWorkAsk !== undefined && typeof longWorkAsk !== "boolean")
+    (longWorkAsk !== undefined && typeof longWorkAsk !== "boolean") ||
+    (effortAuto !== undefined && typeof effortAuto !== "boolean")
   )
     return NextResponse.json({ error: "Invalid chat setting" }, { status: 400 });
 
@@ -92,7 +95,8 @@ export async function PUT(req: Request) {
     !modelInput &&
     !personalityInput &&
     followUp === undefined &&
-    longWorkAsk === undefined
+    longWorkAsk === undefined &&
+    effortAuto === undefined
   ) {
     return NextResponse.json({ error: "No setting provided" }, { status: 400 });
   }
@@ -143,6 +147,7 @@ export async function PUT(req: Request) {
     ...(personality ? { personality } : {}),
     ...(followUp === undefined ? {} : { followUp }),
     ...(longWorkAsk === undefined ? {} : { longWorkAsk }),
+    ...(effortAuto === undefined ? {} : { effortAuto }),
   });
 
   return NextResponse.json({
@@ -150,6 +155,7 @@ export async function PUT(req: Request) {
     personality: saved.personality ?? DEFAULT_PERSONALITY_MODE,
     ...(followUp === undefined ? {} : { followUp: saved.followUp }),
     ...(longWorkAsk === undefined ? {} : { longWorkAsk: saved.longWorkAsk }),
+    ...(effortAuto === undefined ? {} : { effortAuto: saved.effortAuto }),
     updatedAt: saved.updatedAt,
   });
 }

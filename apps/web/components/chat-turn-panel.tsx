@@ -44,6 +44,7 @@ import {
   TurnActionsContext,
   type TurnActions,
 } from "@/components/chat-turn-activity";
+import { EffortSelect } from "@/components/chat-effort-select";
 import { ChatQueue } from "@/components/chat-queue";
 import { REQUEST_HEADING } from "@/components/chat-turn-owner";
 import {
@@ -96,6 +97,7 @@ import {
 import {
   openQuestion,
   openRequest,
+  type EffortChoice,
   type QueuedMessage,
 } from "@/lib/chat-turn-events";
 import { contractChatDraft } from "@/lib/clarify-ask";
@@ -109,7 +111,7 @@ import {
   type ChatThreadMessage,
 } from "@/lib/workspace-query-options";
 
-// A saved chat whose messages run as unified turns: one composer with nothing to choose, and the
+// A saved chat whose messages run as unified turns: one composer with nothing that must be chosen, and the
 // true state of the reply on every page that shows the chat. What is on screen comes from the
 // chat's cached detail and the live turn (use-chat-turn.ts), never from the runtime itself.
 
@@ -277,6 +279,8 @@ export function ChatTurnPanel({
   const [ownerRequest, setRequest] = useState<TurnActions["request"]>(null);
   /** What the owner's next message changes in the plan of this turn. */
   const [planChange, setPlanChange] = useState<string | null>(null);
+  /** Levels chosen here for a message not sent yet, by chat. Once it is sent, the chat remembers. */
+  const [levels, setLevels] = useState<Record<string, EffortChoice>>({});
   const [queueBusy, setQueueBusy] = useState<string | null>(null);
   const [busyContinue, setBusyContinue] = useState(false);
   const [continueError, setContinueError] = useState<string | null>(null);
@@ -652,6 +656,30 @@ export function ChatTurnPanel({
     found?.liveTurn?.turnId === turnId ||
     Boolean(found?.messages.some((message) => message.turnId === turnId));
 
+  const focusHere =
+    (threadId ? (detail?.focus ?? startedFocus[threadId]) : focusContract) ?? null;
+  /** What the next message is sent with, and where Auto begins. */
+  const effort = {
+    choice: levels[threadId ?? NEW_CHAT] ?? detail?.effort?.choice ?? "auto",
+    level:
+      detail?.effort?.level ??
+      (focusHere && focusHere.title !== null ? "thinking" : "instant"),
+  };
+  /** The server has a message at this level, so the chat's own choice is this one now, on every page. */
+  const keepLevel = (id: string, choice: EffortChoice) => {
+    queryClient.setQueryData<ChatThreadDetail>(
+      ["chat-thread", id],
+      (chat) =>
+        chat && {
+          ...chat,
+          effort: { choice, level: choice === "auto" ? effort.level : choice },
+        },
+    );
+    setLevels(({ [id]: chosen, ...others }) =>
+      chosen === undefined || chosen === choice ? others : { ...others, [id]: chosen },
+    );
+  };
+
   const send = async (
     question: {
       text: string;
@@ -662,6 +690,7 @@ export function ChatTurnPanel({
     },
   ) => {
     const from = threadId;
+    const { choice: level } = effort;
     const sent: Pending = {
       from,
       threadId: from,
@@ -696,14 +725,16 @@ export function ChatTurnPanel({
     /** The question and its reply are nowhere but here. */
     let keep = false;
     try {
-      const focus =
-        (from ? (detail?.focus ?? startedFocus[from]) : focusContract) ?? null;
+      const focus = focusHere;
       const id = from ?? (await createThread(signal));
       own.threadId = id;
       sent.threadId = id;
       draft.threadId = id;
       if (!from) {
         if (focus) setStartedFocus((all) => ({ ...all, [id]: focus }));
+        setLevels(({ [NEW_CHAT]: chosen, ...others }) =>
+          chosen === undefined ? others : { ...others, [id]: chosen },
+        );
         setPending({ ...sent });
         // An owner who has gone elsewhere meanwhile stays there; the message is still sent.
         if (isHere(null) && place.current.active) {
@@ -715,7 +746,7 @@ export function ChatTurnPanel({
       }
       const fileIds = await uploadAll(id, question.files, signal);
       const ids = [...(question.saved ?? []).map((file) => file.id), ...fileIds];
-      const key = JSON.stringify([id, sent.text, ids]);
+      const key = JSON.stringify([id, sent.text, ids, level]);
       turnId =
         question.again?.turnId ??
         (uncertain.current?.key === key
@@ -732,6 +763,7 @@ export function ChatTurnPanel({
           text: sent.text,
           fileIds: ids,
           focusContractId: focus?.title === null ? null : focus?.contractId,
+          level,
         },
         signal,
       );
@@ -739,6 +771,7 @@ export function ChatTurnPanel({
       if (opened.kind === "turn") {
         const { id: runId } = opened.opening.run;
         await followOpened(id, opened, controller);
+        keepLevel(id, level);
         // Stop was pressed before the turn had a name.
         if (own.stopped) {
           stopSent = true;
@@ -775,7 +808,7 @@ export function ChatTurnPanel({
           void load(sent.threadId).catch(() => {});
         const line =
           error.failure.code === "queued" && sent.threadId && draft.text
-            ? { type: "queue" as const, text: draft.text, files: [...(await uploadAll(sent.threadId, question.files, signal))] }
+            ? { type: "queue" as const, text: draft.text, files: [...(await uploadAll(sent.threadId, question.files, signal))], level }
             : null;
         // Another device put a message in line first, so this one goes behind it.
         const why = line ? await changeQueue(sent.threadId!, line) : error.failure;
@@ -1025,7 +1058,12 @@ export function ChatTurnPanel({
     try {
       if (mode === "queue") {
         const uploaded = await uploadAll(id, files, new AbortController().signal);
-        const why = await changeQueue(id, { type: "queue", text, files: uploaded });
+        const why = await changeQueue(id, {
+          type: "queue",
+          text,
+          files: uploaded,
+          level: effort.choice,
+        });
         if (why) returnDraft({ from: id, threadId: id, text, files }, why);
         return;
       }
@@ -1056,9 +1094,10 @@ export function ChatTurnPanel({
 
   /** Give a turn a command. One that was not answered keeps its id, so a second try is the same. */
   const command = async (
-    type: "stop" | "continue_inline" | "keep_working",
+    type: "stop" | NonNullable<TurnActions["busy"]>,
     runId: string,
     id: string,
+    offerId = "",
   ) => {
     const key = `${type}:${runId}`;
     // A double click is one command, also when the first is answered before the button is gone.
@@ -1084,7 +1123,9 @@ export function ChatTurnPanel({
     try {
       const result = await sendTurnCommand(
         runId,
-        { type },
+        type === "accept_effort" || type === "decline_effort"
+          ? { type, offerId }
+          : { type },
         commandId,
         controller.signal,
       );
@@ -1344,9 +1385,7 @@ export function ChatTurnPanel({
     },
   };
 
-  const threadFocus = threadId
-    ? (detail?.focus ?? startedFocus[threadId] ?? null)
-    : null;
+  const threadFocus = threadId ? focusHere : null;
   const scopeFocus = threadFocus ?? newFocus;
   // An older background task keeps its own card until it ends.
   const task =
@@ -1411,6 +1450,12 @@ export function ChatTurnPanel({
     failure: actionFailure,
     run: (runId, type) => {
       if (threadId) void command(type, runId, threadId);
+    },
+    offer: (runId, offerId, accepted) => {
+      if (!threadId) return;
+      // The card is about to go; the next thing to do is to write.
+      inputRef.current?.focus();
+      void command(accepted ? "accept_effort" : "decline_effort", runId, threadId, offerId);
     },
     request: ownerRequest,
     answer: (runId, questionId, text) =>
@@ -1534,6 +1579,16 @@ export function ChatTurnPanel({
                         />
                       ) : null
                     }
+                    effort={
+                      <EffortSelect
+                        choice={effort.choice}
+                        level={effort.level}
+                        disabled={disabled}
+                        onChange={(choice) =>
+                          setLevels((all) => ({ ...all, [threadId ?? NEW_CHAT]: choice }))
+                        }
+                      />
+                    }
                     stopping={stopping}
                     onStop={stop}
                     problem={problem}
@@ -1618,6 +1673,7 @@ function TurnAnnouncer({
   const needsPress = !view || needsContinue(view);
   const inRequest = Boolean(reply);
   const lastStatus = last?.role === "assistant" ? last.turn?.status : undefined;
+  const lastOffers = Boolean(last?.turn?.effortOffer);
   const lastPaused = Boolean(last?.paused);
   const lastAsks = Boolean(last?.pendingApprovals?.length);
   const lastBroken = last?.interrupted;
@@ -1644,13 +1700,13 @@ function TurnAnnouncer({
       followed.current = false;
       setAnnouncement(
         lastStatus
-          ? PHASE_ANNOUNCEMENTS[
+          ? (PHASE_ANNOUNCEMENTS[
               turnPhase({
                 status: lastStatus,
                 toolActivity: [],
                 answering: true,
               } as unknown as TurnView)
-            ]
+            ] + (lastOffers ? ". SignLoop suggests thinking longer." : ""))
           : lastAsks
             ? "Your approval is needed"
             : lastPaused
@@ -1662,7 +1718,7 @@ function TurnAnnouncer({
                   : PHASE_ANNOUNCEMENTS.completed,
       );
     }
-  }, [inRequest, lastAsks, lastBroken, lastPaused, lastStatus, needs, needsPress, phase, threadId]);
+  }, [inRequest, lastAsks, lastBroken, lastOffers, lastPaused, lastStatus, needs, needsPress, phase, threadId]);
   return (
     <div role="status" aria-live="polite" className="sr-only">
       {announcement}

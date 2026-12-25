@@ -12,8 +12,10 @@ import {
 import { acceptTurn, type AcceptedTurn, type TurnSubmission } from "./accept";
 import { armRecovery } from "./alarm";
 import {
+  acceptEffort,
   answerTurn,
   continueTurn,
+  declineEffort,
   keepWorking,
   resumeAnswered,
   sendAfterEnd,
@@ -127,7 +129,7 @@ function runAccepted(
           session: {
             lease,
             work: {
-              ...newTurnWork(),
+              ...newTurnWork(accepted.level),
               contracts: input.focusContractId ? [input.focusContractId] : [],
             },
             turn: {
@@ -313,8 +315,16 @@ export async function runTurnCommand(
           { headers: privateHeaders },
         );
       }
-      case "keep_working": {
-        const accepted = await keepWorking(userId, id, commandId);
+      case "decline_effort":
+        return Response.json(
+          { ok: true, ...(await declineEffort(userId, id, command.offerId)) },
+          { headers: privateHeaders },
+        );
+      case "keep_working":
+      case "accept_effort": {
+        const accepted = await (command.type === "keep_working"
+          ? keepWorking(userId, id, commandId)
+          : acceptEffort(userId, id, commandId, command.offerId));
         if (accepted.kind !== "accepted") {
           const next = accepted.kind === "duplicate" ? accepted.id : "";
           const live = await loadLiveTurn(userId, next);

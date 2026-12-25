@@ -1114,7 +1114,10 @@ const Dashboard = ({
   );
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
+    <div
+      data-app-page
+      className="flex h-dvh w-full overflow-hidden bg-background text-foreground"
+    >
       <aside
         aria-hidden={!sidebarOpen}
         className={cn(

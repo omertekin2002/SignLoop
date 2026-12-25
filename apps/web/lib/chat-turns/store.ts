@@ -39,7 +39,7 @@ export async function lockTurn(
   );
   if (!rows[0]) throw new TurnError("gone");
   // A turn accepted by an earlier build may lack the fields added since.
-  return { ...rows[0], work: { ...newTurnWork(), ...rows[0].work } };
+  return { ...rows[0], work: { ...newTurnWork(rows[0].level), ...rows[0].work } };
 }
 
 /** What a viewer sees of a turn, read under its lock. */
