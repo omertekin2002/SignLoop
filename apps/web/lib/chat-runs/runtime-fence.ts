@@ -14,7 +14,7 @@ export type { ClaimIdentity } from "./types";
  * runs that use that state, in the same transaction as the write. A trigger keeps the larger value,
  * so a run's required contract never falls.
  */
-export const TASK_WORKER_CONTRACT = 7;
+export const TASK_WORKER_CONTRACT = 8;
 
 /** Workers that probe and collect submitted long jobs (compute/collect.ts). beginJob raises a run's
  * required contract to this when it stores a long job's receipt; an older worker would deny the
@@ -47,6 +47,12 @@ export const EFFORT_CONTRACT = 6;
  * first cell, or its owner's answer about Python, raises the run's required contract to this: an
  * older worker would refuse a deferred cell as an unknown tool, or run past a denial. */
 export const WORKSPACE_CONTRACT = 7;
+
+/** Workers that share files and check them before a reply ends (lib/turn-files/). The transaction that
+ * saves a shared file, a message that names a version of one, or a turn with sharing on its menu raises
+ * the run's required contract to this: an older worker would end the reply unchecked, and lose the named
+ * version. */
+export const FILES_CONTRACT = 8;
 
 /** A deployment identifier as migration 040 accepts it. */
 export const DEPLOYMENT_ID = /^[A-Za-z0-9_.:-]{1,128}$/;

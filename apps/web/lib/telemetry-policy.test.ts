@@ -141,6 +141,7 @@ describe("model call sites", () => {
     "lib/chat-title": ["generateChatTitle"],
   };
   const POLICIES: Record<string, readonly (string | RegExp)[]> = {
+  "lib/turn-files/review.ts": ["recordTelemetry: false"],
     "lib/chat.ts": [
       "telemetry: chatTelemetryOptions(options?.recordTelemetry !== false)",
       // A unified turn's segment always replaces it.
@@ -269,6 +270,8 @@ describe("model call sites", () => {
       // A unified turn's model calls, and its chat's title.
       "lib/chat-turns/segment.ts": ["generateTurnSegmentStream"],
       "lib/chat-turns/request.ts": ["generateChatTitle"],
+      // The second reader of a turn's result, never traced.
+      "lib/turn-files/review.ts": ["generateChatReply"],
     });
     for (const [file, policies] of Object.entries(POLICIES)) {
       const source = readFileSync(join(WEB, file), "utf8");

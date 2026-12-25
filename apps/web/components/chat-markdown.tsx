@@ -171,6 +171,8 @@ const MarkdownImage = ({
   );
 };
 
+const WORKSPACE_ADDRESS = /^(?:sandbox:|\/mnt\/data\/|\/work\/|(?:\.\/)?outputs\/)/i;
+const SAVED_FILE = /^\/api\/chat\/threads\/[\da-f-]{36}\/files\/[\da-f-]{36}$/i;
 const markdownComponents: Components = {
   // A chart brings its own controls and table, which cannot stand inside a paragraph.
   p: ({ node, ...props }) =>
@@ -185,6 +187,12 @@ const markdownComponents: Components = {
   a: ({ node: _node, ...props }) =>
     props.href && FIGURE_ID.test(props.href) ? (
       <TableReference id={props.href}>{props.children}</TableReference>
+    ) : !props.href || WORKSPACE_ADDRESS.test(props.href) ? (
+      // A path of the machine that wrote it leads nowhere. Once the reply ends, one to a shared file is
+      // a real link (lib/turn-files/links.ts).
+      <span>{props.children}</span>
+    ) : SAVED_FILE.test(props.href) ? (
+      <a {...props} download>{props.children}</a>
     ) : (
       <a {...props}>{props.children}</a>
     ),

@@ -111,7 +111,7 @@ export function uploadText(name: string, data: Buffer): { text: string; warning?
             [
               sheet,
               // First, so that it stays when the text itself is cut.
-              ...(truncated ? ["[This sheet has more than is shown here: only its first 2,000 rows and 256 columns.]"] : []),
+              ...(truncated ? ["[This sheet has more than is shown here: at most its first 2,000 rows and 256 columns.]"] : []),
               ...rows.map((row) => row.join("\t")),
             ].join("\n"),
           )
@@ -182,7 +182,11 @@ export async function finishUpload(
   const digest = digestOf(data);
   await runTransaction(async (db) => {
     await lockThread(db, owner);
-    const { rows } = await db.query<{ count: number }>("SELECT count(*)::integer AS count FROM chat_files WHERE thread_id=$1", [owner.threadId]);
+    const { rows } = await db.query<{ count: number }>(
+      // Files that replies made have a limit of their own (lib/turn-files/limits.ts).
+      "SELECT count(*)::integer AS count FROM chat_files f WHERE thread_id=$1 AND NOT EXISTS (SELECT 1 FROM chat_shared_files s WHERE s.id=f.id)",
+      [owner.threadId],
+    );
     if (rows[0]!.count >= 100) throw new UploadError("This chat has reached its 100-file limit. Start a new chat.", 409);
     // The binding goes with its intent, so the same upload cannot be finished twice.
     const consumed = await db.query(

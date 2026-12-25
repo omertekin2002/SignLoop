@@ -2,6 +2,9 @@ import { z } from "zod";
 
 import {
   CHAT_FILE_TYPES,
+  FILE_CHECKS,
+  MAX_FILE_VERSION,
+  MAX_REPLY_FILES,
   WORKSPACE_FILE_TYPES,
   MAX_CHAT_FILE_INFO_BYTES,
   CHAT_DOCUMENT_TYPES,
@@ -55,9 +58,13 @@ const fileInfoSchema = z.object({
     .regex(/^\/api\/chat\/threads\/[\da-f-]{36}\/files\/[\da-f-]{36}$/i)
     .optional(),
   warning: z.string().max(2000).optional(),
+  version: z.number().int().positive().max(MAX_FILE_VERSION).optional(),
+  basedOn: z.number().int().positive().max(MAX_FILE_VERSION).optional(),
+  check: z.enum(FILE_CHECKS).optional(),
 });
+const uploadedSchema = fileInfoSchema.omit({ url: true, version: true, basedOn: true, check: true });
 // Only the server can resolve computation files from immutable saved versions.
-export const savedDocumentSchema = fileInfoSchema.omit({ url: true }).extend({
+export const savedDocumentSchema = uploadedSchema.extend({
   mediaType: z.enum(Object.values(CHAT_FILE_TYPES) as [string, ...string[]]),
   size: z
     .number()
@@ -71,7 +78,7 @@ export const chatDocumentSchema = savedDocumentSchema.extend({
     Object.values(CHAT_DOCUMENT_TYPES) as [string, ...string[]],
   ),
 });
-export const chatImageSchema = fileInfoSchema.omit({ url: true }).extend({
+export const chatImageSchema = uploadedSchema.extend({
   mediaType: z.enum(CHAT_IMAGE_TYPES),
   size: z.number().int().positive().max(MAX_CHAT_IMAGE_BYTES),
   data: z
@@ -104,7 +111,7 @@ export function parseChatDocuments(value: unknown): ChatDocument[] {
 export function parseChatFileInfos(value: unknown): ChatFileInfo[] {
   const parsed = z
     .array(fileInfoSchema.refine(validDownloadAddress))
-    .max(8)
+    .max(MAX_REPLY_FILES)
     .safeParse(value);
   return parsed.success ? parsed.data : [];
 }
@@ -128,7 +135,7 @@ export function parseChatDownloads(value: unknown): ChatDownloadFile[] {
             (!!file.url && file.data === undefined),
         ),
     )
-    .max(4)
+    .max(MAX_REPLY_FILES)
     .safeParse(value);
   return parsed.success ? parsed.data : [];
 }

@@ -41,14 +41,23 @@ export const CHAT_FILE_TYPES = {
   ...CHAT_DOCUMENT_TYPES,
   ...COMPUTE_FILE_TYPES,
 } as const;
-/** Attached for the Python workspace only (lib/python-workspace/uploads.ts). */
+/** Read or made by the Python workspace only. A page or SVG is only ever made there. */
 export const WORKSPACE_FILE_TYPES = {
   json: "application/json",
   xml: "application/xml",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   zip: "application/zip",
+  html: "text/html",
+  svg: "image/svg+xml",
 } as const;
+/** Files of one reply: ten shared from the workspace and two the server wrote (create_file). */
+export const MAX_REPLY_FILES = 12;
 export type ChatFileFormat = keyof typeof CHAT_FILE_TYPES;
+
+/** How a file a reply made stands: open while the reply works, then what its check said. A page or
+ * picture that could hold code is `untrusted` whatever it said. */
+export const FILE_CHECKS = ["draft", "checked", "unchecked", "untrusted"] as const;
+export type FileCheck = (typeof FILE_CHECKS)[number];
 
 /** A saved or uploaded chat file's descriptor (validated by `chat-files-shared.ts`). */
 export interface ChatFileInfo {
@@ -58,6 +67,11 @@ export interface ChatFileInfo {
   size: number;
   url?: string;
   warning?: string;
+  /** Only files that a unified turn made: their place among the versions of one file. */
+  version?: number;
+  /** The version it was changed from. */
+  basedOn?: number;
+  check?: FileCheck;
 }
 export type ChatDownloadFile = ChatFileInfo & { data?: string };
 /** A temporary chat's document with its extracted text. */
@@ -85,6 +99,7 @@ export type ChatUpload = ChatDocument | ChatImage;
 const MAX_CHAT_DOCUMENT_BYTES = 4 * 1024 * 1024;
 /** A saved file's descriptor. Larger ones than a document's are the workspace's. */
 export const MAX_CHAT_FILE_INFO_BYTES = 64 * 1024 * 1024;
+export const MAX_FILE_VERSION = 1_000_000;
 const UUID =
   /^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/;
 const SAVED_FILE_URL =
@@ -171,11 +186,16 @@ function fileBase(
 function parseFileInfo(value: unknown): ChatFileInfo | null {
   if (!isObject(value)) return null;
   const base = fileBase(value, ALL_MEDIA_TYPES, MAX_CHAT_FILE_INFO_BYTES);
-  const { url } = value;
+  const { url, version, basedOn, check } = value;
+  const isVersion = (item: unknown) =>
+    item === undefined || isPositiveSize(item, MAX_FILE_VERSION);
   if (
     !base ||
     (url !== undefined &&
-      (typeof url !== "string" || !validDownloadAddress({ id: base.id, url })))
+      (typeof url !== "string" || !validDownloadAddress({ id: base.id, url }))) ||
+    !isVersion(version) ||
+    !isVersion(basedOn) ||
+    (check !== undefined && !(FILE_CHECKS as readonly unknown[]).includes(check))
   )
     return null;
   const { warning, ...rest } = base;
@@ -183,6 +203,9 @@ function parseFileInfo(value: unknown): ChatFileInfo | null {
     ...rest,
     ...("url" in value ? { url: url as string | undefined } : {}),
     ...("warning" in base ? { warning } : {}),
+    ...("version" in value ? { version: version as number | undefined } : {}),
+    ...("basedOn" in value ? { basedOn: basedOn as number | undefined } : {}),
+    ...("check" in value ? { check: check as FileCheck | undefined } : {}),
   };
 }
 
@@ -249,12 +272,12 @@ export function parseChatDocuments(value: unknown): ChatDocument[] {
 
 /** Descriptors only; saved API responses never expose extracted document text. */
 export function parseChatFileInfos(value: unknown): ChatFileInfo[] {
-  return parseAll(value, 8, parseFileInfo);
+  return parseAll(value, MAX_REPLY_FILES, parseFileInfo);
 }
 
 /** Validate download descriptors and cap inline base64 before the browser decodes it. */
 export function parseChatDownloads(value: unknown): ChatDownloadFile[] {
-  return parseAll(value, 4, parseDownload);
+  return parseAll(value, MAX_REPLY_FILES, parseDownload);
 }
 
 /** A temporary upload: a document with text or an inline image, or null. */
@@ -273,6 +296,9 @@ export function savedChatFile(
     mediaType: file.mediaType,
     size: file.size,
     ...(file.warning ? { warning: file.warning } : {}),
+    ...(file.version ? { version: file.version } : {}),
+    ...(file.basedOn ? { basedOn: file.basedOn } : {}),
+    ...(file.check ? { check: file.check } : {}),
     url: `/api/chat/threads/${threadId}/files/${file.id}`,
   };
 }

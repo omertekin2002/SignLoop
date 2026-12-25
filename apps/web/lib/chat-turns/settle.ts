@@ -5,6 +5,7 @@ import type { ChatToolActivity } from "@/lib/chat";
 import type { TurnCell } from "@/lib/chat-cells";
 import type {
   LiveTurn,
+  ReplyChecks,
   SettledTurn,
   TurnEventBody,
 } from "@/lib/chat-turn-events";
@@ -27,6 +28,7 @@ import {
   readActions,
 } from "./approvals";
 import { storableJson } from "./event-log";
+import { settleFiles } from "@/lib/turn-files/versions";
 import { readAdded } from "./inbox";
 import { appendLocked, closeAttempt, lockHeldTurn } from "./lease";
 import { TURN_LIMITS } from "./limits";
@@ -96,9 +98,10 @@ async function ownerRecord(
     [row.id],
   );
   const steers = (row.inboxSeq ? await readAdded(row.id, 0, db) : []).map(
-    ({ seq, text }) => ({
+    ({ seq, text, refs }) => ({
       id: String(seq),
       text,
+      ...(refs.length ? { refs } : {}),
       ...(seq <= work.consumedInbox
         ? { state: "applied" as const, step: work.steerSteps[seq] }
         : { state: "received" as const }),
@@ -133,6 +136,8 @@ export async function settleInTransaction(
     offer?: boolean;
     /** The model was cut off, so later turns must not take the reply as finished. */
     cut?: boolean;
+    /** What was checked of its files and figures, and the files that passed. */
+    checks?: { record: ReplyChecks; passed: readonly string[] };
     /** Events to save before the last one. */
     events?: readonly TurnEventBody[];
   },
@@ -146,6 +151,12 @@ export async function settleInTransaction(
         ? "error"
         : null;
   const { effort } = work;
+  // The rows say what the reply made, whatever its last host still knew.
+  const settled = await settleFiles(db, row, end.checks?.passed ?? []);
+  // Without the switch a reply's files have no such rows, only their place on it.
+  const files = work.setup?.files
+    ? settled
+    : [...settled, ...turn.files.filter(({ id, version }) => !version && settled.every((file) => file.id !== id))];
   // One way on at a time: a reply at its limit offers to keep working, one that broke off a retry.
   const canOffer =
     (status === "completed" || status === "partial") && !end.offer && !end.cut;
@@ -157,6 +168,7 @@ export async function settleInTransaction(
     commentary: turn.commentary,
     ...(await ownerRecord(db, row, work)),
     ...(work.repairs ? { revised: true as const } : {}),
+    ...(end.checks ? { checks: end.checks.record } : {}),
     ...(turn.cells?.length
       ? {
           // One the end cut off may still be saved a moment later. The page asks for its row.
@@ -209,7 +221,7 @@ export async function settleInTransaction(
             (item): ChatToolActivity =>
               item.status === "running" ? { ...item, status: "error" } : item,
           ),
-          ...(turn.files.length ? { files: turn.files } : {}),
+          ...(files.length ? { files } : {}),
           ...(end.reply?.quoteChecks
             ? { quoteChecks: end.reply.quoteChecks }
             : {}),
@@ -248,6 +260,9 @@ export async function settleInTransaction(
       message!.id,
       JSON.stringify({
         ...work,
+        contracts: [...new Set([...work.contracts, ...row.work.contracts])],
+        review: undefined,
+        refusedFiles: undefined,
         checkpoint: null,
         setup: null,
         calls: {},
@@ -262,8 +277,13 @@ export async function settleInTransaction(
   else {
     const unread = (record.steers ?? []).filter(({ state }) => state === "received");
     // Too late for this reply, so they come next. A full queue leaves them on the reply only.
-    for (const { text } of unread.reverse())
-      await insertQueued(db, row.threadId, { id: randomUUID(), text, files: [], ...queuedLevel(row.input.level) }, "first");
+    for (const { text, refs } of unread.reverse())
+      await insertQueued(
+        db,
+        row.threadId,
+        { id: randomUUID(), text, files: [], ...(refs ? { refs } : {}), ...queuedLevel(row.input.level) },
+        "first",
+      );
   }
   const seq = await appendLocked(db, row.id, [
     ...(end.events ?? []),

@@ -53,6 +53,8 @@ export type UsageResponse = InferenceQuota & {
     followUp?: "queue";
     /** Whether replies may run Python. Absent where they cannot. */
     python?: "auto" | "ask" | "off" | "unavailable";
+    /** Replies share files with versions and previews. */
+    files?: true;
   };
   shared: readonly (typeof INFERENCE_POLICY.shared)[number][];
 };

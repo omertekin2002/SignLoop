@@ -5,6 +5,9 @@ import { attribute, must, openZip, readXml, type Archive } from "./archive";
 
 export type Sheet = { name: string; rows: string[][]; hidden: boolean; formulas: number; truncated: boolean };
 export const SHEET_LIMITS = { sheets: 256, rows: 1_048_576, columns: 16_384, cells: 3_000_000 } as const;
+/** Characters of a workbook that are kept as text, with one for every cell and row, empty ones included. A
+ * cell takes a few bytes to name a long text that many share, so a file's size says nothing about this. */
+const KEPT_CHARACTERS = 500_000;
 
 /** Functions that reach outside the workbook or run something. */
 const FORBIDDEN =
@@ -27,20 +30,27 @@ export function checkFormula(formula: string) {
 
 const DATE_IDS = new Set([14, 15, 16, 17, 18, 19, 20, 21, 22, 45, 46, 47]);
 type Format = "plain" | "date" | "percent";
+type Style = { format: Format; bold: boolean };
 
-function formats(archive: Archive): Format[] {
+function formats(archive: Archive): Style[] {
   if (!archive.has("xl/styles.xml")) return [];
   const custom = new Map<number, string>();
-  const styles: Format[] = [];
+  const styles: Style[] = [];
+  /** Whether each font is bold. */
+  const fonts: boolean[] = [];
   readXml(archive.read("xl/styles.xml"), {
     open(tag, parents) {
-      if (tag.local === "numFmt") custom.set(Number(attribute(tag, "numFmtId")), attribute(tag, "formatCode") ?? "");
+      if (tag.local === "numFmt") custom.set(Number(attribute(tag, "numFmtId")), (attribute(tag, "formatCode") ?? "").slice(0, 255));
+      if (tag.local === "font" && parents.at(-1) === "fonts") fonts.push(false);
+      if (tag.local === "b" && parents.at(-1) === "font" && parents.at(-2) === "fonts")
+        fonts[fonts.length - 1] = !/^(?:0|false)$/.test(attribute(tag, "val") ?? "");
       if (tag.local !== "xf" || parents.at(-1) !== "cellXfs") return;
       const id = Number(attribute(tag, "numFmtId") ?? 0);
       const code = (custom.get(id) ?? "").replace(/"[^"]*"|\\.|\[[^\]]*\]/g, "");
-      styles.push(
-        id === 9 || id === 10 || code.includes("%") ? "percent" : DATE_IDS.has(id) || /[dmyhs]/i.test(code) ? "date" : "plain",
-      );
+      styles.push({
+        format: id === 9 || id === 10 || code.includes("%") ? "percent" : DATE_IDS.has(id) || /[dmyhs]/i.test(code) ? "date" : "plain",
+        bold: fonts[Number(attribute(tag, "fontId") ?? 0)] === true,
+      });
     },
   });
   return styles;
@@ -81,8 +91,12 @@ function show(value: string, format: Format, from1904: boolean): string {
 const columnOf = (reference: string) =>
   [...(/^[A-Z]+/.exec(reference)?.[0] ?? "")].reduce((total, letter) => total * 26 + letter.charCodeAt(0) - 64, 0) - 1;
 
-/** `rows` of each sheet up to `keep`; every cell and formula is read and checked in any case. */
-export function readWorkbook(data: Buffer, keep = 2_000): Sheet[] {
+/** One cell for a preview, as people see it. */
+export type SeenCell = { sheet: number; row: number; column: number; text: string; formula: string; bold: boolean };
+
+/** `rows` of each sheet up to `keep`, within KEPT_CHARACTERS for all of them; every cell and formula is
+ * read and checked in any case. */
+export function readWorkbook(data: Buffer, keep = 2_000, onCell?: (cell: SeenCell) => void): Sheet[] {
   const archive = openZip(data);
   const targets = new Map<string, string>();
   readXml(archive.read("xl/_rels/workbook.xml.rels"), {
@@ -116,27 +130,33 @@ export function readWorkbook(data: Buffer, keep = 2_000): Sheet[] {
   const styles = formats(archive);
   const strings = shared(archive);
   let cells = 0;
-  return named.map(({ name, path, hidden }) => {
+  let left = KEPT_CHARACTERS;
+  return named.map(({ name, path, hidden }, sheet) => {
     const rows: string[][] = [];
     let row = -1;
+    /** Where a cell without a reference of its own stands: after the one before it, even a blank one. */
+    let next = 0;
     let cell: { column: number; type: string; style: number; value: string; formula: string; inline: string } | null = null;
     let formulas = 0;
     let truncated = false;
     let rule = "";
     readXml(archive.read(path), {
       open(tag) {
-        if (tag.local === "row") row = Number(attribute(tag, "r") ?? row + 2) - 1;
-        else if (tag.local === "c") {
+        if (tag.local === "row") {
+          row = Number(attribute(tag, "r") ?? row + 2) - 1;
+          next = 0;
+        } else if (tag.local === "c") {
           cells += 1;
           must(cells <= SHEET_LIMITS.cells, "The workbook has too many cells.");
           const reference = attribute(tag, "r") ?? "";
           cell = {
-            column: reference ? columnOf(reference) : (rows[row]?.length ?? 0),
+            column: reference ? columnOf(reference) : next,
             type: attribute(tag, "t") ?? "n",
             style: Number(attribute(tag, "s") ?? 0),
             value: "", formula: "", inline: "",
           };
           must(row >= 0 && row < SHEET_LIMITS.rows && cell.column >= 0 && cell.column < SHEET_LIMITS.columns, "The workbook has a cell outside its sheet.");
+          next = cell.column + 1;
         } else if (/^formula[12]?$/.test(tag.local)) rule = "";
       },
       text(value, parents) {
@@ -149,7 +169,7 @@ export function readWorkbook(data: Buffer, keep = 2_000): Sheet[] {
       close(closed) {
         if (/^formula[12]?$/.test(closed)) checkFormula(rule);
         if (closed !== "c" || !cell) return;
-        const { column, type, style, value, inline } = cell;
+        const { column, type, style, value, inline, formula } = cell;
         if (cell.formula) {
           formulas += 1;
           checkFormula(cell.formula);
@@ -158,19 +178,25 @@ export function readWorkbook(data: Buffer, keep = 2_000): Sheet[] {
           type === "s" ? (strings[Number(value)] ?? "")
           : type === "inlineStr" ? inline
           : type === "b" ? (value === "1" ? "TRUE" : "FALSE")
-          : type === "n" && value ? show(value, styles[style] ?? "plain", from1904)
+          : type === "n" && value ? show(value, styles[style]?.format ?? "plain", from1904)
           // A formula nobody has calculated is shown as itself. That says nothing about its value.
           : value || (cell.formula ? `=${cell.formula}` : "");
         cell = null;
         if (!text) return;
-        if (row >= keep || column >= 256) {
+        onCell?.({ sheet, row, column, text, formula, bold: styles[style]?.bold === true });
+        // What this cell adds, the empty rows and cells before it included.
+        const gaps = Math.max(0, row + 1 - rows.length) + Math.max(1, column + 1 - (rows[row]?.length ?? 0));
+        if (row >= keep || column >= 256 || gaps >= left) {
           truncated = true;
           return;
         }
+        left -= gaps;
         while (rows.length <= row) rows.push([]);
         const line = rows[row]!;
         while (line.length < column) line.push("");
-        line[column] = text;
+        line[column] = text.length > left ? text.slice(0, left) : text;
+        if (text.length > left) truncated = true;
+        left = Math.max(0, left - text.length);
       },
     });
     return { name, rows, hidden, formulas, truncated };

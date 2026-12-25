@@ -7,6 +7,7 @@ import { NextResponse, after } from "next/server";
 import { z } from "zod";
 import { flushTelemetry, isTelemetryEnabled } from "@/lib/telemetry";
 import { auth } from "@/lib/auth";
+import { contractsBehind } from "@/lib/python-workspace/contracts";
 import {
   generateChatReply,
   generateChatReplyStream,
@@ -667,7 +668,8 @@ const turnRequestSchema = z.object({
   protocol: z.literal(2),
   stream: z.literal(true),
   level: z.enum(["auto", "instant", "thinking", "deep"]).optional(),
-  artifactRefs: z.array(z.never()).optional(),
+  /** Exact versions of files the message is about (artifactRefsSchema of lib/chat-turns/commands.ts). */
+  artifactRefs: z.array(z.strictObject({ id: z.uuid(), version: z.number().int().positive() })).max(4).optional(),
   task: z.undefined().optional(),
   taskCompute: z.undefined().optional(),
   taskCalendar: z.undefined().optional(),
@@ -920,6 +922,7 @@ export async function POST(req: Request) {
           fileIds: latestUserMessage.fileIds ?? [],
           ...(requestedFocusId ? { focusContractId: requestedFocusId } : {}),
           level: turn.data.level ?? "auto",
+          ...(turn.data.artifactRefs?.length ? { refs: turn.data.artifactRefs } : {}),
         },
         { startedAt, timings, settings: settingsRead, snapshot: modelSnapshotRead },
       );
@@ -928,6 +931,13 @@ export async function POST(req: Request) {
         streaming = started.hosted;
         return started.response;
       }
+    }
+    // Only a turn can hold on to the versions a message is about. Answered without them, it would be read
+    // against whichever version the chat holds now.
+    if (userId && isRecord(body) && Array.isArray(body.artifactRefs) && body.artifactRefs.length) {
+      const { turnFailure } = await import("@/lib/chat-turns/http");
+      const { TurnError } = await import("@/lib/chat-turns/types");
+      return turnFailure(new TurnError("files_off"));
     }
     // The task option is also the client's declaration that it understands
     // the web-only acknowledgement event. Legacy requests stay request-scoped.
@@ -1008,6 +1018,8 @@ export async function POST(req: Request) {
     let currentDocuments: ChatUpload[] = [];
     // Files from earlier saved turns that this turn's context reads.
     let earlierDocuments: ChatUpload[] = [];
+    /** Contracts that the files read for this reply may quote. */
+    let fileEvidence: ChatReply["contractEvidence"];
     let persistedMessages: ChatMessageRecord[] = [];
     let pendingAssistantMessage: ChatMessageRecord | null = null;
     // The contract this turn is about, owned by the user as of this request; null when unfocused.
@@ -1286,6 +1298,11 @@ export async function POST(req: Request) {
         conversationMessages,
         savedMessages: persistedMessages,
         currentFileIds: latestUserMessage?.fileIds ?? [],
+        // A file an earlier turn made may quote contracts, whether or not turns are on now.
+        beforeLoad: async (ids) => {
+          const behind = await contractsBehind({ userId, threadId }, ids);
+          if (behind.length) fileEvidence = mergeContractEvidence(fileEvidence, behind);
+        },
       });
       if (!loaded)
         return NextResponse.json(
@@ -1465,13 +1482,16 @@ export async function POST(req: Request) {
             input.reply.toolActivity,
           )
         : input.reply.toolActivity;
+      const readEvidence = fileEvidence
+        ? mergeContractEvidence(input.reply.contractEvidence, fileEvidence)
+        : input.reply.contractEvidence;
       const mergedEvidence = withQuoteCheckEvidence(
         pendingAssistantMessage
           ? mergeContractEvidence(
               pendingAssistantMessage.contractEvidence,
-              input.reply.contractEvidence,
+              readEvidence,
             )
-          : input.reply.contractEvidence,
+          : readEvidence,
         input.quoteChecks,
       );
       // A resumed reply (an answered approval, or Continue) replaces the paused one in place.

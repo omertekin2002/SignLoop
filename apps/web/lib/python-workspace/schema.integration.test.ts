@@ -289,12 +289,10 @@ database("workspace schema", () => {
   });
 
   it("stores no preview for a version that is gone", async () => {
-    const { threadId, file: version } = await workspace();
+    const { file: version } = await workspace();
     const preview = () =>
       insertRow(db(), "chat_artifact_previews", {
-        thread_id: threadId,
-        file_id: version,
-        revision: 1,
+        version_id: version,
         renderer_version: "test-2",
         kind: "text",
         payload: Buffer.from("x"),
@@ -304,8 +302,8 @@ database("workspace schema", () => {
     expect(
       (
         await db().query(
-          "SELECT 1 FROM chat_artifact_previews WHERE thread_id=$1",
-          [threadId],
+          "SELECT 1 FROM chat_artifact_previews WHERE version_id=$1",
+          [version],
         )
       ).rowCount,
     ).toBe(0);

@@ -154,14 +154,17 @@ export type TurnMessage = {
   fileIds: readonly string[];
   focusContractId?: string | null;
   level: EffortChoice;
+  artifactRefs?: readonly ArtifactRef[];
 };
+/** One exact version of a file from this chat. */
+export type ArtifactRef = { id: string; version: number };
 
 /** Send a new saved message. Rejects with a TurnRequestError when the server refused it. */
 export async function sendTurn(
   message: TurnMessage,
   signal: AbortSignal,
 ): Promise<OpenedReply> {
-  const { threadId, turnId, text, fileIds, focusContractId, level } = message;
+  const { threadId, turnId, text, fileIds, focusContractId, level, artifactRefs } = message;
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -172,6 +175,7 @@ export async function sendTurn(
       turnId,
       level,
       ...(focusContractId ? { focusContractId } : {}),
+      ...(artifactRefs?.length ? { artifactRefs } : {}),
       messages: [
         {
           role: "user",
@@ -217,7 +221,7 @@ export async function* turnEvents(
 export type TurnCommandBody =
   | { type: "stop" | "continue_inline" | "keep_working" }
   | { type: "accept_effort" | "decline_effort"; offerId: string }
-  | { type: "steer"; text: string }
+  | { type: "steer"; text: string; artifactRefs?: readonly ArtifactRef[] }
   | { type: "interrupt_cell"; callId: string }
   | { type: "approval"; operationId: string; approved: boolean }
   | { type: "answer"; questionId: string; text: string }
@@ -235,7 +239,7 @@ export type TurnCommandResult =
 
 /** See queueCommandSchema (lib/chat-turns/queue.ts). */
 export type QueueCommandBody =
-  | { type: "queue"; text: string; files?: readonly string[]; level?: EffortChoice }
+  | { type: "queue"; text: string; files?: readonly string[]; level?: EffortChoice; artifactRefs?: readonly ArtifactRef[] }
   | { type: "queue_update"; itemId: string; text: string }
   | { type: "queue_delete" | "queue_send_now"; itemId: string };
 

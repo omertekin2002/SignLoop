@@ -4,6 +4,7 @@ import { chargeTaskRequest } from "@/lib/chat-runs/admission";
 import {
   currentIdentity,
   enterWorkerScope,
+  FILES_CONTRACT,
   isTurnStartsClosed,
   TURN_CONTRACT,
   turnStartsOpen,
@@ -33,7 +34,10 @@ import {
   appendChatTurnInTransaction,
   type ChatMessageRecord,
 } from "@/lib/server-db";
+import { anyShared, recordContracts } from "@/lib/python-workspace/contracts";
+import { resolveRefs } from "@/lib/turn-files/versions";
 import { appendLocked, claimTurnSlot, openAttempt } from "./lease";
+import { currentChoices, refusedBefore } from "./line";
 import { TURN_ADMISSION, TURN_LEASE, TURN_LIMITS } from "./limits";
 import {
   newTurnWork,
@@ -42,6 +46,7 @@ import {
   type TurnInput,
   type TurnLease,
   type TurnOwner,
+  type TurnWork,
 } from "./types";
 
 // Accepting a message as a turn: the question, the run, its charge and its slot are saved together
@@ -52,6 +57,8 @@ export type TurnSubmission = {
   fileIds: string[];
   focusContractId?: string;
   level: EffortChoice;
+  /** Exact versions of files from this chat that the message is about. */
+  refs?: { id: string; version?: number }[];
   continues?: string;
   start?: EffortLevel;
 };
@@ -64,6 +71,8 @@ export type AcceptedTurn =
       startedAt: Date;
       level: EffortLevel;
       userMessage: ChatMessageRecord;
+      /** The run's work as it was saved. */
+      work: TurnWork;
       /** Absent for a turn that is not charged. */
       quota?: AccountQuota;
       /** The title this first message gave the chat until a better one is written. */
@@ -84,6 +93,7 @@ export function turnDigest(submission: TurnSubmission): string {
         level: submission.level,
         continues: submission.continues ?? null,
         ...(submission.start ? { start: submission.start } : {}),
+        ...(submission.refs?.length ? { refs: submission.refs.map(({ id }) => id.toLowerCase()).sort() } : {}),
       }),
   );
 }
@@ -209,6 +219,13 @@ export async function acceptInTransaction(
     return { kind: "degraded" };
 
   const files = await readFiles(db, owner.threadId, submission.fileIds);
+  // A turn that goes on from another is about the versions its owner had chosen there.
+  const { continues } = submission;
+  const refs = await resolveRefs(
+    db,
+    owner,
+    submission.refs ?? (continues ? (await currentChoices(db, continues)).map((chosen) => ({ id: chosen })) : []),
+  );
   // A deleted contract no longer shapes the chat, but a first message keeps naming it.
   const focus = focusId && facts.contract ? focusId : null;
   const level =
@@ -219,7 +236,8 @@ export async function acceptInTransaction(
     files,
     ...(focus ? { focusContractId: focus } : {}),
     level: submission.level,
-    ...(submission.continues ? { continues: submission.continues } : {}),
+    ...(refs.length ? { refs } : {}),
+    ...(continues ? { continues } : {}),
     ...(submission.start ? { start: submission.start } : {}),
   };
   const provisionalTitle =
@@ -236,6 +254,7 @@ export async function acceptInTransaction(
         content: input.text,
         metadata: {
           ...(files.length ? { files } : {}),
+          ...(refs.length ? { refs } : {}),
           ...(focusId ? { focusContractId: focusId } : {}),
           restricted: true,
         },
@@ -253,6 +272,11 @@ export async function acceptInTransaction(
     level,
   ]);
 
+  const work: TurnWork = {
+    ...newTurnWork(level),
+    contracts: focus ? [focus] : [],
+    ...(continues ? await refusedBefore(db, continues) : {}),
+  };
   const id = randomUUID();
   const slot = randomUUID();
   // The attempt trigger overwrites the worker's identity from this session setting.
@@ -272,12 +296,12 @@ export async function acceptInTransaction(
         turnId,
         JSON.stringify(input),
         inputDigest,
-        TURN_CONTRACT,
+        refs.length ? FILES_CONTRACT : TURN_CONTRACT,
         TURN_LIMITS.activeMs,
         userMessage.id,
         level,
         focus ? JSON.stringify({ contractId: focus }) : null,
-        JSON.stringify({ ...newTurnWork(level), contracts: focus ? [focus] : [] }),
+        JSON.stringify(work),
         slot,
         // For a background host the lease is over at once, as after a handover.
         inline ? TURN_LEASE.seconds : 0,
@@ -290,6 +314,9 @@ export async function acceptInTransaction(
       // Closed between the check above and this insert.
       throw isTurnStartsClosed(error) ? new TurnError("closed") : error;
     });
+  // The files it is about may quote contracts. From here on their deletion ends this turn too.
+  const named = [...refs, ...files].map((file) => file.id);
+  const recorded = (await anyShared(db, owner.threadId, named)) ? await recordContracts(db, { ...owner, id }) : [];
   if (inline) await openAttempt(db, id, 1);
   await appendLocked(db, id, [
     { type: "status", status: "working", label: "Working" },
@@ -312,6 +339,7 @@ export async function acceptInTransaction(
     level,
     startedAt: started[0]!.at,
     userMessage,
+    work: { ...work, contracts: [...new Set([...work.contracts, ...recorded.map((contract) => contract.id)])] },
     ...(charged ? { quota: charged.quota } : {}),
     provisionalTitle,
   };

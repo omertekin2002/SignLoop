@@ -1,4 +1,5 @@
 import { sql } from "@vercel/postgres";
+import type { ChatFileInfo } from "@/lib/chat-files-constants";
 import type { LiveTurn, TurnSteer } from "@/lib/chat-turn-events";
 import {
   cardOf,
@@ -15,7 +16,7 @@ import {
 /** For a run `r`. */
 export const OWNER_ITEMS_SQL = `jsonb_build_object(
   'consumed', coalesce((r.work_json->>'consumedInbox')::integer, 0), 'steps', r.work_json->'steerSteps',
-  'added', (SELECT coalesce(jsonb_agg(jsonb_build_object('seq', i.seq, 'text', i.text) ORDER BY i.seq), '[]')
+  'added', (SELECT coalesce(jsonb_agg(jsonb_build_object('seq', i.seq, 'text', i.text, 'refs', i.artifact_refs) ORDER BY i.seq), '[]')
     FROM chat_turn_inbox i WHERE i.run_id=r.id),
   'actions', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'batch', a.batch, 'tool', a.tool, 'state', a.state,
       'input', a.input_json, 'approved', a.approved, 'preview', a.approval_json->'preview',
@@ -37,7 +38,7 @@ export const NO_OWNER_ITEMS: OwnerItems = {
 type Row = {
   consumed: number;
   steps: Record<string, number> | null;
-  added: { seq: number; text: string }[];
+  added: { seq: number; text: string; refs?: ChatFileInfo[] }[];
   actions: {
     id: string;
     batch: number;
@@ -55,11 +56,12 @@ export function parseOwnerItems(value: unknown): OwnerItems {
   if (!value) return NO_OWNER_ITEMS;
   const { consumed, steps, added, actions } = value as Row;
   return {
-    steers: added.map(({ seq, text }): TurnSteer => {
+    steers: added.map(({ seq, text, refs }): TurnSteer => {
       const step = steps?.[seq];
+      const said = { id: String(seq), text, ...(refs?.length ? { refs } : {}) };
       return seq <= consumed
-        ? { id: String(seq), text, state: "applied", ...(step === undefined ? {} : { step }) }
-        : { id: String(seq), text, state: "received" };
+        ? { ...said, state: "applied", ...(step === undefined ? {} : { step }) }
+        : { ...said, state: "received" };
     }),
     questions: actions.flatMap(ownerQuestion),
     // Open until every request of its step has an answer and has been carried out.

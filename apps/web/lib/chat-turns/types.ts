@@ -6,6 +6,7 @@ import type { PythonConsent } from "@/lib/python-workspace/tools";
 import type { ClaimIdentity, RunStatus } from "@/lib/chat-runs/types";
 import type { AdmissionRejection } from "@/lib/inference-policy";
 import type { ChatFocusContractRecord } from "@/lib/server-db";
+import type { RefusedContent } from "@/lib/turn-files/share";
 import { newEffort, type TurnEffort } from "./effort";
 import type {
   EffortChoice,
@@ -24,6 +25,8 @@ export type TurnInput = {
   files: ChatFileInfo[];
   focusContractId?: string;
   level: EffortChoice;
+  /** Exact versions of files from this chat that the message is about. */
+  refs?: ChatFileInfo[];
   /** The run whose "Keep working" or offer to think longer started this turn. */
   continues?: string;
   /** With an accepted offer: the level it starts at, though the message's own level is Auto. */
@@ -56,6 +59,8 @@ export type TurnSetup = {
     /** What the model is told about it, kept so that a new image changes no turn under way. */
     note: string;
   };
+  /** Files are shared, versioned, and checked before the reply ends. */
+  files?: true;
 };
 
 export type TurnUsage = {
@@ -133,6 +138,10 @@ export type DeferredCall = {
   occurrence?: number;
 };
 
+/** The second reader's part in the answer `key` stands for. Without `problems` it was asked, and its
+ * host has not said what came of it. */
+export type TurnReview = { key: string; problems?: string[] | null };
+
 /** chat_runs.work_json of a unified turn. */
 export type TurnWork = {
   kind: "turn-v1";
@@ -158,6 +167,15 @@ export type TurnWork = {
   longWork: { calls: number; started: boolean; refused: boolean; declined?: string };
   /** What the owner answered about Python in this reply, for all of it. */
   python?: PythonConsent;
+  /** Files that were refused because of the version they were made from. */
+  refusedContent?: (RefusedContent & {
+    /** The last message its owner had added then. A later one may have made the file needless. */
+    inbox: number;
+  })[];
+  /** Files that were not shared in this reply, and how many it had delivered by then. The answer may not
+   * say that one of them is there (file-claims.ts). Nothing else is held against it. */
+  refusedFiles?: { name: string; after: number }[];
+  review?: TurnReview;
   /** A ceiling was reached: the answer that follows is the turn's last, and it is partial. */
   limited?: true;
   /** Lowercase ids of the contracts this turn read. Kept after it ends, for deletion. */
@@ -239,6 +257,10 @@ export type TurnErrorCode =
   | "busy"
   | "quota"
   | "invalid"
+  /** A version its owner chose was deleted, with a contract it may have quoted. */
+  | "version_gone"
+  /** It names a version of a file, and those are switched off. */
+  | "files_off"
   /** The chat is about another contract, or was not started about one. */
   | "focus"
   | "contract"

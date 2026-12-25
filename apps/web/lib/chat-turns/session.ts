@@ -5,6 +5,7 @@ import { turnFromCheckpoint } from "./fold";
 import { CLAIM_EVENTS } from "./lease";
 import { loadOwnerItems } from "./owner-items";
 import type { LiveTurn } from "@/lib/chat-turn-events";
+import type { WorkspaceContract } from "@/lib/python-workspace/contracts";
 import type { TurnLease, TurnRow, TurnWork } from "./types";
 
 /** A turn a new host has just taken over, with the row as it was before. */
@@ -19,6 +20,7 @@ export const newSession = (inbox: number) => ({
   inFlight: null,
   declined: new Set<string>(),
   redirected: new Set<string>(),
+  protected: new Map<string, WorkspaceContract>(),
 });
 
 async function declinedOperations(runId: string): Promise<Set<string>> {

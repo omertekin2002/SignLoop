@@ -41,3 +41,12 @@ it("points out once what was plainly asked for and not tried", () => {
   expect(check(answer, { requests: ["How do I record a decision?"] })).toEqual([]);
   expect(check(answer, { requests: ["Do not save any notes"] })).toEqual([]);
 });
+
+it("remembers what the reply it goes on from was asked, unless that was tried there", () => {
+  const earlier = { requests: ["Please save a note that the fee is open"], actions: [], files: 0 };
+  expect(check("Finished.", { requests: ["Keep working"] })).toEqual([]);
+  expect(check("Finished.", { requests: ["Keep working"], earlier })).toEqual([expect.stringContaining("asked for contract notes")]);
+  expect(check("Finished.", { requests: ["Keep working"], earlier: { ...earlier, actions: [{ tool: "save_notes", state: "succeeded" }] } })).toEqual([]);
+  // What was done there is no receipt for a claim made here.
+  expect(check("I've saved your notes.", { earlier: { ...earlier, actions: [{ tool: "save_notes", state: "failed" }] } })).toHaveLength(1);
+});

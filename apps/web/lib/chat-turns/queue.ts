@@ -20,18 +20,19 @@ import {
   type TurnSubmission,
 } from "./accept";
 import { armRecovery } from "./alarm";
-import { wakeIfAnswered } from "./commands";
+import { resolveRefs } from "@/lib/turn-files/versions";
+import { artifactRefsSchema, wakeIfAnswered } from "./commands";
 import { addMessage, MAX_ADDED_CHARACTERS } from "./inbox";
 import { appendLocked } from "./lease";
 import { QUEUE_RETRY_SECONDS } from "./limits";
 import {
   blockHead,
   insertQueued,
-  markTaken,
+  isRecorded,
   queuedLevel,
   readQueue,
+  recordInQueue,
   removeQueued,
-  wasTaken,
 } from "./queue-rows";
 import { endOwnerWait } from "./settle";
 import { lockTurn } from "./store";
@@ -57,6 +58,7 @@ export const queueCommandSchema = z.strictObject({
       files: z.array(id).max(MAX_CHAT_FILES_PER_MESSAGE).default([]),
       /** Absent from pages that offer no choice. */
       level: z.enum(["auto", ...EFFORT_LEVELS]).default("auto"),
+      artifactRefs: artifactRefsSchema.optional(),
     }),
     z.strictObject({ type: z.literal("queue_update"), itemId: id, text }),
     z.strictObject({ type: z.literal("queue_delete"), itemId: id }),
@@ -69,6 +71,7 @@ const submissionOf = (item: QueuedMessage): TurnSubmission => ({
   text: item.text,
   fileIds: item.files.map((file) => file.id),
   level: item.level ?? "auto",
+  ...(item.refs?.length ? { refs: item.refs } : {}),
 });
 
 async function lockQueue(db: VercelPoolClient, owner: TurnOwner) {
@@ -116,7 +119,7 @@ export async function changeQueue(
           [threadId, commandId],
         );
         const waits = before.some((item) => item.id === commandId);
-        if (sent || waits || (await wasTaken(db, threadId, commandId)))
+        if (sent || waits || (await isRecorded(db, threadId, commandId)))
           // A repeat is not a new wish to send: it leaves a stopped line stopped.
           return {
             kind: "saved",
@@ -124,26 +127,30 @@ export async function changeQueue(
             idle: !live && before[0]?.blocked !== "stopped",
           };
         const files: ChatFileInfo[] = await readFiles(db, threadId, command.files);
-        if (!(await insertQueued(db, threadId, { id: commandId, text: command.text, files, ...queuedLevel(command.level) })))
+        const refs = await resolveRefs(db, owner, command.artifactRefs ?? []);
+        if (!(await insertQueued(db, threadId, { id: commandId, text: command.text, files, refs, ...queuedLevel(command.level) })))
           throw new TurnError("queue_full");
         break;
       }
       case "queue_update": {
-        // Editing also clears why it was held back, so it is tried again.
+        // Repeated, it would clear a reason that arose since, or bring back older words.
+        if (await isRecorded(db, threadId, commandId)) break;
+        // Editing also clears why it was held back, so it is tried again. Without the file that is gone.
         const { rowCount } = await db.query(
           `UPDATE chat_thread_queue SET text=$3,
-             blocked_reason=CASE WHEN blocked_reason='invalid' THEN NULL ELSE blocked_reason END,
-             next_wake_at=CASE WHEN blocked_reason='invalid' THEN NULL ELSE next_wake_at END
+             blocked_reason=CASE WHEN blocked_reason IN ('invalid','file_gone') THEN NULL ELSE blocked_reason END,
+             next_wake_at=CASE WHEN blocked_reason IN ('invalid','file_gone') THEN NULL ELSE next_wake_at END
            WHERE thread_id=$1 AND id=$2`,
           [threadId, command.itemId, command.text],
         );
         if (!rowCount) throw new TurnError("stale");
+        await recordInQueue(db, threadId, commandId);
         break;
       }
       case "queue_delete":
         // Deleted before, or sent meanwhile: either way it no longer waits.
         if (await removeQueued(db, threadId, command.itemId)) {
-          await markTaken(db, threadId, command.itemId);
+          await recordInQueue(db, threadId, command.itemId);
           // The stop was meant for the whole line, not for its first message.
           if (before[0]?.id === command.itemId && before[0].blocked === "stopped")
             await blockHead(db, threadId, "stopped");
@@ -151,7 +158,14 @@ export async function changeQueue(
         break;
       case "queue_send_now": {
         const item = before.find((queued) => queued.id === command.itemId);
-        if (!item) throw new TurnError("stale");
+        if (!item) {
+          // This very command has sent it. Otherwise it was deleted, or sent, on another device.
+          if (await isRecorded(db, threadId, commandId)) return { kind: "saved", queue: before, idle: false };
+          throw new TurnError("stale");
+        }
+        // Its owner has to say first what it means without the file.
+        if (item.blocked === "file_gone") throw new TurnError("version_gone");
+        await recordInQueue(db, threadId, commandId);
         if (!live) {
           await removeQueued(db, threadId, item.id);
           await insertQueued(db, threadId, item, "first");
@@ -168,8 +182,8 @@ export async function changeQueue(
           return { kind: "saved", queue: await readQueue(db, threadId), idle: true };
         }
         await removeQueued(db, threadId, item.id);
-        await markTaken(db, threadId, item.id);
-        await addMessage(db, row, item.text);
+        await recordInQueue(db, threadId, item.id);
+        await addMessage(db, row, item.text, item.refs);
         await announce(db, live);
         const { resume } =
           row.status === "needs_input"
@@ -199,6 +213,10 @@ function blockFor(error: TurnError): { reason: QueueBlock; retryAt?: string } | 
       return { reason: "closed", retryAt: inSeconds(QUEUE_RETRY_SECONDS) };
     case "invalid":
       return { reason: "invalid" };
+    case "version_gone":
+      return { reason: "file_gone" };
+    case "files_off":
+      return { reason: "files_off", retryAt: inSeconds(QUEUE_RETRY_SECONDS) };
     default:
       return null;
   }
@@ -220,7 +238,7 @@ export async function promoteHead(
       if (await lockQueue(db, owner)) return null;
       const item = (await readQueue(db, owner.threadId))[0];
       // Read under the lock: another promotion may have sent one, and its owner stopped that.
-      if (!item || (host === "background" && item.blocked === "stopped")) return null;
+      if (!item || item.blocked === "file_gone" || (host === "background" && item.blocked === "stopped")) return null;
       head = item.id;
       const accepted = await acceptInTransaction(db, owner, item.id, submissionOf(item), {
         queued: true,
@@ -229,6 +247,7 @@ export async function promoteHead(
       // Its reply is already saved, so it only has to leave the line.
       if (accepted.kind === "degraded") throw new TurnError("closed");
       await removeQueued(db, owner.threadId, item.id);
+      await recordInQueue(db, owner.threadId, item.id);
       return accepted.kind === "accepted" ? accepted : null;
     });
   } catch (error) {
@@ -253,7 +272,7 @@ export async function promoteNext(
   try {
     await ensureSchema();
     const { rows } = await sql.query<{ stopped: boolean }>(
-      `SELECT coalesce(blocked_reason='stopped',false) AS stopped FROM chat_thread_queue
+      `SELECT coalesce(blocked_reason IN ('stopped','file_gone'),false) AS stopped FROM chat_thread_queue
        WHERE thread_id=$1 AND position=0`,
       [owner.threadId],
     );

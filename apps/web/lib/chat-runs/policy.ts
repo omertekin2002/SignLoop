@@ -86,6 +86,16 @@ export function turnPythonEnabled(userId: string) {
   return process.env.CHAT_TASK_TURN_PYTHON === "1" && turnsEnabled(userId);
 }
 
+/** Files of unified turns: sharing from the workspace, versions, previews and the check before a reply
+ * ends (lib/turn-files/). Sharing itself also needs turnPythonEnabled. */
+export function turnFilesEnabled(userId: string) {
+  return process.env.CHAT_TASK_TURN_FILES === "1" && turnsEnabled(userId);
+}
+/** A second, read-only model call checks larger deliverables. It acts only where files are checked. */
+export function turnReviewEnabled(userId: string) {
+  return process.env.CHAT_TASK_TURN_REVIEW === "1" && turnsEnabled(userId);
+}
+
 /** A unified turn may go on in the background (workflows/chat-turn.ts). It works only on turns, which
  * need CHAT_TASK_TURNS to start, but it is not tied to that switch: turning new turns off must not
  * strand the ones already accepted. */

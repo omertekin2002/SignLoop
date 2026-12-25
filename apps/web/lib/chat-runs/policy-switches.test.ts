@@ -7,7 +7,9 @@ import {
   taskLongJobsEnabled,
   taskPartialDeliveryEnabled,
   turnHandoffEnabled,
+  turnFilesEnabled,
   turnPythonEnabled,
+  turnReviewEnabled,
   turnHandoffOwners,
   turnsEnabled,
 } from "./policy";
@@ -33,6 +35,8 @@ const SWITCHES = [
   "CHAT_TASK_TURNS",
   "CHAT_TASK_TURN_HANDOFF",
   "CHAT_TASK_TURN_PYTHON",
+  "CHAT_TASK_TURN_FILES",
+  "CHAT_TASK_TURN_REVIEW",
 ] as const;
 
 function on(...names: string[]) {
@@ -69,6 +73,8 @@ const CASES = [
   // Only acts on turns, but goes on with accepted ones after CHAT_TASK_TURNS is off.
   { fn: turnHandoffEnabled, own: "CHAT_TASK_TURN_HANDOFF", parents: [] },
   { fn: turnPythonEnabled, own: "CHAT_TASK_TURN_PYTHON", parents: ["CHAT_TASK_TURNS"] },
+  { fn: turnFilesEnabled, own: "CHAT_TASK_TURN_FILES", parents: ["CHAT_TASK_TURNS"] },
+  { fn: turnReviewEnabled, own: "CHAT_TASK_TURN_REVIEW", parents: ["CHAT_TASK_TURNS"] },
 ] as const;
 
 describe.each(CASES)("$fn.name ($own)", ({ fn, own, parents }) => {

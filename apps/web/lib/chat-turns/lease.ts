@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
+import type { ChatFileInfo } from "@/lib/chat-files-constants";
 import type { TurnEventBody, WaitReason } from "@/lib/chat-turn-events";
 import {
   currentIdentity,
   enterWorkerScope,
   isWorkerFenced,
   EFFORT_CONTRACT,
+  FILES_CONTRACT,
   OWNER_CONTRACT,
   WORKSPACE_CONTRACT,
 } from "@/lib/chat-runs/runtime-fence";
@@ -17,6 +19,7 @@ import {
   type AdmissionRejection,
 } from "@/lib/inference-policy";
 import { ensureSchema } from "@/lib/server-db";
+import { insertHostFile, VersionError } from "@/lib/turn-files/versions";
 import {
   cancelOpenActions,
   finishOutbound,
@@ -106,6 +109,8 @@ export type Saved = {
   inbox: number;
   /** False when a message withdrew the plan after its approval was read: it did not start. */
   planStarted?: boolean;
+  /** The step's own files with their versions, in a turn that has them. */
+  files?: ChatFileInfo[];
 };
 
 /** A contract this turn read was deleted while it worked. */
@@ -127,9 +132,12 @@ export async function checkpointTurn(
   const { events, bodies, files, images, actions = [], sent = [], startPlan } = write;
   let { work } = write;
   const save = async (db: Pick<VercelPoolClient, "query">): Promise<Saved> => {
+    // A contract recorded since by someone else, such as a message that names a file, stays recorded.
     const { rows } = await db.query<Saved>(
       `WITH saved AS (UPDATE chat_runs r SET previous_work=work_json, event_seq=event_seq+$3::integer,
-           work_json=jsonb_set($5::jsonb,'{checkpoint,throughSeq}',to_jsonb(event_seq+$3::integer)),
+           work_json=jsonb_set(jsonb_set($5::jsonb,'{checkpoint,throughSeq}',to_jsonb(event_seq+$3::integer)),'{contracts}',
+             (SELECT coalesce(jsonb_agg(DISTINCT id),'[]') FROM (SELECT jsonb_array_elements_text(coalesce(r.work_json->'contracts','[]')) AS id
+               UNION SELECT jsonb_array_elements_text(coalesce($5::jsonb->'contracts','[]'))) AS ids)),
            required_contract=greatest(required_contract,$7::integer), ${RENEW}
          WHERE ${HELD} RETURNING r.id, r.event_seq, r.lease_generation, r.inbox_seq),
        bodies AS (INSERT INTO chat_turn_bodies(run_id,body,digest)
@@ -144,7 +152,9 @@ export async function checkpointTurn(
         JSON.stringify(events),
         JSON.stringify(work),
         JSON.stringify(bodies),
-        work.setup?.python
+        work.setup?.files
+          ? FILES_CONTRACT
+          : work.setup?.python
           ? WORKSPACE_CONTRACT
           : work.effort.changed.length || work.effort.offer
           ? EFFORT_CONTRACT
@@ -199,6 +209,19 @@ export async function checkpointTurn(
         "INSERT INTO chat_attachments(id,thread_id,image_data) VALUES ($1,$2,decode($3,'base64'))",
         [image.id, lease.threadId, image.base64],
       );
+    if (work.setup?.files) {
+      const { privateThread } = work.setup;
+      const isPrivate = privateThread || Boolean(work.checkpoint?.state.hasPrivate || work.contracts.length);
+      const versions: ChatFileInfo[] = [];
+      for (const file of files)
+        try {
+          versions.push(await insertHostFile(db, lease, file, isPrivate));
+        } catch (error) {
+          // The model was told of the limit before it made one (segment.ts). The step is not lost for it.
+          if (!(error instanceof VersionError)) throw error;
+        }
+      return { ...saved, planStarted, files: versions };
+    }
     for (const file of files)
       await db.query(
         "INSERT INTO chat_files(id,thread_id,filename,media_type,file_data,text_content) VALUES ($1,$2,$3,$4,decode($5,'base64'),$6)",
@@ -206,6 +229,21 @@ export async function checkpointTurn(
       );
     return { ...saved, planStarted };
   });
+}
+
+/** The same for a write that holds the run's lock and replaces its work. */
+const withRecorded = (row: TurnRow, work: TurnWork): TurnWork => ({
+  ...work,
+  contracts: [...new Set([...work.contracts, ...row.work.contracts])],
+});
+
+/** What a second reader was asked or said (verify.ts), and what the turn has spent, saved at once. */
+export async function saveReview(lease: TurnLease, work: TurnWork): Promise<void> {
+  const { rowCount } = await sql.query(
+    `UPDATE chat_runs r SET work_json=r.work_json || $3::jsonb WHERE ${HELD}`,
+    [lease.id, lease.generation, JSON.stringify({ usage: work.usage, review: work.review })],
+  );
+  if (!rowCount) throw new TurnFencedError();
 }
 
 /** How many messages the owner has added, or null once the lease is lost. */
@@ -253,7 +291,10 @@ const holds = (row: TurnRow, lease: TurnLease) =>
 
 /** Lock a turn for its host's last write. */
 export async function lockHeldTurn(db: VercelPoolClient, lease: TurnLease) {
-  const row = await lockTurn(db, lease);
+  const row = await lockTurn(db, lease).catch((error: unknown) => {
+    // Deleted, with its chat or a contract it had read.
+    throw error instanceof TurnError && error.code === "gone" ? new TurnFencedError() : error;
+  });
   if (!holds(row, lease)) throw new TurnFencedError();
   return row;
 }
@@ -301,7 +342,7 @@ export async function parkTurn(
   return runTransaction(async (db) => {
     const row = await lockHeldTurn(db, lease);
     await closeAttempt(db, row, "saved", work.usage);
-    return waitLocked(db, row, work, { reason: "handoff_off" }, events);
+    return waitLocked(db, row, withRecorded(row, work), { reason: "handoff_off" }, events);
   });
 }
 
@@ -333,7 +374,7 @@ export async function parkForOwner(
          recover_at=clock_timestamp()+$3::bigint*interval '1 millisecond',
          delivery_until=NULL,delivery_attempts=0,lease_until=NULL,slot_token=NULL,work_json=$2,
          state_version=state_version+1,last_message='Waiting for you' WHERE id=$1`,
-      [row.id, JSON.stringify(work), TURN_LIMITS.ownerWaitMs],
+      [row.id, JSON.stringify(withRecorded(row, work)), TURN_LIMITS.ownerWaitMs],
     );
     return {
       parked: true,
@@ -386,7 +427,7 @@ export async function releaseTurn(
       `UPDATE chat_runs SET host='background',lease_until=clock_timestamp(),
          recover_at=clock_timestamp()+$3::integer*interval '1 second',work_json=$2,
          state_version=state_version+1 WHERE id=$1`,
-      [row.id, JSON.stringify(work), sameRun ? TURN_DISPATCH.claimSeconds : 0],
+      [row.id, JSON.stringify(withRecorded(row, work)), sameRun ? TURN_DISPATCH.claimSeconds : 0],
     );
     return events.length ? appendLocked(db, row.id, events) : row.lastSeq;
   });

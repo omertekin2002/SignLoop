@@ -258,6 +258,41 @@ A machine is counted before it is created: one creation, five minutes of 4 GB, a
 | 0.8 | `MONTHLY_WARN` | Share of any of the three at which owners are told |
 | 0.95 | `MONTHLY_STOP` | … and at which no new machine starts |
 
+## 11. Shared files
+
+Limits of `CHAT_TASK_TURN_FILES` and `CHAT_TASK_TURN_REVIEW`, all in [limits.ts](../apps/web/lib/turn-files/limits.ts) and checked row by row by [reading.test.ts](../apps/web/lib/turn-files/reading.test.ts). Times are in milliseconds and sizes in bytes unless the name says otherwise.
+
+A shared file and the workspace version it was made from are one object in R2, so sharing takes no more room there. Without R2, shared files over 64 KiB go to Vercel Blob, normally one upload each: another host uses an object that is there, and otherwise makes its own attempt, which counts too. Room is taken before each. A PDF preview starts a machine of its own for some seconds and counts towards the allowances of section 10, one creation each, with the processor time of both its cores; at most three run at once.
+
+| Value | Constant | What it limits |
+| ---: | --- | --- |
+| 10 | `SHARING.perReply` | Files a reply shares from the workspace. `create_file` adds at most two |
+| 500 | `SHARING.perThread` | Versions of reply files in a chat |
+| 4 | `SHARING.refs` | Versions one message may name |
+| 60,000 | `SHARING.callMs` | One call that shares files |
+| 1,000 | `SHARING.blobUploadsPerMonth` | Uploads to Blob in a calendar month (UTC), without R2 |
+| 734,003,200 | `SHARING.blobBytes` | Everything known to be in Blob, contracts included, past which no shared file goes there |
+| 20 | `PREVIEWS.sheets` | Sheets of a workbook in its preview |
+| 500 | `PREVIEWS.rows` | Rows of each |
+| 50 | `PREVIEWS.columns` | Columns of each |
+| 200 | `PREVIEWS.cellCharacters` | Characters of a cell |
+| 200,000 | `PREVIEWS.textCharacters` | Characters of a text or XML file |
+| 8,388,608 | `PREVIEWS.scanBytes` | Bytes of a CSV read to show its first rows |
+| 2,000 | `PREVIEWS.outlineLines` | Lines of a document's or presentation's outline |
+| 3,145,728 | `PREVIEWS.bytes` | One stored preview |
+| 20 | `PREVIEWS.pages` | Pages of a PDF that are drawn |
+| 524,288 | `PREVIEWS.pageBytes` | One drawn page |
+| 1,400 | `PREVIEWS.pagePixels` | Its longest side |
+| 60 | `PREVIEWS.renderSeconds` | Drawing one PDF |
+| 100 | `PREVIEWS.rendersPerOwnerDay` | Machines one owner's previews start in a UTC day |
+| 30 | `PREVIEWS.keepDays` | Days a preview is kept |
+| 12 | `CHECKS.figures` | Figures a reply lists as found in program output |
+| 3 | `CHECKS.reviewPlanItems` | Steps of a plan from which the second reader checks a reply |
+| 90,000 | `CHECKS.reviewMs` | Its one model call |
+| 4,096 | `CHECKS.reviewOutputTokens` | What it may write |
+| 20,000 | `CHECKS.reviewFileCharacters` | What it reads of one file |
+| 80,000 | `CHECKS.reviewCharacters` | … and of all files |
+
 ## Sources
 
 Fetched on 16 December 2026: [Workflow pricing and limits](https://vercel.com/docs/workflows/pricing) (updated 16 September 2026); [Hobby plan](https://vercel.com/docs/plans/hobby) (updated 12 November 2026); [Sandbox pricing and quotas](https://vercel.com/docs/sandbox/pricing) (updated 10 September 2026). Blob, Functions and Neon figures as recorded in [provider-data-and-plan.md](provider-data-and-plan.md) on the same day.

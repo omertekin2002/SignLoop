@@ -98,7 +98,8 @@ export async function readWorkspaceFile(id: string, signal?: AbortSignal): Promi
 export async function linkUploads(db: Db, threadId: string) {
   const { rows } = await db.query<{ id: string; name: string }>(
     `SELECT f.id, f.filename AS name FROM chat_files f WHERE f.thread_id=$1
-       AND NOT EXISTS (SELECT 1 FROM chat_workspace_files w WHERE w.chat_file_id=f.id)`,
+       -- A shared file has the id of the workspace version it was made from.
+       AND NOT EXISTS (SELECT 1 FROM chat_workspace_files w WHERE w.chat_file_id=f.id OR w.id=f.id)`,
     [threadId],
   );
   for (const { id, name } of rows)
@@ -131,7 +132,9 @@ async function spaceLeft(db: Db, threadId: string): Promise<SpaceLeft> {
     // An attachment counts where it is kept, not again where the workspace names it.
     `SELECT ((SELECT coalesce(sum(size_bytes),0) FROM chat_workspace_files WHERE thread_id=$1
            AND num_nonnulls(inline_data,object_id)=1)
-         + (SELECT coalesce(sum(size_bytes),0) FROM chat_files WHERE thread_id=$1)
+         -- Nor does a shared file, which is the workspace's own version under the same id.
+         + (SELECT coalesce(sum(c.size_bytes),0) FROM chat_files c WHERE c.thread_id=$1 AND NOT EXISTS (
+             SELECT 1 FROM chat_workspace_files w WHERE w.id=c.id AND num_nonnulls(w.inline_data,w.object_id)=1))
          + (SELECT coalesce(sum(${KEY_BYTES("d.storage_key")}),0) FROM chat_thread_uploads u
              JOIN storage_deletions d ON d.id=u.storage_deletion_id WHERE u.thread_id=$1))::float8 AS own,
        (SELECT count(DISTINCT path) FROM chat_workspace_files WHERE thread_id=$1)::integer AS files,

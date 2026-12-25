@@ -19,7 +19,7 @@ type Db = Pick<VercelPoolClient, "query">;
 
 /** One chat's queue as JSON for parseQueue; `$thread` is an SQL expression. */
 export const queueSql = (thread: string) => `(SELECT coalesce(jsonb_agg(jsonb_build_object(
-    'id', q.id, 'text', q.text, 'files', q.files_json, 'level', q.level,
+    'id', q.id, 'text', q.text, 'files', q.files_json, 'refs', q.artifact_refs, 'level', q.level,
     'blocked', q.blocked_reason,
     'retryAt', CASE WHEN isfinite(q.next_wake_at) THEN q.next_wake_at END) ORDER BY q.position), '[]')
   FROM chat_thread_queue q WHERE q.thread_id=${thread})`;
@@ -29,6 +29,7 @@ export function parseQueue(value: unknown): QueuedMessage[] {
     id: String(item.id),
     text: String(item.text),
     files: parseChatFileInfos(item.files),
+    ...(item.refs?.length ? { refs: parseChatFileInfos(item.refs) } : {}),
     ...(EFFORT_LEVELS.includes(item.level) ? { level: item.level as EffortLevel } : {}),
     ...(item.blocked ? { blocked: item.blocked as QueueBlock } : {}),
     ...(item.retryAt ? { retryAt: new Date(item.retryAt).toISOString() } : {}),
@@ -54,7 +55,7 @@ export const queuedLevel = (level: EffortChoice) =>
 export async function insertQueued(
   db: Db,
   threadId: string,
-  message: Pick<QueuedMessage, "id" | "text" | "level"> & {
+  message: Pick<QueuedMessage, "id" | "text" | "level" | "refs"> & {
     files: readonly ChatFileInfo[];
   },
   place: "first" | "last" = "last",
@@ -72,7 +73,7 @@ export async function insertQueued(
       [threadId],
     );
   await db.query(
-    "INSERT INTO chat_thread_queue(id,thread_id,position,text,files_json,level) VALUES ($1,$2,$3,$4,$5,$6)",
+    "INSERT INTO chat_thread_queue(id,thread_id,position,text,files_json,level,artifact_refs) VALUES ($1,$2,$3,$4,$5,$6,$7)",
     [
       message.id,
       threadId,
@@ -80,6 +81,7 @@ export async function insertQueued(
       message.text,
       JSON.stringify(message.files),
       message.level ?? null,
+      JSON.stringify(message.refs ?? []),
     ],
   );
   return true;
@@ -103,30 +105,19 @@ export async function removeQueued(
   return true;
 }
 
-/** Remembers, with the chat's newest turn, that its owner took a message out of the line, so that a
- * late repeat of the request that added it does not add it again. */
-export async function markTaken(db: Db, threadId: string, id: string) {
-  await db.query(
-    `WITH counted AS (UPDATE chat_runs SET command_seq=command_seq+1 WHERE id=(
-         SELECT id FROM chat_runs WHERE thread_id=$1 AND runtime_version>=4 ORDER BY created_at DESC, id LIMIT 1)
-       AND NOT EXISTS (SELECT 1 FROM chat_run_commands c WHERE c.run_id=chat_runs.id AND c.command_id=$2)
-       RETURNING id, command_seq, state_version)
-     INSERT INTO chat_run_commands(run_id,command_id,seq,digest,body,applied_version)
-     SELECT id,$2,command_seq,'taken','{"type":"queue_taken"}',state_version FROM counted`,
-    [threadId, id],
-  );
+/** Remembers a command that changed the line, or the id of a message that has left it, so that a late
+ * repeat of its request does nothing. It stays with the chat, whose turns can be deleted. */
+export async function recordInQueue(db: Db, threadId: string, id: string) {
+  await db.query("INSERT INTO chat_queue_commands(thread_id,command_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [threadId, id]);
 }
 
-export async function wasTaken(db: Db, threadId: string, id: string): Promise<boolean> {
-  const { rowCount } = await db.query(
-    `SELECT 1 FROM chat_run_commands c JOIN chat_runs r ON r.id=c.run_id
-     WHERE r.thread_id=$1 AND c.command_id=$2 AND c.body->>'type'='queue_taken'`,
-    [threadId, id],
-  );
+export async function isRecorded(db: Db, threadId: string, id: string): Promise<boolean> {
+  const { rowCount } = await db.query("SELECT 1 FROM chat_queue_commands WHERE thread_id=$1 AND command_id=$2", [threadId, id]);
   return Boolean(rowCount);
 }
 
-/** Says why the first message waits, and when to try again. Without a time only its owner sends it. */
+/** Says why the first message waits, and when to try again. Without a time only its owner sends it. One
+ * whose file is gone keeps saying that: no other reason is as much in its way. */
 export async function blockHead(
   db: Db,
   threadId: string,
@@ -135,7 +126,7 @@ export async function blockHead(
 ): Promise<void> {
   await db.query(
     `UPDATE chat_thread_queue SET blocked_reason=$2,next_wake_at=$3::timestamptz
-     WHERE thread_id=$1 AND position=0`,
+     WHERE thread_id=$1 AND position=0 AND blocked_reason IS DISTINCT FROM 'file_gone'`,
     [threadId, reason, retryAt ?? "infinity"],
   );
 }

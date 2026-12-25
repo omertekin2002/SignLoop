@@ -168,6 +168,11 @@ export const TOOL_ACTIVITY_LABELS: Record<
     complete: "Looked at a picture",
     error: "Picture unavailable",
   },
+  share_files: {
+    running: "Checking files to share",
+    complete: "Shared files",
+    error: "Files not shared",
+  },
   update_plan: {
     running: "Updating the plan",
     complete: "Updated the plan",

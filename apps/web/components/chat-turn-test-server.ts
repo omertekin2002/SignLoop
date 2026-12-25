@@ -92,6 +92,9 @@ export function createTurnServer() {
     onChat: (() => json({ error: "Unexpected" }, 500)) as Handler,
     onCommand: (() => json({ error: "Unexpected" }, 500)) as Handler,
     onQueue: (() => json({ ok: true })) as Handler,
+    /** Every version of the chat's files, and what each address of a preview answers. */
+    versions: [] as Record<string, unknown>[],
+    previews: {} as Record<string, unknown>,
     chat(change: Partial<ChatThreadDetail> = {}, id = ids.thread) {
       threads[id] = { id, title: "Lease", hasMore: false, focus: null, plan: null, messages: [], ...change };
       return threads[id];
@@ -143,6 +146,12 @@ export function createTurnServer() {
         server.queued.push(command);
         return server.onQueue(command.body, init?.signal);
       }
+      if (/^\/api\/chat\/threads\/[\w-]+\/files$/.test(url.pathname)) return json({ data: server.versions });
+      const preview = /\/files\/([\w-]+)\/preview$/.exec(url.pathname)?.[1];
+      if (preview)
+        return server.previews[preview]
+          ? json({ data: server.previews[preview] })
+          : json({ error: "This file is no longer available." }, 404);
       const run = /^\/api\/chat\/runs\/([\w-]+)\/(events|commands)$/.exec(url.pathname);
       if (run?.[2] === "commands") {
         const command = { runId: run[1]!, commandId: String(body.commandId), type: (body.command as { type: string }).type, body: body.command as Record<string, unknown> };

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { getChatDocumentsForUser } from "@/lib/server-db";
 import type { ModelMessage } from "ai";
 import type { OutboundRequest } from "@repo/chat-engine";
 import type { ChatToolContext, ChatToolExtension } from "@repo/chat-engine/chat";
@@ -14,8 +15,10 @@ import {
   type ChatMessage,
   type ChatSegmentChunk,
 } from "@/lib/chat";
-import { savedChatFile } from "@/lib/chat-files-constants";
+import { savedChatFile, type ChatFileInfo } from "@/lib/chat-files-constants";
+import type { DocumentAccess } from "@/lib/chat-document-tools";
 import type { GeneratedChatFile } from "@/lib/chat-file-generation";
+import type { ChatDocument } from "@/lib/chat-files-shared";
 import { chatGenerationOptions } from "@/lib/chat-generation-options";
 import { canonicalDigest, digest } from "@/lib/chat-runs/store";
 import { clip } from "@/lib/chat-runs/text";
@@ -54,7 +57,7 @@ import {
 import { guardTools } from "@/lib/turn-tools/grants";
 import { deferrableTools } from "@/lib/turn-tools/deferrable";
 import type { CellAnswer } from "@/lib/python-workspace/cell";
-import { recordForTurn } from "@/lib/python-workspace/contracts";
+import { recordForTurn, type WorkspaceContract } from "@/lib/python-workspace/contracts";
 import { workspaceSeeds } from "@/lib/python-workspace/files";
 import { CELLS } from "@/lib/python-workspace/limits";
 import {
@@ -62,6 +65,9 @@ import {
   workspaceExtension,
   type WorkspaceTurn,
 } from "@/lib/python-workspace/tools";
+import type { SharingTurn } from "@/lib/turn-files/share";
+import { SHARING } from "@/lib/turn-files/limits";
+import { countShared, FULL } from "@/lib/turn-files/versions";
 import { effortExtension } from "@/lib/turn-tools/effort-tool";
 import { encodeStep, loadSteps, withoutPictures, type StepBody } from "./bodies";
 import type { TurnContext } from "./context";
@@ -74,15 +80,16 @@ import {
 } from "./deferred";
 import { expectedLevel, type TurnEffort } from "./effort";
 import type { EventWriter } from "./event-log";
-import type { CheckpointWrite, Saved } from "./lease";
+import { isLeaseCurrent, type CheckpointWrite, type Saved } from "./lease";
 import { TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import { FINAL_ANSWER_NOTE, FLAT_PROGRESS_NOTE, WRAP_UP_NOTE } from "./note";
-import type {
-  DeferredCall,
-  PendingBatch,
-  PendingCall,
-  TurnLease,
-  TurnWork,
+import {
+  TurnFencedError,
+  type DeferredCall,
+  type PendingBatch,
+  type PendingCall,
+  type TurnLease,
+  type TurnWork,
 } from "./types";
 
 // One engine call of a turn, from its checkpoint to an answer or a pause. Every finished step is
@@ -109,6 +116,10 @@ export type TurnSession = {
   declined: Set<string>;
   /** Cells still being ended after their host gave up. It waits for them before it stops. */
   cells?: Set<Promise<unknown>>;
+  /** Shared files this host has opened again, and what was wrong with each. */
+  checkedFiles?: Map<string, string | null>;
+  /** Contracts that reached it with a file: no later request to an outside service may repeat them. */
+  protected: Map<string, WorkspaceContract>;
   /** Addresses it was told to search for first (egress.ts). A new host may say so once more. */
   redirected: Set<string>;
 };
@@ -213,9 +224,10 @@ export async function saveWork(
   work: TurnWork,
   bodies: CheckpointWrite["bodies"],
   extra: Partial<Omit<CheckpointWrite, "work" | "events" | "bodies">> = {},
-) {
+): Promise<ChatFileInfo[]> {
+  let made: ChatFileInfo[] = [];
   await input.writer.commit(async (events) => {
-    const { seq, inbox, planStarted } = await input.checkpoint({
+    const { seq, inbox, planStarted, files = [] } = await input.checkpoint({
       work,
       events,
       bodies,
@@ -226,8 +238,10 @@ export async function saveWork(
     work.checkpoint!.throughSeq = seq;
     if (extra.startPlan) work.longWork = { ...work.longWork, started: Boolean(planStarted) };
     input.session.inbox = inbox;
+    made = files;
     return seq;
   });
+  return made;
 }
 
 /** The workspace as one step or one deferred call of the turn uses it. */
@@ -264,6 +278,39 @@ function workspaceOf(
   };
 }
 
+const MAX_REFUSED = 40;
+
+/** Sharing files, in a turn that may: each shown at once. */
+export function sharingOf(
+  { session, emit }: Pick<SegmentInput, "session" | "emit">,
+  setup: TurnWork["setup"],
+  onContracts: (contracts: readonly { id: string; revision: string; phrases: string[] }[]) => void = () => {},
+  room?: SharingTurn["room"],
+): SharingTurn | undefined {
+  if (!setup?.files || !setup.python) return undefined;
+  return {
+    lease: session.lease,
+    ...(room ? { room } : {}),
+    onContracts: (contracts) => {
+      rememberContracts(session, contracts);
+      onContracts(contracts);
+    },
+    onShared: (file) => emit({ type: "file", file }),
+    refusedContent: () => session.work.refusedContent ?? [],
+    onRefused: (names, noFile) => {
+      const after = session.turn.files.length;
+      // The file itself was delivered, and then asked for once more by a wrong path.
+      const refused = names.filter((name) => !noFile || !session.turn.files.some((file) => file.name === name));
+      const known = session.work.refusedFiles ?? [];
+      session.work = { ...session.work, refusedFiles: [...known, ...refused.map((name) => ({ name, after }))].slice(-MAX_REFUSED) };
+    },
+    onWrongBase: (content) => {
+      const others = (session.work.refusedContent ?? []).filter(({ digest }) => digest !== content.digest);
+      session.work = { ...session.work, refusedContent: [...others, { ...content, inbox: Math.max(session.heard, session.work.consumedInbox) }] };
+    },
+  };
+}
+
 /** What changed in the turn's cells, apart from their numbers: a cell that only repeats is no progress. */
 const cellsKey = ({ cells = [] }: LiveTurn) =>
   cells.map(({ status, error, lines, displays, files }) => [status, error, lines, displays.length, files]);
@@ -280,6 +327,8 @@ const cellState = ({ cells, workspace }: LiveTurn) => ({
 async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
   const { session, clock, signal } = input;
   const ran: { answer?: CellAnswer } = {};
+  /** What a call that shares files may have seen. A cell's answer names its own. */
+  let seen: readonly { id: string; revision: string }[] = [];
   const claimed = new Set<string>();
   const tools = deferrableTools(
     workspaceOf(input, {
@@ -290,6 +339,9 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
       onAnswer: (answer) => {
         ran.answer = answer;
       },
+    }),
+    sharingOf(input, input.context.setup, (contracts) => {
+      seen = contracts;
     }),
   );
   let used = false;
@@ -332,13 +384,23 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
       });
     const nextWork: TurnWork = {
       ...work,
+      ...(session.work.refusedContent ? { refusedContent: session.work.refusedContent } : {}),
+      ...(session.work.refusedFiles ? { refusedFiles: session.work.refusedFiles } : {}),
       faults: 0,
       checkpoint: {
         ...checkpoint,
         steps: [...checkpoint.steps.slice(0, -1), bodies.map((part) => part.digest)],
         toolActivity: session.turn.toolActivity,
+        files: session.turn.files,
         ...cellState(session.turn),
-        ...(answered ? { state: stateAfter(checkpoint.state, answered) } : {}),
+        ...(answered || seen.length
+          ? {
+              state: stateAfter(checkpoint.state, {
+                privacy: { private: answered?.privacy.private === true || seen.length > 0 },
+                contracts: [...seen, ...(answered?.contracts ?? [])],
+              }),
+            }
+          : {}),
         deferred,
       },
       // With those the call was told of, also when it has no answer.
@@ -361,10 +423,16 @@ function rememberContracts(session: TurnSession, contracts: readonly { id: strin
   };
 }
 
+/** Contracts that a file brings with it: the turn depends on them, and keeps their names to itself. */
+export function adoptContracts(session: TurnSession, contracts: readonly WorkspaceContract[]) {
+  rememberContracts(session, contracts);
+  for (const contract of contracts) session.protected.set(contract.id, contract);
+}
+
 /** A cell saw contracts, or anything private: later requests to outside services must know. */
 function stateAfter(
   state: NonNullable<TurnWork["checkpoint"]>["state"],
-  { privacy, contracts }: CellAnswer,
+  { privacy, contracts }: { privacy: { private: boolean }; contracts: readonly { id: string; revision: string }[] },
 ) {
   const known = new Map(
     [...state.contractEvidence, ...contracts].map((ref) => [`${ref.id}:${ref.revision}`, ref]),
@@ -419,7 +487,48 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       for (const ref of contracts) onContractEvidence?.(ref);
     },
   });
-  const extraTools = deferrableTools(workspace).map((item) => ({
+  /** Later requests to outside services may not repeat these contracts. */
+  const protect = (contracts: readonly { id: string; revision: string; phrases: string[] }[]) => {
+    for (const { id, revision, phrases } of contracts) {
+      onContractEvidence?.({ id, revision });
+      for (const phrase of phrases) guard?.addPrivatePhrase(phrase);
+    }
+  };
+  // The text of a file an earlier reply made may quote any contract that reply had seen.
+  adoptContracts(session, context.contracts);
+  const adopt = (contracts: readonly WorkspaceContract[]) => {
+    adoptContracts(session, contracts);
+    protect(contracts);
+  };
+  /** Room in the chat's limit of files: of calls under way, and of files this step still has to save. */
+  const room = { taken: 0 };
+  let unsavedFiles = 0;
+  const loaded = new Map<string, Promise<ChatDocument | null>>();
+  const documentAccess: DocumentAccess | undefined = setup.files && {
+    named: () => [...context.refs, ...session.turn.steers.flatMap(({ refs = [] }) => refs)],
+    load: (id) => {
+      const loading = loaded.get(id) ?? loadNamed(id);
+      loaded.set(id, loading);
+      return loading;
+    },
+    mayCreate: async () => {
+      room.taken += 1;
+      if ((await countShared(lease.threadId)) + room.taken <= SHARING.perThread) {
+        unsavedFiles += 1;
+        return null;
+      }
+      room.taken -= 1;
+      return FULL;
+    },
+  };
+  /** The text of a version its owner chose, once the turn depends on what it may quote. */
+  const loadNamed = async (id: string): Promise<ChatDocument | null> => {
+    adopt(await recordForTurn(lease));
+    const [file] = await getChatDocumentsForUser(lease.userId, lease.threadId, [id]);
+    if (!(await isLeaseCurrent(lease))) throw new TurnFencedError();
+    return file && "text" in file && file.text.trim() ? file : null;
+  };
+  const extraTools = deferrableTools(workspace, sharingOf(input, setup, protect, room)).map((item) => ({
     ...item,
     run: ((value, call) => track(session, item.run(value, call))) as typeof item.run,
   }));
@@ -596,7 +705,10 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         emit({ type: "effort", step: step + 1, model: done.model, level: next, by: "model", reason: raised.reason });
     }
     for (const file of files)
-      emit({ type: "file", file: savedChatFile(file, lease.threadId) });
+      emit({
+        type: "file",
+        file: savedChatFile(setup.files ? { ...file, check: "draft" } : file, lease.threadId),
+      });
     if (imageLinks) emit({ type: "delta", step: step + 1, text: imageLinks });
     // A model can end without a word after narrating its last tool call. A note without a call is an
     // answer that a message or a check replaced, and must not come back.
@@ -709,12 +821,14 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         throughSeq: 0,
       },
     };
-    await saveWork(input, next, bodies, {
+    const versions = await saveWork(input, next, bodies, {
       files,
       images,
       actions: asked.actions,
       sent,
     });
+    // Only the save says which version each became.
+    for (const file of versions) emit({ type: "file", file });
     session.work = next;
     session.inFlight = null;
     messages = mergeAgentMessages(messages, body.messages);
@@ -727,6 +841,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     shown = shownUrls.length;
     step += 1;
     files = [];
+    room.taken -= unsavedFiles;
+    unsavedFiles = 0;
     images = [];
     imageLinks = "";
     stepHasText = false;
@@ -744,14 +860,15 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       session.inbox > session.heard
         ? await readAdded(lease.id, session.heard)
         : [];
-    for (const { seq, text } of added) {
+    for (const { seq, text, refs } of added) {
       session.heard = seq;
       steerSteps[seq] = step;
-      emit({ type: "steer", id: String(seq), text, state: "applied", step });
+      emit({ type: "steer", id: String(seq), text, state: "applied", step, ...(refs.length ? { refs } : {}) });
     }
+    if (added.some(({ refs }) => refs.length)) adopt(await recordForTurn(lease));
     const own = session.notes.splice(0);
     return [
-      ...added.map(addedMessage),
+      ...added.map((item) => addedMessage(item, { python: Boolean(setup.python) })),
       ...own.map((content): ModelMessage => ({ role: "user", content })),
       ...notes(),
     ];
@@ -803,7 +920,11 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       approvalSecret: setup.approvals ? chatToolApprovalSecret() : null,
       signal,
       onTiming: input.onTiming,
-      previousDownloadCount: session.turn.files.length,
+      // Two files a reply for create_file, whatever else was shared.
+      previousDownloadCount: setup.files
+        ? session.turn.toolActivity.filter(({ tool, status }) => tool === "create_file" && status === "complete").length
+        : session.turn.files.length,
+      ...(documentAccess ? { documentAccess } : {}),
       plan: {
         threadId: lease.threadId,
         plan: setup.plan,
@@ -875,6 +996,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         ...(mayStart
           ? {
               mayStart: (name: string) => {
+                // Handing over what was made is not more work.
+                if (name === "share_files") return null;
                 if (name !== "create_file" && !extraTools.some((item) => item.name === name))
                   return null;
                 return mayStart();
@@ -884,11 +1007,18 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       }),
       onFile: (file) => files.push(file),
       extensions: [
-        askOwnerExtension({
-          onQuestion: (callId, question) => {
-            questions.push({ callId, question });
+        withGuard(
+          askOwnerExtension({
+            onQuestion: (callId, question) => {
+              questions.push({ callId, question });
+            },
+          }),
+          (tools) => {
+            guard = tools.egressGuard;
+            ({ onContractEvidence } = tools);
+            protect([...session.protected.values()]);
           },
-        }),
+        ),
         effortExtension({
           effort: () => (raised ? null : effort),
           fixed: input.levelFixed,
@@ -922,10 +1052,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
                   recordForTurn: async () => {
                     const contracts = await recordForTurn(lease);
                     rememberContracts(session, contracts);
-                    for (const { id, revision, phrases } of contracts) {
-                      onContractEvidence?.({ id, revision });
-                      for (const phrase of phrases) guard?.addPrivatePhrase(phrase);
-                    }
+                    protect(contracts);
                   },
                   images: takesPictures(setup.primaryModel, setup.imageInput),
                   takeView: () => {
@@ -942,10 +1069,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
                   },
                 }),
                 (tools) => {
-                  guard = tools.egressGuard;
-                  ({ onContractEvidence } = tools);
-                  for (const text of seeds?.texts ?? []) guard.addContractText(text);
-                  for (const phrase of seeds?.phrases ?? []) guard.addPrivatePhrase(phrase);
+                  for (const text of seeds?.texts ?? []) tools.egressGuard.addContractText(text);
+                  for (const phrase of seeds?.phrases ?? []) tools.egressGuard.addPrivatePhrase(phrase);
                 },
               ),
             ]

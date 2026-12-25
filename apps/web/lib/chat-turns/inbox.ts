@@ -1,6 +1,10 @@
 import { sql, type VercelPoolClient } from "@vercel/postgres";
 import type { ModelMessage } from "ai";
-import { OWNER_CONTRACT } from "@/lib/chat-runs/runtime-fence";
+import type { ChatFileInfo } from "@/lib/chat-files-constants";
+import { FILES_CONTRACT, OWNER_CONTRACT } from "@/lib/chat-runs/runtime-fence";
+import { recordContracts } from "@/lib/python-workspace/contracts";
+import { withRefs, type RefReading } from "@/lib/turn-files/note";
+import { resolveRefs } from "@/lib/turn-files/versions";
 import { cancelOpenActions } from "./approvals";
 import { appendLocked } from "./lease";
 import { TURN_LIMITS } from "./limits";
@@ -14,29 +18,38 @@ import { TurnError, type TurnRow } from "./types";
 /** A row holds 32,000 bytes, and the commands route takes 32 KiB. */
 export const MAX_ADDED_CHARACTERS = 8_000;
 
-export type AddedMessage = { seq: number; text: string };
+export type AddedMessage = {
+  seq: number;
+  text: string;
+  /** Versions of files it names. */
+  refs: ChatFileInfo[];
+};
 
 /** The caller holds the turn's lock. */
 export async function addMessage(
   db: VercelPoolClient,
   row: TurnRow,
   text: string,
+  versions: readonly { id: string; version?: number }[] = [],
 ): Promise<number> {
   if (row.inboxSeq >= TURN_LIMITS.steers) throw new TurnError("steers");
   const seq = row.inboxSeq + 1;
+  const refs = await resolveRefs(db, row, versions);
   await db.query(
-    "INSERT INTO chat_turn_inbox(run_id,seq,text) VALUES ($1,$2,$3)",
-    [row.id, seq, text],
+    "INSERT INTO chat_turn_inbox(run_id,seq,text,artifact_refs) VALUES ($1,$2,$3,$4)",
+    [row.id, seq, text, JSON.stringify(refs)],
   );
   // The two count together: what was asked before this message no longer has its owner's consent.
   await db.query(
     `UPDATE chat_runs SET inbox_seq=$2,authority_version=authority_version+1,
        required_contract=greatest(required_contract,$3::integer) WHERE id=$1`,
-    [row.id, seq, OWNER_CONTRACT],
+    [row.id, seq, refs.length ? FILES_CONTRACT : OWNER_CONTRACT],
   );
+  // The files it is about may quote contracts: their deletion then ends this turn too.
+  if (refs.length) await recordContracts(db, row);
   await cancelOpenActions(db, row.id);
   return appendLocked(db, row.id, [
-    { type: "steer", id: String(seq), text, state: "received" },
+    { type: "steer", id: String(seq), text, state: "received", ...(refs.length ? { refs } : {}) },
   ]);
 }
 
@@ -46,17 +59,16 @@ export async function readAdded(
   db: Pick<VercelPoolClient, "query"> = sql,
 ): Promise<AddedMessage[]> {
   const { rows } = await db.query<AddedMessage>(
-    "SELECT seq, text FROM chat_turn_inbox WHERE run_id=$1 AND seq>$2 ORDER BY seq",
+    "SELECT seq, text, artifact_refs AS refs FROM chat_turn_inbox WHERE run_id=$1 AND seq>$2 ORDER BY seq",
     [runId, after],
   );
   return rows;
 }
 
 /** The owner's own words, unlike the application's notes, so nothing marks them as data. */
-export const addedPrompt = ({ text }: Pick<AddedMessage, "text">): string =>
-  `The owner added while you were working:\n\n${text}`;
+export const addedPrompt = (text: string): string => `The owner added while you were working:\n\n${text}`;
 
-export const addedMessage = (added: AddedMessage): ModelMessage => ({
+export const addedMessage = ({ text, refs }: AddedMessage, reading: RefReading): ModelMessage => ({
   role: "user",
-  content: addedPrompt(added),
+  content: withRefs(addedPrompt(text), refs, reading),
 });

@@ -45,7 +45,7 @@ import {
 } from "./settings";
 import { pruneTurnEvents } from "./settle";
 import { loadEnd, loadLiveTurn } from "./store";
-import { TurnError, newTurnWork, type TurnOwner } from "./types";
+import { TurnError, type TurnOwner } from "./types";
 
 // The requests that work on a turn: a new message, "Continue" and "Keep working" run it in their
 // own response; Stop only ends it.
@@ -109,7 +109,7 @@ function runAccepted(
   settings: Promise<TurnSettings>,
   scope: RequestScope,
 ): Response {
-  const { lease, input, userMessage, quota, provisionalTitle } = accepted;
+  const { lease, input, userMessage, work, quota, provisionalTitle } = accepted;
   const owner = { userId: lease.userId, threadId: lease.threadId };
   const naming = provisionalTitle
     ? nameThread(owner, input.text, provisionalTitle, settings)
@@ -130,10 +130,7 @@ function runAccepted(
         outcome = await runInlineTurn({
           session: {
             lease,
-            work: {
-              ...newTurnWork(accepted.level),
-              contracts: input.focusContractId ? [input.focusContractId] : [],
-            },
+            work,
             turn: {
               ...turnFromCheckpoint({
                 id: lease.id,
@@ -155,7 +152,7 @@ function runAccepted(
           request: input,
           loadContext: async () =>
             loadTurnContext(
-              owner,
+              lease,
               { userMessageId: userMessage.id, input },
               { settings: await settings },
             ),
@@ -300,7 +297,7 @@ export async function runTurnCommand(
       case "change_plan": {
         const receipt = await answerTurn(userId, id, commandId, command);
         if (receipt.ended && command.type === "steer") {
-          const next = await sendAfterEnd(userId, id, commandId, command.text);
+          const next = await sendAfterEnd(userId, id, commandId, command);
           if (next.kind === "accepted") {
             const settings = readSettings(userId);
             settings.catch(() => {});

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { FILES } from "./limits";
 import { fakeEnabled } from "./switches";
 import { signS3Request } from "./sigv4";
 
@@ -8,8 +9,8 @@ import { signS3Request } from "./sigv4";
 
 export type WorkspaceStore = {
   put: (key: string, data: Buffer, signal?: AbortSignal) => Promise<void>;
-  /** Null when there is no such object. */
-  get: (key: string, signal?: AbortSignal) => Promise<Buffer | null>;
+  /** Null when there is no such object, or it is larger than `limit`: no more than that is read. */
+  get: (key: string, signal?: AbortSignal, limit?: number) => Promise<Buffer | null>;
   /** Deleting what is not there is a success. */
   delete: (key: string, signal?: AbortSignal) => Promise<void>;
 };
@@ -90,9 +91,9 @@ export function r2Store(settings: R2Settings, prefix = ""): WorkspaceStore {
       await response.body?.cancel();
       if (!response.ok) throw new StoreError("PUT", response.status);
     },
-    async get(key, signal) {
+    async get(key, signal, limit = FILES.fileBytes) {
       const response = await send("GET", key, signal);
-      if (response.ok) return Buffer.from(await response.arrayBuffer());
+      if (response.ok) return readUpTo(response, limit);
       await response.body?.cancel();
       if (response.status === 404) return null;
       throw new StoreError("GET", response.status);
@@ -106,14 +107,33 @@ export function r2Store(settings: R2Settings, prefix = ""): WorkspaceStore {
   };
 }
 
+async function readUpTo(response: Response, limit: number): Promise<Buffer | null> {
+  if (Number(response.headers.get("content-length")) > limit) {
+    await response.body?.cancel();
+    return null;
+  }
+  const reader = response.body?.getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (let next = await reader?.read(); next && !next.done; next = await reader!.read()) {
+    size += next.value.length;
+    if (size > limit) {
+      await reader!.cancel();
+      return null;
+    }
+    parts.push(next.value);
+  }
+  return Buffer.concat(parts, size);
+}
+
 export function memoryStore(objects = new Map<string, Buffer>()): WorkspaceStore {
   return {
     async put(key, data) {
       objects.set(key, Buffer.from(data));
     },
-    async get(key) {
+    async get(key, _signal, limit = FILES.fileBytes) {
       const data = objects.get(key);
-      return data ? Buffer.from(data) : null;
+      return data && data.length <= limit ? Buffer.from(data) : null;
     },
     async delete(key) {
       objects.delete(key);
@@ -145,7 +165,7 @@ export async function readVerified(
   expected: { size: number; digest: string },
   signal?: AbortSignal,
 ): Promise<Buffer | null> {
-  const data = await store.get(key, signal);
+  const data = await store.get(key, signal, expected.size);
   return data && data.length === expected.size && digestOf(data) === expected.digest
     ? data
     : null;

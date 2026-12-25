@@ -45,41 +45,46 @@ const sentences = (text: string) =>
     .replace(/^>.*$/gmu, " ")
     .split(/(?<=[.!?])\s+|\n+/u);
 
+/** Whether the answer says that something of this kind was done. */
+const claims = (answer: string, kind: Kind): boolean =>
+  sentences(answer).some((sentence) => CLAIM.test(sentence) && !UNDONE.test(sentence) && NOUNS[kind].test(sentence));
+
 export function commitmentGaps(input: {
   /** The question and every message the owner added, newest last. */
   requests: readonly string[];
   answer: string;
   actions: readonly Pick<TurnAction, "tool" | "state">[];
   files: number;
+  /** What is asked and said of files is compared elsewhere (verify.ts), with the files themselves. */
+  filesChecked?: boolean;
+  /** The replies this one goes on from, whose requests still stand. */
+  earlier?: { requests: readonly string[]; actions: readonly Pick<TurnAction, "tool" | "state">[]; files: number };
   /** Contract changes were on the menu. */
   canWrite: boolean;
   /** What was asked for but not tried is pointed out once only. */
   first: boolean;
 }): string[] {
   const { answer, actions } = input;
-  const did = (kind: Kind, ...states: TurnAction["state"][]) =>
+  const { earlier } = input;
+  const did = (kind: Kind) =>
+    kind === "file" ? input.files > 0 : actions.some(({ tool }) => tool === kind);
+  const didBefore = (kind: Kind) =>
+    kind === "file" ? Boolean(earlier?.files) : Boolean(earlier?.actions.some(({ tool }) => tool === kind));
+  /** What was tried in this reply decides. Where nothing was, what the replies before it did counts. */
+  const receipt = (kind: Kind) =>
     kind === "file"
-      ? input.files > 0
-      : actions.some(
-          ({ tool, state }) =>
-            tool === kind && (!states.length || states.includes(state)),
-        );
-  const kinds = Object.keys(NOUNS) as Kind[];
-  const claims = sentences(answer).filter(
-    (sentence) => CLAIM.test(sentence) && !UNDONE.test(sentence),
-  );
-  const claimed = kinds.filter(
-    (kind) =>
-      !did(kind, "succeeded") &&
-      claims.some((sentence) => NOUNS[kind].test(sentence)),
-  );
+      ? did(kind) || didBefore(kind)
+      : (did(kind) ? actions : (earlier?.actions ?? [])).some(({ tool, state }) => tool === kind && state === "succeeded");
+  const kinds = (Object.keys(NOUNS) as Kind[]).filter((kind) => kind !== "file" || !input.filesChecked);
+  const claimed = kinds.filter((kind) => !receipt(kind) && claims(answer, kind));
   const missing = input.first
     ? kinds.filter(
         (kind) =>
           !claimed.includes(kind) &&
           (kind === "file" || input.canWrite) &&
           !did(kind) &&
-          input.requests.some((request) =>
+          !didBefore(kind) &&
+          [...(earlier?.requests ?? []), ...input.requests].some((request) =>
             sentences(request).some(
               (sentence) => ASKED[kind].test(sentence) && !REFUSING.test(sentence),
             ),

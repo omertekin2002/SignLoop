@@ -290,6 +290,9 @@ export async function recoverTurns(
     try {
       const { cleanWorkspaces } = await import("@/lib/python-workspace/cleanup");
       await cleanWorkspaces(mayGoOn);
+      if (!mayGoOn()) return;
+      const { prunePreviews } = await import("@/lib/turn-files/previews");
+      await prunePreviews();
     } catch {
       report("workspace clean-up");
       counts.failed = true;

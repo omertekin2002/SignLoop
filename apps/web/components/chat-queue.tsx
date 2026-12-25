@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown, Pencil, SendHorizontal, Trash2 } from "lucide-react";
+import { RefWords } from "@/components/chat-artifacts";
 import { Button } from "@/components/ui/button";
 import type { QueueBlock, QueuedMessage } from "@/lib/chat-turn-events";
 import { LEVEL_LABELS } from "@/lib/chat-turn-view";
@@ -38,6 +39,10 @@ function reason(blocked: QueueBlock, retryAt?: string): string {
       return "Held back because you stopped the reply.";
     case "invalid":
       return "This can't be sent. Check the message, or remove it: a file it had may be gone.";
+    case "file_gone":
+      return "Not sent: a file this message is about was deleted. Edit the message to send it without that file, or remove it.";
+    case "files_off":
+      return "This is about a version of a file, and file versions are paused. It is sent once they are on again.";
     default:
       return "Ready to send.";
   }
@@ -118,17 +123,18 @@ function Item({
             {item.files.map(({ name: file }) => file).join(", ")}
           </p>
         ) : null}
+        {item.refs?.length ? <RefWords refs={item.refs} /> : null}
         {item.level ? (
           <p className="text-xs text-muted-foreground">{LEVEL_LABELS[item.level]}</p>
         ) : null}
-        {item.blocked && index === 0 ? (
+        {item.blocked && (index === 0 || item.blocked === "file_gone") ? (
           <p className="text-xs text-muted-foreground">
             {reason(item.blocked, item.retryAt)}
           </p>
         ) : null}
       </div>
       <div className="flex shrink-0 gap-1">
-        {live && item.files.length ? null : (
+        {(live && item.files.length) || item.blocked === "file_gone" ? null : (
           <Button
             type="button"
             variant="ghost"

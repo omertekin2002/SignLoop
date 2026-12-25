@@ -10,7 +10,7 @@ import {
   finishReplyContent,
   withQuoteCheckEvidence,
 } from "@/lib/chat-reply-content";
-import { canWork, turnHandoffEnabled } from "@/lib/chat-runs/policy";
+import { canWork, turnHandoffEnabled, turnReviewEnabled } from "@/lib/chat-runs/policy";
 import { sql } from "@vercel/postgres";
 import {
   foldTurnEvent,
@@ -26,6 +26,7 @@ import type { TurnContext } from "./context";
 import { EventWriter } from "./event-log";
 import { rewindTo } from "./fold";
 import { readAdded } from "./inbox";
+import { earlierInLine, NOTHING_EARLIER, type Earlier } from "./line";
 import { claimNote, recap } from "./note";
 import {
   appendTurnEvents,
@@ -36,6 +37,7 @@ import {
   parkTurn,
   releaseTurn,
   renewTurn,
+  saveReview,
   TurnContractError,
 } from "./lease";
 import { TURN_LEASE, TURN_LIMITS } from "./limits";
@@ -44,9 +46,13 @@ import { continueAfterAnswer, recapNote, resolvePending } from "./resolve";
 import {
   ceilingReached,
   runSegment,
+  sharingOf,
   type SegmentClock,
   type TurnSession,
 } from "./segment";
+import { CHECKS } from "@/lib/turn-files/limits";
+import { interimNote } from "@/lib/turn-files/note";
+import { checkNote, checkReply, isInterim, openNote, type CheckedReply } from "./verify";
 import { settleTurn, TurnUnreadError, type TurnReply } from "./settle";
 import { loadEnd, loadLiveTurn } from "./store";
 import { TurnFencedError, type TurnInput } from "./types";
@@ -193,19 +199,68 @@ export async function runTurnHost(input: {
     },
   };
 
+  /** What was asked and done in the turns this one goes on from. They have ended, so it never changes. */
+  let line: Promise<Earlier> | undefined;
+  const earlier = () => (line ??= request.continues ? earlierInLine(lease.id) : Promise.resolve(NOTHING_EARLIER));
+
   /** What the saved answer claims without a receipt, or left out. */
-  const findGaps = async () => {
+  const findGaps = async (
+    added: Awaited<ReturnType<typeof readAdded>>,
+    checked: CheckedReply | null,
+  ) => {
     const { work, turn } = session;
-    const added = work.consumedInbox ? await readAdded(lease.id, 0) : [];
+    const before = await earlier();
     return commitmentGaps({
+      earlier: { ...before, files: before.files.length },
       requests: [request.text, ...added.map(({ text }) => text)],
       answer: turn.answerText,
       actions: work.batch ? await readActions(sql, lease.id) : [],
-      files: turn.files.length,
+      // A missing file is said once, by the check that knows which.
+      files: checked?.missing ? 1 : session.turn.files.length,
+      filesChecked: Boolean(work.setup?.files),
       canWrite: Boolean(work.setup?.approvals),
       first: work.repairs === 0,
     });
   };
+  /** Opens the reply's files again and compares them with what was asked. Null for a plain answer. */
+  const check = async (added: Awaited<ReturnType<typeof readAdded>>): Promise<CheckedReply | null> => {
+    const { setup } = session.work;
+    if (!setup?.files) return null;
+    const before = await earlier();
+    const checked = await checkReply({
+      session,
+      earlier: before,
+      requests: [...before.requests, request.text, ...added.map(({ text }) => text)],
+      sharing: sharingOf({ session, emit }, setup),
+      interim: isInterim(session, added),
+      signal: AbortSignal.any([lost.signal, AbortSignal.timeout(Math.max(1, clock.hardAt - Date.now()))]),
+      onStart: () => emit({ type: "status", status: "verifying", label: "Checking the result" }),
+      mayReview: () =>
+        !session.work.limited &&
+        session.work.usage.modelCalls < TURN_LIMITS.modelCalls &&
+        clock.hardAt - Date.now() > CHECKS.reviewMs,
+      saveReview: async (review) => {
+        const { work } = session;
+        const asked = !("problems" in review);
+        session.work = {
+          ...work,
+          review,
+          usage: { ...work.usage, modelCalls: work.usage.modelCalls + (asked ? 1 : 0) },
+        };
+        await saveReview(lease, session.work);
+      },
+    });
+    return checked;
+  };
+
+  /** Whether a second reader is due and only another host has the time for it. */
+  const needsFreshHost = () =>
+    lease.host === "request" &&
+    turnHandoffEnabled(lease.userId) &&
+    Boolean(session.work.setup?.files && (session.turn.plan?.items.length ?? 0) >= CHECKS.reviewPlanItems) &&
+    turnReviewEnabled(lease.userId) &&
+    !session.work.limited &&
+    clock.hardAt - Date.now() <= CHECKS.reviewMs;
 
   /** Publish the answer the last step saved, or null when the turn has to go on first. It needs no
    * model, so a new host can do it too. */
@@ -214,19 +269,28 @@ export async function runTurnHost(input: {
       await continueAfterAnswer(parts, { type: "added" });
       return null;
     }
-    const gaps = await findGaps();
-    const { work, turn, saved } = session;
-    const canRepair =
-      !work.limited &&
-      work.repairs < TURN_LIMITS.repairs &&
-      !ceilingReached(work, clock.activeEndsAt);
-    if (gaps.length && canRepair) {
-      await continueAfterAnswer(parts, { type: "repair", note: claimNote(gaps) });
+    const added = session.work.consumedInbox ? await readAdded(lease.id, 0) : [];
+    // A second reader takes a while. A request that has little time left leaves that to a host with more.
+    if (needsFreshHost()) return pause("host_deadline");
+    const checked = await check(added);
+    const goOn = async (reason: Parameters<typeof continueAfterAnswer>[1]) => {
+      if (checked) emit({ type: "status", status: "working", label: "Working" });
+      await continueAfterAnswer(parts, reason);
       return null;
-    }
-    const unmet = gaps.length > 0;
+    };
+    // Written while the result was being checked, so it is read before the reply can end.
+    if (!session.work.limited && session.inbox > session.work.consumedInbox) return goOn({ type: "added" });
+    const claims = await findGaps(added, checked);
+    const { work, turn, saved } = session;
+    const open = checked?.gaps ?? [];
+    const canGoOn = !work.limited && !ceilingReached(work, clock.activeEndsAt);
+    if (checked?.missing && canGoOn && isInterim(session, added))
+      return goOn({ type: "interim", note: checkNote(interimNote, [], open) });
+    if ((claims.length || open.some(({ explained }) => !explained)) && canGoOn && work.repairs < TURN_LIMITS.repairs)
+      return goOn({ type: "repair", note: checkNote(claimNote, claims, open) });
+    const unmet = claims.length + open.length > 0;
     const state = work.checkpoint!.state;
-    const text = [turn.answerText.trim(), unmet ? UNMET : ""]
+    const text = [turn.answerText.trim(), claims.length ? UNMET : "", open.length ? openNote(open) : ""]
       .filter(Boolean)
       .join("\n\n");
     const { provider, model } = work.checkpoint!;
@@ -247,7 +311,7 @@ export async function runTurnHost(input: {
       focusContract: work.setup?.focus ?? null,
     });
     const reply: TurnReply = {
-      content: assistantMessage,
+      content: checked ? checked.link(assistantMessage) : assistantMessage,
       provider,
       model,
       agentMessages: compactAgentMessages(
@@ -258,11 +322,17 @@ export async function runTurnHost(input: {
       webSources: state.webSearch?.sources,
       quoteChecks,
     };
-    return settle(
-      work.limited
-        ? { status: "partial", reply, offer: true }
-        : { status: unmet ? "partial" : "completed", reply },
-    );
+    const checks = checked && {
+      passed: checked.passed,
+      record: { ...checked.record, ...(open.length ? { open: open.map(({ owner }) => owner) } : {}) },
+    };
+    return settle({
+      ...(work.limited
+        ? { status: "partial", offer: true }
+        : { status: unmet ? "partial" : "completed" }),
+      reply,
+      ...(checks ? { checks } : {}),
+    });
   };
 
   /** Requests sent at the start of a step that did not finish may have arrived. They stay with the

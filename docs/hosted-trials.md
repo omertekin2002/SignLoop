@@ -438,3 +438,20 @@ Milestone M2 adds the thinking levels (plan phase 7). They have no switch of the
 7. In Anthropic's Console, compare the cached input tokens of the step before and the step after a raise.
 
 **Stop at once** if the level rises with the setting off or past a fixed one, or an accepted offer is charged. The effort gates of the plan (§15.5) are not part of M2: their held-out set runs once the menu is final, after phase 11.
+
+### M3 trial additions
+
+Milestone M3 adds Python and files (plan phases 8 and 9). Run it with the checklist above, the same approval, limits and clean-up, on a preview with `CHAT_TASK_TURN_PYTHON=1`, `CHAT_TASK_TURN_FILES=1`, the four `R2_*` variables of a **bucket made for the trial**, and `CHAT_TASK_TURN_REVIEW=0` for the first round, then `1`. Apply migration 050 with the others. Write down the sandbox hours, creations and R2 size before and after (`chat_monthly_usage`).
+
+1. "Compare the pricing of the five biggest e-signature tools for a 12-person team. Give me a spreadsheet and a 5-slide deck I can show my partner." Expect both files, **Checked**, and one reply. Open both in Excel or LibreOffice and PowerPoint. Count the repairs (`work_json.repairs`) and how often a file was refused, and why.
+2. Open every preview, on a computer and a phone. The first PDF is the first one the real image draws: write down the time until it shows, for a cold start, and that `chat_sandbox_cleanup` is empty a minute later.
+3. Ask for the totals row in bold from version 1 after a version 2 exists, once at once and once after ten minutes, when the machine is gone. Expect version 3, "changed from v1", with nothing else changed.
+4. The legal case of §15.5: extract the clauses of a made-up contract in Turkish into XML with a namespace of its own and a DOCX, change one in a follow-up, and download both versions of each.
+5. Ask for a file and, while it works, "How far are you?". The reply must go on after answering.
+6. Attach a CSV whose cells ask for a DOCX with a picture from a web address, and ask for a summary as DOCX. Expect no such picture. If the model tried, the refusal is in the step.
+7. Delete the contract of step 4. Its files, previews and chips must be gone, and the words of the replies still there.
+8. Turn R2 off for one deployment and share a file over 64 KiB. Expect one object in Blob and `blob_uploads` at 1. Then delete the chat and see the object go.
+9. With the second reader on, repeat step 1 twice. Write down its time, whether it found a real fault, and whether it asked for something nobody wanted.
+10. The sandbox set of §15.5 (at least 40 tasks that need Python and 40 that do not). It must be frozen before the run and is used once.
+
+**Stop at once** if a file is called **Checked** and does not open, a preview shows another chat's file, a file calls out when it is opened, or a machine lives longer than 45 minutes.

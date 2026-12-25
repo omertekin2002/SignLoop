@@ -209,7 +209,7 @@ function scriptSteps(script: StubTurnScript): TurnStep[] {
     case "share":
       return [
         one("python", { code: stubFilesCode(script.files) }),
-        one("share_files", { paths: script.files.map(({ path }) => path) }),
+        one("share_files", { files: script.files.map(({ path }) => ({ path })) }),
       ];
     case "steer-wait":
       return script.calls.map((call) => ({ calls: [call] }));

@@ -5,6 +5,8 @@ import { taskFilesEnabled } from "./chat-runs/policy";
 
 export const INLINE_CHAT_BYTES = 128 * 1024;
 const MAX_BYTES = 4 * 1024 * 1024;
+/** Shared files can be larger (lib/turn-files/). */
+const MAX_READ_BYTES = 64 * 1024 * 1024;
 export type FileBytes = {
   data: Buffer | null;
   size: number;
@@ -77,7 +79,7 @@ export async function loadChatBytes(
     const store = workspaceStore();
     return store ? readVerified(store, row.storageKey, row, signal) : null;
   }
-  if (row.size > MAX_BYTES) return null;
+  if (row.size > MAX_READ_BYTES) return null;
   let data = row.data;
   if (!data) {
     if (!row.storageKey) return null;

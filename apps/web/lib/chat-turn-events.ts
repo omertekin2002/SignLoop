@@ -48,6 +48,8 @@ export type TurnSteer = {
   text: string;
   state: "received" | "applied";
   step?: number;
+  /** Versions of files it is about. */
+  refs?: ChatFileInfo[];
 };
 /** A question of the reply to its owner. One that does not block is an assumption it goes on with. */
 export type OwnerQuestion = {
@@ -94,7 +96,7 @@ export type TurnEventBody =
   | { type: "file"; file: ChatFileInfo }
   /** Python cells and the machine they run on. */
   | CellEvent
-  | { type: "steer"; id: string; text: string; state: TurnSteer["state"]; step?: number }
+  | { type: "steer"; id: string; text: string; state: TurnSteer["state"]; step?: number; refs?: ChatFileInfo[] }
   | { type: "question"; question: OwnerQuestion }
   /** Requests wait for the owner (`pending`), or some were answered or carried out. The cards are
    * only in the turn's snapshot, so a follower loads it again. */
@@ -253,7 +255,7 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
         // The step that read them runs again, and reads them again.
         steers: turn.steers.map((item) =>
           item.step !== undefined && item.step >= event.step
-            ? { id: item.id, text: item.text, state: "received" as const }
+            ? { id: item.id, text: item.text, state: "received" as const, ...(item.refs ? { refs: item.refs } : {}) }
             : item,
         ),
       };
@@ -262,11 +264,13 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
       const { id, text, state, step } = event;
       const known = turn.steers.find((item) => item.id === id);
       if (known && state === "received") return turn;
+      const refs = event.refs ?? known?.refs;
       const steer: TurnSteer = {
         id,
         text,
         state,
         ...(step === undefined ? {} : { step }),
+        ...(refs?.length ? { refs } : {}),
       };
       return {
         ...turn,
@@ -380,6 +384,19 @@ export type EffortOffer = {
 /** What a chat's next message starts from: the choice of its last one, and the level Auto goes on at. */
 export type ThreadEffort = { choice: EffortChoice; level: EffortLevel };
 
+/** What was checked of a reply that came with files or figures. Each file says for itself how it stands. */
+export type ReplyChecks = {
+  /** Files that passed. */
+  files: number;
+  /** Figures of the answer that its own program printed. Nothing says that they are right. */
+  figures?: string[];
+  moreFigures?: number;
+  /** The second reader, when it was asked for or its work was large. */
+  review?: "passed" | "failed" | "not_run";
+  /** What was asked for and is not there, in words for the owner. */
+  open?: string[];
+};
+
 /** What a finished turn leaves on its saved reply, beside the answer. */
 export type SettledTurn = {
   runId: string;
@@ -403,6 +420,7 @@ export type SettledTurn = {
   workspace?: TurnWorkspace;
   /** The first answer claimed something SignLoop had not done, and was written again. */
   revised?: true;
+  checks?: ReplyChecks;
 };
 
 /** A message waiting for its own turn. `blocked` says why the first one has not been sent. */
@@ -412,11 +430,17 @@ export type QueueBlock =
   | "closed"
   | "handoff_off"
   | "stopped"
-  | "invalid";
+  | "invalid"
+  /** A file it is about was deleted. Only its owner can say what it means now. */
+  | "file_gone"
+  /** It is about a version of a file, and those are switched off. */
+  | "files_off";
 export type QueuedMessage = {
   id: string;
   text: string;
   files: ChatFileInfo[];
+  /** Versions of files it is about. */
+  refs?: ChatFileInfo[];
   /** Absent: Auto. */
   level?: EffortLevel;
   blocked?: QueueBlock;

@@ -175,6 +175,9 @@ export function taskServerEnv(
     CHAT_TASK_TURNS: options.turns ? "1" : "0",
     CHAT_TASK_TURN_HANDOFF: options.turns ? "1" : "0",
     CHAT_TASK_TURN_PYTHON: options.turns ? "1" : "0",
+    CHAT_TASK_TURN_FILES: options.turns ? "1" : "0",
+    // Its extra model call has no place in scripts that count steps.
+    CHAT_TASK_TURN_REVIEW: "0",
     // A machine that runs no code, and files in memory: nothing leaves this computer.
     SIGNLOOP_SANDBOX_FAKE: options.turns ? "local" : "",
     SIGNLOOP_SANDBOX_FAKE_STORE: "",

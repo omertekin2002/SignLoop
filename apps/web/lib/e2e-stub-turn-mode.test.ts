@@ -145,7 +145,7 @@ describe("the end-to-end stub model's turn mode", () => {
       { kind: "share", files: [{ path: "outputs/a.txt", content: "ğ" }], answer: "Finished." },
       [
         { name: "python", input: { code: stubFilesCode([{ path: "outputs/a.txt", content: "ğ" }]) } },
-        { name: "share_files", input: { paths: ["outputs/a.txt"] } },
+        { name: "share_files", input: { files: [{ path: "outputs/a.txt" }] } },
       ],
     ],
     [{ kind: "decline-sandbox", answer: "Finished." }, []],

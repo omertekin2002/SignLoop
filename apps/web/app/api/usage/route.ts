@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { requireUserId } from "@/lib/api-auth";
-import { taskAccess, taskCalendarEnabled, turnPythonEnabled, turnsEnabled } from "@/lib/chat-runs/policy";
+import { taskAccess, taskCalendarEnabled, turnFilesEnabled, turnPythonEnabled, turnsEnabled } from "@/lib/chat-runs/policy";
 import { getInferenceQuota, getUserSettingsByUserId } from "@/lib/server-db";
 import {
   INFERENCE_POLICY,
@@ -57,6 +57,7 @@ export async function GET() {
         ...(turnPythonEnabled(authed.userId)
           ? { python: settings?.codeExecution ?? "auto" }
           : {}),
+        ...(turnFilesEnabled(authed.userId) ? { files: true as const } : {}),
       };
     }
     const body: UsageResponse = {

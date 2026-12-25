@@ -45,6 +45,13 @@ import {
   type TurnActions,
 } from "@/components/chat-turn-activity";
 import { EffortSelect } from "@/components/chat-effort-select";
+import {
+  ArtifactsContext,
+  FileVersionsDialog,
+  RefChips,
+  type Artifacts,
+} from "@/components/chat-artifacts";
+import { ChatArtifactPreview } from "@/components/chat-artifact-preview";
 import { ChatQueue } from "@/components/chat-queue";
 import { REQUEST_HEADING } from "@/components/chat-turn-owner";
 import {
@@ -71,7 +78,11 @@ import {
   uploadWorkspaceFile,
 } from "@/lib/chat-files-client";
 import { isContractWriteToolName } from "@/lib/chat-approval";
-import { isChatImage } from "@/lib/chat-files-constants";
+import {
+  isChatImage,
+  MAX_CHAT_FILES_PER_MESSAGE,
+  type ChatFileInfo,
+} from "@/lib/chat-files-constants";
 import {
   ATTACHMENT_UPLOAD_CONCURRENCY,
   mapWithConcurrency,
@@ -123,7 +134,7 @@ import {
 // chat's cached detail and the live turn (use-chat-turn.ts), never from the runtime itself.
 
 /** What the composer holds when one saved-chat panel takes over from the other. */
-export type CarriedDraft = { text: string; files: File[] };
+export type CarriedDraft = { text: string; files: File[]; refs?: ChatFileInfo[] };
 
 type Pending = {
   /** Where it was sent from: null in a new chat, whose thread is made on the way. */
@@ -134,6 +145,8 @@ type Pending = {
   files: File[];
   /** Files the chat already holds, when a question is asked again. */
   saved: ChatThreadMessage["files"];
+  /** Versions of files it is about. */
+  refs: ChatFileInfo[];
   /** Known once it is about to be sent. */
   turnId?: string;
 };
@@ -222,7 +235,10 @@ const questionMessage = (pending: Pending): ThreadMessageLike => ({
       status: { type: "complete" as const },
     })),
   ],
+  ...(pending.refs.length ? { metadata: { custom: { refs: pending.refs } } } : {}),
 });
+const namesOf = (refs: readonly ChatFileInfo[]) =>
+  refs.length ? { artifactRefs: refs.map(({ id, version = 1 }) => ({ id, version })) } : {};
 
 const liveMessage = (
   id: string,
@@ -293,6 +309,11 @@ export function ChatTurnPanel({
   const [planChange, setPlanChange] = useState<string | null>(null);
   /** Levels chosen here for a message not sent yet, by chat. Once it is sent, the chat remembers. */
   const [levels, setLevels] = useState<Record<string, EffortChoice>>({});
+  /** Versions of files the message being written is about, by chat. */
+  const [named, setNamed] = useState<Record<string, ChatFileInfo[]>>({});
+  /** The file shown beside the chat, and what gets the focus back. */
+  const [previewed, setPreviewed] = useState<{ file: ChatFileInfo; from: HTMLElement | null } | null>(null);
+  const [choosing, setChoosing] = useState(false);
   const [queueBusy, setQueueBusy] = useState<string | null>(null);
   const [busyContinue, setBusyContinue] = useState(false);
   const [continueError, setContinueError] = useState<string | null>(null);
@@ -431,6 +452,8 @@ export function ChatTurnPanel({
     setRequest(null);
     setPlanChange(null);
     setQueueBusy(null);
+    setPreviewed(null);
+    setChoosing(false);
   }, [endRequestReply, threadId]);
   useEffect(() => endRequestReply, [endRequestReply]);
 
@@ -528,13 +551,59 @@ export function ChatTurnPanel({
   const isRunning =
     Boolean(shown) || (Boolean(pendingHere || replyHere) && !replyDone);
 
+  const hasFiles = usage?.turns?.files === true;
+  const here = threadId ?? NEW_CHAT;
+  const namedHere = named[here];
+  const nameFiles = useCallback(
+    (files: ChatFileInfo[]) =>
+      setNamed((all) => {
+        const known = all[here] ?? [];
+        const added = files.filter(({ id }) => !known.some((file) => file.id === id));
+        if (known.length + added.length > MAX_CHAT_FILES_PER_MESSAGE)
+          toast.error(`A message can be about at most ${MAX_CHAT_FILES_PER_MESSAGE} versions.`);
+        return { ...all, [here]: [...known, ...added].slice(0, MAX_CHAT_FILES_PER_MESSAGE) };
+      }),
+    [here],
+  );
+  /** The versions of the message being sent, which the composer then no longer holds. */
+  const takeNamed = () => {
+    const refs = named[here] ?? [];
+    if (refs.length) setNamed(({ [here]: _taken, ...others }) => others);
+    return refs;
+  };
+  const editFile = useCallback(
+    (file: ChatFileInfo) => {
+      setChoosing(false);
+      nameFiles([file]);
+      // After the menu or dialog has given the focus back.
+      setTimeout(() => inputRef.current?.focus(), 0);
+    },
+    [nameFiles],
+  );
+  const artifacts = useMemo<Artifacts | null>(
+    () =>
+      threadId
+        ? {
+            threadId,
+            preview: (file, from) => setPreviewed({ file, from }),
+            ...(hasFiles ? { edit: editFile } : {}),
+          }
+        : null,
+    [editFile, hasFiles, threadId],
+  );
+  const closePreview = () => {
+    const from = previewed?.from;
+    setPreviewed(null);
+    setTimeout(() => (from?.isConnected ? from : inputRef.current)?.focus(), 0);
+  };
+
   const giveBack = useRef<(draft: CarriedDraft) => void>(() => {});
   /** Put a message that was not accepted back where its owner can send it again. */
   const returnDraft = (
-    sent: Pick<Pending, "from" | "threadId" | "text" | "files">,
+    sent: Pick<Pending, "from" | "threadId" | "text" | "files" | "refs">,
     why: ComposerProblem,
   ) => {
-    const draft = { text: sent.text, files: sent.files };
+    const draft = { text: sent.text, files: sent.files, refs: sent.refs };
     if (isHere(sent.threadId) || isHere(sent.from)) {
       giveBack.current(draft);
       setProblem(why);
@@ -707,6 +776,7 @@ export function ChatTurnPanel({
       text: string;
       files: File[];
       saved?: ChatThreadMessage["files"];
+      refs?: ChatFileInfo[];
       /** Asks again: the question is in the chat, so a refusal gives no text back. */
       again?: { turnId?: string };
     },
@@ -720,8 +790,9 @@ export function ChatTurnPanel({
       text: question.text || "Please read the attached files.",
       files: question.files,
       saved: question.saved,
+      refs: question.refs ?? [],
     };
-    const draft = { ...sent, text: question.again ? "" : question.text };
+    const draft = { ...sent, text: question.again ? "" : question.text, refs: question.again ? [] : sent.refs };
     if (request.current || isRunning || unsaved) {
       giveBack.current(draft);
       if (!isRunning && request.current)
@@ -768,7 +839,8 @@ export function ChatTurnPanel({
       }
       const fileIds = await uploadAll(id, question.files, signal);
       const ids = [...(question.saved ?? []).map((file) => file.id), ...fileIds];
-      const key = JSON.stringify([id, sent.text, ids, level]);
+      const refs = namesOf(sent.refs);
+      const key = JSON.stringify([id, sent.text, ids, level, refs]);
       turnId =
         question.again?.turnId ??
         (uncertain.current?.key === key
@@ -786,6 +858,7 @@ export function ChatTurnPanel({
           fileIds: ids,
           focusContractId: focus?.title === null ? null : focus?.contractId,
           level,
+          ...refs,
         },
         signal,
       );
@@ -830,7 +903,7 @@ export function ChatTurnPanel({
           void load(sent.threadId).catch(() => {});
         const line =
           error.failure.code === "queued" && sent.threadId && draft.text
-            ? { type: "queue" as const, text: draft.text, files: [...(await uploadAll(sent.threadId, question.files, signal))], level }
+            ? { type: "queue" as const, text: draft.text, files: [...(await uploadAll(sent.threadId, question.files, signal))], level, ...namesOf(sent.refs) }
             : null;
         // Another device put a message in line first, so this one goes behind it.
         const why = line ? await changeQueue(sent.threadId!, line) : error.failure;
@@ -973,7 +1046,7 @@ export function ChatTurnPanel({
    * Send what the owner said to the live reply. When that lets it go on, this request answers with
    * the rest of it. Throws a TurnRequestError when it was refused.
    */
-  const say = async (id: string, runId: string, body: TurnCommandBody) => {
+  const say = async (id: string, runId: string, body: TurnCommandBody, refs: ChatFileInfo[] = []) => {
     // An answer that got lost on the way is sent again under the same id.
     const key = JSON.stringify([runId, body]);
     const commandId = commandIds.current.get(key) ?? crypto.randomUUID();
@@ -986,7 +1059,13 @@ export function ChatTurnPanel({
       else {
         // The reply this page is reading does not say what reached it meanwhile.
         if (body.type === "steer" && result.added && isHere(id))
-          live.note({ type: "steer", id: result.added, text: body.text, state: "received" });
+          live.note({
+            type: "steer",
+            id: result.added,
+            text: body.text,
+            state: "received",
+            ...(refs.length ? { refs } : {}),
+          });
         await loadAfter(id);
         if (isHere(id) && !live.streaming) live.refresh();
       }
@@ -1076,6 +1155,8 @@ export function ChatTurnPanel({
     composer.setText("");
     // Only a message of its own can take files, so they stay for the next one.
     if (mode === "queue") void composer.clearAttachments();
+    // An answer is not about a file, so the versions stay for the next message.
+    const refs = mode === "queue" || mode === "steer" ? takeNamed() : [];
     const question = openQuestion(turn);
     try {
       if (mode === "queue") {
@@ -1085,8 +1166,9 @@ export function ChatTurnPanel({
           text,
           files: uploaded,
           level: effort.choice,
+          ...namesOf(refs),
         });
-        if (why) returnDraft({ from: id, threadId: id, text, files }, why);
+        if (why) returnDraft({ from: id, threadId: id, text, files, refs }, why);
         return;
       }
       const body: TurnCommandBody =
@@ -1094,12 +1176,12 @@ export function ChatTurnPanel({
           ? { type: "answer", questionId: question.id, text }
           : mode === "plan" && planChange
             ? { type: "change_plan", operationId: planChange, text }
-            : { type: "steer", text };
-      await say(id, turn.runId, body);
+            : { type: "steer", text, ...namesOf(refs) };
+      await say(id, turn.runId, body, refs);
       setPlanChange(null);
     } catch (error) {
       returnDraft(
-        { from: id, threadId: id, text, files: mode === "queue" ? files : [] },
+        { from: id, threadId: id, text, files: mode === "queue" ? files : [], refs },
         error instanceof TurnRequestError
           ? error.failure
           : {
@@ -1202,6 +1284,7 @@ export function ChatTurnPanel({
       text: question.content,
       files: [],
       saved: question.files,
+      refs: question.refs,
       again:
         question.turnId && !answer?.turn ? { turnId: question.turnId } : {},
     });
@@ -1217,20 +1300,22 @@ export function ChatTurnPanel({
         files: (message.attachments ?? []).flatMap(({ file }) =>
           file ? [file] : [],
         ),
+        refs: takeNamed(),
       });
     },
     onReload: async (parentId) => retry(parentId),
     adapters: { attachments: attachmentAdapter },
   });
   useLayoutEffect(() => {
-    giveBack.current = ({ text, files }) => {
+    giveBack.current = ({ text, files, refs = [] }) => {
+      if (refs.length) nameFiles(refs);
       const { composer } = runtime.thread;
       const typed = composer.getState().text;
       if (text)
         composer.setText(typed.trim() ? `${text}\n\n${typed}` : text);
       for (const file of files) void composer.addAttachment(file).catch(() => {});
     };
-  }, [runtime]);
+  }, [nameFiles, runtime]);
 
   // The next message in line starts by itself where there is background work. Without it, the page
   // that saw the reply end sends it.
@@ -1529,6 +1614,7 @@ export function ChatTurnPanel({
           <ChatApprovalContext.Provider value={approvalContext}>
             <TurnActionsContext.Provider value={turnActions}>
             <ChatDisplaysContext.Provider value={displays}>
+            <ArtifactsContext.Provider value={artifacts}>
               {detail?.hasMore && (
                 <Button
                   variant="ghost"
@@ -1539,7 +1625,8 @@ export function ChatTurnPanel({
                   {isLoadingOlder ? "Loading…" : "Load older messages"}
                 </Button>
               )}
-              <ThreadPrimitive.Root className="flex h-full min-h-0 flex-col overflow-hidden has-[[data-chat-intro]]:overflow-y-auto has-[[data-chat-intro]]:before:my-auto has-[[data-chat-intro]]:after:my-auto has-[[data-chat-intro]]:after:pb-8">
+              <div className="flex min-h-0 flex-1">
+              <ThreadPrimitive.Root className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden has-[[data-chat-intro]]:overflow-y-auto has-[[data-chat-intro]]:before:my-auto has-[[data-chat-intro]]:after:my-auto has-[[data-chat-intro]]:after:pb-8">
                 <TurnAnnouncer
                   threadId={threadId}
                   view={view}
@@ -1621,6 +1708,19 @@ export function ChatTurnPanel({
                         }
                       />
                     }
+                    refs={
+                      namedHere?.length ? (
+                        <RefChips
+                          refs={namedHere}
+                          disabled={disabled}
+                          remove={(id) => {
+                            setNamed((all) => ({ ...all, [here]: (all[here] ?? []).filter((file) => file.id !== id) }));
+                            inputRef.current?.focus();
+                          }}
+                        />
+                      ) : null
+                    }
+                    addSaved={hasFiles && threadId ? () => setChoosing(true) : null}
                     stopping={stopping}
                     onStop={stop}
                     problem={problem}
@@ -1678,6 +1778,23 @@ export function ChatTurnPanel({
                     />
                   )}
               </ThreadPrimitive.Root>
+              {previewed ? (
+                <ChatArtifactPreview file={previewed.file} onClose={closePreview} />
+              ) : null}
+              </div>
+              {choosing && threadId ? (
+                <FileVersionsDialog
+                  title="Files of this chat"
+                  description="Choose the version your next message is about."
+                  threadId={threadId}
+                  onClose={() => {
+                    setChoosing(false);
+                    inputRef.current?.focus();
+                  }}
+                  use={{ label: "Add", pick: editFile }}
+                />
+              ) : null}
+            </ArtifactsContext.Provider>
             </ChatDisplaysContext.Provider>
             </TurnActionsContext.Provider>
           </ChatApprovalContext.Provider>

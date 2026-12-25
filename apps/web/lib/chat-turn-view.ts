@@ -14,6 +14,7 @@ import type {
   EffortLevel,
   LiveTurn,
   RefusedRequest,
+  ReplyChecks,
   SettledTurn,
   TurnCommentary,
   TurnToolActivity,
@@ -50,6 +51,8 @@ export type TurnView = {
   revised?: boolean;
   cells?: TurnCell[];
   workspace?: TurnWorkspace;
+  /** What was checked before it ended. */
+  checks?: ReplyChecks;
 };
 
 export function liveTurnView(turn: LiveTurn, measuredAt: number): TurnView {
@@ -153,6 +156,7 @@ export function savedTurnView(message: {
     approvals: [],
     effects: turn.effects ?? [],
     ...(turn.revised ? { revised: true } : {}),
+    ...(isRecord(turn.checks) && typeof turn.checks.files === "number" ? { checks: turn.checks } : {}),
     ...(turn.cells?.length ? { cells: parseTurnCells(turn.cells) } : {}),
     ...(turn.workspace ? { workspace: turn.workspace } : {}),
     ...(turn.continuation ? { continuation: turn.continuation } : {}),
@@ -465,6 +469,7 @@ const SUMMARIES: Record<string, (n: number) => string> = {
   read_file: (n) => `read ${counted(n, "file", "files")}`,
   create_file: (n) => `created ${counted(n, "file", "files")}`,
   generate_image: (n) => `made ${counted(n, "image", "images")}`,
+  share_files: (n) => `shared files${n === 1 ? "" : ` ${n} times`}`,
   python: (n) => `ran ${counted(n, "Python cell", "Python cells")}`,
 };
 
