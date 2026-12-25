@@ -85,12 +85,13 @@ const titleOf = (url: string) => {
   return `${hostname}${pathname === "/" ? "" : pathname}`.slice(0, 200);
 };
 
-type Older = { id: string; path: string; size: number; digest: string; createdAt: Date; private: boolean };
+type Older = { id: string; path: string; name: string; url: string; size: number; digest: string; createdAt: Date; private: boolean };
 /** What the chat has from this address already. Its path says so, whatever that address redirected to. */
 const fetchedBefore = async (db: Pick<VercelPoolClient, "query">, threadId: string, key: string): Promise<Older[]> =>
   (
     await db.query<Older>(
-      `SELECT id, path, size_bytes::float8 AS size, digest, created_at AS "createdAt", private FROM chat_workspace_files
+      `SELECT id, path, display_name AS name, source_revision AS url, size_bytes::float8 AS size, digest, created_at AS "createdAt", private
+       FROM chat_workspace_files
        WHERE thread_id=$1 AND origin='download' AND path LIKE 'sources/%-'||$2||'.%' ORDER BY created_at DESC`,
       [threadId, key],
     )
@@ -168,10 +169,17 @@ async function save(
       await insertFiles(db, run.threadId, [file], { private: isPrivate || contracts.length > 0 });
       await db.query("DELETE FROM chat_workspace_files WHERE id=ANY($1::uuid[])", [replaced.map((item) => item.id)]);
       // The same bytes again say nothing new, so the file is as old as it was: a contract that reached the
-      // chat in between does not take it away.
+      // chat in between does not take it away. Its name and address are the old ones too: what stands
+      // after a # in the new address never reached the server, and may come from that contract.
       const same = replaced.find(({ digest }) => digest === file.digest);
       if (same)
-        await db.query("UPDATE chat_workspace_files SET created_at=$2, private=$3 WHERE id=$1", [id, same.createdAt, same.private]);
+        await db.query("UPDATE chat_workspace_files SET created_at=$2, private=$3, display_name=$4, source_revision=$5 WHERE id=$1", [
+          id,
+          same.createdAt,
+          same.private,
+          same.name,
+          same.url,
+        ]);
       // An approved request and what it brought are saved together, so a host lost right after this
       // leaves the next one the result, and nothing is asked for or fetched again.
       await completeOutbound(db, run.id, callId, result);

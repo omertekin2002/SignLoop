@@ -453,13 +453,16 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     await again(o, url);
     const { id: contractId } = await analysedContract(o.userId);
     big = change || big;
-    inOrder([{ calls: [python("x = 1", { attach: [`contract:${contractId}`] })] }, { calls: [download(url)] }, { text: "Done." }]);
-    const { id } = await ask(o, `Get ${url}`);
+    inOrder([{ calls: [python("x = 1", { attach: [`contract:${contractId}`] })] }, { calls: [download(`${url}#rent-is-712`)] }, { text: "Done." }]);
+    const { id } = await ask(o, "Check the figures");
     const [card] = (await live(o, id)).approvals;
     await finish(await send(id, { type: "approval", operationId: card!.operationId, approved: true }));
     expect(await downloaded(o)).toHaveLength(1);
     await deleteContractForUser({ userId: o.userId, contractId });
     expect((await downloaded(o)).map(({ display_name }) => display_name)).toEqual(left);
+    // What the contract put into the address went with it.
+    const { rows } = await db().query("SELECT source_revision FROM chat_workspace_files WHERE thread_id=$1 AND origin='download'", [o.threadId]);
+    expect(rows.map(({ source_revision }) => source_revision)).toEqual(left.map(() => url));
     expect(await orphans()).toEqual([]);
   });
 
