@@ -40,7 +40,7 @@ const themeCss = ({ dark, variables }: VisualTheme) =>
     .join(";")}}`;
 
 const BASE_CSS = `*,*::before,*::after{box-sizing:border-box}
-html{height:auto;overflow-x:hidden}
+html{height:auto;overflow-x:hidden;background:var(--background)}
 body{margin:0;padding:4px;height:auto;min-height:0;background:transparent;color:var(--foreground);font:15px/1.5 var(--font-sans);overflow-wrap:break-word}
 svg,canvas,img{max-width:100%}
 table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid var(--border);padding:6px 8px;text-align:left}
