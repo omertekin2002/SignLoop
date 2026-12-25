@@ -6,16 +6,8 @@ export LC_ALL=C
 shopt -s nullglob
 cd "$(dirname "$0")/.."
 
-suites=(
-  lib/server-db.integration.test.ts
-  lib/auth-identity.integration.test.ts
-  lib/contract-notes.integration.test.ts
-  lib/clarify-decisions.integration.test.ts
-  lib/contract-revisions.integration.test.ts
-  lib/chat-runs/*.integration.test.ts
-  lib/chat-turns/*.integration.test.ts
-  lib/python-workspace/*.integration.test.ts
-)
+# Keep this list on one line: the CI workflow's database shards read it from here.
+suites=(lib/server-db.integration.test.ts lib/auth-identity.integration.test.ts lib/contract-notes.integration.test.ts lib/clarify-decisions.integration.test.ts lib/contract-revisions.integration.test.ts lib/chat-runs/*.integration.test.ts lib/chat-turns/*.integration.test.ts lib/python-workspace/*.integration.test.ts)
 
 if [[ $# -gt 0 ]]; then
   targets=("$@")
