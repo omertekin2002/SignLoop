@@ -12,7 +12,7 @@ import type { TurnSetup, TurnUsage } from "./types";
 export function downloadsOf(
   session: TurnSession,
   setup: TurnSetup | null,
-  use: Pick<DownloadTurn, "isPrivate" | "isApproved" | "sources"> & {
+  use: Pick<DownloadTurn, "isPrivate" | "sources"> & {
     /** The counters of the step in progress, which its checkpoint will save. */
     usage?: TurnUsage;
     onContracts: (contracts: readonly WorkspaceContract[]) => void;

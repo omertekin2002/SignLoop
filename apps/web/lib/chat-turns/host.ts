@@ -538,6 +538,7 @@ export async function runTurnHost(input: {
             : {}),
           mayDispatch: async () =>
             canWork(lease.userId) && (await isLeaseCurrent(lease)),
+          claimApproved: () => resolvePending({ ...parts, signal: lost.signal }, "send"),
           savePlan: (items) => savePlanUnderLease(lease, items),
           onTiming,
         });

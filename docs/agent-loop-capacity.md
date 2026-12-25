@@ -189,6 +189,8 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 | 100,000 | `BACKGROUND_HOST.softReserveMs` | this long before the deadline a segment pauses at its next step |
 | 30,000 | `BACKGROUND_HOST.hardReserveMs` | this long before the deadline whatever still runs is aborted |
 | 330 | `BACKGROUND_HOST.slotSeconds` | as in the request |
+| 40,000 | `APPROVED_SEND.requestMs` | with less time left, a host leaves an approved search or address to the next one, before the approval is used |
+| 165,000 | `APPROVED_SEND.imageMs` | the same for an approved image |
 | 240,000 | `MAX_DEFERRED_MS` | the longest a tool call may need and still be put off to a fresh host |
 | 30 | `TURN_DISPATCH.deliverySeconds` | one dispatcher at a time may try to start a turn |
 | 60 | `TURN_DISPATCH.claimSeconds` | a started or continuing Workflow run has this long to take its turn |

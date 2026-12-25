@@ -166,6 +166,8 @@ export async function reserveSpace<T extends Candidate>(
   threadId: string,
   files: readonly T[],
   staged?: (object: { key: string; intent: string }, size: number) => string[],
+  /** Bytes of the chat that the save will delete in return. */
+  freed = 0,
 ): Promise<{ taken: (T & { object: { key: string; intent: string } | null })[]; refused: T[] }> {
   return runTransaction(async (db) => {
     // Its chat first: the lock after it is the whole service's.
@@ -173,6 +175,7 @@ export async function reserveSpace<T extends Candidate>(
     if (!thread.rowCount) return { taken: [], refused: [...files] };
     await lockWorkspaceAdmission(db);
     const left = await spaceLeft(db, threadId);
+    left.thread += freed;
     const { rows } = await db.query<{ path: string }>(
       "SELECT DISTINCT path FROM chat_workspace_files WHERE thread_id=$1 AND path=ANY($2::text[])",
       [threadId, files.map(({ path }) => path)],

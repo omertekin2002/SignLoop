@@ -140,6 +140,9 @@ export type DeferredCall = {
   /** How many calls of its step before it do the same (DeferrableTool.same). Absent when that does not
    * matter to its tool, and in checkpoints of earlier builds. */
   occurrence?: number;
+  /** An outside request its owner approved, by its chat_run_actions row. It is claimed right before it is
+   * sent, on a host that has the time for it. */
+  approved?: string;
 };
 
 /** The second reader's part in the answer `key` stands for. Without `problems` it was asked, and its

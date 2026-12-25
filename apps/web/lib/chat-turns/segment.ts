@@ -29,6 +29,7 @@ import type {
   TurnEventBody,
   TurnToolActivity,
 } from "@/lib/chat-turn-events";
+import type { TurnEffect } from "@/lib/chat-approval";
 import type { GenerationMilestone } from "@/lib/generation-timings";
 import { isRecord } from "@/lib/utils";
 import { chatToolApprovalSecret } from "@/lib/chat-engine-config";
@@ -80,10 +81,11 @@ import {
   withResult,
 } from "./deferred";
 import { downloadsOf, savedSources } from "./downloads";
+import { claimOutbound } from "./execute";
 import { expectedLevel, type TurnEffort } from "./effort";
 import type { EventWriter } from "./event-log";
 import { isLeaseCurrent, type CheckpointWrite, type Saved } from "./lease";
-import { TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
+import { APPROVED_SEND, TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import { FINAL_ANSWER_NOTE, FLAT_PROGRESS_NOTE, WRAP_UP_NOTE } from "./note";
 import {
   TurnFencedError,
@@ -216,6 +218,8 @@ export type SegmentInput = {
   /** The host's reader has gone and this segment has run long enough to hand over. */
   detached?: () => boolean;
   mayDispatch: () => Promise<boolean>;
+  /** Claims the approved requests that are still open, for this pass to send (resolve.ts). */
+  claimApproved: () => Promise<unknown>;
   savePlan: Parameters<typeof generateTurnSegmentStream>[2]["savePlan"];
   onTiming: (milestone: GenerationMilestone) => void;
 };
@@ -340,7 +344,6 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
     }),
     downloadsOf(session, input.context.setup, {
       isPrivate: () => workspacePrivate(input),
-      isApproved: () => false,
       sources: () => savedSources(session),
       onContracts: (contracts) => {
         rememberContracts(session, contracts);
@@ -359,11 +362,26 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
     const withdrawn = session.inbox > work.consumedInbox;
     delete ran.answer;
     seen = [];
-    const running = withdrawn ? { result: REPLACED } : runDeferred(tools, call, {
+    const { approved } = call;
+    let effect: TurnEffect | null = null;
+    let claimed = false;
+    // An approved one is asked for by its row, which says so too when a message has withdrawn it.
+    const running = withdrawn && !approved ? { result: REPLACED } : runDeferred(tools, call, {
       signal,
       deadlineAt: clock.hardAt,
-      used,
+      // It is not answered with an error for want of time: its owner would have to approve it again.
+      used: used || Boolean(approved),
       mayDispatch: input.mayDispatch,
+      ...(approved
+        ? {
+            claim: async () => {
+              const outcome = await claimOutbound(lease, { id: approved, callId, tool: call.tool, input: call.input });
+              claimed = !outcome;
+              effect = outcome?.effect ?? null;
+              return outcome;
+            },
+          }
+        : {}),
     });
     const done = await track(session, running);
     const answered = ran.answer as CellAnswer | undefined;
@@ -376,15 +394,18 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
       ...last,
       messages: withResult(last.messages, callId, done.result),
     });
+    const ok = !(isRecord(done.result) && "error" in done.result);
+    if (approved && claimed)
+      effect = effectOf({ id: approved, tool: call.tool, state: ok ? "succeeded" : "failed", approved: true, summary: "" });
     const shown = session.turn.toolActivity.find(({ id }) => id === callId);
     input.writer.hold();
+    if (effect) input.emit({ type: "approval", pending: 0, effects: [effect] });
     if (shown)
       input.emit({
         type: "tool",
         activity: {
           ...shown,
-          status:
-            isRecord(done.result) && "error" in done.result ? "error" : "complete",
+          status: ok ? "complete" : "error",
         },
       });
     const { state } = session.work.checkpoint!;
@@ -413,7 +434,7 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
       // With those the call was told of, also when it has no answer.
       contracts: session.work.contracts,
     };
-    await saveWork(input, nextWork, bodies);
+    await saveWork(input, nextWork, bodies, approved && claimed ? { sent: [{ id: approved, ok }] } : {});
     session.work = nextWork;
     session.saved = {
       ...session.saved,
@@ -461,8 +482,17 @@ async function track<T>(session: TurnSession, call: T | Promise<T>): Promise<T> 
   return running;
 }
 
+/** The time an approved request needs: its own limit in the engine, and some to save what it brings. */
+const sendMs = (tool: string) => (tool === "generate_image" ? APPROVED_SEND.imageMs : APPROVED_SEND.requestMs);
+
 export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   if (!(await runDeferredCalls(input))) return { type: "paused", reason: "defer" };
+  // Only now is it certain that this pass goes on to the calls it was approved to send.
+  const open = input.session.work.checkpoint?.pending?.calls ?? [];
+  if (open.length) {
+    if (input.clock.hardAt - Date.now() < Math.max(...open.map(({ tool }) => sendMs(tool)))) return { type: "paused", reason: "defer" };
+    await input.claimApproved();
+  }
   const { session, context, emit, clock, signal, final } = input;
   const { lease, saved } = session;
   const { setup } = context;
@@ -541,7 +571,6 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   const downloads = downloadsOf(session, setup, {
     usage,
     isPrivate: () => workspacePrivate(input) || guard?.hasPrivate() === true,
-    isApproved: (callId) => sending.some((call) => call.callId === callId),
     sources: () => sources,
     onContracts: (contracts) => {
       rememberContracts(session, contracts);

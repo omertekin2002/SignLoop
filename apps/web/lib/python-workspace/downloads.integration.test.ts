@@ -49,12 +49,16 @@ import { unzip } from "../test-unzip";
 import { SEARCH_FIRST_ERROR } from "../turn-tools/egress";
 import { DOWNLOADS } from "./download-limits";
 import { downloadId } from "./downloads";
+import { flushWorkspaceObjects } from "./cleanup";
+import { readWorkspaceFile } from "./files";
+import { FILES } from "./limits";
 import * as store from "./store";
-import { cellsOf, endTurn, fakeObjects, filesOf, hostOf, sessionsOf, workspaceSuite } from "./test-workspace";
+import { cellsOf, endTurn, fakeControl, fakeObjects, filesOf, hostOf, sessionsOf, workspaceSuite } from "./test-workspace";
 
 const CSV = "month,total\nJan,10\nFeb,30\n";
 const requests: string[] = [];
 let port = 0;
+let big = "1,2\n";
 let hold: { reached: () => void; release: Promise<void> } | null = null;
 const server = createServer((request: IncomingMessage, response: ServerResponse) => {
   const url = new URL(request.url!, "http://x");
@@ -62,7 +66,7 @@ const server = createServer((request: IncomingMessage, response: ServerResponse)
   response.setHeader("connection", "close");
   const to = url.searchParams.get("to");
   if (to) return void response.writeHead(302, { location: to }).end();
-  if (url.pathname.startsWith("/big")) return void response.writeHead(200, { "content-type": "text/csv" }).end("a,b\n" + "1,2\n".repeat(30_000));
+  if (url.pathname.startsWith("/big")) return void response.writeHead(200, { "content-type": "text/csv" }).end("a,b\n" + big.repeat(30_000));
   if (url.pathname === "/liar.csv") return void response.writeHead(200, { "content-type": "text/csv" }).end("<!doctype html><title>Log in</title>");
   if (url.pathname === "/hostile")
     return void response
@@ -107,6 +111,7 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     resetWorkflow();
     requests.length = 0;
     hold = null;
+    big = "1,2\n";
     crash.when = null;
     names({});
   });
@@ -136,7 +141,7 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     expect(said).toMatch(/BEGIN UNTRUSTED CONTENT[^>]*>>>\\+nName: data\.csv\\+nAddress: http:\/\/data\.test:\d+\/data\.csv\\+nAll of it:\\+nmonth,total\\+nJan,10\\+nFeb,30[\\n]+<<<END UNTRUSTED CONTENT>>>/);
     expect(promptText(model.doStreamCalls[2]!)).toContain("tbl:1-2 table 2×2");
     const [file] = await downloaded(o);
-    expect(file).toMatchObject({ path: expect.stringMatching(/^sources\/1-[0-9a-f]{8}\.csv$/), origin: "download", media_type: "text/csv", private: false, display_name: "data.csv" });
+    expect(file).toMatchObject({ path: expect.stringMatching(/^sources\/1-[0-9a-f]{12}\.csv$/), origin: "download", media_type: "text/csv", private: false, display_name: "data.csv" });
     expect(await cellsOf(o.threadId)).toMatchObject([{ status: "ok" }]);
     const row = await turnRowOf(id);
     expect(row.required_contract).toBe(DOWNLOAD_CONTRACT);
@@ -294,23 +299,184 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
     expect(promptText(model.doStreamCalls.at(-1)!)).toContain("/work/sources/1-");
   });
 
-  it("sends an approved request at once, and never puts it off to another host", async () => {
+  /** So little time is left on this host, from the moment the owner's answer is carried out. */
+  const shortOf = (ms: number) => {
+    crash.when = async () => {
+      crash.when = null;
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 270_000 - ms });
+      return false;
+    };
+  };
+  const httpGet = (url: string) => ({ name: "http_get", input: { url } });
+
+  it.each([["a download", download], ["another request", httpGet]])("leaves an approval unused when there is no time for %s, and sends it from the next host", async (_what, call) => {
     const o = await owner();
     await withFile(o);
     const url = at("data.test");
-    inOrder([{ calls: [python("x = 1")] }, { calls: [download(url)] }, { text: "Done." }]);
+    // The question's answer is saved first, and time runs out with it.
+    const model = inOrder([{ calls: [python("x = 1")] }, { calls: [question, call(url)] }, { text: "Done." }]);
     const { id } = await ask(o, `Get ${url}`);
-    const [card] = (await live(o, id)).approvals;
-    // Less time is left than a download may take, once the answer has been read.
-    crash.when = async () => {
-      crash.when = null;
+    const { approvals, questions } = await live(o, id);
+    await finish(await send(id, { type: "approval", operationId: approvals[0]!.operationId, approved: true }));
+    shortOf(30_000);
+    const short = await finish(await send(id, { type: "answer", questionId: questions[0]!.id, text: "2026" }));
+    vi.useRealTimers();
+    const card = async () => (await rowsOf(id)).find(({ tool }) => tool !== "ask_owner")!;
+    expect(short.lines.at(-1)).toMatchObject({ type: "handoff", status: "waiting" });
+    expect({ sent: requests.length, state: (await card()).state, calls: model.doStreamCalls.length }).toEqual({ sent: 0, state: "pending", calls: 2 });
+    await finish(await send(id, { type: "continue_inline" }));
+    expect(requests).toEqual(["data.test/data.csv"]);
+    expect(await card()).toMatchObject({ state: "succeeded" });
+    expect((await threadOf(o)).messages.at(-1)!.content).toMatch(/^Done\./);
+  });
+
+  it.each([["a download", download], ["another request", httpGet]])("claims %s only after the calls that were put off, on the host that sends it", async (_what, call) => {
+    const o = await owner();
+    const [x1, x2, own] = [at("data.test", "/x1.csv"), at("data.test", "/x2.csv"), at("data.test", "/own.csv")];
+    useModel((_c, index) => {
+      if (index === 0) return { calls: [call(own)] };
+      if (index > 1) return { text: "Done." };
       vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 200_000 });
-      return false;
-    };
+      return { calls: [download(x1), download(x2), call(own)] };
+    });
+    const { id } = await ask(o, `Get ${x1} ${x2}`);
+    vi.useRealTimers();
+    const [card] = (await live(o, id)).approvals;
+    let looked = 0;
+    dnsLookup.mockImplementation((_host: string, _options: unknown, callback: (error: null, found: object[]) => void) => {
+      // The first of them takes so long that the second needs another host.
+      if (!looked++) vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 180_000 });
+      callback(null, [{ address: "93.184.216.34", family: 4 }]);
+    });
     await finish(await send(id, { type: "approval", operationId: card!.operationId, approved: true }));
     vi.useRealTimers();
+    expect((await rowsOf(id)).map(({ state }) => state)).toEqual(["pending"]);
+    await finish(await send(id, { type: "continue_inline" }));
+    expect(requests).toEqual(["data.test/x1.csv", "data.test/x2.csv", "data.test/own.csv"]);
+    expect((await rowsOf(id)).map(({ state }) => state)).toEqual(["succeeded"]);
+    expect((await threadOf(o)).messages.at(-1)!.turn!.effects).toMatchObject([{ state: "succeeded" }]);
+  });
+
+  it("does not send an approved request that a message has withdrawn while it waited for a host", async () => {
+    const o = await owner();
+    await withFile(o);
+    const url = at("data.test");
+    const model = inOrder([{ calls: [python("x = 1")] }, { calls: [question, download(url)] }, { text: "Done." }]);
+    const { id } = await ask(o, `Get ${url}`);
+    const { approvals, questions } = await live(o, id);
+    await finish(await send(id, { type: "approval", operationId: approvals[0]!.operationId, approved: true }));
+    shortOf(30_000);
+    await finish(await send(id, { type: "answer", questionId: questions[0]!.id, text: "2026" }));
+    vi.useRealTimers();
+    await finish(await send(id, { type: "steer", text: "Leave the file" }));
+    await finish(await send(id, { type: "continue_inline" })).catch(() => {});
+    expect(requests).toEqual([]);
+    expect(promptText(model.doStreamCalls.at(-1)!)).toContain("the user added a message before it could be");
+    expect((await rowsOf(id)).map(({ state }) => state)).toContain("obsolete");
+  });
+
+  it("does not call an approved download unsent or resend it when its host is lost while it runs", async () => {
+    const o = await owner();
+    await withFile(o);
+    const url = at("data.test", "/held.csv");
+    const [reached, release] = [gate(), gate()];
+    hold = { reached: reached.resolve, release: release.promise };
+    const model = inOrder([{ calls: [python("x = 1")] }, { calls: [download(url)] }, { text: "Done." }]);
+    const { id } = await ask(o, `Get ${url}`);
+    const [card] = (await live(o, id)).approvals;
+    const first = send(id, { type: "approval", operationId: card!.operationId, approved: true }).then(finish).catch(() => {});
+    await reached.promise;
+    expect((await rowsOf(id)).map(({ state }) => state)).toEqual(["executing"]);
+    await loseHost(id);
+    await finish(await send(id, { type: "continue_inline" }));
+    release.resolve();
+    await first;
+    await afterwards();
     expect(requests).toHaveLength(1);
-    expect(await rowsOf(id)).toMatchObject([{ state: "succeeded", result_json: { status: 200 } }]);
+    expect((await rowsOf(id)).map(({ state }) => state)).toEqual(["unknown"]);
+    expect(promptText(model.doStreamCalls.at(-1)!)).toContain("may have been sent");
+    expect(await downloaded(o)).toEqual([]);
+  });
+
+  const again = async (o: TurnOwner, url: string) => {
+    inOrder([{ calls: [download(url)] }, { text: "Done." }]);
+    await ask(o, `Get ${url}`);
+  };
+
+  it("puts a newer download of an address in the place of the older one, and gives its room back", async () => {
+    const o = await owner();
+    const [url, other] = [at("data.test", "/big.csv"), at("data.test", "/other.csv")];
+    await again(o, url);
+    const [old] = await downloaded(o);
+    await again(o, other);
+    // All but the room of the older one is taken.
+    const { rows } = await db().query<{ used: number }>("SELECT sum(size_bytes)::float8 AS used FROM chat_workspace_files WHERE thread_id=$1", [o.threadId]);
+    const { rows: [filler] } = await db().query<{ id: string }>(
+      "INSERT INTO storage_deletions(storage_key,backend,available_at) VALUES ('ws/'||gen_random_uuid()||'.'||$1::text,'r2',now()+interval '1 hour') RETURNING id",
+      [String(FILES.threadBytes - rows[0]!.used - 10)],
+    );
+    await db().query("INSERT INTO chat_thread_uploads(storage_deletion_id,thread_id) VALUES ($1,$2)", [filler!.id, o.threadId]);
+    big = "3,4\n";
+    let read = "";
+    useModel((call, index) => index === 0 ? { calls: [download(url)] } : index === 1 ? ((read = pathIn(call)), { calls: [python(`data = pd.read_csv("${read}")`)] }) : { text: "Done." });
+    await ask(o, `Get ${url}`);
+    const files = await downloaded(o);
+    expect(files.map(({ path }) => path)).toEqual([old!.path, expect.stringMatching(/^sources\/2-/)]);
+    expect(read).toBe(old!.path);
+    expect(files[0]).toMatchObject({ revision: 2 });
+    expect(files[0]!.id).not.toBe(old!.id);
+    // The machine that runs next has the new content, and the old object is due for deletion.
+    const [machine] = fakeControl.machines.values();
+    expect(machine!.work.get(old!.path)!.toString()).toContain("3,4");
+    expect((await db().query("SELECT 1 FROM chat_file_objects WHERE thread_id=$1", [o.threadId])).rowCount).toBe(1);
+    expect(await orphans()).toEqual([]);
+    await db().query("DELETE FROM storage_deletions WHERE id=$1", [filler!.id]);
+    await flushWorkspaceObjects();
+    expect(fakeObjects.size).toBe(1);
+  });
+
+  it("keeps the older file when the newer one could not be saved", async () => {
+    const o = await owner();
+    const url = at("data.test", "/big.csv");
+    await again(o, url);
+    vi.spyOn(store, "workspaceStore").mockReturnValue({ ...store.memoryStore(fakeObjects), put: async () => { throw new Error("unreachable"); } });
+    await again(o, url);
+    vi.mocked(store.workspaceStore).mockRestore();
+    const [file] = await downloaded(o);
+    expect(await readWorkspaceFile(file!.id)).not.toBeNull();
+    expect(await downloaded(o)).toHaveLength(1);
+  });
+
+  it.each([["the same content", "", ["big.csv"]], ["other content", "5,6\n", []]])("leaves a deleted contract only what was there before it: %s", async (_what, change, left) => {
+    const o = await owner();
+    const url = at("data.test", "/big.csv");
+    await again(o, url);
+    const { id: contractId } = await analysedContract(o.userId);
+    big = change || big;
+    inOrder([{ calls: [python("x = 1", { attach: [`contract:${contractId}`] })] }, { calls: [download(url)] }, { text: "Done." }]);
+    const { id } = await ask(o, `Get ${url}`);
+    const [card] = (await live(o, id)).approvals;
+    await finish(await send(id, { type: "approval", operationId: card!.operationId, approved: true }));
+    expect(await downloaded(o)).toHaveLength(1);
+    await deleteContractForUser({ userId: o.userId, contractId });
+    expect((await downloaded(o)).map(({ display_name }) => display_name)).toEqual(left);
+    expect(await orphans()).toEqual([]);
+  });
+
+  it("lets a reply end well after a share of a download was refused", async () => {
+    vi.stubEnv("CHAT_TASK_TURN_FILES", "1");
+    vi.stubEnv("CHAT_TASK_TURN_REVIEW", "0");
+    const o = await owner();
+    const model = useModel((call, index) =>
+      index === 0 ? { calls: [download(at("data.test"))] }
+      : index === 1 ? { calls: [{ name: "share_files", input: { files: [{ path: pathIn(call) }] } }] }
+      : { text: `February is highest. The file is at ${at("data.test")}.` });
+    const { lines } = await ask(o, `Which month is highest in ${at("data.test")}?`);
+    expect(lines.at(-1)).toMatchObject({ type: "done", status: "completed" });
+    expect(model.doStreamCalls).toHaveLength(3);
+    const said = promptText(model.doStreamCalls[2]!);
+    expect(said).toContain("Tell the user the address it came from");
+    expect(said).not.toMatch(/what you make from it|change it first|make another/i);
   });
 
   it("saves nothing once its reply was stopped, and leaves no object behind", async () => {
@@ -418,7 +584,7 @@ database("download_to_workspace", { timeout: 20_000 }, () => {
         ] }
       : { text: "It is at the address you gave." });
     await ask(o, `Look at ${at("data.test")}`);
-    expect(promptText(model.doStreamCalls[2]!).split("a file from the web, unchanged")).toHaveLength(3);
+    expect(promptText(model.doStreamCalls[2]!).split("Files from the web are not attached")).toHaveLength(3);
     const data = await getAccountExportForUser(o.userId);
     const archive = await unzip(createAccountExport({ userId: o.userId, data, exportedAt: new Date() }));
     const json = Buffer.concat([...archive.values()]).toString("utf8");

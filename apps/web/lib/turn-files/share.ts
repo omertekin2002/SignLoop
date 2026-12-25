@@ -91,7 +91,7 @@ async function shareOne(
   must(file, "There is no such file in the workspace. Call workspace_files to see what is.");
   // Also when code only copied it: attached by SignLoop, nothing would say where it comes from.
   must(!files.some(({ origin, digest }) => origin === "download" && digest === file.digest),
-    "This is a file from the web, unchanged. Give the user its address instead, or share what you make from it.");
+    "Files from the web are not attached to a reply, and neither are copies of them. Tell the user the address it came from: that is enough.");
   must(file.origin === "sandbox" || file.origin === "display", "Only files made by code can be shared. The user already has their own.");
   const again = await find(lease.threadId, file.id);
   if (again) {

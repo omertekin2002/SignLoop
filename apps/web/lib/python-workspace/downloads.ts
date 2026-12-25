@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { sql } from "@vercel/postgres";
+import { sql, type VercelPoolClient } from "@vercel/postgres";
 import { z } from "zod";
 import { fenceUntrusted } from "@repo/chat-engine/chat-tools";
 import type { ChatToolContext } from "@repo/chat-engine/chat";
@@ -41,8 +41,6 @@ export type DownloadTurn = {
   isPrivate: () => boolean;
   /** Spends one download, or says why there is none left. */
   take: () => string | null;
-  /** This host holds its owner's approval of this very call, and must not put it off. */
-  isApproved: (callId: string) => boolean;
   onContracts: (contracts: readonly WorkspaceContract[]) => void;
   /** The reply's numbered sources. Asked when the call runs. */
   sources: () => ChatToolContext["sources"];
@@ -50,12 +48,16 @@ export type DownloadTurn = {
 
 class Refused extends Error {}
 
+function digestOfAddress(url: string, runId = ""): string {
+  const address = new URL(url);
+  address.hash = "";
+  return createHash("sha256").update(`download\0${runId}\0${address.href}`).digest("hex");
+}
+
 /** The same address in the same reply is the same file, whichever host asks and however often: a host
  * that takes over finds what the last one had saved. */
 export function downloadId(runId: string, url: string): string {
-  const address = new URL(url);
-  address.hash = "";
-  const hex = createHash("sha256").update(`download\0${runId}\0${address.href}`).digest("hex");
+  const hex = digestOfAddress(url, runId);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
@@ -83,6 +85,17 @@ const titleOf = (url: string) => {
   return `${hostname}${pathname === "/" ? "" : pathname}`.slice(0, 200);
 };
 
+type Older = { id: string; path: string; size: number; digest: string; createdAt: Date; private: boolean };
+/** What the chat has from this address already. Its path says so, whatever that address redirected to. */
+const fetchedBefore = async (db: Pick<VercelPoolClient, "query">, threadId: string, key: string): Promise<Older[]> =>
+  (
+    await db.query<Older>(
+      `SELECT id, path, size_bytes::float8 AS size, digest, created_at AS "createdAt", private FROM chat_workspace_files
+       WHERE thread_id=$1 AND origin='download' AND path LIKE 'sources/%-'||$2||'.%' ORDER BY created_at DESC`,
+      [threadId, key],
+    )
+  ).rows;
+
 /** Under the turn's lock: what the turn depends on from now on, and the file if a host had saved it. */
 async function begin(turn: DownloadTurn, id: string) {
   const { contracts, saved } = await runTransaction(async (db) => {
@@ -99,10 +112,17 @@ async function begin(turn: DownloadTurn, id: string) {
   return saved;
 }
 
+/**
+ * Keeps the file, in place of an earlier one from the same address: under its number, and under its path
+ * while the type is the same, so a machine that has the old one gets the new one before its next cell. No
+ * cell can be reading it: calls of a chat run one after another. Deleting the old row gives its object to
+ * the clean-up (migration 046).
+ */
 async function save(
   turn: DownloadTurn,
   callId: string,
   id: string,
+  address: string,
   got: Awaited<ReturnType<typeof downloadPublicFile>>,
   signal: AbortSignal,
 ): Promise<Described> {
@@ -110,12 +130,18 @@ async function save(
   const { data, status, url } = got;
   const judged = judge(data, got, DOWNLOADS.previewBytes);
   const isPrivate = turn.isPrivate();
-  const { rows } = await sql.query<{ n: number }>(
-    "SELECT count(*)::integer+1 AS n FROM chat_workspace_files WHERE thread_id=$1 AND origin='download'",
-    [lease.threadId],
-  );
-  const path = `sources/${rows[0]!.n}-${id.slice(0, 8)}${judged.ending}`;
-  const { taken } = await reserveSpace(lease.threadId, [{ path, size: data.length }]);
+  const key = digestOfAddress(address).slice(0, 12);
+  const [older, { rows }] = await Promise.all([
+    fetchedBefore(sql, lease.threadId, key),
+    sql.query<{ n: number }>(
+      "SELECT coalesce(max(substring(path from '^sources/([0-9]+)-')::integer),0)+1 AS n FROM chat_workspace_files WHERE thread_id=$1 AND origin='download'",
+      [lease.threadId],
+    ),
+  ]);
+  const n = older[0] ? /^sources\/(\d+)-/.exec(older[0].path)![1] : rows[0]!.n;
+  const path = `sources/${n}-${key}${judged.ending}`;
+  const freed = older.reduce((sum, { size }) => sum + size, 0);
+  const { taken } = await reserveSpace(lease.threadId, [{ path, size: data.length }], undefined, freed);
   if (!taken[0]) throw new Refused(NO_ROOM);
   const { object } = taken[0];
   try {
@@ -138,7 +164,14 @@ async function save(
       const run = await lockHeldTurn(db, lease);
       // A contract may have reached the chat while the file was on its way.
       const contracts = await recordContracts(db, run);
+      const replaced = await fetchedBefore(db, run.threadId, key);
       await insertFiles(db, run.threadId, [file], { private: isPrivate || contracts.length > 0 });
+      await db.query("DELETE FROM chat_workspace_files WHERE id=ANY($1::uuid[])", [replaced.map((item) => item.id)]);
+      // The same bytes again say nothing new, so the file is as old as it was: a contract that reached the
+      // chat in between does not take it away.
+      const same = replaced.find(({ digest }) => digest === file.digest);
+      if (same)
+        await db.query("UPDATE chat_workspace_files SET created_at=$2, private=$3 WHERE id=$1", [id, same.createdAt, same.private]);
       // An approved request and what it brought are saved together, so a host lost right after this
       // leaves the next one the result, and nothing is asked for or fetched again.
       await completeOutbound(db, run.id, callId, result);
@@ -192,7 +225,7 @@ export async function downloadFile(
       config: httpFetchConfig(),
     });
     const inTime = AbortSignal.any([signal, AbortSignal.timeout(DOWNLOADS.saveMs)]);
-    return cited(await save(turn, callId, id, got, inTime), got.url);
+    return cited(await save(turn, callId, id, input.url, got, inTime), got.url);
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof Refused) return { error: error.message };
@@ -215,7 +248,6 @@ export const downloadTool = (turn: DownloadTurn): DeferrableTool => ({
   privateResults: "reported",
   describe: (input) => (isRecord(input) && typeof input.url === "string" ? input.url : ""),
   consent: async () => (turnDownloadsEnabled(turn.lease.userId) ? "run" : { error: DOWNLOADS_OFF }),
-  // Putting off an approved request would mean to send it under an approval that was already used.
-  needsMs: (_input, callId) => (callId && turn.isApproved(callId) ? 0 : DOWNLOADS.fetchMs + DOWNLOADS.saveMs),
+  needsMs: () => DOWNLOADS.fetchMs + DOWNLOADS.saveMs,
   run: async (input, context) => downloadFile(turn, downloadInput.parse(input), context),
 });

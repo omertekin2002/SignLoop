@@ -22,9 +22,8 @@ export type DeferrableTool = {
   describe?: (input: unknown) => string;
   /** Whether a call may run now, or its owner is asked first. Asked before every call. */
   consent?: () => Promise<"run" | "ask" | { error: string }>;
-  /** The most time this call can take, with everything it does before and after the work itself.
-   * `callId` is absent for a call that was put off. */
-  needsMs: (input: unknown, callId?: string) => number;
+  /** The most time this call can take, with everything it does before and after the work itself. */
+  needsMs: (input: unknown) => number;
   /** What two calls that do the same have in common. Then a call that is put off is saved with the
    * number of such calls before it in its step, because those may run on another host. */
   same?: (input: unknown) => string | null;
@@ -64,7 +63,7 @@ export function deferrableExtension(
         tools.map((item) => {
           const execute = async (input: unknown, callId: string) => {
             const call = { callId, tool: item.name, input };
-            const needsMs = item.needsMs(input, callId);
+            const needsMs = item.needsMs(input);
             if (needsMs > MAX_DEFERRED_MS) return { error: TOO_LONG_ERROR };
             const later = () => {
               if (!requestPause?.("defer")) return { error: TOO_LONG_ERROR };
@@ -122,6 +121,8 @@ export async function runDeferred(
     /** This host has already run a deferred call. */
     used: boolean;
     mayDispatch: () => Promise<boolean>;
+    /** Takes the right to run it, once nothing else stands in the way. A result means that there is none. */
+    claim?: () => Promise<{ result: unknown } | null>;
   },
 ): Promise<{ result: unknown } | "later"> {
   const item = tools.find(({ name }) => name === call.tool);
@@ -133,6 +134,8 @@ export async function runDeferred(
   const consent = (await item.consent?.()) ?? "run";
   if (consent !== "run")
     return { result: consent === "ask" ? { error: CANNOT_ASK_ERROR } : consent };
+  const without = await host.claim?.();
+  if (without) return without;
   try {
     const { signal, deadlineAt } = host;
     return { result: await item.run(call.input, {
