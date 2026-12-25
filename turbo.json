@@ -96,6 +96,9 @@
     "CRON_SECRET"
   ],
   "tasks": {
+    "transit": {
+      "dependsOn": ["^transit"]
+    },
     "build": {
       "dependsOn": ["^build"],
       "env": [
@@ -110,6 +113,7 @@
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
+        ".env*",
         "!**/README.md",
         "!AGENTS.md",
         "!CLAUDE.md",
@@ -130,6 +134,7 @@
       ]
     },
     "lint": {
+      "dependsOn": ["transit"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!**/README.md",
@@ -139,6 +144,7 @@
       ]
     },
     "check-types": {
+      "dependsOn": ["transit"],
       "inputs": [
         "$TURBO_DEFAULT$",
         "!**/README.md",
