@@ -13,28 +13,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    name: Lint, type-check, test, build
+  # ---------------------------------------------------------------------------
+  # Stage 1: Independent checks, sharded DB integration tests, and web build.
+  # All Stage 1 jobs start in parallel at T=0.
+  # ---------------------------------------------------------------------------
+
+  static:
+    name: Static checks & gateway
     runs-on: ubuntu-latest
-    # A pull request runs every suite below in 18 to 21 minutes, depending on the runner.
-    timeout-minutes: 30
-    services:
-      # An empty database for the signed-in end-to-end tests, which apply every migration on first
-      # use. The Workflow and database integration tests share a separate signloop_test database.
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: signloop_e2e
-          POSTGRES_DB: signloop_e2e
-          POSTGRES_HOST_AUTH_METHOD: trust
-          POSTGRES_INITDB_ARGS: --encoding=UTF8 --no-locale
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -h localhost -U signloop_e2e -d signloop_e2e"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -67,38 +54,11 @@ jobs:
           bun audit || true
           bun audit --audit-level=high
 
-      # None of these steps needs secrets or placeholder configuration: the app reads its
-      # environment at request time, and the database suites skip without a test database.
       - name: Lint
         run: bun run lint
 
       - name: Type-check
         run: bun run check-types
-
-      # Turbo runs these tasks in every workspace that defines them, including apps/gateway.
-      - name: Test
-        run: bun run test
-
-      # apps/gateway has no build task. The task recovery test starts this web build twice.
-      - name: Build
-        run: bun run build
-
-      # Run the sweep before other suites leave synthetic runs in the outbox. The local
-      # Neon proxy expects a password in the URL. The CI service uses trust authentication.
-      - name: Workflow integration tests
-        working-directory: apps/web
-        env:
-          SIGNLOOP_TEST_DATABASE_URL: postgresql://signloop_e2e:unused@localhost:5432/signloop_test
-        run: |
-          createdb -h localhost -U signloop_e2e signloop_test
-          bun run test:workflow
-
-      # The suites require localhost/signloop_test and recheck the migrations on startup.
-      - name: Database integration tests
-        working-directory: apps/web
-        env:
-          SIGNLOOP_TEST_DATABASE_URL: postgresql://signloop_e2e@localhost:5432/signloop_test
-        run: bun run test:integration
 
       # The gateway deploys as a Node.js Vercel Function bundled by build:vercel, while its tests
       # run its TypeScript sources. Build the bundle, serve it with Node and a placeholder key (no
@@ -121,22 +81,64 @@ jobs:
           done
           exit 1
 
-      # Vercel deploys each route with only its traced files; OCR loads its worker, WebAssembly
-      # core and language model at runtime, so a missing file would surface only on upload.
-      - name: Check OCR build traces
-        working-directory: apps/web
-        run: bun run check:ocr-trace
+  unit-tests:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Recover a checked workflow after process loss
-        working-directory: apps/web
-        timeout-minutes: 3
-        run: bun run test:workflow:restart
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --linker hoisted
+
+      # Turbo runs these tasks in every workspace that defines them, including apps/gateway.
+      # Without SIGNLOOP_TEST_DATABASE_URL, database integration suites skip cleanly.
+      - name: Test
+        run: bun run test
+
+  bench-parse:
+    name: Parse benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --linker hoisted
 
       # The parse-only function's parser on synthetic fixtures (lib/parse-bench/fixtures.ts), each in
       # its own Node process: wall time and peak RSS against budgets of 80% of the parse deadline and
       # of Vercel's 2 GB function memory. Needs no build or network; the table goes to the summary.
       # A normal run takes seconds; the runner stops at the first fixture its process outlives
-      # (deadline + 30 s), and this bound keeps a hang from using the job's 20 minutes.
+      # (deadline + 30 s), and this bound keeps a hang from using the job's timeout.
       - name: Parse benchmark
         working-directory: apps/web
         timeout-minutes: 5
@@ -152,11 +154,329 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      # Headless Chromium against the build above, served by `next start` with the placeholder
-      # WorkOS configuration in playwright.config.ts: public pages, security headers and auth gating.
+  db-integration:
+    name: DB integration (${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: signloop_e2e
+          POSTGRES_DB: signloop_e2e
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: --encoding=UTF8 --no-locale
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -h localhost -U signloop_e2e -d signloop_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --linker hoisted
+
+      # Each shard runs a deterministic, balanced partition of the exact suite globs in
+      # apps/web/db/test-integration.sh against its own in-memory PostgreSQL 16 service.
+      - name: Database integration tests (shard ${{ matrix.shard }}/3)
+        working-directory: apps/web
+        env:
+          SIGNLOOP_TEST_DATABASE_URL: postgresql://signloop_e2e@localhost:5432/signloop_test
+          REQUIRE_DB_TESTS: "1"
+          SHARD: ${{ matrix.shard }}
+          TOTAL_SHARDS: "3"
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          psql -v ON_ERROR_STOP=1 -h localhost -U signloop_e2e -d signloop_e2e \
+            -c "ALTER SYSTEM SET fsync = off;" \
+            -c "ALTER SYSTEM SET synchronous_commit = off;" \
+            -c "ALTER SYSTEM SET full_page_writes = off;" \
+            -c "SELECT pg_reload_conf();"
+          createdb -h localhost -U signloop_e2e signloop_test
+
+          shopt -s nullglob
+          suites=(
+            lib/server-db.integration.test.ts
+            lib/auth-identity.integration.test.ts
+            lib/contract-notes.integration.test.ts
+            lib/clarify-decisions.integration.test.ts
+            lib/contract-revisions.integration.test.ts
+            lib/chat-runs/*.integration.test.ts
+            lib/chat-turns/*.integration.test.ts
+            lib/python-workspace/*.integration.test.ts
+          )
+
+          # Deterministic LPT bin-packing across TOTAL_SHARDS so every file runs in exactly
+          # one shard. arms.integration.test.ts (~63s) gets an explicit heavy weight so its
+          # shard receives proportionally fewer other suites.
+          shard_suites=()
+          while IFS= read -r suite; do
+            [ -n "$suite" ] && shard_suites+=("$suite")
+          done < <(node -e '
+            const fs = require("node:fs");
+            const shard = Number(process.argv[1]);
+            const totalShards = Number(process.argv[2]);
+            const files = process.argv.slice(3);
+            const weighted = files
+              .map((file) => {
+                const lines = fs.readFileSync(file, "utf8").split("\n").length;
+                const weight =
+                  file === "lib/chat-runs/arms.integration.test.ts" ? 13000 : lines + 200;
+                return { file, weight };
+              })
+              .sort((a, b) => b.weight - a.weight || a.file.localeCompare(b.file));
+            const loads = Array(totalShards).fill(0);
+            const buckets = Array.from({ length: totalShards }, () => []);
+            for (const item of weighted) {
+              let best = 0;
+              for (let i = 1; i < totalShards; i++) {
+                if (loads[i] < loads[best]) best = i;
+              }
+              loads[best] += item.weight;
+              buckets[best].push(item.file);
+            }
+            for (const file of buckets[shard - 1]) console.log(file);
+          ' "$SHARD" "$TOTAL_SHARDS" "${suites[@]}")
+
+          if [ "${#shard_suites[@]}" -eq 0 ]; then
+            echo "No integration suites assigned to shard ${SHARD}/${TOTAL_SHARDS}." >&2
+            exit 1
+          fi
+          echo "Shard ${SHARD}/${TOTAL_SHARDS}: running ${#shard_suites[@]} of ${#suites[@]} integration suites:"
+          printf '  %s\n' "${shard_suites[@]}"
+          bun run test -- --maxWorkers=1 "${shard_suites[@]}"
+
+  build:
+    name: Build web
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      # Keyed before `bun install` so hashFiles hashes only tracked source files.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/web/.next/cache
+            .turbo
+          key: ${{ runner.os }}-next-turbo-${{ hashFiles('bun.lock', 'turbo.json', 'package.json') }}-${{ hashFiles('apps/web/**', 'packages/**') }}
+          restore-keys: |
+            ${{ runner.os }}-next-turbo-${{ hashFiles('bun.lock', 'turbo.json', 'package.json') }}-
+            ${{ runner.os }}-next-turbo-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --linker hoisted
+
+      # apps/gateway has no build task. Stage 2 jobs reuse this build artifact.
+      - name: Build
+        run: bun run build
+
+      # Vercel deploys each route with only its traced files; OCR loads its worker, WebAssembly
+      # core and language model at runtime, so a missing file would surface only on upload.
+      - name: Check OCR build traces
+        working-directory: apps/web
+        run: bun run check:ocr-trace
+
+      # Tar preserves symlinks, permissions, and hidden directories (.next, .well-known) cleanly.
+      - name: Archive web build
+        run: |
+          tar --exclude='apps/web/.next/cache' -cf web-build.tar \
+            apps/web/.next \
+            apps/web/app/.well-known/workflow
+
+      - name: Upload web build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-build
+          path: web-build.tar
+          compression-level: 1
+          retention-days: 1
+
+  # ---------------------------------------------------------------------------
+  # Stage 2: Compiled-app and browser suites sharing the `web-build` artifact.
+  # All Stage 2 jobs fan out in parallel as soon as `build` completes.
+  # ---------------------------------------------------------------------------
+
+  workflow-tests:
+    name: Workflow tests
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: signloop_e2e
+          POSTGRES_DB: signloop_e2e
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: --encoding=UTF8 --no-locale
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -h localhost -U signloop_e2e -d signloop_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --linker hoisted
+
+      - name: Download web build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-build
+
+      - name: Extract web build
+        run: |
+          tar -xf web-build.tar
+          rm -f web-build.tar
+
+      # The local Neon proxy expects a password in the URL. The CI service uses trust authentication.
+      - name: Workflow integration tests
+        working-directory: apps/web
+        env:
+          SIGNLOOP_TEST_DATABASE_URL: postgresql://signloop_e2e:unused@localhost:5432/signloop_test
+        run: |
+          psql -v ON_ERROR_STOP=1 -h localhost -U signloop_e2e -d signloop_e2e \
+            -c "ALTER SYSTEM SET fsync = off;" \
+            -c "ALTER SYSTEM SET synchronous_commit = off;" \
+            -c "ALTER SYSTEM SET full_page_writes = off;" \
+            -c "SELECT pg_reload_conf();"
+          createdb -h localhost -U signloop_e2e signloop_test
+          bun run test:workflow
+
+      - name: Recover a checked workflow after process loss
+        working-directory: apps/web
+        timeout-minutes: 3
+        run: bun run test:workflow:restart
+
+  task-browser:
+    name: Task browser tests
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: signloop_e2e
+          POSTGRES_DB: signloop_e2e
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: --encoding=UTF8 --no-locale
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -h localhost -U signloop_e2e -d signloop_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --linker hoisted
+
+      - name: Download web build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-build
+
+      - name: Extract web build
+        run: |
+          tar -xf web-build.tar
+          rm -f web-build.tar
+
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: |
+          version=$(node -e '
+            const lock = require("node:fs").readFileSync("bun.lock", "utf8");
+            const match = lock.match(/"playwright-core@([^"]+)"/);
+            if (!match) process.exit(1);
+            console.log(match[1]);
+          ')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-shell-${{ steps.playwright-version.outputs.version }}
+
       # Only the headless shell, and no --with-deps: the runner image ships Google Chrome, so its
       # system libraries are already present, and apt-get added minutes (extra fonts, upgrades).
       - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         working-directory: apps/web
         run: bunx playwright install --only-shell chromium
 
@@ -164,23 +484,198 @@ jobs:
         working-directory: apps/web
         env:
           SIGNLOOP_TEST_DATABASE_URL: postgresql://signloop_e2e@localhost:5432/signloop_test
-        run: bun run test:task-browser
+        run: |
+          psql -v ON_ERROR_STOP=1 -h localhost -U signloop_e2e -d signloop_e2e \
+            -c "ALTER SYSTEM SET fsync = off;" \
+            -c "ALTER SYSTEM SET synchronous_commit = off;" \
+            -c "ALTER SYSTEM SET full_page_writes = off;" \
+            -c "SELECT pg_reload_conf();"
+          createdb -h localhost -U signloop_e2e signloop_test
+          bun run test:task-browser
 
+  e2e-smoke:
+    name: E2E smoke
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --linker hoisted
+
+      - name: Download web build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-build
+
+      - name: Extract web build
+        run: |
+          tar -xf web-build.tar
+          rm -f web-build.tar
+
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: |
+          version=$(node -e '
+            const lock = require("node:fs").readFileSync("bun.lock", "utf8");
+            const match = lock.match(/"playwright-core@([^"]+)"/);
+            if (!match) process.exit(1);
+            console.log(match[1]);
+          ')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-shell-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        working-directory: apps/web
+        run: bunx playwright install --only-shell chromium
+
+      # Headless Chromium against the build artifact, served by `next start` with the placeholder
+      # WorkOS configuration in playwright.config.ts: public pages, security headers and auth gating.
       - name: End-to-end smoke
         working-directory: apps/web
         run: bun run test:e2e
 
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            apps/web/playwright-report/
+            apps/web/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  e2e-perf:
+    name: E2E performance
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --linker hoisted
+
+      - name: Download web build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-build
+
+      - name: Extract web build
+        run: |
+          tar -xf web-build.tar
+          rm -f web-build.tar
+
+      - name: Resolve Playwright version
+        id: playwright-version
+        run: |
+          version=$(node -e '
+            const lock = require("node:fs").readFileSync("bun.lock", "utf8");
+            const match = lock.match(/"playwright-core@([^"]+)"/);
+            if (!match) process.exit(1);
+            console.log(match[1]);
+          ')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-shell-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        working-directory: apps/web
+        run: bunx playwright install --only-shell chromium
+
       # /sample's load (LCP, CLS, script bytes) and interaction (Event Timing) performance against
-      # the same build and Chromium, with the CPU throttled 4× and one worker. It fails on budgets
-      # set at the Core Web Vitals "poor" boundaries and prints one summary line of the numbers.
+      # the build artifact and Chromium, on a dedicated uncontended runner with the CPU throttled 4×
+      # and one worker. It fails on budgets set at the Core Web Vitals "poor" boundaries and prints
+      # one summary line of the numbers.
       - name: Performance on /sample
         working-directory: apps/web
         run: bun run test:e2e:perf
 
+      - name: Upload Playwright perf report
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report-perf
+          path: |
+            apps/web/playwright-report/perf/
+            apps/web/test-results/perf/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Pull requests only. Nearly every push to main is a merged pull request whose merge commit
+  # already ran this suite, and the next pull request runs it again on top of the new main, so
+  # a rerun on push repeats several minutes of browser work to report the same result.
+  e2e-signed-in:
+    name: E2E signed-in
+    if: github.event_name == 'pull_request'
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      # An empty database for the signed-in end-to-end tests, which apply every migration on first use.
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: signloop_e2e
+          POSTGRES_DB: signloop_e2e
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: --encoding=UTF8 --no-locale
+        ports:
+          - 5432:5432
+        options: >-
+          --tmpfs /var/lib/postgresql/data
+          --health-cmd "pg_isready -h localhost -U signloop_e2e -d signloop_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
       # Signs in to the dedicated WorkOS staging environment through AuthKit's hosted page, then
       # exercises the workspace against the PostgreSQL service above. Pull requests from forks and
       # Dependabot receive no repository secrets, so the tests are skipped there. Secrets cannot
-      # appear in an `if:`, hence the check step; only these two steps see them.
+      # appear in an `if:`, hence the check step; only this job and these two steps see them.
       - name: Check for signed-in end-to-end secrets
         id: signed-in-secrets
         env:
@@ -192,11 +687,78 @@ jobs:
             echo "::notice::Signed-in end-to-end tests skipped: the E2E_* repository secrets are unavailable."
           fi
 
-      # Pull requests only. Nearly every push to main is a merged pull request whose merge commit
-      # already ran this suite, and the next pull request runs it again on top of the new main, so
-      # a rerun on push repeats about four minutes of browser work to report the same result.
+      - if: steps.signed-in-secrets.outputs.available == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - if: steps.signed-in-secrets.outputs.available == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - if: steps.signed-in-secrets.outputs.available == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - if: steps.signed-in-secrets.outputs.available == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        if: steps.signed-in-secrets.outputs.available == 'true'
+        run: bun install --frozen-lockfile --linker hoisted
+
+      - name: Download web build artifact
+        if: steps.signed-in-secrets.outputs.available == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-build
+
+      - name: Extract web build
+        if: steps.signed-in-secrets.outputs.available == 'true'
+        run: |
+          tar -xf web-build.tar
+          rm -f web-build.tar
+
+      - name: Resolve Playwright version
+        id: playwright-version
+        if: steps.signed-in-secrets.outputs.available == 'true'
+        run: |
+          version=$(node -e '
+            const lock = require("node:fs").readFileSync("bun.lock", "utf8");
+            const match = lock.match(/"playwright-core@([^"]+)"/);
+            if (!match) process.exit(1);
+            console.log(match[1]);
+          ')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        id: playwright-cache
+        if: steps.signed-in-secrets.outputs.available == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-shell-${{ steps.playwright-version.outputs.version }}
+
+      - name: Install Playwright Chromium
+        if: steps.signed-in-secrets.outputs.available == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
+        working-directory: apps/web
+        run: bunx playwright install --only-shell chromium
+
+      - name: Tune disposable PostgreSQL
+        if: steps.signed-in-secrets.outputs.available == 'true'
+        run: |
+          psql -v ON_ERROR_STOP=1 -h localhost -U signloop_e2e -d signloop_e2e \
+            -c "ALTER SYSTEM SET fsync = off;" \
+            -c "ALTER SYSTEM SET synchronous_commit = off;" \
+            -c "ALTER SYSTEM SET full_page_writes = off;" \
+            -c "SELECT pg_reload_conf();"
+
       - name: Signed-in end-to-end
-        if: steps.signed-in-secrets.outputs.available == 'true' && github.event_name == 'pull_request'
+        if: steps.signed-in-secrets.outputs.available == 'true'
         working-directory: apps/web
         env:
           E2E_WORKOS_API_KEY: ${{ secrets.E2E_WORKOS_API_KEY }}
@@ -207,12 +769,13 @@ jobs:
           E2E_DATABASE_URL: postgresql://signloop_e2e:unused@localhost:5432/signloop_e2e
         run: bun run test:e2e:signed-in
 
-      - name: Upload Playwright report
-        if: failure()
+      - name: Upload signed-in Playwright report
+        if: failure() && steps.signed-in-secrets.outputs.available == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report
+          name: playwright-report-signed-in
           path: |
-            apps/web/playwright-report/
-            apps/web/test-results/
+            apps/web/playwright-report/signed-in/
+            apps/web/test-results/signed-in/
+          if-no-files-found: ignore
           retention-days: 7
