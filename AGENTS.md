@@ -17,7 +17,7 @@ From the repository root:
 | `bun run dev`         | Starts the Next.js web app on port 3000 through Turbo (web only).                     |
 | `bun run build`       | Runs workspace build tasks; the web app is the only buildable workspace (no gateway). |
 | `bun run lint`        | Runs workspace linting (web JSX includes accessibility rules); warnings fail it.      |
-| `bun run check-types` | Checks TypeScript in every workspace; the web script first generates route types.     |
+| `bun run check-types` | Checks types in every workspace with TypeScript 7; web first generates route types.   |
 | `bun run test`        | Runs workspace Vitest tests (web, gateway, and chat engine) through Turbo.            |
 | `bun run db:migrate`  | Applies migrations to the configured database; this is not a validation-only command. |
 
@@ -42,12 +42,12 @@ From `apps/web`:
 - `bun run check:ocr-trace` runs after a build and verifies that the parse-only function (`/api/internal/parse`) traces tesseract.js's worker modules, WebAssembly core builds, and English model, that the contract, project-context and chat-attachment upload routes trace none of them, and that server output contains no unexpected build-machine (`/ROOT/node_modules`) paths. CI runs it after the build.
 - `bun run bench:parse` times the parse-only function's parser and records its peak memory on synthetic fixtures built in memory by `lib/parse-bench/fixtures.ts` (a 120-page text PDF, a 10-page scan that reaches the OCR page cap, a mixed PDF with one scanned and two vector-only pages, a DOCX of about 1.1 million characters, and a 9.65 MiB PDF just under the upload limit). `scripts/bench-parse.ts` bundles `scripts/bench-parse-child.ts` for Node with Bun (tesseract.js and its model left unbundled, as in `next.config.js`) and runs the real `parseDocument` once per fixture in a fresh Node process, so each peak RSS (`process.resourceUsage().maxRSS`) is that parse's alone. It prints wall time, peak RSS, method, sparse and OCR'd pages and text length per fixture, writes JSON to `.bench/parse-results.json` (git-ignored; `PARSE_BENCH_OUTPUT` overrides it), and in GitHub Actions adds the table to the job summary. It exits non-zero when a fixture takes over 80% of the parse deadline (`PARSE_DEADLINE_MS` in `lib/parse-deadline.ts`, which the route imports), peaks over 80% of Vercel's 2 GB function memory, or reports a different method or page lists than it was built to exercise (`lib/parse-bench/budgets.ts`, unit-tested in `budgets.test.ts`). `lib/parse-bench/vector-only-gap.test.ts` pins today's known gap: the mixed PDF's vector-only pages stay in `sparseTextPages` and are never OCR'd. After the fixtures it runs one more entry the same way, `vector-pages-render-ocr` (`DRAWN_PAGE_RENDER_BENCH` in `fixtures.ts`): `renderDrawnPage` (`lib/pdf-path-raster.ts`, a dependency-free rasterizer for pages drawn only as vector paths, not yet called by parsing) renders those two pages at 200 dpi and OCR reads them; its row shows the characters read per page, under the same budgets. The numbers are a baseline, not Vercel's: the scan's pages hold one short block of text, so its OCR time is a lower bound, the DOCX is large in text (about 1.1 million characters) but only about 75 KB on disk, and the child runs a bundle of the parser without the Next.js server runtime. No build or network is needed; CI runs it after the OCR trace check, with a 5-minute step timeout, and uploads the JSON as the `parse-benchmark` artifact.
 
-From `packages/chat-engine`, `bun run test`, `bun run lint`, and `bun run check-types` run the engine's own Vitest suite (`src/**/*.test.ts`), ESLint, and `tsc --noEmit`.
+From `packages/chat-engine`, `bun run test`, `bun run lint`, and `bun run check-types` run the engine's own Vitest suite (`src/**/*.test.ts`), ESLint, and the type check.
 
 From `apps/gateway`:
 
 - `bun run dev` runs the local development server (`src/dev-server.ts`): Bun in watch mode serving the Vercel Function's handler on `127.0.0.1:10000` (`PORT` overrides the port). Configuration comes from the environment; Bun loads `apps/gateway/.env` (start from `.env.example`).
-- `bun run test`, `bun run lint`, and `bun run check-types` run its Vitest suite (`tests/**/*.test.ts`), ESLint, and `tsc --noEmit`. It has no `build` script.
+- `bun run test`, `bun run lint`, and `bun run check-types` run its Vitest suite (`tests/**/*.test.ts`), ESLint, and the type check. It has no `build` script.
 - `bun run build:vercel` type-checks and bundles `src/vercel.ts` for Node into the Vercel Build Output API (`apps/gateway/.vercel/output`, git-ignored). The gateway's Vercel project and CI run it; Turbo's `build` does not. `bun run serve:vercel [port]` then serves that build with Node on `127.0.0.1` (default port 10000).
 - `tests/contract.test.ts` compares the public HTTP API (status codes, headers, JSON bodies, NDJSON events, log entries) with golden fixtures in `tests/fixtures/contract/`. External callers such as the otekin CLI depend on that shape. A failure means a change, often in the engine, altered the API; fix the change, or for an intentional API change review the fixture diff and rerun with `bun run test -u`.
 - `RUN_LIVE_TESTS=1 bun run test tests/live.test.ts` runs the opt-in live smoke test against real providers configured in the environment.
@@ -119,6 +119,8 @@ UI follows `DESIGN.md` at the repository root: the Dala style reference plus a "
 - Keep secrets and generated uploads out of source control. When adding environment variables, check the example file and Turbo's environment configuration.
 
 ## TypeScript
+
+`check-types` runs the native TypeScript 7 compiler, installed at the root as `typescript-native` (an alias of `typescript@7`) and called by its path. The `typescript` package stays at 5.9 because ESLint, `next build` and the gateway's `build:vercel` use it; `bun run check-types:tsc` checks with that version when the two might disagree. TypeScript 7 has no `baseUrl`, so write `paths` relative to the `tsconfig.json`.
 
 The shared Next.js config and the `source-package` preset used by `packages/chat-engine` and `apps/gateway` disable `declaration` and `declarationMap` and use `noEmit`. Keep those settings: declaration generation previously caused TS2742 errors with Bun's symlinked dependencies.
 
