@@ -11,13 +11,14 @@ const maxWorkers = Math.max(1, Math.min(4, os.availableParallelism(), Math.floor
 
 // The suites db/test-integration.sh runs. Without a database they could only skip, after loading most of
 // the app, so an ordinary run leaves them out. Naming one still collects it, and it reports itself skipped.
+// `admission` and `test-worker` stay in: some of their tests need no database.
 const databaseSuites = [
     'lib/server-db.integration.test.ts',
     'lib/auth-identity.integration.test.ts',
     'lib/contract-notes.integration.test.ts',
     'lib/clarify-decisions.integration.test.ts',
     'lib/contract-revisions.integration.test.ts',
-    'lib/chat-runs/*.integration.test.ts',
+    'lib/chat-runs/!(admission|test-worker).integration.test.ts',
     'lib/chat-turns/*.integration.test.ts',
     'lib/python-workspace/*.integration.test.ts',
 ];
