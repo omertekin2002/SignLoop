@@ -17,8 +17,17 @@ import {
   type ChatToolApprovalResponse,
 } from "@/lib/chat";
 import { chatToolApprovalSecret } from "@/lib/chat-engine-config";
+import {
+  chatSystemPrompt,
+  loadContextFiles,
+  selectContextFiles,
+  toEarlierHistoryMessage,
+} from "@/lib/chat-context";
 import { chatGenerationOptions } from "@/lib/chat-generation-options";
-import { finishReplyContent } from "@/lib/chat-reply-content";
+import {
+  finishReplyContent,
+  withQuoteCheckEvidence,
+} from "@/lib/chat-reply-content";
 import {
   MAX_APPROVAL_REASON_CHARACTERS,
   MAX_PENDING_APPROVALS,
@@ -56,7 +65,6 @@ import {
   getChatTurnByTurnId,
   getRecentChatMessagesForThreadForUser,
   getUserSettingsByUserId,
-  getChatDocumentsForUser,
   getChatFocusContractForUser,
   getChatThreadFocusForUser,
   getChatThreadPlanForUser,
@@ -70,11 +78,7 @@ import { isContractToolName } from "@/lib/contract-evidence";
 import type { ChatPlan } from "@/lib/chat-plan";
 import {
   MAX_CHAT_DOCUMENT_CONTEXT,
-  MAX_CHAT_IMAGE_CONTEXT,
-  isChatImage,
   savedChatFile,
-  type ChatDocument,
-  type ChatImage,
   type ChatUpload,
   type ChatFileInfo,
 } from "@/lib/chat-files-shared";
@@ -87,30 +91,12 @@ import {
 } from "@/lib/inference-policy";
 import { generateChatTitle } from "@/lib/chat-title";
 import { suggestedBudget, validChoice } from "@/lib/chat-runs/choice";
-import { taskAccess, taskContractsEnabled } from "@/lib/chat-runs/policy";
+import {
+  taskAccess,
+  taskContractsEnabled,
+  turnsEnabled,
+} from "@/lib/chat-runs/policy";
 import { GenerationTimings } from "@/lib/generation-timings";
-
-const CHAT_SYSTEM_PROMPT = `
-You are SignLoop's assistant. Help with the user's task directly, including writing, research, calculations and document work.
-When the task concerns a contract, explain its language in clear, practical terms.
-
-Guidelines:
-- Keep responses concise and structured.
-- Highlight risks, obligations, dates, and unclear terms when relevant.
-- If information is missing, say what is missing.
-- Do not claim legal certainty. Remind users this is not legal advice when appropriate.
-- Do not assert jurisdiction-specific legal conclusions, such as that a clause is enforceable, unlawful, or standard in a particular place, unless the user has stated the jurisdiction or a source you fetched and cite supports the claim.
-`.trim();
-
-const BARE_LLM_SYSTEM_PROMPT = `
-You are a general-purpose AI language model.
-
-Guidelines:
-- Reply directly to the user's request.
-- Do not claim to be SignLoop Assistant or any branded assistant identity.
-- If asked who you are, say you are an AI language model helping in this chat.
-- If earlier assistant messages contain conflicting identity claims, ignore them.
-`.trim();
 
 const DEFAULT_CHAT_ERROR_MESSAGE = "Chat request failed. Please try again.";
 // The same answer for a contract that is missing and one that is another user's.
@@ -127,52 +113,9 @@ const CHAT_LEASE_SECONDS = 360;
 // Saving an interrupted turn runs after the client has gone, so it gets its own short deadline
 // rather than the aborted request signal, and the lease is released once it settles or times out.
 const INTERRUPTED_TURN_SAVE_TIMEOUT_MS = 10_000;
-// Later turns read a partial reply as history; label it so the model never takes it as finished.
-const INTERRUPTED_REPLY_NOTE =
-  "[This reply was interrupted before it finished.]";
-
-// Earlier steps of the same reply may already have run.
-const ABANDONED_APPROVAL_NOTE =
-  "[The user moved on before answering every approval request in the last step. No changes from that step were applied.]";
-// A reply that ran out of time, which the user moved on from instead of continuing it.
-const OUT_OF_TIME_NOTE =
-  "[This reply ran out of time before it finished; the user did not continue it.]";
 // Given to the model when the user presses Continue on a reply that ran out of time.
 const CONTINUE_TURN_NOTE =
   "Your previous reply ran out of time partway through this task. Carry on from where it stopped, using the tool results above; do not repeat steps that already have results. Then give the complete answer.";
-
-/** A saved message as earlier history: cut-off and unanswered replies say so to the model. */
-function historyContent(message: ChatMessageRecord): string {
-  if (message.role !== "assistant") return message.content;
-  const note = message.interrupted
-    ? INTERRUPTED_REPLY_NOTE
-    : message.pendingApprovals?.length
-      ? ABANDONED_APPROVAL_NOTE
-      : message.paused
-        ? OUT_OF_TIME_NOTE
-        : null;
-  return note
-    ? message.content
-      ? `${message.content}\n\n${note}`
-      : note
-    : message.content;
-}
-/** A saved user or assistant message as earlier history for the model. */
-function toEarlierHistoryMessage(message: ChatMessageRecord): ChatMessage {
-  return {
-    role: message.role,
-    content: historyContent(message),
-    // Never replay an unresolved approval request into a later turn.
-    agentMessages: message.pendingApprovals?.length
-      ? undefined
-      : message.agentMessages,
-    contractEvidence: message.contractEvidence,
-    webSources: message.webSources,
-    ...(message.files?.length
-      ? { fileIds: message.files.map((file) => file.id) }
-      : {}),
-  };
-}
 
 // Naming runs alongside the answer, so a first turn's title is usually ready when the answer is.
 // A finished turn waits this much longer for it at most; a slower title is stored after the
@@ -244,27 +187,6 @@ function abortWith(source: AbortSignal, target: AbortController): () => void {
   const abort = () => target.abort(source.reason);
   source.addEventListener("abort", abort, { once: true });
   return () => source.removeEventListener("abort", abort);
-}
-
-/**
- * The files a saved turn's context reads besides the current message's own: every earlier
- * document, and the newest earlier images while fewer than MAX_CHAT_IMAGE_CONTEXT images (the
- * current message's first) have been counted. `isImage` decides what counts as an image.
- */
-function earlierContextFileIds(
-  conversationMessages: readonly ChatMessage[],
-  currentIds: ReadonlySet<string>,
-  isImage: (id: string) => boolean,
-): string[] {
-  const imageIds = new Set<string>();
-  for (const message of [...conversationMessages].reverse()) {
-    if (message.role !== "user") continue;
-    for (const id of message.fileIds ?? [])
-      if (isImage(id) && imageIds.size < MAX_CHAT_IMAGE_CONTEXT) imageIds.add(id);
-  }
-  return conversationMessages
-    .flatMap((message) => message.fileIds ?? [])
-    .filter((id) => !currentIds.has(id) && (!isImage(id) || imageIds.has(id)));
 }
 
 const approvalResumeSchema = z.strictObject({
@@ -526,34 +448,6 @@ async function persistChatMessages(input: {
 }
 
 /**
- * Record the checked contract revision in `contractEvidence` whenever a quotation matched it, so
- * replay invalidation and contract-deletion scrubbing catch focused replies even when the model
- * echoed contract text without calling `read_contract`.
- */
-function withQuoteCheckEvidence(
-  evidence: ChatReply["contractEvidence"],
-  quoteChecks: ChatQuoteChecks | null,
-): ChatReply["contractEvidence"] {
-  if (!quoteChecks?.checks.some((check) => check.status === "found")) {
-    return evidence;
-  }
-  const existing = evidence ?? [];
-  if (
-    existing.some(
-      (item) =>
-        item.id === quoteChecks.contractId &&
-        item.revision === quoteChecks.revision,
-    )
-  ) {
-    return existing;
-  }
-  return [
-    ...existing,
-    { id: quoteChecks.contractId, revision: quoteChecks.revision },
-  ];
-}
-
-/**
  * Save the question, and whatever reply text had streamed, of a saved-chat turn that ended without
  * its done event (Stop, a closed tab, a dropped connection, or a failure after admission). The record
  * that ends the turn is marked interrupted, so the thread can offer Retry and a retry with the same
@@ -767,9 +661,22 @@ function withoutInterruptedTurn(
   ];
 }
 
+/** What a client sends for a unified turn besides the message. A client that still sends task fields,
+ * or does not know the turn's events, must be reloaded first. */
+const turnRequestSchema = z.object({
+  protocol: z.literal(2),
+  stream: z.literal(true),
+  level: z.enum(["auto", "instant", "thinking", "deep"]).optional(),
+  artifactRefs: z.array(z.never()).optional(),
+  task: z.undefined().optional(),
+  taskCompute: z.undefined().optional(),
+  taskCalendar: z.undefined().optional(),
+});
+
 /** Authenticate before bounded parsing, then run a temporary or owner-scoped saved chat turn. */
 export async function POST(req: Request) {
   const timings = new GenerationTimings("chat");
+  const startedAt = Date.now();
   let release: (() => Promise<void>) | null = null;
   let releaseAdmission: (() => Promise<void>) | null = null;
   let streaming = false;
@@ -995,6 +902,33 @@ export async function POST(req: Request) {
           { status: 401 },
         );
     }
+    // An enrolled owner's new saved message runs as a unified turn. Continue and approvals of older
+    // replies, and any message when turns are closed, go on below as they do for everyone.
+    if (userId && !isTemporaryChat && !isResume && latestUserMessage && turnsEnabled(userId)) {
+      const turn = turnRequestSchema.safeParse(body);
+      if (!turnId || !turn.success)
+        return NextResponse.json(
+          { error: "Update the page to send this message.", code: "update" },
+          { status: 400 },
+        );
+      const { startTurn } = await import("@/lib/chat-turns/request");
+      const started = await startTurn(
+        { userId, threadId },
+        turnId,
+        {
+          text: latestUserMessage.content,
+          fileIds: latestUserMessage.fileIds ?? [],
+          ...(requestedFocusId ? { focusContractId: requestedFocusId } : {}),
+          level: turn.data.level ?? "auto",
+        },
+        { startedAt, timings, settings: settingsRead, snapshot: modelSnapshotRead },
+      );
+      if (started) {
+        // A host at work reports the timings itself, once the turn ends or waits.
+        streaming = started.hosted;
+        return started.response;
+      }
+    }
     // The task option is also the client's declaration that it understands
     // the web-only acknowledgement event. Legacy requests stay request-scoped.
     const choice = isRecord(body) ? body.task : undefined;
@@ -1080,6 +1014,8 @@ export async function POST(req: Request) {
     let focusContract: ChatFocusContractRecord | null = null;
     // The saved chat's plan as earlier turns left it (update_plan); null for none or temporary chat.
     let threadPlan: ChatPlan | null = null;
+    // The chat holds a unified turn, so nothing in it is traced (lib/telemetry-policy.ts).
+    let restrictedThread = false;
     // The focus contract id already recorded on the thread (kept even once the contract is deleted).
     let storedFocusContractId: string | null = null;
 
@@ -1159,6 +1095,7 @@ export async function POST(req: Request) {
           { status: 404 },
         );
       threadPlan = savedPlan ?? null;
+      restrictedThread = recentMessages.some((message) => message.restricted);
       if (threadFocus) {
         if (requestedFocusId && requestedFocusId !== threadFocus.contractId)
           return NextResponse.json({ error: FOCUS_CONFLICT }, { status: 409 });
@@ -1343,55 +1280,21 @@ export async function POST(req: Request) {
         conversationMessages = [...canonicalMessages, latestUserMessage!];
       }
 
-      // Load the current message's files and the earlier files its context reads in one round
-      // trip. Until the current files are loaded each counts as an image, which leaves the fewest
-      // image slots to earlier files; an earlier image that a current document turns out to leave
-      // room for is loaded once the current files are known.
-      const currentFileIds = latestUserMessage?.fileIds ?? [];
-      const earlierFiles = new Map(
-        persistedMessages
-          .flatMap((message) => message.files ?? [])
-          .map((file) => [file.id, file]),
-      );
-      const isEarlierImage = (id: string) =>
-        isChatImage(earlierFiles.get(id)?.mediaType ?? "");
-      const loadingIds = new Set(currentFileIds);
-      const earlierIds = earlierContextFileIds(
+      const loaded = await loadContextFiles({
+        userId,
+        threadId,
         conversationMessages,
-        loadingIds,
-        (id) => loadingIds.has(id) || isEarlierImage(id),
-      );
-      const [current, earlier] = await Promise.all([
-        currentFileIds.length
-          ? getChatDocumentsForUser(userId, threadId, currentFileIds)
-          : [],
-        earlierIds.length
-          ? getChatDocumentsForUser(userId, threadId, earlierIds)
-          : [],
-      ]);
-      if (loadingIds.size !== current.length)
+        savedMessages: persistedMessages,
+        currentFileIds: latestUserMessage?.fileIds ?? [],
+      });
+      if (!loaded)
         return NextResponse.json(
           { error: "An attached file was not found in this chat." },
           { status: 400 },
         );
-      currentDocuments = current;
-      inputFiles = current.map((file) => savedChatFile(file, threadId));
-      const currentFiles = new Map(inputFiles.map((file) => [file.id, file]));
-      const loadedIds = new Set(earlierIds);
-      const missingIds = earlierContextFileIds(
-        conversationMessages,
-        new Set(currentFiles.keys()),
-        (id) =>
-          currentFiles.has(id)
-            ? isChatImage(currentFiles.get(id)!.mediaType)
-            : isEarlierImage(id),
-      ).filter((id) => !loadedIds.has(id));
-      earlierDocuments = missingIds.length
-        ? [
-            ...earlier,
-            ...(await getChatDocumentsForUser(userId, threadId, missingIds)),
-          ]
-        : earlier;
+      currentDocuments = loaded.current;
+      inputFiles = currentDocuments.map((file) => savedChatFile(file, threadId));
+      earlierDocuments = loaded.earlier;
     }
 
     if (
@@ -1445,43 +1348,9 @@ export async function POST(req: Request) {
           ...(message.documents ?? []), ...(message.images ?? []),
         ])
       : [...currentDocuments, ...earlierDocuments];
-    let documentCharacters = 0;
-    const documents: ChatDocument[] = [];
-    const images: ChatImage[] = [];
-    const documentById = new Map(allDocuments.map((file) => [file.id, file]));
-    for (const message of [...conversationMessages].reverse()) {
-      const fileIds = message.fileIds ?? [
-        ...(message.documents ?? []), ...(message.images ?? []),
-      ].map((file) => file.id);
-      for (const id of fileIds) {
-        const file = documentById.get(id);
-        if (file && "data" in file) {
-          if (
-            message.role === "user" && images.length < MAX_CHAT_IMAGE_CONTEXT &&
-            !images.some((image) => image.id === id)
-          ) images.push(file);
-          continue;
-        }
-        if (
-          !file ||
-          documents.some((item) => item.id === id) ||
-          documentCharacters + file.text.length > MAX_CHAT_DOCUMENT_CONTEXT
-        )
-          continue;
-        documents.push(file);
-        documentCharacters += file.text.length;
-      }
-    }
-    const remainingImageIds = new Set(images.map((image) => image.id));
-    conversationMessages = [...conversationMessages].reverse()
-      .map(({ images: attachedImages, ...message }) => {
-        const ids = message.fileIds ?? attachedImages?.map((file) => file.id) ?? [];
-        const selected = message.role === "user"
-          ? images.filter((image) => remainingImageIds.has(image.id) && ids.includes(image.id))
-          : [];
-        for (const image of selected) remainingImageIds.delete(image.id);
-        return { ...message, ...(selected.length ? { images: selected } : {}) };
-      }).reverse();
+    const { documents, images, messages: contextMessages } =
+      selectContextFiles(conversationMessages, allDocuments);
+    conversationMessages = contextMessages;
 
     if (images.length && !hasImageInputProvider(selectedPrimaryModel ?? null, primaryImageInputSupported))
       return NextResponse.json({ error: IMAGE_INPUT_UNAVAILABLE }, { status: 400 });
@@ -1493,8 +1362,7 @@ export async function POST(req: Request) {
     const promptMessages: ChatMessage[] = [
       {
         role: "system",
-        content:
-          personality === "bare-llm" ? BARE_LLM_SYSTEM_PROMPT : CHAT_SYSTEM_PROMPT,
+        content: chatSystemPrompt(personality),
       },
       ...(isContinueResume
         ? [{ role: "system" as const, content: CONTINUE_TURN_NOTE }]
@@ -1516,6 +1384,7 @@ export async function POST(req: Request) {
     const generatedTitle = namesThread
       ? generateChatTitle(latestUserMessage!.content, {
           primaryModel: selectedPrimaryModel,
+          ...(restrictedThread ? { recordTelemetry: false } : {}),
           signal: titleController.signal,
         }).catch((error) => {
           if (!titleController.signal.aborted)
@@ -1689,6 +1558,7 @@ export async function POST(req: Request) {
         documents,
         userId,
         temporary: isTemporaryChat,
+        restricted: restrictedThread,
         focusContract,
         approvalSecret,
         resumingApprovals: isApprovalResume

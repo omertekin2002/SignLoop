@@ -19,7 +19,11 @@ const {
   acceptRun,
   getRunSnapshot,
   dispatchTask,
+  acceptTurn,
+  generateTurnSegmentStream,
 } = vi.hoisted(() => ({
+  acceptTurn: vi.fn(),
+  generateTurnSegmentStream: vi.fn(),
   auth: vi.fn(),
   claimGenerationOperation: vi.fn(),
   admitChat: vi.fn(),
@@ -59,7 +63,7 @@ vi.mock("@/lib/server-db", () => ({
   getChatFocusContractForUser: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("@/lib/chat-title", () => ({ generateChatTitle }));
-vi.mock("@/lib/chat", () => ({ generateChatReply, generateChatReplyStream, hasImageInputProvider }));
+vi.mock("@/lib/chat", () => ({ generateChatReply, generateChatReplyStream, generateTurnSegmentStream, hasImageInputProvider }));
 vi.mock("@/lib/model-settings", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./model-settings")>()),
   getModelAvailabilitySnapshot,
@@ -73,10 +77,35 @@ vi.mock("@/lib/telemetry", () => ({
   flushTelemetry: vi.fn(),
 }));
 // Only the routing-selection cases reach a task start; nothing here may touch the database.
-vi.mock("@/lib/chat-runs/store", () => ({
+vi.mock("@/lib/chat-runs/store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./chat-runs/store")>()),
   acceptRun,
   getRunSnapshot,
   RunError: class RunError extends Error {},
+}));
+// Only the latency comparison runs a unified turn here; its storage answers at once, as the
+// request-bound reply's does. lib/chat-turns/*.integration.test.ts use real SQL.
+vi.mock("@/lib/chat-turns/accept", () => ({ acceptTurn }));
+vi.mock("@/lib/chat-turns/context", () => ({
+  loadTurnContext: async () => ({
+    messages: [{ role: "user", content: "Write a haiku." }],
+    documents: [],
+    setup: { personality: "default", primaryModel: null, imageInput: false, images: false, plan: null, focus: null, privateThread: false },
+  }),
+}));
+vi.mock("@/lib/chat-turns/lease", () => {
+  let seq = 1;
+  return {
+    appendTurnEvents: async () => ++seq,
+    checkpointTurn: async () => ++seq,
+    isLeaseCurrent: async () => true,
+    renewTurn: async () => true,
+    TurnContractError: class extends Error {},
+  };
+});
+vi.mock("@/lib/chat-turns/settle", () => ({
+  settleTurn: async () => ({ message: { id: "reply" }, seq: 99 }),
+  pruneTurnEvents: async () => {},
 }));
 vi.mock("@/lib/chat-runs/dispatch", () => ({ dispatchTask }));
 
@@ -439,6 +468,54 @@ describe.each([false, true])("automatic chat titles (stream=%s)", (stream) => {
       // Automatic routing may add the local rule to a short turn and nothing that costs time:
       // the median of the paired differences (auto − legacy) stays within 2 ms.
       expect(difference).toBeLessThanOrEqual(2);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }, 60_000);
+
+  if (stream) it("shows a unified turn's first words within 50 ms of a quick reply's", async () => {
+    vi.stubEnv("CHAT_TASK_WORKERS", "1");
+    vi.stubEnv("CHAT_TASK_OWNER_IDS", "owner");
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    getChatTurnByTurnId.mockResolvedValue(null);
+    acceptTurn.mockImplementation(async (owner, turnId, submission) => ({
+      kind: "accepted",
+      lease: { ...owner, id: "run", turnId, generation: 1, segment: 1, slot: "slot" },
+      input: { text: submission.text, files: [], level: "auto" },
+      level: "instant", startedAt: new Date(), provisionalTitle: null, quota: quota(1),
+      userMessage: { id: "question", threadId, role: "user", content: submission.text, position: 1, createdAt: "", model: null, provider: null },
+    }));
+    generateTurnSegmentStream.mockImplementation(async function* (_messages, _options, segment) {
+      yield { type: "delta", text: reply.message };
+      await segment.onStepEnd({
+        step: 0, repair: false, messages: [{ role: "assistant", content: reply.message }], text: reply.message,
+        finishReason: "stop", toolCalls: 0, pendingApprovals: [], usage: {}, provider: "test", model: "test",
+        state: { webSearch: null, readSources: [], figureEvidence: [], contractEvidence: [], freshResearch: false },
+      });
+      yield { type: "done", reply };
+    });
+    try {
+      const PAIRS = 50;
+      const times: number[][] = [[], []];
+      for (let pair = 0; pair < PAIRS + 2; pair++)
+        for (const turn of pair % 2 ? [0, 1] : [1, 0]) {
+          vi.stubEnv("CHAT_TASK_TURNS", String(turn));
+          const req = request({ turnId: crypto.randomUUID(), protocol: turn ? 2 : undefined });
+          const started = performance.now();
+          const reader = (await POST(req)).body!.pipeThrough(new TextDecoderStream()).getReader();
+          let text = "";
+          while (!text.includes('"type":"delta"')) text += (await reader.read()).value ?? "";
+          if (pair > 1) times[turn]!.push(performance.now() - started);
+          for (let end = false; !end; ) {
+            const { done, value } = await reader.read();
+            end = done;
+            text += value ?? "";
+          }
+          expect(text).toContain(turn ? '"messageId":"reply"' : '"mode":"chat"');
+        }
+      expect(generateTurnSegmentStream).toHaveBeenCalledTimes(PAIRS + 2);
+      const median = (list: number[]) => [...list].sort((a, b) => a - b)[list.length >> 1]!;
+      expect(median(times[1]!) - median(times[0]!)).toBeLessThanOrEqual(50);
     } finally {
       vi.unstubAllEnvs();
     }

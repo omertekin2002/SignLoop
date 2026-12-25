@@ -306,7 +306,7 @@ database("unified turns under the saved-task code", () => {
     expect(await acceptRun(o, randomUUID(), input)).toHaveProperty("id");
   });
 
-  it("exports the account without listing a turn as a task", async () => {
+  it("exports a turn as a turn, never as a task", async () => {
     const o = await owner();
     const run = await seedTurn(db(), o.threadId, "completed");
     await insertRow(db(), "chat_messages", {
@@ -317,6 +317,7 @@ database("unified turns under the saved-task code", () => {
     const data = await getAccountExportForUser(o.userId);
     expect(data.chatRuns).toEqual([]);
     expect(data.chatMessages).toHaveLength(1);
-    expect(JSON.stringify(data)).not.toContain(run.id);
+    expect(data.chatTurns).toMatchObject([{ id: run.id, status: "completed" }]);
+    expect(JSON.stringify({ ...data, chatTurns: [] })).not.toContain(run.id);
   });
 });

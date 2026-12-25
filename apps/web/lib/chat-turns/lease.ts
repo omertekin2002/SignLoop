@@ -1,0 +1,331 @@
+import { randomUUID } from "node:crypto";
+import { sql, type VercelPoolClient } from "@vercel/postgres";
+import type { GeneratedChatFile } from "@/lib/chat-file-generation";
+import type { TurnEventBody } from "@/lib/chat-turn-events";
+import {
+  currentIdentity,
+  enterWorkerScope,
+  isWorkerFenced,
+} from "@/lib/chat-runs/runtime-fence";
+import { runTransaction } from "@/lib/chat-runs/store";
+import { isFinished } from "@/lib/chat-runs/types";
+import {
+  admissionLimits,
+  type AdmissionRejection,
+} from "@/lib/inference-policy";
+import { ensureSchema } from "@/lib/server-db";
+import type { StoredBody } from "./bodies";
+import { rewindTo } from "./fold";
+import { INLINE_HOST, TURN_ADMISSION, TURN_LEASE } from "./limits";
+import { lockTurn } from "./store";
+import {
+  TurnError,
+  TurnFencedError,
+  type TurnLease,
+  type TurnRow,
+  type TurnWork,
+} from "./types";
+
+// Who may advance a turn. A host writes only under its own generation, while its lease has not run
+// out and the turn has not ended, so a host that was stopped, replaced or cut off changes nothing.
+
+/** `$1` is the run and `$2` the generation. A request host has no Workflow run to match. */
+const HELD = `r.id=$1 AND r.lease_generation=$2 AND r.host='request' AND r.lease_until>clock_timestamp()
+  AND r.completed_at IS NULL AND r.runtime_version>=4`;
+const RENEW = `lease_until=clock_timestamp()+${TURN_LEASE.seconds}*interval '1 second',
+  recover_at=clock_timestamp()+${TURN_LEASE.seconds + TURN_LEASE.graceSeconds}*interval '1 second'`;
+/** Saves events numbered after the run's counter, which the same statement has just raised. */
+const INSERT_EVENTS = (count: string, events: string) => `INSERT INTO chat_turn_events(run_id,seq,generation,kind,body)
+  SELECT saved.id, saved.event_seq-${count}::integer+x.ord, saved.lease_generation, x.body->>'type', x.body
+  FROM saved, jsonb_array_elements(${events}::jsonb) WITH ORDINALITY AS x(body,ord)`;
+
+export async function appendTurnEvents(
+  lease: TurnLease,
+  events: readonly TurnEventBody[],
+): Promise<number> {
+  const { rows } = await sql.query<{ seq: number }>(
+    `WITH saved AS (UPDATE chat_runs r SET event_seq=event_seq+$3::integer WHERE ${HELD}
+       RETURNING r.id, r.event_seq, r.lease_generation),
+     events AS (${INSERT_EVENTS("$3", "$4")})
+     SELECT event_seq AS seq FROM saved`,
+    [lease.id, lease.generation, events.length, JSON.stringify(events)],
+  );
+  if (!rows[0]) throw new TurnFencedError();
+  return rows[0].seq;
+}
+
+/** Save events in the caller's transaction, which holds the run's lock. */
+export async function appendLocked(
+  db: VercelPoolClient,
+  runId: string,
+  events: readonly TurnEventBody[],
+): Promise<number> {
+  const { rows } = await db.query<{ seq: number }>(
+    `WITH saved AS (UPDATE chat_runs SET event_seq=event_seq+$2::integer WHERE id=$1
+       RETURNING id, event_seq, lease_generation),
+     events AS (${INSERT_EVENTS("$2", "$3")})
+     SELECT event_seq AS seq FROM saved`,
+    [runId, events.length, JSON.stringify(events)],
+  );
+  return rows[0]!.seq;
+}
+
+export type CheckpointWrite = {
+  work: TurnWork;
+  events: readonly TurnEventBody[];
+  bodies: readonly StoredBody[];
+  files: readonly GeneratedChatFile[];
+  images: readonly { id: string; base64: string }[];
+};
+
+/** A contract this turn read was deleted while it worked. */
+export class TurnContractError extends Error {
+  constructor() {
+    super("A contract this turn read no longer exists");
+    this.name = "TurnContractError";
+  }
+}
+
+/**
+ * Save a finished step: its events, results, files and the checkpoint that names them, all or
+ * nothing, and renew the lease. The checkpoint records the sequence number its events reached.
+ */
+export async function checkpointTurn(
+  lease: TurnLease,
+  write: CheckpointWrite,
+): Promise<number> {
+  const { work, events, bodies, files, images } = write;
+  const save = async (db: Pick<VercelPoolClient, "query">) => {
+    const { rows } = await db.query<{ seq: number }>(
+      `WITH saved AS (UPDATE chat_runs r SET previous_work=work_json, event_seq=event_seq+$3::integer,
+           work_json=jsonb_set($5::jsonb,'{checkpoint,throughSeq}',to_jsonb(event_seq+$3::integer)), ${RENEW}
+         WHERE ${HELD} RETURNING r.id, r.event_seq, r.lease_generation),
+       bodies AS (INSERT INTO chat_turn_bodies(run_id,body,digest)
+         SELECT saved.id, b.body, b.digest FROM saved, jsonb_to_recordset($6::jsonb) AS b(body text,digest text)
+         ON CONFLICT (run_id,digest) DO NOTHING),
+       events AS (${INSERT_EVENTS("$3", "$4")})
+       SELECT event_seq AS seq FROM saved`,
+      [
+        lease.id,
+        lease.generation,
+        events.length,
+        JSON.stringify(events),
+        JSON.stringify(work),
+        JSON.stringify(bodies),
+      ],
+    );
+    if (!rows[0]) throw new TurnFencedError();
+    return rows[0].seq;
+  };
+  if (!work.contracts.length && !files.length && !images.length)
+    return save(sql);
+  return runTransaction(async (db) => {
+    // Contract deletion holds this row for update, so it either sees these contract ids on the run,
+    // or has already removed the contract the next statement looks for.
+    await db.query("SELECT id FROM application_users WHERE id=$1 FOR SHARE", [
+      lease.userId,
+    ]);
+    if (work.contracts.length) {
+      const { rows } = await db.query<{ n: number }>(
+        "SELECT count(*)::integer AS n FROM contracts WHERE user_id=$1 AND id=ANY($2::uuid[])",
+        [lease.userId, work.contracts],
+      );
+      if (rows[0]!.n !== work.contracts.length) throw new TurnContractError();
+    }
+    const seq = await save(db);
+    for (const image of images)
+      await db.query(
+        "INSERT INTO chat_attachments(id,thread_id,image_data) VALUES ($1,$2,decode($3,'base64'))",
+        [image.id, lease.threadId, image.base64],
+      );
+    for (const file of files)
+      await db.query(
+        "INSERT INTO chat_files(id,thread_id,filename,media_type,file_data,text_content) VALUES ($1,$2,$3,$4,decode($5,'base64'),$6)",
+        [file.id, lease.threadId, file.name, file.mediaType, file.data, file.text],
+      );
+    return seq;
+  });
+}
+
+export async function isLeaseCurrent(lease: TurnLease): Promise<boolean> {
+  await ensureSchema();
+  const { rowCount } = await sql.query(
+    `SELECT 1 FROM chat_runs r WHERE ${HELD}`,
+    [lease.id, lease.generation],
+  );
+  return Boolean(rowCount);
+}
+
+/** False once the lease is lost. A lease that ran out is never revived. */
+export async function renewTurn(lease: TurnLease): Promise<boolean> {
+  const { rowCount } = await sql.query(
+    `UPDATE chat_runs r SET ${RENEW} WHERE ${HELD}`,
+    [lease.id, lease.generation],
+  );
+  return Boolean(rowCount);
+}
+
+export async function closeAttempt(
+  db: VercelPoolClient,
+  run: Pick<TurnRow, "id" | "generation" | "slot">,
+  outcome: "saved" | "failed" | "uncertain" | "cancelled",
+  charged: object = {},
+) {
+  await db.query(
+    `UPDATE chat_run_attempts SET outcome=$3,charged=$4,finished_at=clock_timestamp()
+     WHERE run_id=$1 AND generation=$2 AND outcome IS NULL`,
+    [run.id, run.generation, outcome, JSON.stringify(charged)],
+  );
+  if (run.slot)
+    await db.query(
+      "DELETE FROM chat_admissions WHERE token=$1 AND slot_kind='turn'",
+      [run.slot],
+    );
+}
+
+const holds = (row: TurnRow, lease: TurnLease) =>
+  row.leaseLive && row.generation === lease.generation && !isFinished(row.status);
+
+/** Lock a turn for its host's last write. */
+export async function lockHeldTurn(db: VercelPoolClient, lease: TurnLease) {
+  const row = await lockTurn(db, lease);
+  if (!holds(row, lease)) throw new TurnFencedError();
+  return row;
+}
+
+/**
+ * Stop working on a turn without ending it. Its clock stops, its slot is free, and it stays until
+ * its owner continues or stops it.
+ */
+export async function parkTurn(
+  lease: TurnLease,
+  work: TurnWork,
+  events: readonly TurnEventBody[],
+): Promise<number> {
+  return runTransaction(async (db) => {
+    const row = await lockHeldTurn(db, lease);
+    await closeAttempt(db, row, "saved", work.usage);
+    await db.query(
+      `UPDATE chat_runs SET status='waiting',wait_reason='handoff_off',frozen_at=clock_timestamp(),
+         next_wake_at='infinity',recover_at='infinity',lease_until=NULL,slot_token=NULL,
+         work_json=$2,state_version=state_version+1,last_message='Waiting to continue' WHERE id=$1`,
+      [row.id, JSON.stringify(work)],
+    );
+    return appendLocked(db, row.id, [
+      ...events,
+      { type: "status", status: "waiting", label: "Waiting to continue" },
+    ]);
+  });
+}
+
+/** Hold one of the shared slots for a host. Call last but one in a transaction (the admission lock). */
+export async function claimTurnSlot(
+  db: VercelPoolClient,
+  userId: string,
+  token: string,
+): Promise<AdmissionRejection | null> {
+  const limits = admissionLimits(userId);
+  const { rows } = await db.query<{
+    admitted: boolean;
+    now: number;
+    ownFreesAt: number | null;
+    anyFreesAt: number | null;
+    own: number;
+  }>(
+    `SELECT admitted, own, db_now AS now, own_slot_frees_at AS "ownFreesAt", any_slot_frees_at AS "anyFreesAt"
+     FROM claim_chat_turn_slot($1::text,$2::uuid,$3::integer,false,$4::integer,$5::integer,$6::integer)`,
+    [
+      limits.principal,
+      token,
+      INLINE_HOST.slotSeconds,
+      TURN_ADMISSION.accountSlots,
+      limits.globalConcurrency,
+      TURN_ADMISSION.backgroundSlots,
+    ],
+  );
+  const slot = rows[0]!;
+  if (slot.admitted) return null;
+  // Slots are usually freed long before they expire, so ask the client to try again soon.
+  const freesAt =
+    (slot.own >= TURN_ADMISSION.accountSlots
+      ? slot.ownFreesAt
+      : slot.anyFreesAt) ?? slot.now;
+  const retryAfter = Math.min(30, Math.max(5, Math.ceil(freesAt - slot.now)));
+  return {
+    reason: "busy",
+    retryAfter,
+    resetAt: new Date((slot.now + retryAfter) * 1000).toISOString(),
+  };
+}
+
+/** Insert the attempt that owns a new generation; the fence refuses a worker the controls stop. */
+export async function openAttempt(
+  db: VercelPoolClient,
+  runId: string,
+  generation: number,
+) {
+  await db
+    .query(
+      `INSERT INTO chat_run_attempts(run_id,generation,operation,reservation) VALUES ($1,$2,'segment','{}')`,
+      [runId, generation],
+    )
+    .catch((error: unknown) => {
+      throw isWorkerFenced(error) ? new TurnError("closed") : error;
+    });
+}
+
+/**
+ * Take over a turn that waits, or whose host was lost, for a new request. The caller holds its lock
+ * and has checked that it may run. Work done after the last checkpoint is dropped: its events stay,
+ * followed by a rewind, and its tool calls stay counted, because they may have been made.
+ */
+export async function claimTurn(
+  db: VercelPoolClient,
+  row: TurnRow,
+  work: TurnWork,
+): Promise<TurnLease> {
+  const identity = currentIdentity();
+  await enterWorkerScope(db, identity);
+  await closeAttempt(db, row, "uncertain");
+  const generation = row.generation + 1;
+  const segment = row.segment + 1;
+  const slot = randomUUID();
+  await db.query(
+    `UPDATE chat_runs SET status='working',wait_reason=NULL,
+       deadline_at=deadline_at+(clock_timestamp()-coalesce(frozen_at,least(lease_until,clock_timestamp()),clock_timestamp())),
+       frozen_at=NULL,segment=$2,lease_generation=$3,slot_token=$4,next_wake_at=clock_timestamp(),${RENEW},
+       work_json=$5,state_version=state_version+1,last_message='Working' WHERE id=$1`,
+    [row.id, segment, generation, slot, JSON.stringify(work)],
+  );
+  await openAttempt(db, row.id, generation);
+  await appendLocked(db, row.id, [
+    rewindTo(work.checkpoint),
+    { type: "host", host: "request", segment },
+    { type: "status", status: "working", label: "Working" },
+  ]);
+  const refused = await claimTurnSlot(db, row.userId, slot);
+  if (refused) throw new TurnError("busy", refused);
+  return {
+    id: row.id,
+    turnId: row.turnId,
+    userId: row.userId,
+    threadId: row.threadId,
+    generation,
+    segment,
+    slot,
+    identity,
+  };
+}
+
+/** Calls made after the last checkpoint: they may have reached their service, so they are spent. */
+export async function uncertainCalls(
+  db: VercelPoolClient,
+  row: TurnRow,
+): Promise<Record<string, number>> {
+  const { rows } = await db.query<{ tool: string; n: number }>(
+    `SELECT body#>>'{activity,tool}' AS tool, count(DISTINCT body#>>'{activity,id}')::integer AS n
+     FROM chat_turn_events WHERE run_id=$1 AND kind='tool' AND seq>$2 GROUP BY 1`,
+    [row.id, row.work.checkpoint?.throughSeq ?? 0],
+  );
+  return Object.fromEntries(rows.map(({ tool, n }) => [tool, n]));
+}

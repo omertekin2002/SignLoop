@@ -331,6 +331,7 @@ Ask for a PDF, TXT, or DOCX download and the model can call `create_file`. Repli
 - `CHAT_TASK_LONG_JOBS=1` (needs `CHAT_TASK_COMPUTE`) lets a program run for 13 to 240 seconds. The task submits it, checks on it without calling a model, and collects the result once. **Stop** and **Change direction** cancel it.
 - `CHAT_TASK_BROWSER_SESSIONS=1` (needs `CHAT_TASK_BROWSER`) lets a task open any public page, follow links and use visible controls over several steps, read-only. SignLoop's server fetches the pages without cookies or sign-in, and an offline sandbox replays them. The browser never types, signs in, submits forms or downloads files. The task card lists the steps taken and offers each screenshot.
 - `CHAT_TASK_ESCALATION=1` (needs `CHAT_TASK_STARTS`) adds **Continue in background** to a saved reply that paused for time. The task continues from the reply's saved steps under the same request charge and replaces the reply when it ends.
+- `CHAT_TASK_TURNS=1` (needs `CHAT_TASK_WORKERS` and an enrolled owner) runs each saved message as one durable turn. Leave it off: the chat page cannot follow such a turn yet ([plan](docs/unified-agent-chat-plan.md), phase 4).
 - `CHAT_TASK_PARTIAL_DELIVERY=1` lets a task deliver the verified part of its work with a "Not done" list, or a fully checked result whose time ran out. Without it such a task ends without delivering files.
 - `CHAT_TASK_PARALLEL_READS` and `CHAT_TASK_SPECIALISTS` are described in the [validation record](docs/agent-loop-validation.md#phase-e-step-12--parallel-reads-and-research-specialists).
 

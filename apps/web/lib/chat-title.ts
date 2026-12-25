@@ -11,7 +11,12 @@ export const CHAT_TITLE_MAX_OUTPUT_TOKENS = 2048;
 /** Use the regular chat pipeline, including model routing and stream-opening fallbacks. */
 export async function generateChatTitle(
   firstMessage: string,
-  options: { primaryModel?: string | null; signal: AbortSignal },
+  options: {
+    primaryModel?: string | null;
+    signal: AbortSignal;
+    /** False for a chat whose content is never traced. */
+    recordTelemetry?: boolean;
+  },
 ): Promise<string> {
   const deadline = new AbortController();
   const signal = AbortSignal.any([options.signal, deadline.signal]);
@@ -42,6 +47,7 @@ Never use generic titles such as "New chat" or "Untitled".`,
         ],
         {
           primaryModel: options.primaryModel,
+          ...(options.recordTelemetry === false ? { recordTelemetry: false } : {}),
           signal,
           maxOutputTokens: CHAT_TITLE_MAX_OUTPUT_TOKENS,
           // No research, contract, or image tools are enabled for naming a conversation.

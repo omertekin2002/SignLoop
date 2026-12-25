@@ -515,6 +515,19 @@ describe("answering an approval request", () => {
     expect(releaseLease).toHaveBeenCalledOnce();
   });
 
+  it("is still answered this way for an owner whose new messages run as unified turns", async () => {
+    vi.stubEnv("CHAT_TASK_WORKERS", "1");
+    vi.stubEnv("CHAT_TASK_OWNER_IDS", "owner");
+    vi.stubEnv("CHAT_TASK_TURNS", "1");
+    try {
+      const streamed = await events(await POST(approvalRequest({ approvalId, approved: true })));
+      expect(streamed.at(-1)).toMatchObject({ type: "done", message: resumedReply.message, persisted: true });
+      expect(generateChatReplyStream.mock.calls[0]![1]).toMatchObject({ enableContractWrites: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("passes a denial and its reason to the model", async () => {
     await events(
       await POST(approvalRequest({ approvalId, approved: false, reason: "Not yet." })),

@@ -1,0 +1,120 @@
+import { sql } from "@vercel/postgres";
+import type { ChatDocument } from "@/lib/chat-files-shared";
+import type { ChatMessage } from "@/lib/chat";
+import {
+  chatSystemPrompt,
+  loadContextFiles,
+  selectContextFiles,
+  toEarlierHistoryMessage,
+} from "@/lib/chat-context";
+import {
+  boundCanonicalChatHistory,
+  MAX_CHAT_MESSAGES,
+} from "@/lib/chat-history-bounds";
+import {
+  getChatThreadFocusForUser,
+  getChatThreadPlanForUser,
+  getRecentChatMessagesForThreadForUser,
+} from "@/lib/server-db";
+import { TURN_NOTE } from "./note";
+import type { TurnInput, TurnOwner, TurnSetup } from "./types";
+
+// What a turn's model calls start from: the instructions, the chat before the question, and the
+// question. The chat cannot change while the turn is live, so every segment reads the same.
+
+export type TurnContext = {
+  messages: ChatMessage[];
+  documents: ChatDocument[];
+  setup: TurnSetup;
+};
+
+/** Settings and models as the request found them; a resumed turn keeps its first segment's. */
+export type TurnSettings = Pick<
+  TurnSetup,
+  "personality" | "primaryModel" | "imageInput" | "images"
+>;
+
+/** Whether an uploaded file or a contract has reached this chat, the question included. */
+async function isPrivateThread(owner: TurnOwner): Promise<boolean> {
+  const { rowCount } = await sql.query(
+    `SELECT 1 FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id
+     WHERE t.id=$1 AND t.user_id=$2 AND (
+       m.metadata_json->>'contractEvidenceInvalid'='true' OR m.metadata_json ? 'focusContractId'
+       OR coalesce(m.metadata_json->'contractEvidence','[]'::jsonb) NOT IN ('[]'::jsonb,'null'::jsonb)
+       OR (m.role='user' AND coalesce(m.metadata_json->'files','[]'::jsonb) NOT IN ('[]'::jsonb,'null'::jsonb)))
+     LIMIT 1`,
+    [owner.threadId, owner.userId],
+  );
+  return Boolean(rowCount);
+}
+
+async function newSetup(
+  owner: TurnOwner,
+  settings: TurnSettings,
+): Promise<TurnSetup> {
+  const [focus, plan, privateThread] = await Promise.all([
+    getChatThreadFocusForUser(owner.userId, owner.threadId),
+    getChatThreadPlanForUser(owner.userId, owner.threadId),
+    isPrivateThread(owner),
+  ]);
+  return {
+    ...settings,
+    focus: focus?.contract ?? null,
+    plan: plan ?? null,
+    privateThread,
+  };
+}
+
+export async function loadTurnContext(
+  owner: TurnOwner,
+  turn: { userMessageId: string; input: TurnInput },
+  source: { setup: TurnSetup } | { settings: TurnSettings },
+): Promise<TurnContext> {
+  const [saved, setup] = await Promise.all([
+    getRecentChatMessagesForThreadForUser(
+      owner.userId,
+      owner.threadId,
+      MAX_CHAT_MESSAGES,
+    ),
+    "setup" in source ? source.setup : newSetup(owner, source.settings),
+  ]);
+  const at = saved?.findIndex((message) => message.id === turn.userMessageId) ?? -1;
+  if (!saved || at < 0) throw new Error("The turn's question is missing");
+  const earlier = saved.slice(0, at);
+  const question: ChatMessage = {
+    role: "user",
+    content: turn.input.text,
+    ...(turn.input.files.length
+      ? { fileIds: turn.input.files.map((file) => file.id) }
+      : {}),
+  };
+  const conversation = [
+    ...boundCanonicalChatHistory(
+      earlier.map(toEarlierHistoryMessage),
+      question.content.length,
+    ),
+    question,
+  ];
+  const files = await loadContextFiles({
+    ...owner,
+    conversationMessages: conversation,
+    savedMessages: earlier,
+    currentFileIds: question.fileIds ?? [],
+  });
+  if (!files) throw new Error("A file of the turn is missing");
+  const { documents, messages } = selectContextFiles(conversation, [
+    ...files.current,
+    ...files.earlier,
+  ]);
+  return {
+    messages: [
+      {
+        role: "system",
+        content: `${chatSystemPrompt(setup.personality)}\n\n${TURN_NOTE}`,
+      },
+      ...messages,
+    ],
+    documents,
+    setup,
+  };
+}

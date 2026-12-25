@@ -1,4 +1,6 @@
 import { CITATION_MARKER } from "./chat-runs/replay-policy";
+import { LIVE_TURN_SQL, parseLiveTurn } from "./chat-turns/live";
+import type { EffortEntry, LiveTurn, SettledTurn } from "./chat-turn-events";
 import { MAX_SCREENSHOT, validScreenshot } from "./chat-runs/browser/png";
 import {
   analysisCoverageOf,
@@ -662,6 +664,10 @@ export type ChatMessageRecord = {
   quoteChecks?: ChatQuoteChecks;
   /** Pending owner-approval tool requests when an assistant turn paused before finishing. */
   pendingApprovals?: PendingToolApproval[];
+  /** What a unified turn left on its reply (lib/chat-turns/settle.ts). */
+  turn?: SettledTurn;
+  /** The chat holds a unified turn: model calls that replay this message are never traced. */
+  restricted?: true;
   /** Set on an assistant reply that ran out of time partway; Continue resumes it in place. */
   paused?: "out_of_time";
   /**
@@ -685,6 +691,8 @@ export type ChatThreadSummaryRecord = {
 
 export type ChatThreadDetailRecord = {
   activeRun?: { id: string; turnId: string };
+  /** The unified turn at work or waiting in this chat, as of this read. */
+  liveTurn?: LiveTurn;
   id: string;
   userId: string;
   title: string;
@@ -3190,6 +3198,10 @@ const SCRUB_DELETED_CONTRACT_REPLAY = `
       WHERE lower(btrim(ref.v #>> '{}')) = ANY($2::text[])
     )`;
 
+// A run `r` that is about one of the contracts in $2, or a unified turn that read one in any chat.
+const RUN_READ_CONTRACT = `(r.focus_json->>'contractId'=ANY($2::text[])
+  OR (r.runtime_version>=4 AND r.work_json->'contracts' ?| $2::text[]))`;
+
 /**
  * Run `deleteOwned` and scrub the owner's saved chat turns that read any contract it deleted, in
  * one transaction: a failed scrub keeps everything, including the deleted rows.
@@ -3217,17 +3229,21 @@ async function deleteOwnedAndScrubChatReplay(
       // chat policy. The file triggers reclaim unreferenced objects.
       const affected = await client.query<{id:string}>(
         `SELECT t.id FROM chat_threads t WHERE t.user_id=$1 AND EXISTS (
-          SELECT 1 FROM chat_runs r WHERE r.thread_id=t.id
-            AND r.focus_json->>'contractId'=ANY($2::text[])
+          SELECT 1 FROM chat_runs r WHERE r.thread_id=t.id AND ${RUN_READ_CONTRACT}
         ) ORDER BY t.id FOR UPDATE`,[userId,contractIds]);
       if (affected.rowCount) {
         const threads=affected.rows.map(t=>t.id);
+        // A unified turn's question is already in the chat. Without its run nothing will answer it.
+        await client.query(
+          `UPDATE chat_messages m SET metadata_json=coalesce(m.metadata_json,'{}'::jsonb) || '{"interrupted":true,"interruptedReason":"error"}'::jsonb
+           FROM chat_runs r WHERE r.thread_id=ANY($1::uuid[]) AND ${RUN_READ_CONTRACT}
+             AND r.runtime_version>=4 AND r.completed_at IS NULL AND m.id=r.user_message_id AND m.thread_id=r.thread_id`,[threads,contractIds]);
         await client.query(
           `DELETE FROM chat_admissions WHERE slot_kind IN ('task','turn') AND token IN (
-             SELECT slot_token FROM chat_runs WHERE thread_id=ANY($1::uuid[])
-               AND focus_json->>'contractId'=ANY($2::text[]) AND slot_token IS NOT NULL)`,[threads,contractIds]);
+             SELECT r.slot_token FROM chat_runs r WHERE r.thread_id=ANY($1::uuid[])
+               AND ${RUN_READ_CONTRACT} AND r.slot_token IS NOT NULL)`,[threads,contractIds]);
         await client.query(
-          `DELETE FROM chat_runs WHERE thread_id=ANY($1::uuid[]) AND focus_json->>'contractId'=ANY($2::text[])`,[threads,contractIds]);
+          `DELETE FROM chat_runs r WHERE r.thread_id=ANY($1::uuid[]) AND ${RUN_READ_CONTRACT}`,[threads,contractIds]);
         await client.query(
           `UPDATE chat_threads t SET plan_json=NULL,plan_updated_at=NULL,
             focus_contract_id=CASE WHEN EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id=t.id)
@@ -3777,7 +3793,21 @@ export type AccountExportContextDocument = {
   storageKey: string | null;
 };
 
+/** One reply made as a unified turn. Its question and answer are among the chat's messages. */
+export type AccountExportTurn = {
+  id: string;
+  threadId: string;
+  status: string;
+  startedAt: string;
+  completedAt: string | null;
+  workedMs: number | null;
+  effortTrail: EffortEntry[];
+  /** What a turn that had not ended had written so far. */
+  liveReply?: { answerText: string; commentary: string[] };
+};
+
 export type AccountExportData = {
+  chatTurns?: AccountExportTurn[];
   calendarConnection?: { email: string; canSend: boolean; connectedAt: string };
   calendarDrafts?: Array<{ runId: string; id: string; invitation: import("./chat-runs/calendar/types").CalendarInvitation; createdAt:string }>;
   contracts: Array<{
@@ -4146,7 +4176,7 @@ const ACCOUNT_EXPORT_QUERIES = {
     WHERE t.user_id = $1 ORDER BY a.created_at, a.id`,
   // Only named JSON fields are read from a task's input and checkpoint. Its ledgers below follow
   // the task's order, so each groups under its task in one pass. A unified turn is not a task: its
-  // question and answer are messages, and its own records join the export with their first writer.
+  // question and answer are messages, and chatTurns lists it by status and time only.
   chatRuns: `SELECT r.id, r.thread_id AS "threadId", r.status, r.last_message AS "statusMessage",
       r.budget_minutes AS "budgetMinutes", r.goal_version AS "goalVersion",
       CASE WHEN jsonb_typeof(r.input_json->'text') = 'string' THEN r.input_json->>'text' END AS "requestText",
@@ -4159,11 +4189,19 @@ const ACCOUNT_EXPORT_QUERIES = {
       r.started_at AS "startedAt", r.deadline_at AS "deadlineAt", r.completed_at AS "completedAt"
     FROM chat_runs r JOIN chat_threads t ON t.id = r.thread_id
     WHERE t.user_id = $1 AND r.runtime_version < 4 ORDER BY r.created_at, r.id`,
+  // A turn's events, saved steps, usage and lease are working state and never exported. One that has
+  // not ended adds the text it had shown.
+  chatTurns: `SELECT r.id, r.thread_id AS "threadId", r.status, r.started_at AS "startedAt",
+      r.completed_at AS "completedAt", r.work_json#>'{settled,workedMs}' AS "workedMs",
+      coalesce(r.work_json#>'{settled,effortTrail}', '[]'::jsonb) AS "effortTrail",
+      CASE WHEN r.completed_at IS NULL THEN ${LIVE_TURN_SQL} END AS live
+    FROM chat_runs r JOIN chat_threads t ON t.id = r.thread_id
+    WHERE t.user_id = $1 AND r.runtime_version >= 4 ORDER BY r.created_at, r.id`,
   chatRunInstructions: `SELECT c.run_id AS "runId", c.body->>'type' AS kind,
       CASE WHEN jsonb_typeof(c.body->'text') = 'string' THEN c.body->>'text' END AS text,
       c.created_at AS "createdAt"
     FROM chat_run_commands c JOIN chat_runs r ON r.id = c.run_id JOIN chat_threads t ON t.id = r.thread_id
-    WHERE t.user_id = $1
+    WHERE t.user_id = $1 AND r.runtime_version < 4
       AND c.body->>'type' IN (${CHAT_RUN_INSTRUCTION_KINDS.map((kind) => `'${kind}'`).join(", ")})
     ORDER BY r.created_at, r.id, c.seq`,
   chatRunProgress: `SELECT e.run_id AS "runId", e.status, e.message, e.created_at AS "createdAt"
@@ -4234,7 +4272,22 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
          AND jsonb_typeof(a.result_json->'invitation')='object'
        ORDER BY r.created_at, r.id, a.batch, a.ordinal`,
     );
+    const turns = (
+      await read<Omit<AccountExportTurn, "liveReply"> & { live: unknown }>(
+        ACCOUNT_EXPORT_QUERIES.chatTurns,
+      )
+    ).map(({ live, ...turn }): AccountExportTurn => {
+      if (!live) return turn;
+      const { answerText, commentary, activeMs, effortTrail } = parseLiveTurn(live);
+      return {
+        ...turn,
+        workedMs: Math.round(activeMs),
+        effortTrail,
+        liveReply: { answerText, commentary: commentary.map(({ text }) => text) },
+      };
+    });
     const data: AccountExportData = {
+      ...(turns.length ? { chatTurns: turns } : {}),
       ...(calendar ? {calendarConnection:calendar} : {}),
       ...(drafts.length ? {calendarDrafts:drafts} : {}),
       contracts: await read(ACCOUNT_EXPORT_QUERIES.contracts),
@@ -4509,6 +4562,9 @@ function mapChatMessageRow(
     ...(role === "assistant" && quoteChecks ? { quoteChecks } : {}),
     ...(pendingApprovals ? { pendingApprovals } : {}),
     ...(paused ? { paused: "out_of_time" as const } : {}),
+    ...(role === "assistant" && isRecord(metadata.turn) && isUuid(metadata.turn.runId)
+      ? { turn: metadata.turn as SettledTurn } : {}),
+    ...(replayState === "include" && metadata.restricted === true ? { restricted: true as const } : {}),
     ...(escalation && isUuid(escalation.runId)
       ? { escalated: { runId: escalation.runId, ...(escalatedStatus ? { status: escalatedStatus } : {}) } }
       : {}),
@@ -4588,6 +4644,8 @@ export async function updateChatThreadTitleForUser(
 /** A saved-chat list row; `match` says where a searched chat matched, and is absent otherwise. */
 export type ChatThreadListItemRecord = ChatThreadSummaryRecord & {
   taskActive?: true;
+  /** A unified turn is at work in the chat, or waits for its owner to continue it. */
+  activity?: "working" | "needs_you";
   match?: ChatSearchMatch;
 };
 
@@ -4631,6 +4689,7 @@ function searchExcerptSql(source: string, searchParam: string): string {
 
 type ChatThreadListRow = ChatThreadSummaryRecord & {
   taskActive: boolean;
+  activity: ChatThreadListItemRecord["activity"] | null;
   matchIn: ChatSearchMatch["in"] | null;
   matchRole: ChatSearchMessageRole | null;
   snippet: string | null;
@@ -4698,6 +4757,9 @@ export async function listChatThreadsByUserId(
       ) as "messageCount",
       exists (select 1 from chat_runs r where r.thread_id=page.id
               and r.completed_at is null and r.status<>'queued') as "taskActive",
+      (select case when r.status in ('waiting','needs_input')
+          or (r.status='working' and coalesce(r.lease_until<=clock_timestamp(),true)) then 'needs_you' else 'working' end
+        from chat_runs r where r.thread_id=page.id and r.completed_at is null and r.runtime_version>=4) as activity,
       page."matchIn",
       page."totalCount",
       hit.role as "matchRole",
@@ -4749,8 +4811,12 @@ export async function listChatThreadsByUserId(
       : 0;
 
   const data = rows.map(
-    ({ matchIn, matchRole, snippet, totalCount: _totalCount, taskActive, ...fields }): ChatThreadListItemRecord => {
-      const thread: ChatThreadListItemRecord = taskActive ? { ...fields, taskActive } : fields;
+    ({ matchIn, matchRole, snippet, totalCount: _totalCount, taskActive, activity, ...fields }): ChatThreadListItemRecord => {
+      const thread: ChatThreadListItemRecord = {
+        ...fields,
+        ...(taskActive ? { taskActive } : {}),
+        ...(activity ? { activity } : {}),
+      };
       if (matchIn === "title") return { ...thread, match: { in: "title" } };
       if (matchIn === "message") {
         return {
@@ -4819,6 +4885,12 @@ export async function getRecentChatMessagesForThreadForUser(
       recent."createdAt",
       recent.metadata
     from chat_threads t
+    cross join lateral (
+      -- Every question of a unified turn is marked. Older ones than those read here count too,
+      -- because the plan and later replies carry their content on.
+      select exists (select 1 from chat_messages r where r.thread_id = t.id and r.role = 'user'
+        and r.metadata_json->>'restricted' = 'true') as found
+    ) restricted
     left join lateral (
       select
         m.id,
@@ -4839,6 +4911,7 @@ export async function getRecentChatMessagesForThreadForUser(
           'interruptedReason', m.metadata_json->'interruptedReason',
           'pendingApprovals', m.metadata_json->'pendingApprovals',
           'paused', m.metadata_json->'paused',
+          'restricted', restricted.found,
           'agentMessages', CASE WHEN char_length((m.metadata_json->'agentMessages')::text) <= ${MAX_AGENT_STATE_CHARACTERS * 2}
             THEN m.metadata_json->'agentMessages' END,
           'webSources', CASE WHEN char_length((m.metadata_json->'webSources')::text) <= ${MAX_SOURCE_CATALOG_CHARACTERS * 2}
@@ -4908,7 +4981,7 @@ export async function getChatThreadByIdForUser(
   // the owner's, and a thread without messages in the page yields one row with no message.
   // Drop the tool transcript and source catalog here. The thread view never renders them, and the
   // next turn reloads them through getRecentChatMessagesForThreadForUser.
-  const { rows } = await sql<{
+  const { rows } = await sql.query<{
     id: string;
     userId: string;
     title: string;
@@ -4917,14 +4990,15 @@ export async function getChatThreadByIdForUser(
     plan: unknown;
     planUpdatedAt: unknown;
     activeRun: ChatThreadDetailRecord["activeRun"] | null;
+    liveTurn: unknown;
     messageId: string | null;
     role: string | null;
     content: string | null;
     position: number | null;
     messageCreatedAt: string | null;
     metadata: unknown;
-  }>`
-    select
+  }>(
+    `    select
       t.id,
       t.user_id as "userId",
       t.title,
@@ -4935,6 +5009,9 @@ export async function getChatThreadByIdForUser(
       (select jsonb_build_object('id', r.id, 'turnId', r.turn_id)
        from chat_runs r where r.thread_id=t.id and r.completed_at is null
        and r.status<>'queued') as "activeRun",
+      (select ${LIVE_TURN_SQL}
+       from chat_runs r where r.thread_id=t.id and r.completed_at is null
+       and r.runtime_version>=4) as "liveTurn",
       m.id as "messageId",
       m.role,
       m.content,
@@ -4954,14 +5031,15 @@ export async function getChatThreadByIdForUser(
         cm.metadata_json - 'agentMessages' - 'webSources' as metadata
       from chat_messages cm
       where cm.thread_id = t.id
-        and cm.position < ${beforePosition}
+        and cm.position < $1
       order by cm.position desc, cm.created_at desc
       limit 51
     ) m on true
-    where t.id = ${threadId}
-      and t.user_id = ${userId}
-    order by m.position desc, m.created_at desc
-  `;
+    where t.id = $2
+      and t.user_id = $3
+    order by m.position desc, m.created_at desc`,
+    [beforePosition, threadId, userId],
+  );
 
   const first = rows[0];
   if (!first) {
@@ -4997,6 +5075,7 @@ export async function getChatThreadByIdForUser(
     hasMore: messageRows.length > 50,
     plan: toChatPlan(first),
     ...(first.activeRun ? { activeRun: first.activeRun } : {}),
+    ...(first.liveTurn ? { liveTurn: parseLiveTurn(first.liveTurn) } : {}),
   };
 }
 
@@ -5656,12 +5735,14 @@ export async function saveChatThreadPlanForUser(input: {
   userId: string;
   threadId: string;
   items: ChatPlanItem[];
+  /** Write in this open transaction. */
+  client?: VercelPoolClient;
 }): Promise<SaveChatThreadPlanResult> {
-  await ensureSchema();
+  if (!input.client) await ensureSchema();
   const items = input.items.length ? parseChatPlanItems(input.items) : [];
   if (items === null) throw new Error("Invalid chat plan.");
   const plan = items.length ? JSON.stringify({ items }) : null;
-  const { rows } = await sql.query<{ plan: unknown; planUpdatedAt: unknown }>(
+  const { rows } = await (input.client ?? sql).query<{ plan: unknown; planUpdatedAt: unknown }>(
     `UPDATE chat_threads
      SET plan_json = $3::jsonb,
        plan_updated_at = CASE

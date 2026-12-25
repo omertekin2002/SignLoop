@@ -178,6 +178,12 @@ describe("parsing", () => {
     ).toEqual({ automatic: false });
   });
 
+  it("keeps whether messages run as turns, and that they are paused", () => {
+    expect(parseUsageResponse(usage(18))).not.toHaveProperty("turns");
+    expect(parseUsageResponse({ ...usage(18), turns: {} })?.turns).toEqual({});
+    expect(parseUsageResponse({ ...usage(18), turns: { paused: "closed", other: 1 } })?.turns).toEqual({ paused: "closed" });
+  });
+
   it("keeps the escalation offer only when it is exactly true", () => {
     expect(
       parseUsageResponse({

@@ -1,15 +1,20 @@
 import {
   generateChatReplyStream as generateEngineReplyStream,
+  type ChatEngineOptions,
   type ChatMessage as EngineChatMessage,
   type ChatReply as EngineChatReply,
   type ChatReplyStreamChunk as EngineChatReplyStreamChunk,
   type ChatToolActivity as EngineChatToolActivity,
+  type ChatToolExtension,
   type CoreChatToolName,
 } from "@repo/chat-engine/chat";
 import { createChatToolSelection } from "@/lib/chat-tool-registry";
 import type { ContractWriteToolName } from "@/lib/chat-approval";
 import { resolvePrimaryModel } from "@/lib/llm-client";
-import { chatTelemetryOptions } from "@/lib/telemetry-policy";
+import {
+  chatTelemetryOptions,
+  taskTelemetryOptions,
+} from "@/lib/telemetry-policy";
 import type { GenerationMilestone } from "@/lib/generation-timings";
 import {
   chatProviderCandidates,
@@ -116,6 +121,36 @@ export type ChatGenerationOptions = {
   pauseAfterMs?: number;
 };
 
+/**
+ * What the host of a unified turn (lib/chat-turns/) adds to one engine call: the options that save,
+ * pause and resume it, and its hooks into SignLoop's own tools.
+ */
+export type ChatSegmentOptions = Pick<
+  ChatEngineOptions,
+  | "deadlineAt"
+  | "injectMessages"
+  | "maxSteps"
+  | "now"
+  | "onStepEnd"
+  | "outboundPolicy"
+  | "pauseWhen"
+  | "reasoningEffort"
+  | "replayLimits"
+  | "resumeState"
+  | "toolBudgets"
+  | "turn"
+> & {
+  /** Checks every call of SignLoop's own tools before it runs. */
+  guardExtension: (extension: ChatToolExtension) => ChatToolExtension;
+  /** Receives each created file at once, instead of with the finished reply. */
+  onFile: (file: GeneratedChatFile) => void;
+  savePlan: NonNullable<Parameters<typeof chatPlanExtension>[0]["save"]>;
+  privatePlan: boolean;
+};
+export type ChatSegmentChunk =
+  | Exclude<EngineChatReplyStreamChunk<ChatToolName>, { type: "done" }>
+  | { type: "done"; reply: ChatReply };
+
 /** Preflight image requests before starting the stream or optional title generation. */
 export function hasImageInputProvider(primaryModel: string | null, primaryImageInputSupported: boolean): boolean {
   return chatProviderCandidates(primaryModel, primaryImageInputSupported).some((candidate) => candidate.supportsImageInput);
@@ -126,6 +161,40 @@ export async function* generateChatReplyStream(
   messages: readonly ChatMessage[],
   options?: ChatGenerationOptions,
 ): AsyncGenerator<ChatReplyStreamChunk, void, void> {
+  for await (const chunk of bindChatEngine(messages, options)) {
+    // Sent only to callers that ask for them, which this reply does not.
+    if (chunk.type === "step" || chunk.type === "tool-event")
+      throw new Error("Unexpected chat stream chunk.");
+    yield chunk;
+  }
+}
+
+/**
+ * One engine call of a unified turn. Its menu is fixed (no per-step selection), its content is
+ * never traced, and a tool the provider runs by itself ends it.
+ */
+export function generateTurnSegmentStream(
+  messages: readonly ChatMessage[],
+  options: ChatGenerationOptions,
+  segment: ChatSegmentOptions,
+): AsyncGenerator<ChatSegmentChunk, void, void> {
+  return bindChatEngine(
+    messages,
+    {
+      ...options,
+      toolSelection: undefined,
+      verifyAnswer: undefined,
+      pauseAfterMs: undefined,
+    },
+    segment,
+  );
+}
+
+async function* bindChatEngine(
+  messages: readonly ChatMessage[],
+  options?: ChatGenerationOptions,
+  segment?: ChatSegmentOptions,
+): AsyncGenerator<ChatSegmentChunk, void, void> {
   const files: GeneratedChatFile[] = [];
   const documents = options?.documents ?? [];
   const selection = options?.toolSelection
@@ -159,8 +228,13 @@ export async function* generateChatReplyStream(
           threadId: options.plan.threadId,
           plan: options.plan.plan,
           onPlan: options.plan.onPlan,
+          ...(segment
+            ? { save: segment.savePlan, privateText: segment.privatePlan }
+            : {}),
         })
       : null;
+  const guard = segment?.guardExtension ?? ((extension: ChatToolExtension) => extension);
+  const onFile = segment?.onFile ?? ((file: GeneratedChatFile) => files.push(file));
   for await (const chunk of generateEngineReplyStream<ChatToolName>(
     withFileInventory,
     {
@@ -192,6 +266,7 @@ export async function* generateChatReplyStream(
           }
         : {}),
       telemetry: chatTelemetryOptions(options?.recordTelemetry !== false),
+      ...(segment ? segmentEngineOptions(segment) : {}),
       tools: {
         // Results carry text from any site, so they reach the model fenced, as page text does.
         ...(options?.enableWebSearch
@@ -207,10 +282,10 @@ export async function* generateChatReplyStream(
             { enableWrites, beforeWrite: options?.beforeContractWrite },
           ),
           ...(options?.enableDocuments
-            ? [chatDocumentExtension(documents, (file) => files.push(file), options.previousDownloadCount)]
+            ? [chatDocumentExtension(documents, onFile, options.previousDownloadCount)]
             : []),
           ...(planTools ? [planTools.extension] : []),
-        ],
+        ].map(guard),
         ...(options?.enableImageGeneration
           ? {
               imageGeneration: {
@@ -222,13 +297,30 @@ export async function* generateChatReplyStream(
       },
     },
   )) {
-    // Sent only to callers that ask for them, which this reply does not.
-    if (chunk.type === "step" || chunk.type === "tool-event")
-      throw new Error("Unexpected chat stream chunk.");
     yield chunk.type === "done" && files.length
       ? { ...chunk, reply: { ...chunk.reply, files } }
       : chunk;
   }
+}
+
+function segmentEngineOptions({
+  guardExtension: _guard,
+  onFile: _onFile,
+  savePlan: _savePlan,
+  privatePlan: _privatePlan,
+  ...engine
+}: ChatSegmentOptions): Partial<ChatEngineOptions> {
+  return {
+    ...engine,
+    telemetry: taskTelemetryOptions(),
+    streamEvents: { stepBoundaries: true },
+    guardImagePrompts: true,
+    allowedProviderTools: [],
+    ignorePreliminaryResults: true,
+    rethrowAbortReason: true,
+    // The host reports failures itself, without the upstream details these can print.
+    onStreamError: () => {},
+  };
 }
 
 /** Consume the same streaming pipeline for callers that need a complete reply. */

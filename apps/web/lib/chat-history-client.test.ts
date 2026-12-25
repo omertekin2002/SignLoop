@@ -8,6 +8,8 @@ it("loads the chat helpers the browser imports without the ai package", async ()
   const shared = await import("@repo/chat-engine/chat-history-shared");
   const bounds = await import("./chat-history-bounds");
   await import("./chat-message-client");
+  const { applyTurnEvent } = await import("./chat-turn-events");
+  expect(applyTurnEvent).toBeTypeOf("function");
 
   expect(
     shared.parseWebSources([{ title: "Source", url: "https://source.test/" }]),

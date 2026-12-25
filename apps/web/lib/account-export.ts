@@ -16,7 +16,7 @@ export function exportFileName(exportedAt: Date): string {
   return `${EXPORT_ROOT}-${exportedAt.toISOString().slice(0, 10)}.zip`;
 }
 
-function readme(exportedAt: Date, missing: string[], unlinked: string[]): string {
+function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurns: boolean): string {
   const lines = [
     "SignLoop data export",
     `Exported: ${exportedAt.toISOString()}`,
@@ -51,6 +51,13 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[]): string
     '                 A browser session\'s capture also has "browserSteps", the steps that led',
     '                 to it, and "browserLocation", the address the page showed.',
     "                 Calendar tasks can include private invitation drafts and decisions.",
+    ...(hasTurns
+      ? [
+          '                 "turns" lists the replies a chat worked on: how each ended, when, and at',
+          "                 which thinking levels. Their text is in the messages. A reply still in",
+          '                 progress has a "path" to live-reply.json with what it had written.',
+        ]
+      : []),
     "calendar.json    Your connected Google Calendar account and permission, if present.",
     "                 Credentials and sign-in details are excluded.",
     "settings.json    Your model and personality settings (null if you never changed them).",
@@ -156,6 +163,7 @@ export function createAccountExport(input: {
   const chatFiles = groupBy(data.chatFiles, "threadId");
   const chatImages = groupBy(data.chatImages, "threadId");
   const runs = groupBy(data.chatRuns, "threadId");
+  const turns = groupBy(data.chatTurns ?? [], "threadId");
   const instructions = groupBy(data.chatRunInstructions, "runId");
   const progress = groupBy(data.chatRunProgress, "runId");
   const actions = groupBy(data.chatRunActions, "runId");
@@ -179,6 +187,22 @@ export function createAccountExport(input: {
         getChatImageForUser(userId, thread.id, image.id),
       ),
     })),
+    ...(turns.has(thread.id)
+      ? {
+          turns: turns.get(thread.id)!.map(({ liveReply, ...turn }) => ({
+            ...turn,
+            ...(liveReply
+              ? {
+                  path: archive.addFile(
+                    ["files", "chats", thread.id],
+                    "live-reply.json",
+                    async () => Buffer.from(JSON.stringify(liveReply, null, 2)),
+                  ),
+                }
+              : {}),
+          })),
+        }
+      : {}),
     tasks: (runs.get(thread.id) ?? []).map(({ requestText, requestFiles, ...run }) => ({
       ...run,
       request: { text: requestText, files: requestFiles },
@@ -236,6 +260,6 @@ export function createAccountExport(input: {
       ...(data.calendarConnection ? { "calendar.json": data.calendarConnection } : {}),
       "settings.json": data.settings,
     },
-    readme: (missing) => readme(exportedAt, missing, unlinked),
+    readme: (missing) => readme(exportedAt, missing, unlinked, Boolean(data.chatTurns?.length)),
   });
 }
