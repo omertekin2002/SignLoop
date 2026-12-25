@@ -6,7 +6,7 @@ import { BACKGROUND_HOST, MAX_DEFERRED_MS, TURN_LIMITS } from "../chat-turns/lim
 import { DOWNLOADS } from "./download-limits";
 import { FILES } from "./limits";
 import { encodePng } from "./png";
-import { judge, sourceName } from "./source-type";
+import { afterComments, judge, sourceName } from "./source-type";
 
 it("matches the table in docs/agent-loop-capacity.md, row by row", () => {
   const doc = readFileSync(new URL("../../../../docs/agent-loop-capacity.md", import.meta.url), "utf8");
@@ -76,3 +76,37 @@ it("makes a harmless name of whatever a server calls its file", () => {
   name("filename".repeat(20_000) + " ".repeat(50_000));
   expect(Date.now() - slow).toBeLessThan(1_000);
 });
+
+it("skips comments before the first tag, as far as they are closed", () => {
+  expect(afterComments(" <!-- a --> \n<!----><p>")).toBe("<p>");
+  expect(afterComments("<!-- a <p>")).toBe("<!-- a <p>");
+  expect(afterComments("<!-->x-->y")).toBe("y");
+  expect(kind("<!-- a -->\n<!-- b --><html>", "/a.csv")[0]).toBe(".html");
+  expect(kind("<?xml version='1.0'?> <!-- a --> <!DOCTYPE svg PUBLIC 'x'> <!-- b --> <svg/>", "/a")[0]).toBe(".svg");
+  expect(kind("<?xml version='1.0'?><!-- a --><b/>", "/a")[0]).toBe(".xml");
+});
+
+// Whatever a server sends is judged without a time limit, so none of it may take long. The first of these
+// doubled the time with each comment.
+it.each<[string, Buffer | string, string | null, string | null]>([
+  ["comments", "<!---->".repeat(290) + "x", null, null],
+  ["comments with space between", "<!-- -->\n ".repeat(200) + "x", null, null],
+  ["comments never closed", "<!--".repeat(500), null, null],
+  ["comments after a declaration", "<?xml?>" + "<!---->".repeat(280) + "x", null, null],
+  ["declarations", "<?xml ".repeat(340), null, null],
+  ["document types", "<!doctype svg ".repeat(140), null, null],
+  ["space", " ".repeat(5_000_000) + "x", null, null],
+  ["deep JSON", "[".repeat(7_000_000), "application/json", null],
+  ["one line", Buffer.alloc(30_000_000, "a,"), "text/csv", null],
+  ["almost text", Buffer.concat([Buffer.alloc(30_000_000, "a"), Buffer.from([0xff])]), "text/csv", null],
+  ["archive names", Buffer.concat([Buffer.from("504b0304", "hex"), Buffer.alloc(30_000_000, "xl/workbook.xm")]), null, null],
+  ["a type of semicolons", "x", ";".repeat(500_000), null],
+  ["a name of spaces", "x", null, "filename" + " ".repeat(500_000)],
+  ["names never closed", "x", null, 'filename="'.repeat(50_000)],
+  ["names in another form", "x", null, "filename*=utf-8'".repeat(50_000)],
+  ["names of quotes", "x", null, "filename*='" + "'".repeat(500_000)],
+])("judges hostile input in one pass: %s", (_what, data, contentType, disposition) => {
+  const begun = performance.now();
+  judge(Buffer.from(data as string), said("/" + "%20".repeat(600) + "a.csv", contentType, disposition), 1_024);
+  expect(performance.now() - begun).toBeLessThan(3_000);
+}, 10_000);

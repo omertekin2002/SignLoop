@@ -4,7 +4,8 @@ import { mediaTypeOf, plainText, UNKNOWN_TYPE } from "./media";
 import { clean } from "./receipt";
 
 // What a downloaded file is, judged by its bytes. Its server's word, in the address or a header, only
-// chooses between kinds of text. What it calls the file is data: it never becomes a path.
+// chooses between kinds of text. What it calls the file is data: it never becomes a path. All of this
+// runs without a time limit, so nothing here may take longer than one pass over what a server sent.
 
 const HEADER_ENDINGS: Record<string, string> = {
   "text/csv": ".csv",
@@ -28,6 +29,7 @@ const HEADER_ENDINGS: Record<string, string> = {
 const PLAIN = new Set([".csv", ".tsv", ".txt", ".log", ".md", ".py"]);
 const BINARY = [".pdf", ".png", ".jpg", ".webp"];
 const OFFICE = { "xl/workbook.xml": ".xlsx", "word/document.xml": ".docx", "ppt/presentation.xml": ".pptx" };
+const MAX_HEADER = 2_000;
 const MAX_JSON_BYTES = 8 * 1024 * 1024;
 
 export type Judged = {
@@ -54,7 +56,7 @@ const decoded = (text: string) => {
 /** What the file is called where it came from, fit to be shown. */
 export function sourceName({ url, contentDisposition }: Said): string {
   const { pathname, hostname } = new URL(url);
-  const header = contentDisposition ?? "";
+  const header = (contentDisposition ?? "").slice(0, MAX_HEADER);
   const star = /filename\*\s*=\s*(?:utf-8|iso-8859-1)?'[^']*'([^;\s]+)/i.exec(header)?.[1];
   const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(header);
   const named = (star && decoded(star)) || plain?.[1] || plain?.[2] || decoded(pathname.split("/").at(-1)!) || hostname;
@@ -81,10 +83,33 @@ function isJson(data: Buffer): boolean {
   }
 }
 
+/** What follows the comments a text begins with. By hand: these bytes are a stranger's, and a pattern that
+ * repeats another one can be made to try every way of dividing them. */
+export function afterComments(text: string): string {
+  let at = 0;
+  const skipSpace = () => {
+    while (at < text.length && text[at]!.trim() === "") at += 1;
+  };
+  skipSpace();
+  while (text.startsWith("<!--", at)) {
+    const end = text.indexOf("-->", at + 4);
+    if (end < 0) break;
+    at = end + 3;
+    skipSpace();
+  }
+  return text.slice(at);
+}
+/** The same after one `<?…>` or `<!doctype svg…>` that it begins with. */
+const afterTag = (text: string, tag: RegExp) => {
+  const end = tag.test(text) ? text.indexOf(">") : -1;
+  return end < 0 ? text : afterComments(text.slice(end + 1));
+};
+
 function textEnding(data: Buffer, claimed: string): string {
   const start = data.subarray(0, 2_048).toString("utf8").replace(/^\ufeff/, "").trimStart();
-  if (/^(?:<!--[\s\S]*?-->\s*)*<(?:!doctype\s+html|html|head|body)\b/i.test(start)) return ".html";
-  if (/^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!doctype\s+svg[^>]*>\s*)?<svg\b/i.test(start)) return ".svg";
+  const markup = afterComments(start);
+  if (/^<(?:!doctype\s+html|html|head|body)\b/i.test(markup)) return ".html";
+  if (/^<svg\b/i.test(afterTag(afterTag(markup, /^<\?xml\b/i), /^<!doctype\s+svg\b/i))) return ".svg";
   if (/^<\?xml\b/i.test(start)) return ".xml";
   if (claimed === ".html") return start.startsWith("<") ? ".html" : ".txt";
   if (claimed === ".xml" || claimed === ".svg") return start.startsWith("<") ? ".xml" : ".txt";
