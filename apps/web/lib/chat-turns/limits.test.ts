@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 vi.mock("@/lib/auth", () => ({ auth: vi.fn() }));
 import {
   ACTIVITY,
+  APPROVED_SEND,
   BACKGROUND_HOST,
   EVENT_FLUSH_MS,
   EVENT_RETENTION_SECONDS,
@@ -38,6 +39,7 @@ const VALUES = new Map<string, number>([
   ...flat("TURN_LEASE", TURN_LEASE),
   ...flat("LONG_WORK", LONG_WORK),
   ...flat("NOTICE", NOTICE),
+  ...flat("APPROVED_SEND", APPROVED_SEND),
   ...flat("ACTIVITY", ACTIVITY),
   ["MAX_QUEUED", MAX_QUEUED],
   ["QUEUE_RETRY_SECONDS", QUEUE_RETRY_SECONDS],
@@ -69,6 +71,7 @@ it("leaves the request time to save and end before the function does", () => {
   expect(softReserveMs).toBeGreaterThan(hardReserveMs);
   expect(hardReserveMs).toBeGreaterThanOrEqual(20_000);
   expect(slotSeconds * 1_000).toBeGreaterThan(functionMs);
+  for (const need of Object.values(APPROVED_SEND)) expect(need).toBeLessThan(MAX_DEFERRED_MS);
   // A fresh background host has room for the longest call another host may put off.
   expect(MAX_DEFERRED_MS).toBeLessThan(functionMs - hardReserveMs);
   expect(TURN_FOLLOW.streamMs).toBeLessThan(chatDuration * 1_000);

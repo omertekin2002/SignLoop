@@ -1,4 +1,5 @@
 import { CITATION_MARKER } from "./chat-runs/replay-policy";
+import { savedAgentMessages } from "./saved-agent-messages";
 import { LIVE_TURN_SQL, parseLiveTurn } from "./chat-turns/live";
 import { threadNews, threadNewsSql, type ThreadNews } from "./chat-turns/thread-news";
 import { parseQueue, queueSql } from "./chat-turns/queue-rows";
@@ -18,7 +19,6 @@ import {
 } from "@/lib/source-citations";
 import { parseContractEvidence, validateContractReplay, STALE_CONTRACT_REPLY, type ContractEvidence, type CurrentContractRevision } from "@/lib/contract-evidence";
 import {
-  compactAgentMessages,
   parseAgentMessages,
   parseWebSources,
   MAX_AGENT_STATE_CHARACTERS,
@@ -3295,8 +3295,9 @@ async function purgeSharedFiles(client: VercelPoolClient, userId: string, contra
 /**
  * What a chat's Python workspace may have made of the contracts in $2, deleted with them. From the
  * moment a contract first reached the chat, by an attachment, a reply that read it or its focus, any
- * cell may have quoted it and any file may hold a copy, so all of those go. Uploads and public
- * sources stay, and so do files from before. The machine is given up in the same transaction: nothing
+ * cell may have quoted it and any file may hold a copy, so all of those go. So do files fetched from the
+ * web since, because the choice of an address can say something too. Uploads stay, and so do files from
+ * before. The machine is given up in the same transaction: nothing
  * it still does can be saved, and the next cell starts on a new one.
  */
 const PURGE_CONTRACT_WORKSPACE = `
@@ -3308,7 +3309,7 @@ const PURGE_CONTRACT_WORKSPACE = `
     FROM tainted WHERE s.thread_id=tainted.id AND tainted.since IS NOT NULL AND s.state NOT IN ('gone','lost') RETURNING s.name),
   due AS (UPDATE chat_sandbox_cleanup c SET due_at=clock_timestamp() FROM ended WHERE c.name=ended.name),
   files AS (DELETE FROM chat_workspace_files f USING tainted WHERE f.thread_id=tainted.id
-    AND (f.source_contract_id::text=ANY($2::text[]) OR (f.origin IN ('sandbox','display','log') AND f.created_at>=tainted.since)))
+    AND (f.source_contract_id::text=ANY($2::text[]) OR (f.origin IN ('sandbox','display','log','download') AND f.created_at>=tainted.since)))
   DELETE FROM chat_python_cells c USING tainted WHERE c.thread_id=tainted.id AND tainted.since IS NOT NULL
     AND coalesce(c.started_at,clock_timestamp())>=tainted.since`;
 
@@ -3950,6 +3951,9 @@ export type AccountExportWorkspaceFile = {
   createdAt: string;
   /** False when its bytes ended with the machine, so only its name is left. */
   saved: boolean;
+  /** Of a file fetched from the web: the address it came from, and what it was called there. */
+  source?: string;
+  sourceName?: string;
 };
 export type AccountExportCell = {
   threadId: string;
@@ -4383,7 +4387,8 @@ const ACCOUNT_EXPORT_QUERIES = {
     WHERE t.user_id = $1 ORDER BY q.thread_id, q.position`,
   // Digests of receipts, sessions, machine names and object keys are working state and stay out.
   workspaceFiles: `SELECT f.thread_id AS "threadId", f.id, f.path, f.revision, f.origin, f.media_type AS "mediaType",
-      f.size_bytes::float8 AS "sizeBytes", f.digest, f.created_at AS "createdAt", f.sync_state = 'stored' AS saved
+      f.size_bytes::float8 AS "sizeBytes", f.digest, f.created_at AS "createdAt", f.sync_state = 'stored' AS saved,
+      CASE WHEN f.origin='download' THEN f.source_revision END AS source, CASE WHEN f.origin='download' THEN f.display_name END AS "sourceName"
     FROM chat_workspace_files f JOIN chat_threads t ON t.id = f.thread_id
     WHERE t.user_id = $1 AND NOT f.deleted AND f.origin <> 'upload' ORDER BY f.thread_id, f.path, f.revision`,
   pythonCells: `SELECT c.thread_id AS "threadId", c.seq AS cell, c.description, c.code, c.status,
@@ -5479,7 +5484,7 @@ export async function appendChatTurnInTransaction(
         metadata: metadata
           ? {
               ...metadata,
-              agentMessages: compactAgentMessages(metadata.agentMessages),
+              agentMessages: savedAgentMessages(metadata.agentMessages, isPausedReplyMetadata(metadata)),
               webSources: parseWebSources(metadata.webSources),
             }
           : null,
@@ -5652,7 +5657,7 @@ export async function replaceEscalatedTurnInTransaction(
     if (!question || !content) return null;
     let metadata: JsonObject = {
       ...answer.metadata,
-      agentMessages: compactAgentMessages(answer.metadata.agentMessages),
+      agentMessages: savedAgentMessages(answer.metadata.agentMessages, false),
       webSources: parseWebSources(answer.metadata.webSources),
     };
     const revisions = await currentContractRevisions(input.userId, [metadata], client);
@@ -5744,7 +5749,7 @@ export async function updateChatAssistantMessageForUser(input: {
   }
   let metadata: JsonObject = {
     ...input.metadata,
-    agentMessages: compactAgentMessages(input.metadata.agentMessages),
+    agentMessages: savedAgentMessages(input.metadata.agentMessages, isPausedReplyMetadata(input.metadata)),
     webSources: parseWebSources(input.metadata.webSources),
   };
 

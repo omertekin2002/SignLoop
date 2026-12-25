@@ -18,7 +18,7 @@ import {
 } from "./approvals";
 import { encodeStep, loadSteps } from "./bodies";
 import { PYTHON_DENIED, sameCell } from "@/lib/python-workspace/tools";
-import { inCallOrder } from "./deferred";
+import { DEFERRED_RESULT, inCallOrder } from "./deferred";
 import { allowPython, claimOutbound, executeWrite } from "./execute";
 import { addedMessage, readAdded } from "./inbox";
 import { APPROVED_PLAN_NOTE } from "./note";
@@ -53,10 +53,15 @@ const questionAnswer = ({ state, result }: TurnAction): Answer | null =>
 
 /**
  * `asks`: something still needs the owner, so the turn must wait. Otherwise nothing is open any more,
- * except approved outside requests, which the next segment sends (`session.sending`).
+ * except approved outside requests. Those are left as they are, because the host may first have calls to
+ * run that were put off, and have no time afterwards: a claimed request that is not sent looks like one
+ * whose result was lost. When it is certain to send them, the segment comes back for them (`send`), and
+ * they are claimed and handed to it (`session.sending`). An approved download goes to the calls that were
+ * put off, where each is claimed right before it runs.
  */
 export async function resolvePending(
   input: Pick<SegmentInput, "session" | "writer" | "emit" | "checkpoint" | "signal">,
+  stage: "answers" | "send" = "answers",
 ): Promise<"asks" | "resolved"> {
   const { session, emit } = input;
   const { work, lease } = session;
@@ -75,8 +80,14 @@ export async function resolvePending(
   let startPlan: string | undefined;
   let { longWork, python } = work;
   const allowed: DeferredCall[] = [];
+  const unsent = ({ id, kind }: PendingCall) =>
+    kind === "outbound" && actions.get(id)?.state === "pending" && actions.get(id)?.approved === true;
+  const isPutOff = (call: PendingCall) => unsent(call) && call.tool === "download_to_workspace";
+  const held = stage === "answers" ? pending.calls.filter((call) => unsent(call) && !isPutOff(call)) : [];
+  if (pending.calls.length === held.length) return "resolved";
   for (const call of pending.calls) {
     input.signal.throwIfAborted();
+    if (held.includes(call)) continue;
     const action = actions.get(call.id);
     if (call.kind === "plan") {
       if (action?.state === "pending" && action.approved === true) startPlan = call.id;
@@ -117,6 +128,11 @@ export async function resolvePending(
       }
       continue;
     }
+    if (isPutOff(call)) {
+      results.set(callId, DEFERRED_RESULT);
+      allowed.push({ callId, tool: call.tool, input: approved.input, approved: call.id });
+      continue;
+    }
     if (action.state === "denied") session.declined.add(action.digest);
     const outcome =
       settledOutcome(action) ??
@@ -141,7 +157,7 @@ export async function resolvePending(
   input.writer.hold();
   for (const [callId, result] of results) {
     const shown = session.turn.toolActivity.find(({ id }) => id === callId);
-    if (!shown) continue;
+    if (!shown || result === DEFERRED_RESULT) continue;
     const failed = isRecord(result) && "error" in result;
     const state = actions.get(pending.calls.find((call) => call.callId === callId)!.id)?.state;
     emit({
@@ -174,6 +190,7 @@ export async function resolvePending(
             ]),
           } : {}),
       // Until its result is saved, a sent request stays open: another host must not send it again.
+      ...(held.length ? { pending: { batch: pending.batch, calls: held } } : {}),
       ...(sending.length
         ? {
             pending: {
@@ -186,8 +203,8 @@ export async function resolvePending(
   };
   await saveWork(input, next, bodies, { startPlan });
   const { pending: open, ...rest } = next.checkpoint!;
-  session.work = { ...next, checkpoint: rest };
-  session.inFlight = open ?? null;
+  session.work = held.length ? next : { ...next, checkpoint: rest };
+  session.inFlight = held.length ? null : (open ?? null);
   session.saved = {
     ...session.saved,
     messages: resolveCalls(session.saved.messages, results),

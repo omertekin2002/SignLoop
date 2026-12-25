@@ -86,6 +86,12 @@ export function turnPythonEnabled(userId: string) {
   return process.env.CHAT_TASK_TURN_PYTHON === "1" && turnsEnabled(userId);
 }
 
+/** The server fetches public files into that workspace (lib/python-workspace/downloads.ts). The workspace
+ * itself never gets a network. */
+export function turnDownloadsEnabled(userId: string) {
+  return process.env.CHAT_TASK_TURN_DOWNLOADS === "1" && turnPythonEnabled(userId);
+}
+
 /** Files of unified turns: sharing from the workspace, versions, previews and the check before a reply
  * ends (lib/turn-files/). Sharing itself also needs turnPythonEnabled. */
 export function turnFilesEnabled(userId: string) {

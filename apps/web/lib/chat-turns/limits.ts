@@ -78,6 +78,10 @@ export const BACKGROUND_HOST = {
   slotSeconds: 330,
 } as const;
 
+/** With less time than this left, a host leaves an approved request to the next one, before the approval is
+ * used: the engine's limit for the request, and some to save the result. */
+export const APPROVED_SEND = { requestMs: 40_000, imageMs: 165_000 } as const;
+
 /** The longest a tool may need, its margins included, and still be handed to a fresh host. */
 export const MAX_DEFERRED_MS = 240_000;
 

@@ -1,3 +1,4 @@
+import { SEARCH_RESULTS_DROPPED } from "./saved-agent-messages";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Pool } from "pg";
 import { STALE_CONTRACT_REPLY, type ContractEvidence } from "./contract-evidence";
@@ -2072,7 +2073,11 @@ describe.skipIf(!connectionString)("database integration", () => {
       thread.id,
       10,
     );
-    expect(replayed?.at(-1)?.agentMessages).toEqual(agentMessages.slice(0, 2));
+    // Search services forbid storing what they return, so only the call is kept.
+    expect(replayed?.at(-1)?.agentMessages).toEqual([
+      agentMessages[0],
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "call1", toolName: "search_web", output: { type: "text", value: SEARCH_RESULTS_DROPPED } }] },
+    ]);
     expect(replayed?.at(-1)?.content).toBe(answer);
     expect(replayed?.at(-1)?.webSources).toEqual(webSources);
     expect(

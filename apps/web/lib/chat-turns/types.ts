@@ -59,6 +59,8 @@ export type TurnSetup = {
     /** What the model is told about it, kept so that a new image changes no turn under way. */
     note: string;
   };
+  /** Public files can be fetched into the workspace. Only with `python`. */
+  downloads?: true;
   /** Files are shared, versioned, and checked before the reply ends. */
   files?: true;
 };
@@ -73,6 +75,8 @@ export type TurnUsage = {
   images: number;
   /** Workspace pictures the model looked at. Absent in turns without a workspace. */
   viewedImages?: number;
+  /** Files fetched into it. Each is one of `pageReads` too. */
+  downloads?: number;
 };
 export const NO_USAGE: TurnUsage = {
   modelCalls: 0,
@@ -136,6 +140,9 @@ export type DeferredCall = {
   /** How many calls of its step before it do the same (DeferrableTool.same). Absent when that does not
    * matter to its tool, and in checkpoints of earlier builds. */
   occurrence?: number;
+  /** An outside request its owner approved, by its chat_run_actions row. It is claimed right before it is
+   * sent, on a host that has the time for it. */
+  approved?: string;
 };
 
 /** The second reader's part in the answer `key` stands for. Without `problems` it was asked, and its

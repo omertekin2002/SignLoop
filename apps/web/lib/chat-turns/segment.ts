@@ -29,6 +29,7 @@ import type {
   TurnEventBody,
   TurnToolActivity,
 } from "@/lib/chat-turn-events";
+import type { TurnEffect } from "@/lib/chat-approval";
 import type { GenerationMilestone } from "@/lib/generation-timings";
 import { isRecord } from "@/lib/utils";
 import { chatToolApprovalSecret } from "@/lib/chat-engine-config";
@@ -68,6 +69,7 @@ import {
 import type { SharingTurn } from "@/lib/turn-files/share";
 import { SHARING } from "@/lib/turn-files/limits";
 import { countShared, FULL } from "@/lib/turn-files/versions";
+import { isOutboundTool } from "@repo/chat-engine/outbound-policy";
 import { effortExtension } from "@/lib/turn-tools/effort-tool";
 import { encodeStep, loadSteps, withoutPictures, type StepBody } from "./bodies";
 import type { TurnContext } from "./context";
@@ -78,10 +80,12 @@ import {
   runDeferred,
   withResult,
 } from "./deferred";
+import { downloadsOf, savedSources } from "./downloads";
+import { claimOutbound } from "./execute";
 import { expectedLevel, type TurnEffort } from "./effort";
 import type { EventWriter } from "./event-log";
 import { isLeaseCurrent, type CheckpointWrite, type Saved } from "./lease";
-import { TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
+import { APPROVED_SEND, TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import { FINAL_ANSWER_NOTE, FLAT_PROGRESS_NOTE, WRAP_UP_NOTE } from "./note";
 import {
   TurnFencedError,
@@ -214,6 +218,8 @@ export type SegmentInput = {
   /** The host's reader has gone and this segment has run long enough to hand over. */
   detached?: () => boolean;
   mayDispatch: () => Promise<boolean>;
+  /** Claims the approved requests that are still open, for this pass to send (resolve.ts). */
+  claimApproved: () => Promise<unknown>;
   savePlan: Parameters<typeof generateTurnSegmentStream>[2]["savePlan"];
   onTiming: (milestone: GenerationMilestone) => void;
 };
@@ -264,18 +270,20 @@ function workspaceOf(
     consent: () => pythonConsent(session.lease.userId, session.work.python, python.mode),
     onContracts: (contracts) => rememberContracts(session, contracts),
     ...use,
-    isPrivate: () => {
-      const state = session.work.checkpoint?.state;
-      return Boolean(
-        context.setup.privateThread ||
-          context.setup.focus ||
-          state?.hasPrivate ||
-          state?.contractEvidence.length ||
-          session.work.contracts.length ||
-          use.isPrivate(),
-      );
-    },
+    isPrivate: () => workspacePrivate(input) || use.isPrivate(),
   };
+}
+
+/** Private material had reached the turn by its last saved step. */
+function workspacePrivate({ session, context }: Pick<SegmentInput, "session" | "context">): boolean {
+  const state = session.work.checkpoint?.state;
+  return Boolean(
+    context.setup.privateThread ||
+      context.setup.focus ||
+      state?.hasPrivate ||
+      state?.contractEvidence.length ||
+      session.work.contracts.length,
+  );
 }
 
 const MAX_REFUSED = 40;
@@ -343,6 +351,14 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
     sharingOf(input, input.context.setup, (contracts) => {
       seen = contracts;
     }),
+    downloadsOf(session, input.context.setup, {
+      isPrivate: () => workspacePrivate(input),
+      sources: () => savedSources(session),
+      onContracts: (contracts) => {
+        rememberContracts(session, contracts);
+        seen = contracts;
+      },
+    }),
   );
   let used = false;
   for (;;) {
@@ -354,11 +370,27 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
     // The owner has written since the call was made, so it no longer has their consent.
     const withdrawn = session.inbox > work.consumedInbox;
     delete ran.answer;
-    const running = withdrawn ? { result: REPLACED } : runDeferred(tools, call, {
+    seen = [];
+    const { approved } = call;
+    let effect: TurnEffect | null = null;
+    let claimed = false;
+    // An approved one is asked for by its row, which says so too when a message has withdrawn it.
+    const running = withdrawn && !approved ? { result: REPLACED } : runDeferred(tools, call, {
       signal,
       deadlineAt: clock.hardAt,
-      used,
+      // It is not answered with an error for want of time: its owner would have to approve it again.
+      used: used || Boolean(approved),
       mayDispatch: input.mayDispatch,
+      ...(approved
+        ? {
+            claim: async () => {
+              const outcome = await claimOutbound(lease, { id: approved, callId, tool: call.tool, input: call.input });
+              claimed = !outcome;
+              effect = outcome?.effect ?? null;
+              return outcome;
+            },
+          }
+        : {}),
     });
     const done = await track(session, running);
     const answered = ran.answer as CellAnswer | undefined;
@@ -371,19 +403,24 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
       ...last,
       messages: withResult(last.messages, callId, done.result),
     });
+    const ok = !(isRecord(done.result) && "error" in done.result);
+    if (approved && claimed)
+      effect = effectOf({ id: approved, tool: call.tool, state: ok ? "succeeded" : "failed", approved: true, summary: "" });
     const shown = session.turn.toolActivity.find(({ id }) => id === callId);
     input.writer.hold();
+    if (effect) input.emit({ type: "approval", pending: 0, effects: [effect] });
     if (shown)
       input.emit({
         type: "tool",
         activity: {
           ...shown,
-          status:
-            isRecord(done.result) && "error" in done.result ? "error" : "complete",
+          status: ok ? "complete" : "error",
         },
       });
+    const { state } = session.work.checkpoint!;
     const nextWork: TurnWork = {
       ...work,
+      usage: session.work.usage,
       ...(session.work.refusedContent ? { refusedContent: session.work.refusedContent } : {}),
       ...(session.work.refusedFiles ? { refusedFiles: session.work.refusedFiles } : {}),
       faults: 0,
@@ -393,9 +430,10 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
         toolActivity: session.turn.toolActivity,
         files: session.turn.files,
         ...cellState(session.turn),
+        state,
         ...(answered || seen.length
           ? {
-              state: stateAfter(checkpoint.state, {
+              state: stateAfter(state, {
                 privacy: { private: answered?.privacy.private === true || seen.length > 0 },
                 contracts: [...seen, ...(answered?.contracts ?? [])],
               }),
@@ -406,7 +444,7 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
       // With those the call was told of, also when it has no answer.
       contracts: session.work.contracts,
     };
-    await saveWork(input, nextWork, bodies);
+    await saveWork(input, nextWork, bodies, approved && claimed ? { sent: [{ id: approved, ok }] } : {});
     session.work = nextWork;
     session.saved = {
       ...session.saved,
@@ -454,8 +492,17 @@ async function track<T>(session: TurnSession, call: T | Promise<T>): Promise<T> 
   return running;
 }
 
+/** The time an approved request needs: its own limit in the engine, and some to save what it brings. */
+const sendMs = (tool: string) => (tool === "generate_image" ? APPROVED_SEND.imageMs : APPROVED_SEND.requestMs);
+
 export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   if (!(await runDeferredCalls(input))) return { type: "paused", reason: "defer" };
+  // Only now is it certain that this pass goes on to the calls it was approved to send.
+  const open = input.session.work.checkpoint?.pending?.calls ?? [];
+  if (open.length) {
+    if (input.clock.hardAt - Date.now() < Math.max(...open.map(({ tool }) => sendMs(tool)))) return { type: "paused", reason: "defer" };
+    await input.claimApproved();
+  }
   const { session, context, emit, clock, signal, final } = input;
   const { lease, saved } = session;
   const { setup } = context;
@@ -466,6 +513,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   let read = saved.evidence.length;
   let shown = saved.shownUrls.length;
   const usage = { ...session.work.usage };
+  const pageReads = TURN_LIMITS.pageReads - usage.pageReads;
+  const downloadsBefore = usage.downloads ?? 0;
   const calls = { ...session.work.calls };
   let files: GeneratedChatFile[] = [];
   let images: { id: string; base64: string }[] = [];
@@ -473,6 +522,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   let stepHasText = false;
   let guard: ChatToolContext["egressGuard"] | undefined;
   let onContractEvidence: ChatToolContext["onContractEvidence"] | undefined;
+  let sources: ChatToolContext["sources"];
   let claimed = new Set<string>();
   const workspace = workspaceOf(input, {
     step: () => step + 1,
@@ -528,7 +578,16 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     if (!(await isLeaseCurrent(lease))) throw new TurnFencedError();
     return file && "text" in file && file.text.trim() ? file : null;
   };
-  const extraTools = deferrableTools(workspace, sharingOf(input, setup, protect, room)).map((item) => ({
+  const downloads = downloadsOf(session, setup, {
+    usage,
+    isPrivate: () => workspacePrivate(input) || guard?.hasPrivate() === true,
+    sources: () => sources,
+    onContracts: (contracts) => {
+      rememberContracts(session, contracts);
+      protect(contracts);
+    },
+  });
+  const extraTools = deferrableTools(workspace, sharingOf(input, setup, protect, room), downloads).map((item) => ({
     ...item,
     run: ((value, call) => track(session, item.run(value, call))) as typeof item.run,
   }));
@@ -955,7 +1014,10 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         : {}),
       toolBudgets: {
         searches: TURN_LIMITS.searches - usage.searches,
-        urlReads: TURN_LIMITS.pageReads - usage.pageReads,
+        // Of this segment, less the downloads it has made meanwhile.
+        get urlReads() {
+          return pageReads - ((usage.downloads ?? 0) - downloadsBefore);
+        },
         httpFetches: TURN_LIMITS.httpFetches - usage.httpFetches,
         images: TURN_LIMITS.images - usage.images,
         onUse: (call) => {
@@ -997,7 +1059,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
           ? {
               mayStart: (name: string) => {
                 // Handing over what was made is not more work.
-                if (name === "share_files") return null;
+                // The policy for outside requests counts a download itself.
+                if (name === "share_files" || isOutboundTool(name)) return null;
                 if (name !== "create_file" && !extraTools.some((item) => item.name === name))
                   return null;
                 return mayStart();
@@ -1015,7 +1078,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
           }),
           (tools) => {
             guard = tools.egressGuard;
-            ({ onContractEvidence } = tools);
+            ({ onContractEvidence, sources } = tools);
             protect([...session.protected.values()]);
           },
         ),

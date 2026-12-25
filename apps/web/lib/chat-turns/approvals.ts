@@ -260,6 +260,7 @@ const OUTBOUND_EFFECTS: Record<string, string> = {
   read_url: "Opening a page",
   http_get: "Opening an address",
   generate_image: "Image request",
+  download_to_workspace: "Downloading a file",
 };
 const OUTBOUND_OUTCOMES: Partial<Record<ActionState, string>> = {
   succeeded: "sent as you approved it.",
@@ -340,6 +341,20 @@ export function settledOutcome(action: TurnAction): Outcome | null {
       return null;
   }
 }
+
+/** Record an approved request as done, in the transaction that saves what it brought. The next host reads
+ * the result from here. Changes nothing for a call that needed no approval. */
+export const completeOutbound = (
+  db: Pick<VercelPoolClient, "query">,
+  runId: string,
+  callId: string,
+  result: Record<string, unknown>,
+) =>
+  db.query(
+    `UPDATE chat_run_actions SET state='succeeded',result_json=$3,receipt_json='{"kind":"turn-request-v1"}',updated_at=clock_timestamp()
+     WHERE run_id=$1 AND call_id=$2 AND state='executing' AND effect='external'`,
+    [runId, callId, JSON.stringify(result)],
+  );
 
 /** Record how sent requests ended, with the checkpoint that holds their results. */
 export async function finishOutbound(

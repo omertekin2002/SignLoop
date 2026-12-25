@@ -12,6 +12,7 @@ import { TEXT_REASONING_EFFORT, type EffortLevel } from "./reasoning-policy";
 import {
   createShownUrls,
   isOutboundTool,
+  opensAddress,
   OUTBOUND_DENIED_ERROR,
   OUTBOUND_TOOL_NAMES,
   outboundText,
@@ -188,7 +189,7 @@ export type ChatToolActivity<TTool extends string = string> = {
 
 /** Short human-readable detail for the activity line shown under an assistant reply. */
 export function describeToolInput(
-  tool: CoreChatToolName,
+  tool: CoreChatToolName | OutboundToolName,
   input: unknown,
 ): string {
   const record = isRecord(input) ? input : {};
@@ -197,6 +198,7 @@ export function describeToolInput(
       return typeof record.query === "string" ? record.query : "";
     case "read_url":
     case "http_get":
+    case "download_to_workspace":
       return typeof record.url === "string" ? record.url : "";
     case "generate_image": {
       const prompt =
@@ -226,6 +228,13 @@ export type ChatToolContext = {
   onEvidence: (text: string) => void;
   /** A document revision the answer depends on; returned as ChatReply.contractEvidence. */
   onContractEvidence: (reference: ContractEvidence) => void;
+  /** The reply's numbered sources, with outboundPolicy. A tool that brings in outside data adds where
+   * it came from. */
+  sources?: {
+    hasRoom: (url: string) => boolean;
+    /** The number to cite it by. Throws once the catalog is full. */
+    add: (source: WebSearchSource) => number;
+  };
   /** ChatEngineOptions.deadlineAt, when set: start nothing that cannot finish before it. */
   deadlineAt?: number;
   /** ChatEngineOptions.turn, when set. */
@@ -948,7 +957,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       tool,
       text,
       shown:
-        (tool === "read_url" || tool === "http_get") && shownUrls!.has(text),
+        opensAddress(tool) && shownUrls!.has(text),
       shownUrls: shownUrls!.urls,
       hasPrivate: hasPrivate(),
       approved,
@@ -1039,7 +1048,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       onEvidence: onPublicEvidence,
       onResearchEvidence,
       egressGuard,
-      maxCalls: budgets?.urlReads,
+      maxCalls: () => budgets?.urlReads,
       onUse: () => budgets?.onUse?.("url_read"),
     });
     if (options.selectTools && created.read_url)
@@ -1077,6 +1086,7 @@ export async function* generateChatReplyStream<TTool extends string = string>(
       egressGuard,
       onEvidence,
       onContractEvidence: rememberContract,
+      ...(outboundPolicy ? { sources: { hasRoom: hasSourceRoom, add: addSource } } : {}),
       ...(options.deadlineAt !== undefined
         ? { deadlineAt: options.deadlineAt }
         : {}),
@@ -1174,6 +1184,11 @@ export async function* generateChatReplyStream<TTool extends string = string>(
                   ? decision.deny
                   : OUTBOUND_DENIED_ERROR,
             });
+          // The engine's own tools look for private wording themselves.
+          const refused = extensionFor.has(name)
+            ? egressGuard.check(outboundText(name, input))
+            : null;
+          if (refused) return Promise.resolve(refused);
         }
         if (privateToolNames.has(name)) privateCalled = true;
         const result = execute(input, executeOptions);

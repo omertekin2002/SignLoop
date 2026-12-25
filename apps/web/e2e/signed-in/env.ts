@@ -63,6 +63,7 @@ const UNCONFIGURED = [
   "OPENROUTER_API_KEY",
   "WEB_SEARCH_PROVIDER",
   "BRAVE_SEARCH_API_KEY",
+  "TAVILY_API_KEY",
   "FIRECRAWL_API_KEY",
   "GEMINI_API_KEY",
   "JINA_API_KEY",
@@ -180,6 +181,8 @@ export function taskServerEnv(
     CHAT_TASK_TURNS: options.turns ? "1" : "0",
     CHAT_TASK_TURN_HANDOFF: options.turns ? "1" : "0",
     CHAT_TASK_TURN_PYTHON: options.turns ? "1" : "0",
+    // The server would really go to the web for it.
+    CHAT_TASK_TURN_DOWNLOADS: "0",
     CHAT_TASK_TURN_FILES: options.turns ? "1" : "0",
     // Its extra model call has no place in scripts that count steps.
     CHAT_TASK_TURN_REVIEW: "0",

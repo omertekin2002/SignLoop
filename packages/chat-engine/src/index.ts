@@ -147,6 +147,7 @@ export {
 } from "./reasoning-policy";
 export {
   OUTBOUND_DENIED_ERROR,
+  opensAddress,
   OUTBOUND_TOOL_NAMES,
   type OutboundDecision,
   type OutboundPolicy,

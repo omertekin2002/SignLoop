@@ -1,8 +1,10 @@
 import type { ModelMessage } from "ai";
 import {
   isOutboundTool,
+  opensAddress,
   outboundText,
 } from "@repo/chat-engine/outbound-policy";
+import { validatePublicHttpUrl } from "@repo/chat-engine/url-reader";
 import {
   isContractWriteToolName,
   MAX_PENDING_APPROVALS,
@@ -162,10 +164,19 @@ async function proposeWrite(
   };
 }
 
-const SERVICES = {
+const SERVICES: Record<string, string> = {
   search_web: "The web search service",
   generate_image: "The image service",
-} as const;
+};
+
+/** Nobody is asked about an address that could not be downloaded from anyway. */
+const isPublicAddress = (text: string) => {
+  try {
+    return Boolean(validatePublicHttpUrl(text));
+  } catch {
+    return false;
+  }
+};
 
 function proposeRequest(
   call: WaitingCall,
@@ -176,13 +187,14 @@ function proposeRequest(
   if (!isOutboundTool(tool)) return refuse("This call cannot be approved.");
   const text = outboundText(tool, input);
   let destination: string;
-  if (tool === "read_url" || tool === "http_get") {
+  if (opensAddress(tool)) {
     // The host as the browser would resolve it: what follows a user name, with lookalikes spelled out.
     const url = URL.canParse(text) ? new URL(text) : null;
-    if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password)
+    if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password ||
+      (tool === "download_to_workspace" && !isPublicAddress(text)))
       return refuse("This is not a public web address.");
     destination = url.host;
-  } else destination = SERVICES[tool];
+  } else destination = SERVICES[tool]!;
   return {
     proposal: {
       call: { kind: "outbound", tool, callId: call.callId, approvalId: call.approvalId },

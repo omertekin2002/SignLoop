@@ -59,11 +59,14 @@ export async function chargeLoss(
       ...usage,
       modelCalls: usage.modelCalls + (work.next === "segment" ? 1 : 0),
       searches: usage.searches + call("search_web"),
-      pageReads: usage.pageReads + call("read_url"),
+      pageReads: usage.pageReads + call("read_url") + call("download_to_workspace"),
       httpFetches: usage.httpFetches + call("http_get"),
       images: usage.images + call("generate_image"),
       ...(usage.viewedImages || call("view_image")
         ? { viewedImages: (usage.viewedImages ?? 0) + call("view_image") }
+        : {}),
+      ...(call("download_to_workspace")
+        ? { downloads: (usage.downloads ?? 0) + call("download_to_workspace") }
         : {}),
     },
   };

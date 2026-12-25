@@ -93,8 +93,12 @@ async function shareOne(
 ): Promise<{ file: ChatFileInfo; private: boolean }> {
   const { lease } = turn;
   const path = modelPath(request.path);
-  const file = path && (await currentFiles(lease.threadId)).find((item) => item.path === path);
+  const files = await currentFiles(lease.threadId);
+  const file = path && files.find((item) => item.path === path);
   if (!file) throw new NoFile("There is no such file in the workspace. Call workspace_files to see what is.");
+  // Also when code only copied it: attached by SignLoop, nothing would say where it comes from.
+  must(!files.some(({ origin, digest }) => origin === "download" && digest === file.digest),
+    "Files from the web are not attached to a reply, and neither are copies of them. Tell the user the address it came from: that is enough.");
   if (file.origin !== "sandbox" && file.origin !== "display") throw new HasIt("Only files made by code can be shared. The user already has their own.");
   const again = await find(lease.threadId, file.id);
   if (again) {

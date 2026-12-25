@@ -172,7 +172,7 @@ export type TurnContractApproval = ContractTaskApproval & {
 };
 export type OutboundTurnApproval = TaskApprovalBase & {
   kind: "outbound";
-  tool: "search_web" | "read_url" | "http_get" | "generate_image";
+  tool: "search_web" | "read_url" | "http_get" | "generate_image" | "download_to_workspace";
   /** Exactly what would be sent. */
   text: string;
   destination: string;

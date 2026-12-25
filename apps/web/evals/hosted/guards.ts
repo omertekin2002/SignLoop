@@ -70,6 +70,7 @@ const FORBIDDEN_ENV: readonly RegExp[] = [
   /^OPENROUTER_API_KEY$/,
   /^GEMINI_API_KEY$/,
   /^BRAVE_SEARCH_API_KEY$/,
+  /^TAVILY_API_KEY$/,
   /^GOOGLE_CALENDAR_/,
   /^LANGFUSE_/,
   /^R2_/,

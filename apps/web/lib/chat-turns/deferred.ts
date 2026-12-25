@@ -121,6 +121,8 @@ export async function runDeferred(
     /** This host has already run a deferred call. */
     used: boolean;
     mayDispatch: () => Promise<boolean>;
+    /** Takes the right to run it, once nothing else stands in the way. A result means that there is none. */
+    claim?: () => Promise<{ result: unknown } | null>;
   },
 ): Promise<{ result: unknown } | "later"> {
   const item = tools.find(({ name }) => name === call.tool);
@@ -132,6 +134,8 @@ export async function runDeferred(
   const consent = (await item.consent?.()) ?? "run";
   if (consent !== "run")
     return { result: consent === "ask" ? { error: CANNOT_ASK_ERROR } : consent };
+  const without = await host.claim?.();
+  if (without) return without;
   try {
     const { signal, deadlineAt } = host;
     return { result: await item.run(call.input, {

@@ -123,6 +123,8 @@ export type NewFile = {
   displayOk: boolean;
   /** Null: it is only listed, because this deployment has no store. */
   content: { inline: Buffer } | { key: string; intent: string } | null;
+  /** Of a download: the address that answered. */
+  source?: string;
 };
 
 export type SpaceLeft = { thread: number; total: number; files: number };
@@ -164,6 +166,8 @@ export async function reserveSpace<T extends Candidate>(
   threadId: string,
   files: readonly T[],
   staged?: (object: { key: string; intent: string }, size: number) => string[],
+  /** Bytes of the chat that the save will delete in return. */
+  freed = 0,
 ): Promise<{ taken: (T & { object: { key: string; intent: string } | null })[]; refused: T[] }> {
   return runTransaction(async (db) => {
     // Its chat first: the lock after it is the whole service's.
@@ -171,6 +175,7 @@ export async function reserveSpace<T extends Candidate>(
     if (!thread.rowCount) return { taken: [], refused: [...files] };
     await lockWorkspaceAdmission(db);
     const left = await spaceLeft(db, threadId);
+    left.thread += freed;
     const { rows } = await db.query<{ path: string }>(
       "SELECT DISTINCT path FROM chat_workspace_files WHERE thread_id=$1 AND path=ANY($2::text[])",
       [threadId, files.map(({ path }) => path)],
@@ -237,8 +242,8 @@ export async function insertFiles(
       );
     }
     await db.query(
-      `INSERT INTO chat_workspace_files(id,thread_id,path,display_name,revision,origin,object_id,inline_data,cell_id,media_type,size_bytes,digest,private,display_ok,sync_state)
-       SELECT $1,$2,$3,$4,coalesce(max(revision),0)+1,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14
+      `INSERT INTO chat_workspace_files(id,thread_id,path,display_name,revision,origin,object_id,inline_data,cell_id,media_type,size_bytes,digest,private,display_ok,sync_state,source_revision)
+       SELECT $1,$2,$3,$4,coalesce(max(revision),0)+1,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15
        FROM chat_workspace_files WHERE thread_id=$2 AND path=$3`,
       [
         file.id,
@@ -255,6 +260,7 @@ export async function insertFiles(
         about.private,
         file.displayOk,
         content ? "stored" : "unsynced",
+        file.source ?? null,
       ],
     );
   }

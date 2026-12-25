@@ -18,6 +18,8 @@ import { FAKE_IMAGE } from "../python-workspace/image";
 import * as workspaceLimits from "../python-workspace/limits";
 import { pythonNote } from "../python-workspace/note";
 import { PYTHON_DENIED, PYTHON_OFF, pythonTool, workspaceExtension } from "../python-workspace/tools";
+import { DOWNLOADS } from "../python-workspace/download-limits";
+import { DOWNLOADS_OFF, downloadTool } from "../python-workspace/downloads";
 import * as fileLimits from "../turn-files/limits";
 import * as fileNotes from "../turn-files/note";
 import { REVIEW_PROMPT } from "../turn-files/review";
@@ -33,18 +35,22 @@ import { LONG_WORK, TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import * as note from "./note";
 import { TURN_POLICY_VERSION } from "./policy-version";
 
-/** For TURN_POLICY_VERSION 7, in a turn without a Python workspace, where it is also what versions 4
- * to 6 told. After an intended change to these inputs, raise the version and update
+/** For TURN_POLICY_VERSION 9, in a turn without a Python workspace, where it is also what versions 4
+ * to 7 told. After an intended change to these inputs, raise the version and update
  * this together. Saved tasks have their own pin (chat-runs/policy-version.test.ts). */
 const PINNED_TURN_POLICY_DIGEST =
   "86eafd73e2f0eb9e2cc6a06bc0f15cd88308bd6d3b0c3d00ab95cd8881469dd6";
 /** What a workspace adds: its three tools, their words and its limits, with the test image's packages. */
 const PINNED_WORKSPACE_DIGEST =
-  "bb7cc206e0d2651e0408ec28fb0bdd58ef638a87d15340cbd54b865ef40a1811";
+  "41d264cdd4a1278106d269ed87f3a8532b5d897ed14442f985aeff47b5f3b16b";
 
 /** What sharing files adds to that: one tool, a sentence of the workspace's note, and the check's words. */
 const PINNED_FILES_DIGEST =
-  "576c0cedca28dd76b2105f5f494ad505c9d46f2b1724a317fd0989a71b153e27";
+  "8ebdd74fb66afc970aae22e1cc25dfcae0515b2e3c113877d6db7ea0d47e7821";
+
+/** What fetching files into the workspace adds: one tool, a sentence of the workspace's note, its limits. */
+const PINNED_DOWNLOADS_DIGEST =
+  "85a4ef9a497a3508f966034f87e7c2d415aafd0f907d0851ab3beaa2be8f2c5e";
 
 /** The instructions and tools the model is sent, for a chat with a document and images on. */
 async function sent(workspace: ChatToolExtension[] = []) {
@@ -90,7 +96,7 @@ async function sent(workspace: ChatToolExtension[] = []) {
 }
 
 it("pins what a unified turn tells the model, its menu and its limits", async () => {
-  expect(TURN_POLICY_VERSION).toBe(7);
+  expect(TURN_POLICY_VERSION).toBe(9);
   const { instructions, tools } = await sent();
   // Contract changes are always offered, and only ever proposed. Nothing finds more tools.
   expect(tools.map(({ name }) => name)).toEqual([
@@ -147,4 +153,23 @@ it("pins what sharing files adds, and that it changes nothing else", async () =>
       details: checkNote(note.claimNote, ["claim"], [{ model: "Fixed words.", details: { file: "a.xlsx" }, owner: "" }]), review: REVIEW_PROMPT, limits: { ...fileLimits },
     }),
   ).toBe(PINNED_FILES_DIGEST);
+});
+
+it("pins what fetching files adds, and that it changes nothing else", async () => {
+  const lease = { threadId: "thread" } as never;
+  const tools = (downloads: boolean) => [
+    deferrableExtension(
+      [
+        pythonTool({ lease, note: pythonNote(FAKE_IMAGE, true, undefined, downloads) } as never),
+        ...(downloads ? [downloadTool({ lease } as never)] : []),
+      ],
+      () => {},
+    ),
+    workspaceExtension({ lease, recordForTurn: async () => {}, images: true, takeView: () => true }),
+  ];
+  const [without, withDownloads] = [await sent(tools(false)), await sent(tools(true))];
+  expect(withDownloads.instructions).toBe(without.instructions);
+  const changed = withDownloads.tools.filter((item) => !without.tools.some((other) => canonicalDigest(other) === canonicalDigest(item)));
+  expect(changed.map(({ name }) => name)).toEqual(["python", "download_to_workspace"]);
+  expect(canonicalDigest({ changed, off: DOWNLOADS_OFF, limits: DOWNLOADS })).toBe(PINNED_DOWNLOADS_DIGEST);
 });

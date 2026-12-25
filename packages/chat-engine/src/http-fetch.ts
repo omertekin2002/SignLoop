@@ -190,6 +190,72 @@ async function readBoundedBody(
   };
 }
 
+type PublicRequest = {
+  dispatcher: Agent;
+  signal: AbortSignal;
+  accept: string;
+  config?: HttpFetchConfig;
+  maxRedirects?: number;
+  whole?: boolean;
+};
+
+/** GETs a public address and follows its redirects by hand, so every destination is checked before
+ * anything is sent to it. `at` holds the address being asked, also after a failure. */
+async function openPublicUrl(
+  at: { target: URL },
+  { dispatcher, signal, accept, config, maxRedirects = MAX_REDIRECTS, whole }: PublicRequest,
+): Promise<Response> {
+  const first = at.target.href;
+  for (let hop = 0; ; hop++) {
+    const response = await withAbort(
+      requestPublicHttp(at.target, {
+        dispatcher,
+        headers: {
+          Accept: accept,
+          "User-Agent": config?.userAgent || DEFAULT_HTTP_USER_AGENT,
+        },
+        signal,
+        ...(whole ? { whole } : {}),
+      }),
+      signal,
+    );
+    const location = response.headers.get("location");
+    if (!REDIRECT_STATUSES.has(response.status) || !location) return response;
+    await response.body?.cancel().catch(() => {});
+    if (hop >= maxRedirects) {
+      throw new HttpFetchError(
+        `Too many redirects from ${first}`,
+        "That address redirected too many times.",
+      );
+    }
+    // Re-validate: the guard on the model-supplied URL says nothing about where it points next.
+    at.target = validatePublicHttpUrl(new URL(location, at.target).href);
+  }
+}
+
+/** What a caller sees of a failed request. Rethrows its own abort. */
+function fetchFailure(error: unknown, target: URL, callerSignal?: AbortSignal): unknown {
+  if (error instanceof HttpFetchError) return error;
+  if (error instanceof UnsupportedContentEncodingError)
+    return new HttpFetchError(
+      `Fetching ${target.href} failed: ${error.message}`,
+      "That address answered in an encoding that cannot be read. Try a different source.",
+      { cause: error },
+    );
+  // A blocked host or malformed redirect target arrives as UrlReadError, which already carries a
+  // publicMessage; let it through untouched.
+  if (error instanceof Error && "publicMessage" in error) return error;
+  if (callerSignal?.aborted) return error;
+  const message = getErrorMessage(error);
+  return new HttpFetchError(
+    `Fetching ${target.href} failed: ${message}`,
+    /timed? ?out|TimeoutError/i.test(message)
+      ? "That request timed out. Try again or use a different address."
+      : "That address could not be fetched. Check the URL or try a different source.",
+    { cause: error },
+  );
+}
+
 /**
  * GETs a public http(s) URL and returns the raw body. Redirects are followed manually so each
  * destination is re-checked; non-2xx responses are returned rather than thrown, so the model can
@@ -204,67 +270,110 @@ export async function httpGet(
     AbortSignal.timeout(FETCH_TIMEOUT_MS),
     ...(options?.signal ? [options.signal] : []),
   ]);
-  let target = validatePublicHttpUrl(input);
+  const at = { target: validatePublicHttpUrl(input) };
   const { dispatcher, release } = acquireDispatcher(options?.signal);
 
   try {
-    for (let hop = 0; ; hop++) {
-      const response = await withAbort(
-        requestPublicHttp(target, {
-          dispatcher,
-          headers: {
-            Accept: "application/json, text/plain;q=0.9, */*;q=0.8",
-            "User-Agent": options?.config?.userAgent || DEFAULT_HTTP_USER_AGENT,
-          },
-          signal,
-        }),
-        signal,
-      );
+    const response = await openPublicUrl(at, {
+      dispatcher,
+      signal,
+      accept: "application/json, text/plain;q=0.9, */*;q=0.8",
+      config: options?.config,
+    });
+    const { text, truncated } = await readBoundedBody(response, signal);
+    return {
+      url: at.target.href,
+      status: response.status,
+      ...(options?.config?.includeRetryAfter ? { retryAfter: response.headers.get("retry-after") } : {}),
+      contentType: response.headers.get("content-type"),
+      body: text,
+      truncated,
+    };
+  } catch (error) {
+    throw fetchFailure(error, at.target, options?.signal);
+  } finally {
+    release();
+  }
+}
 
-      const location = response.headers.get("location");
-      if (REDIRECT_STATUSES.has(response.status) && location) {
-        await response.body?.cancel().catch(() => {});
-        if (hop >= MAX_REDIRECTS) {
-          throw new HttpFetchError(
-            `Too many redirects from ${input}`,
-            "That address redirected too many times.",
-          );
-        }
-        // Re-validate: the guard on the model-supplied URL says nothing about where it points next.
-        target = validatePublicHttpUrl(new URL(location, target).href);
-        continue;
+export type PublicDownload = {
+  /** The address that answered, after redirects. */
+  url: string;
+  status: number;
+  /** What the server says of the file. The bytes may be something else. */
+  contentType: string | null;
+  contentDisposition: string | null;
+  data: Buffer;
+};
+
+/**
+ * GETs a public file whole, under the same address checks as httpGet. It is all or nothing: an error
+ * status, a body over `maxBytes` (as declared, or as it arrives after decompression), one that ends
+ * early or one that takes longer than `timeoutMs` gives an HttpFetchError and no bytes.
+ */
+export async function downloadPublicFile(
+  input: string,
+  options: {
+    maxBytes: number;
+    timeoutMs: number;
+    maxRedirects?: number;
+    signal?: AbortSignal;
+    config?: HttpFetchConfig;
+  },
+): Promise<PublicDownload> {
+  const { maxBytes, timeoutMs, maxRedirects, signal: callerSignal, config } = options;
+  callerSignal?.throwIfAborted();
+  const signal = AbortSignal.any([
+    AbortSignal.timeout(timeoutMs),
+    ...(callerSignal ? [callerSignal] : []),
+  ]);
+  const at = { target: validatePublicHttpUrl(input) };
+  const { dispatcher, release } = acquireDispatcher(callerSignal);
+  const refuse = (why: string, publicMessage: string) =>
+    new HttpFetchError(`Downloading ${at.target.href} failed: ${why}`, publicMessage);
+  try {
+    const response = await openPublicUrl(at, {
+      dispatcher,
+      signal,
+      accept: "*/*",
+      config,
+      maxRedirects,
+      whole: true,
+    });
+    const reader = response.body?.getReader();
+    try {
+      if (response.status < 200 || response.status > 299)
+        throw refuse(
+          `status ${response.status}`,
+          `That address answered with status ${response.status}, so there is no file.`,
+        );
+      const tooLarge = () =>
+        refuse("too large", "That file is larger than can be downloaded here.");
+      if (Number(response.headers.get("content-length")) > maxBytes) throw tooLarge();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      while (reader) {
+        // Race the signal too: a body that stops arriving must not outlive the deadline.
+        const { done, value } = await withAbort(reader.read(), signal);
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxBytes) throw tooLarge();
+        chunks.push(value);
       }
-
-      const { text, truncated } = await readBoundedBody(response, signal);
+      if (!size) throw refuse("empty", "That address answered without any content.");
       return {
-        url: target.href,
+        url: at.target.href,
         status: response.status,
-        ...(options?.config?.includeRetryAfter ? { retryAfter: response.headers.get("retry-after") } : {}),
         contentType: response.headers.get("content-type"),
-        body: text,
-        truncated,
+        contentDisposition: response.headers.get("content-disposition"),
+        data: Buffer.concat(chunks),
       };
+    } finally {
+      // Ends the connection of a body that was not read to its end.
+      void reader?.cancel().catch(() => {});
     }
   } catch (error) {
-    if (error instanceof HttpFetchError) throw error;
-    if (error instanceof UnsupportedContentEncodingError)
-      throw new HttpFetchError(
-        `Fetching ${target.href} failed: ${error.message}`,
-        "That address answered in an encoding that cannot be read. Try a different source.",
-        { cause: error },
-      );
-    // A blocked host or malformed redirect target arrives as UrlReadError, which already carries a
-    // publicMessage; let it through untouched.
-    if (error instanceof Error && "publicMessage" in error) throw error;
-    if (options?.signal?.aborted) throw error;
-    const message = getErrorMessage(error);
-    throw new HttpFetchError(
-      `Fetching ${target.href} failed: ${message}`,
-      /timed? ?out|TimeoutError/i.test(message)
-        ? "That request timed out. Try again or use a different address."
-        : "That address could not be fetched. Check the URL or try a different source.",
-      { cause: error },
-    );
+    throw fetchFailure(error, at.target, callerSignal);
   } finally {
     release();
   }

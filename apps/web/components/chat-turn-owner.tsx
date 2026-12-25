@@ -154,6 +154,7 @@ const REQUESTS: Record<
   search_web: { heading: "Send this search?", label: "Search", approve: "Send", deny: "Don't send" },
   read_url: { heading: "Open this page?", label: "Address", approve: "Open", deny: "Don't open" },
   http_get: { heading: "Open this address?", label: "Address", approve: "Open", deny: "Don't open" },
+  download_to_workspace: { heading: "Download this file?", label: "Address", approve: "Download", deny: "Don't download" },
   generate_image: { heading: "Request this image?", label: "Description", approve: "Send", deny: "Don't send" },
 };
 const REASONS: Record<OutboundTurnApproval["reason"], string> = {
@@ -185,7 +186,7 @@ function OutboundCard({
   const words = REQUESTS[approval.tool];
   const place =
     position.total > 1 ? `request ${position.index} of ${position.total}` : null;
-  const isAddress = approval.tool === "read_url" || approval.tool === "http_get";
+  const isAddress = approval.tool !== "search_web" && approval.tool !== "generate_image";
   const suffix = place ? <span className="sr-only">, {place}</span> : null;
   return (
     <section aria-labelledby={headingId} className={CARD}>

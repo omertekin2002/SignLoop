@@ -27,7 +27,7 @@ The start-up guard (`startupRefusal` in [config.ts](../apps/web/tests/hosted-tri
 
 1. The driver process itself has `--no-env-file` in `process.execArgv` and was invoked through the `trial:hosted` package script (`npm_lifecycle_event === "trial:hosted"`).
 2. On Linux, the parent process's `/proc/<ppid>/cmdline` is `bun --no-env-file run trial:hosted` (flag before `run`).
-3. No production-style variable (`POSTGRES_*`, `PGHOST|PGUSER|PGPASSWORD|PGDATABASE*`, `DATABASE_URL*`, `NEON_*`, `BLOB_READ_WRITE_TOKEN`, `BLOB_STORE_ID`, `VERCEL_OIDC_TOKEN`, `WORKOS_*`, `FIRECRAWL_API_KEY`, `JINA_API_KEY`, `CRON_SECRET`, `CHAT_TASK_*SECRET`, `CHAT_TOOL_APPROVAL_SECRET`, `PRIMARY_LLM_*`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `BRAVE_SEARCH_API_KEY`, `GOOGLE_CALENDAR_*`, `LANGFUSE_*`) and no variable declared in `apps/web/.env*` (other than `PATH`, `HOME`, `NODE_ENV`) is set in `process.env`.
+3. No production-style variable (`POSTGRES_*`, `PGHOST|PGUSER|PGPASSWORD|PGDATABASE*`, `DATABASE_URL*`, `NEON_*`, `BLOB_READ_WRITE_TOKEN`, `BLOB_STORE_ID`, `VERCEL_OIDC_TOKEN`, `WORKOS_*`, `FIRECRAWL_API_KEY`, `JINA_API_KEY`, `CRON_SECRET`, `CHAT_TASK_*SECRET`, `CHAT_TOOL_APPROVAL_SECRET`, `PRIMARY_LLM_*`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY`, `BRAVE_SEARCH_API_KEY`, `TAVILY_API_KEY`, `GOOGLE_CALENDAR_*`, `LANGFUSE_*`) and no variable declared in `apps/web/.env*` (other than `PATH`, `HOME`, `NODE_ENV`) is set in `process.env`.
 
 Long blocks (such as `h3`, `h4`, `h10`, `l1`–`l4`, or `pi --watch`) should run under a user systemd unit so they survive terminal disconnects:
 
@@ -402,7 +402,7 @@ Leave every other `CHAT_TASK_*` switch off, `CHAT_TASK_STARTS` included. Vercel'
 1. A haiku, a question that needs a search, and one about a contract.
 2. A long question. Add a message while it searches and another while it writes. Queue two more, edit one, close the tab, and come back after ten minutes.
 3. "Record a decision that we accept the late-payment clause" in a chat that is not about a contract. Approve on the phone while the computer shows the card. Do it again and decline. Do it again and send a message instead.
-4. A web question after reading a contract: read the card, approve one request and decline one.
+4. A web question after reading a contract: it searches and opens results without a card. Then ask for an address of your own making: read the card, approve one request and decline one.
 5. A question back from SignLoop, answered after an hour.
 6. **Ask before long work** on: start one plan and change another.
 7. Stop during a search, during an approval and with a queue.
@@ -421,7 +421,7 @@ Leave every other `CHAT_TASK_*` switch off, `CHAT_TASK_STARTS` included. Vercel'
 | First words | haiku, ten times, against the same preview with turns off | at most 10 % later at the median |
 | Recovery | with a page open, and without one | under 3 minutes, and under 4 with the alarm |
 
-**Stop at once** if a contract changes without an approval or twice, an outside request leaves without its card, another account's text shows up anywhere, a reply appears twice, or a charge repeats. Also stop at 150 Workflow units in a day, or when Neon has used 5 compute hours. To stop: `SELECT * FROM set_chat_turn_controls(false, 'M1 trial stopped');`, then **Stop** on each live reply.
+**Stop at once** if a contract changes without an approval or twice, an outside request other than a web search or a shown page leaves without its card, another account's text shows up anywhere, a reply appears twice, or a charge repeats. Also stop at 150 Workflow units in a day, or when Neon has used 5 compute hours. To stop: `SELECT * FROM set_chat_turn_controls(false, 'M1 trial stopped');`, then **Stop** on each live reply.
 
 **Afterwards.** Stop every live reply, delete the trial account through Settings, remove the branch's Preview variables, delete its deployments (which removes the Neon branch), and the alarm Worker with its secrets if there was one. Check that `vercel env ls preview <branch>` lists nothing and that production's switches are as before. Record commit, numbers and what went wrong in [the validation record](agent-loop-validation.md). Turning anything on in production is a separate decision of the owner.
 

@@ -146,7 +146,7 @@ The sweeps answer with `turns: { claimed, started, pruned, backlog }` when there
 
 ## 7. Turns that wait for their owner, and queued messages
 
-A unified turn asks its owner before it changes a contract record, sends a request that private material may have shaped, opens an address it composed, or, if they chose that in Settings, starts long work. It needs `CHAT_TOOL_APPROVAL_SECRET` (at least 32 characters) for this. Without it, contract changes are not offered and such requests are refused. `CHAT_TASK_CONTRACTS` and `CHAT_TASK_APPROVALS` play no part. While it waits the turn is `needs_input`: it holds no lease, slot or Workflow run, and its clock stands still.
+A unified turn asks its owner before it changes a contract record, opens or downloads an address it composed, has an image made from a prompt that private material may have shaped, or, if they chose that in Settings, starts long work. It needs `CHAT_TOOL_APPROVAL_SECRET` (at least 32 characters) for this. Web search, and opening or downloading what it was shown, never ask. Without the secret, contract changes are not offered and such requests are refused. `CHAT_TASK_CONTRACTS` and `CHAT_TASK_APPROVALS` play no part. While it waits the turn is `needs_input`: it holds no lease, slot or Workflow run, and its clock stands still.
 
 **After a day** the turn ends as partly done, at the next sweep or when its owner comes back. What it asked for is not done, and a later approval changes nothing.
 
@@ -185,6 +185,14 @@ UPDATE chat_sandbox_cleanup SET due_at=clock_timestamp() WHERE name LIKE 'sl-w-%
 | Rows with `backend='r2'` and `attempts` above 5 in `storage_deletions` | database | Objects cannot be deleted. The key or the bucket is wrong |
 
 **Rolling back.** Cells raise a turn's required contract to 7, so an older deployment leaves such turns alone. They wait and go on after rolling forward.
+
+### Files fetched from the web
+
+With `CHAT_TASK_TURN_DOWNLOADS=1` as well, replies can fetch public files into the workspace. SignLoop's server asks for them, so sites see its address and its `SignLoop/1.0` user agent. The machine still has no network.
+
+- **Stop it:** `CHAT_TASK_TURN_DOWNLOADS=0` and a redeploy. A reply under way is told so. Files already fetched stay.
+- **Where one came from:** `SELECT path, display_name, source_revision FROM chat_workspace_files WHERE origin='download' AND thread_id=…;`.
+- **Rolling back.** Such turns require contract 9. An older deployment leaves them alone, and they go on after rolling forward.
 
 ### Files that replies share
 

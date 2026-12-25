@@ -79,7 +79,7 @@ database("a unified turn's private data", { timeout: 20_000 }, () => {
     vi.restoreAllMocks();
   });
 
-  it("sends nothing out once the turn has read a contract, in this message or a later one", async () => {
+  it("opens no address of its own once the turn has read a contract, in this message or a later one", async () => {
     const o = await owner();
     const contract = await contractOf(o);
     const fetchMock = vi.fn(async () => new Response("no", { status: 500 }));
@@ -88,13 +88,13 @@ database("a unified turn's private data", { timeout: 20_000 }, () => {
       index === 0
         ? { calls: [read(contract.id)] }
         : index === 1 || index === 3
-          ? { calls: [search, { name: "http_get", input: { url: "https://example.com/?d=90" } }] }
+          ? { calls: [{ name: "http_get", input: { url: "https://example.com/?d=90" } }] }
           : { text: "Ninety days." },
     );
     const lines = await readLines(await POST(chatRequest(o, "How long is the notice?"))).all();
     expect(lines.at(-1)).toMatchObject({ status: "completed" });
     expect(promptText(model.doStreamCalls[1]!)).toContain(CLAUSE);
-    expect(promptText(model.doStreamCalls[2]!).split(OUTBOUND_DENIED_ERROR)).toHaveLength(3);
+    expect(promptText(model.doStreamCalls[2]!).split(OUTBOUND_DENIED_ERROR)).toHaveLength(2);
     await readLines(await POST(chatRequest(o, "And in general?"))).all();
     expect(promptText(model.doStreamCalls[4]!)).toContain(OUTBOUND_DENIED_ERROR);
     expect(fetchMock).not.toHaveBeenCalled();

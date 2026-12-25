@@ -260,8 +260,10 @@ export function createAccountExport(input: {
                   notebook: { path: written(thread.id, "notebook.py", () => notebookOf(cells.get(thread.id)!)) },
                 }
               : {}),
-            files: (workspaceFiles.get(thread.id) ?? []).map(({ id, saved, ...file }) => ({
+            files: (workspaceFiles.get(thread.id) ?? []).map(({ id, saved, source, sourceName, ...file }) => ({
               ...file,
+              // Its content is a stranger's, not the owner's or SignLoop's.
+              ...(source ? { source, sourceName, fromOutside: true } : {}),
               ...(saved
                 ? {
                     archived: archive.addFile(

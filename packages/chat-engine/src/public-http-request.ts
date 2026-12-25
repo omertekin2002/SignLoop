@@ -18,11 +18,16 @@ import { request, type Dispatcher } from "undici/index.js";
 // signal, so the read never settles. This sends the GET through undici's core request API instead
 // and decodes the body here, while keeping the caller's dispatcher (and its DNS guard).
 
+const MAX_CODINGS = 5;
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 // Lenient like browsers: tolerate a truncated final block rather than failing the whole read.
 const LENIENT = {
   flush: zlibConstants.Z_SYNC_FLUSH,
   finishFlush: zlibConstants.Z_SYNC_FLUSH,
+};
+const LENIENT_BROTLI = {
+  flush: zlibConstants.BROTLI_OPERATION_FLUSH,
+  finishFlush: zlibConstants.BROTLI_OPERATION_FLUSH,
 };
 
 export class UnsupportedContentEncodingError extends Error {
@@ -39,9 +44,13 @@ export class UnsupportedContentEncodingError extends Error {
 class DeflateDecoder extends Transform {
   private inner: Inflate | InflateRaw | null = null;
 
+  constructor(private readonly settings: typeof LENIENT | undefined) {
+    super();
+  }
+
   override _transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback) {
     if (!this.inner) {
-      const inner = (chunk[0]! & 0x0f) === 0x08 ? createInflate(LENIENT) : createInflateRaw(LENIENT);
+      const inner = (chunk[0]! & 0x0f) === 0x08 ? createInflate(this.settings) : createInflateRaw(this.settings);
       inner.on("data", (data: Buffer) => this.push(data));
       inner.on("error", (error) => this.destroy(error));
       this.inner = inner;
@@ -63,18 +72,16 @@ class DeflateDecoder extends Transform {
 
 type Decoder = Gunzip | DeflateDecoder | BrotliDecompress;
 
-function createDecoder(coding: string): Decoder {
+function createDecoder(coding: string, whole: boolean): Decoder {
+  const settings = whole ? undefined : LENIENT;
   switch (coding) {
     case "gzip":
     case "x-gzip":
-      return createGunzip(LENIENT);
+      return createGunzip(settings);
     case "deflate":
-      return new DeflateDecoder();
+      return new DeflateDecoder(settings);
     case "br":
-      return createBrotliDecompress({
-        flush: zlibConstants.BROTLI_OPERATION_FLUSH,
-        finishFlush: zlibConstants.BROTLI_OPERATION_FLUSH,
-      });
+      return createBrotliDecompress(whole ? undefined : LENIENT_BROTLI);
     default:
       throw new UnsupportedContentEncodingError(coding);
   }
@@ -134,6 +141,8 @@ export async function requestPublicHttp(
     dispatcher: Dispatcher;
     headers?: Record<string, string>;
     signal?: AbortSignal;
+    /** Fail on a compressed body that ends too early, instead of returning what there was of it. */
+    whole?: boolean;
   },
 ): Promise<Response> {
   const { statusCode, headers, body } = await request(url, {
@@ -152,13 +161,16 @@ export async function requestPublicHttp(
   }
   let decoders: Decoder[];
   try {
-    // Codings are listed in the order they were applied, so undo them in reverse.
-    decoders = (responseHeaders.get("content-encoding") ?? "")
+    const codings = (responseHeaders.get("content-encoding") ?? "")
       .split(",")
       .map((coding) => coding.trim().toLowerCase())
-      .filter((coding) => coding && coding !== "identity")
+      .filter((coding) => coding && coding !== "identity");
+    // Each takes memory of its own, and a header has room for thousands.
+    if (codings.length > MAX_CODINGS) throw new UnsupportedContentEncodingError(`${codings.length} codings`);
+    // Codings are listed in the order they were applied, so undo them in reverse.
+    decoders = codings
       .reverse()
-      .map(createDecoder);
+      .map((coding) => createDecoder(coding, options.whole === true));
   } catch (error) {
     body.destroy();
     throw error;

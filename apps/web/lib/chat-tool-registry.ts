@@ -91,6 +91,8 @@ export const CHAT_TOOL_REGISTRY = {
   view_image: describe("chat", "Look at a workspace picture", "the picture"),
   // And only when their files can be shared (lib/turn-files/share.ts).
   share_files: describe("chat", "Attach workspace files", "download references", "local", "draft"),
+  // And only when it may fetch files (lib/python-workspace/downloads.ts).
+  download_to_workspace: describe("public", "Fetch a public file into the workspace", "path and preview", "network"),
   update_plan: describe(
     "chat",
     "Keep a checklist",

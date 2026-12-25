@@ -285,8 +285,8 @@ export function createUrlReaderTool(deps: {
   /** Page text read this turn, which satisfies strict research. */
   onResearchEvidence?: (text: string) => void;
   egressGuard?: ContractEgressGuard;
-  /** Calls allowed; defaults to MAX_URL_READS. */
-  maxCalls?: number;
+  /** Calls allowed; defaults to MAX_URL_READS. A function is asked before each call. */
+  maxCalls?: number | (() => number | undefined);
   /** Told of each call that spends the budget, before the request is made. */
   onUse?: () => void;
 }): ToolSet {
@@ -305,7 +305,7 @@ export function createUrlReaderTool(deps: {
         if (existing) return existing;
         if (deps.hasSourceRoom?.(key) === false)
           return { error: SOURCE_CATALOG_FULL_MESSAGE };
-        if (reads >= (deps.maxCalls ?? MAX_URL_READS))
+        if (reads >= ((typeof deps.maxCalls === "function" ? deps.maxCalls() : deps.maxCalls) ?? MAX_URL_READS))
           return {
             error:
               "Page read budget exhausted. Answer using the pages already read and disclose remaining uncertainty.",

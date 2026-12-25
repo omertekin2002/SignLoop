@@ -189,6 +189,8 @@ Ceilings of a unified turn (`CHAT_TASK_TURNS`), all in [limits.ts](../apps/web/l
 | 100,000 | `BACKGROUND_HOST.softReserveMs` | this long before the deadline a segment pauses at its next step |
 | 30,000 | `BACKGROUND_HOST.hardReserveMs` | this long before the deadline whatever still runs is aborted |
 | 330 | `BACKGROUND_HOST.slotSeconds` | as in the request |
+| 40,000 | `APPROVED_SEND.requestMs` | with less time left, a host leaves an approved search or address to the next one, before the approval is used |
+| 165,000 | `APPROVED_SEND.imageMs` | the same for an approved image |
 | 240,000 | `MAX_DEFERRED_MS` | the longest a tool call may need and still be put off to a fresh host |
 | 30 | `TURN_DISPATCH.deliverySeconds` | one dispatcher at a time may try to start a turn |
 | 60 | `TURN_DISPATCH.claimSeconds` | a started or continuing Workflow run has this long to take its turn |
@@ -309,6 +311,22 @@ A shared file and the workspace version it was made from are one object in R2, s
 | 4,096 | `CHECKS.reviewOutputTokens` | What it may write |
 | 20,000 | `CHECKS.reviewFileCharacters` | What it reads of one file |
 | 80,000 | `CHECKS.reviewCharacters` | … and of all files |
+
+## 12. Files fetched into the workspace
+
+Limits of `CHAT_TASK_TURN_DOWNLOADS`, all in [download-limits.ts](../apps/web/lib/python-workspace/download-limits.ts) and checked row by row by [downloads.test.ts](../apps/web/lib/python-workspace/downloads.test.ts). Times are in milliseconds and sizes in bytes.
+
+The server holds a file in memory while it looks at it, one at a time in a reply. The file then counts towards the storage of section 10, and without R2 only files up to `FILES.inlineBytes` can be kept.
+
+| Value | Constant | What it limits |
+| ---: | --- | --- |
+| 20 | `DOWNLOADS.perTurn` | Files of one reply. Each is also one of its `TURN_LIMITS.pageReads` |
+| 67,108,864 | `DOWNLOADS.fileBytes` | One file, as its server declares it and as it arrives, after decompression |
+| 5 | `DOWNLOADS.redirects` | Redirects followed, each to an address that is checked first |
+| 60,000 | `DOWNLOADS.fetchMs` | From the first request to the last byte |
+| 40,000 | `DOWNLOADS.saveMs` | Looking at the bytes and saving them |
+| 5,000 | `DOWNLOADS.leastMs` | With less time left than this, nothing is requested |
+| 1,024 | `DOWNLOADS.previewBytes` | What the model is shown of a text file |
 
 ## Sources
 

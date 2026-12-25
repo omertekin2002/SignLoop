@@ -162,11 +162,15 @@ export default function PrivacyPage() {
             </li>
             <li>
               <strong>Web search and page reading.</strong> When the assistant searches the web or
-              reads a page, search queries and page addresses are sent to Firecrawl, Google
-              Gemini with Google Search, or Jina Reader. Firecrawl stores data in the United
+              reads a page, search queries and page addresses are sent to Brave Search,
+              Tavily, Firecrawl, Google Gemini with Google Search, or Jina Reader. Brave keeps
+              search queries for up to 90 days. Tavily may use them to improve its search and
+              names no fixed time for deleting them. Firecrawl stores data in the United
               States and may process requests in other countries. SignLoop asks Jina Reader not
               to cache the pages it reads. The assistant may also fetch public web
-              pages directly.
+              pages directly. It writes the searches itself and does not ask you first, also in a
+              chat where it has read your contracts or files, so a search can contain details
+              from them.
             </li>
             <li>
               <strong>The browser in background tasks.</strong> When a background task uses the
