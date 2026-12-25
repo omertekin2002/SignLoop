@@ -15,115 +15,133 @@ export const FORBIDDEN_ELEMENTS = [
 
 export const BOOTSTRAP = `(() => {
 "use strict";
+// Everything used later is taken now, and called without looking anything up: a page may replace any
+// built-in function, prototype or global. So no method is called on a value below, no array is filled and
+// nothing is iterated once a page runs, and a name is turned into text once, before it is judged.
+const uncurry = Function.prototype.bind.bind(Function.prototype.call);
+const { defineProperty, getOwnPropertyDescriptor, getOwnPropertyNames } = Object;
+const getter = (target, name) => uncurry(getOwnPropertyDescriptor(target, name).get);
+const has = uncurry(Set.prototype.has), lower = uncurry(String.prototype.toLowerCase);
+const cut = uncurry(String.prototype.slice), at = uncurry(String.prototype.lastIndexOf);
 const banned = new Set(${JSON.stringify(FORBIDDEN_ELEMENTS)});
-const { defineProperty, getOwnPropertyDescriptor } = Object;
-const has = Function.prototype.call.bind(Set.prototype.has);
-const lower = Function.prototype.call.bind(String.prototype.toLowerCase);
-const cut = Function.prototype.call.bind(String.prototype.slice);
-const at = Function.prototype.call.bind(String.prototype.lastIndexOf);
-const isBanned = (name) => { const s = lower(String(name)); return has(banned, cut(s, at(s, ":") + 1)); };
+const isBanned = (name) => { const s = lower(name); return has(banned, cut(s, at(s, ":") + 1)); };
 const no = (what) => { throw new Error(what + " is not available in a visual"); };
 const lock = (target, name, value) => {
   if (target && name in target) defineProperty(target, name, { value, writable: false, configurable: false });
 };
-const parent = window.parent;
-const post = parent.postMessage.bind(parent);
-const send = (message) => post({ signloopVisual: 1, ...message }, "*");
+const post = window.parent.postMessage.bind(window.parent);
+const send = (type, height, message) => post({ signloopVisual: 1, type, ...(height === undefined ? {} : { height }), ...(message === undefined ? {} : { message }) }, "*");
 
 for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "mozRTCPeerConnection", "RTCDataChannel",
   "RTCIceTransport", "RTCDtlsTransport", "WebTransport", "WebSocket", "WebSocketStream", "EventSource", "Worker", "SharedWorker",
-  "XSLTProcessor", "PaymentRequest", "PresentationRequest"]) lock(window, name, undefined);
+  "XSLTProcessor", "PaymentRequest", "PresentationRequest", "importScripts"]) lock(window, name, undefined);
 for (const name of ["credentials", "serviceWorker", "sendBeacon", "share", "getUserMedia", "mediaDevices"]) lock(navigator, name, undefined);
 lock(window, "open", () => null);
+// The policy has been read and stays. The element that brought it must not be there to be turned into another.
+for (const element of [...document.querySelectorAll("meta")]) element.remove();
+document.currentScript.remove();
 
-const D = Document.prototype, E = Element.prototype;
-const createElement = D.createElement, createElementNS = D.createElementNS;
-const walker = D.createTreeWalker, append = E.append, clear = E.replaceChildren;
-const importNode = D.importNode, namespace = getOwnPropertyDescriptor(E, "namespaceURI").get;
-const localName = getOwnPropertyDescriptor(E, "localName").get;
-const removeSelf = E.remove, attributes = E.getAttributeNames, removeAttribute = E.removeAttribute, getAttribute = E.getAttribute;
-const nextNode = TreeWalker.prototype.nextNode;
-const content = getOwnPropertyDescriptor(HTMLTemplateElement.prototype, "content").get;
-const setHtml = getOwnPropertyDescriptor(E, "innerHTML").set;
-const childNodes = getOwnPropertyDescriptor(Node.prototype, "childNodes").get;
-const firstChild = getOwnPropertyDescriptor(Node.prototype, "firstChild").get;
+const D = Document.prototype, E = Element.prototype, N = Node.prototype;
+const create = uncurry(D.createElement), createNS = uncurry(D.createElementNS), importNode = uncurry(D.importNode);
+const fragment = uncurry(D.createDocumentFragment), walker = uncurry(D.createTreeWalker), next = uncurry(TreeWalker.prototype.nextNode);
+const localName = getter(E, "localName"), namespace = getter(E, "namespaceURI"), firstChild = getter(N, "firstChild");
+const removeSelf = uncurry(E.remove), append = uncurry(N.appendChild), removeChild = uncurry(N.removeChild);
+const parentElement = getter(N, "parentElement"), content = getter(HTMLTemplateElement.prototype, "content");
+const before = uncurry(E.before), after = uncurry(E.after), prepend = uncurry(E.prepend), replaceWith = uncurry(E.replaceWith);
+const setHtml = uncurry(getOwnPropertyDescriptor(E, "innerHTML").set);
 let trust = (html) => html;
 if (window.trustedTypes) {
   const policy = trustedTypes.createPolicy("signloop", { createHTML: (html) => html });
-  trust = (html) => policy.createHTML(html);
+  const make = uncurry(TrustedTypePolicy.prototype.createHTML);
+  trust = (html) => make(policy, html);
   lock(window, "trustedTypes", undefined);
 }
-const inert = document.implementation.createHTMLDocument("");
+const doc = document, inert = document.implementation.createHTMLDocument("");
+/** A template's content, or null for any other element. */
+const inside = (node) => {
+  if (localName(node) !== "template") return null;
+  try { return content(node); } catch { return null; }
+};
 const clean = (root) => {
-  const found = [];
-  const walk = walker.call(root.ownerDocument || document, root, 1);
-  for (let node = nextNode.call(walk); node; node = nextNode.call(walk)) found.push(node);
-  for (const node of found) {
-    if (isBanned(localName.call(node))) { removeSelf.call(node); continue; }
-    if (node instanceof HTMLTemplateElement) clean(content.call(node));
+  for (;;) {
+    let found = null;
+    const walk = walker(inert, root, 1);
+    for (let node = next(walk); node; node = next(walk)) {
+      if (isBanned(localName(node))) { found = node; break; }
+      const inner = inside(node);
+      if (inner) clean(inner);
+    }
+    if (!found) return root;
+    removeSelf(found);
   }
-  return root;
 };
-/** The children of some markup, as they would be parsed inside \`context\`. */
+/** The children of some markup, as they would be parsed inside \`context\`, ready to be put in. */
 const parse = (html, context) => {
-  const template = createElement.call(inert, "template");
-  const ns = context && namespace.call(context);
-  const foreign = ns === "http://www.w3.org/2000/svg" ? "svg" : ns === "http://www.w3.org/1998/Math/MathML" ? "math" : "";
-  setHtml.call(template, trust(foreign ? "<" + foreign + ">" + html + "</" + foreign + ">" : String(html)));
-  const made = content.call(template);
-  clean(made);
-  if (!foreign) return made;
-  const inner = document.createDocumentFragment();
-  const wrapper = firstChild.call(made);
-  if (wrapper) while (firstChild.call(wrapper)) inner.appendChild(firstChild.call(wrapper));
-  return inner;
+  const template = create(inert, "template");
+  const ns = context ? namespace(context) : "";
+  const wrap = ns === "http://www.w3.org/2000/svg" ? "svg" : ns === "http://www.w3.org/1998/Math/MathML" ? "math" : "";
+  setHtml(template, trust(wrap ? "<" + wrap + ">" + html + "</" + wrap + ">" : html));
+  let made = content(template);
+  if (wrap) {
+    const outer = firstChild(made);
+    made = fragment(inert);
+    for (let node = outer && firstChild(outer); node; node = firstChild(outer)) append(made, node);
+  }
+  // Last of all: what is handed out is what was looked at.
+  return clean(importNode(doc, clean(made), true));
 };
-lock(D, "createElement", function (name, options) {
-  if (isBanned(name) || (options && (typeof options === "string" || options.is))) no("<" + name + ">");
-  return createElement.call(this, name);
+const name = (value) => "" + value;
+lock(D, "createElement", function createElement(tag) {
+  const text = name(tag);
+  if (isBanned(text)) no("<" + text + ">");
+  return create(this, text);
 });
-lock(D, "createElementNS", function (ns, name) {
-  if (isBanned(name)) no("<" + name + ">");
-  return createElementNS.call(this, ns, name);
+lock(D, "createElementNS", function createElementNS(ns, tag) {
+  const text = name(tag);
+  if (isBanned(text)) no("<" + text + ">");
+  return createNS(this, ns, text);
 });
-const accessor = (target, name, set) => {
-  const own = target && getOwnPropertyDescriptor(target, name);
-  if (own) defineProperty(target, name, { get: own.get, set, enumerable: own.enumerable, configurable: false });
+const accessor = (target, key, set) => {
+  const own = target && getOwnPropertyDescriptor(target, key);
+  if (own) defineProperty(target, key, { get: own.get, set, enumerable: own.enumerable, configurable: false });
 };
+const contextOf = (node) => { try { localName(node); return node; } catch { return null; } };
 for (const target of [E, HTMLElement.prototype, ShadowRoot.prototype]) {
   accessor(target, "innerHTML", function (html) {
-    const into = this instanceof HTMLTemplateElement ? content.call(this) : this;
-    const made = parse(html == null ? "" : html, this instanceof Element ? this : null);
-    clear.call(into === this && this instanceof Element ? this : into);
-    into.appendChild(importNode.call(document, made, true));
+    const element = contextOf(this);
+    const into = (element && inside(element)) || this;
+    const made = parse(html === null ? "" : name(html), element);
+    for (let node = firstChild(into); node; node = firstChild(into)) removeChild(into, node);
+    append(into, made);
   });
-  accessor(target, "outerHTML", function (html) { this.replaceWith(importNode.call(document, parse(html, this.parentElement), true)); });
+  accessor(target, "outerHTML", function (html) { replaceWith(this, parse(name(html), parentElement(this))); });
 }
-lock(E, "insertAdjacentHTML", function (where, html) {
-  const spot = lower(String(where));
-  const outside = spot === "beforebegin" || spot === "afterend";
-  const made = importNode.call(document, parse(html, outside ? this.parentElement : this), true);
-  if (spot === "beforebegin") this.before(made); else if (spot === "afterend") this.after(made);
-  else if (spot === "afterbegin") this.prepend(made); else append.call(this, made);
+lock(E, "insertAdjacentHTML", function insertAdjacentHTML(where, html) {
+  const spot = lower(name(where));
+  const made = parse(name(html), spot === "beforebegin" || spot === "afterend" ? parentElement(this) : this);
+  if (spot === "beforebegin") before(this, made); else if (spot === "afterend") after(this, made);
+  else if (spot === "afterbegin") prepend(this, made); else append(this, made);
 });
-lock(Range.prototype, "createContextualFragment", (html) => importNode.call(document, parse(html, null), true));
-for (const name of ["write", "writeln", "open", "execCommand"]) lock(D, name, () => no("document." + name));
-for (const name of ["parseHTMLUnsafe", "parseHTML"]) lock(Document, name, () => no(name));
-for (const target of [E, ShadowRoot.prototype]) for (const name of ["setHTML", "setHTMLUnsafe"]) lock(target, name, () => no(name));
+lock(Range.prototype, "createContextualFragment", (html) => parse(name(html), null));
+for (const key of ["write", "writeln", "open", "execCommand"]) lock(D, key, () => no("document." + key));
 lock(DOMParser.prototype, "parseFromString", () => no("DOMParser"));
-for (const name of ["createDocument", "createHTMLDocument"]) lock(DOMImplementation.prototype, name, () => no(name));
+for (const key of ["createDocument", "createHTMLDocument"]) lock(DOMImplementation.prototype, key, () => no(key));
 if (window.customElements) lock(CustomElementRegistry.prototype, "define", () => no("customElements.define"));
-for (const name of ["importScripts"]) lock(window, name, undefined);
+// Every other way to parse markup, also ones that browsers add later.
+const known = new Set(["innerHTML", "outerHTML", "insertAdjacentHTML", "createContextualFragment", "getHTML"]);
+for (const target of [Document, D, E, HTMLElement.prototype, N, DocumentFragment.prototype, ShadowRoot.prototype, Range.prototype])
+  for (const key of getOwnPropertyNames(target))
+    if (/html/i.test(key) && !known.has(key)) lock(target, key, () => no(key));
 
-const text = (value) => cut(String(value), 0, 300);
+const text = (value) => cut(name(value), 0, 300);
 let failed = false;
-const fail = (message) => { if (!failed) { failed = true; send({ type: "error", message: text(message) }); } };
+const fail = (message) => { if (!failed) { failed = true; send("error", undefined, text(message)); } };
 addEventListener("error", (event) => { if (event.message) fail(event.message); }, true);
 addEventListener("unhandledrejection", (event) => fail(event.reason && event.reason.message || event.reason));
 document.addEventListener("click", (event) => {
   const link = event.target instanceof Element && event.target.closest("a[href], area[href]");
   if (!link) return;
-  const href = getAttribute.call(link, "href") || "";
+  const href = link.getAttribute("href") || "";
   if (href[0] !== "#") event.preventDefault();
 }, true);
 addEventListener("submit", (event) => event.preventDefault(), true);
@@ -134,11 +152,11 @@ const measure = () => {
   // A page that grows with its frame would never stop.
   if (Math.abs(height - last) < 2 || times > 200) return;
   last = height; times++;
-  send({ type: "height", height });
+  send("height", height);
 };
 addEventListener("DOMContentLoaded", () => {
   new ResizeObserver(measure).observe(document.body);
   measure();
 });
-addEventListener("load", () => { measure(); setTimeout(() => send({ type: "ready" }), 0); });
+addEventListener("load", () => { measure(); setTimeout(() => send("ready"), 0); });
 })();`;

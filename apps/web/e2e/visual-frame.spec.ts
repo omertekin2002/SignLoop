@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { expect, test, type Page } from "@playwright/test";
 import { VISUAL_SANDBOX, visualDocument } from "../lib/visuals/frame";
-import { visualAttacks } from "./visual-attacks";
+import { visualAttacks, visualTampering } from "./visual-attacks";
 
 // The sealed frame of a visual (lib/visuals/frame.ts), on a page of the built app with its real headers:
 // pages that try to send something out, or to reach the app, and one that only wants to work.
@@ -70,6 +70,19 @@ test("nothing leaves the frame, whatever its page tries", async ({ page }) => {
   expect(outside.heard).toEqual([]);
   expect(new URL(page.url()).pathname).toBe("/privacy");
   outside.close();
+});
+
+test("no page gets an element that loads or nests, whatever it changes first", async ({ page }) => {
+  await page.goto("/privacy");
+  const tries = Object.entries(visualTampering);
+  await add(page, tries.map(([key, code]) => visualDocument({
+    // Counted without anything the page may have changed.
+    html: script(`try { ${code} } catch {}
+parent.postMessage({ type: "count", message: "${key} " + document.getElementsByTagName("link").length + document.getElementsByTagName("iframe").length + document.getElementsByTagName("meta").length }, "*")`),
+    theme,
+  })));
+  await expect.poll(async () => (await seen(page)).filter(({ type }) => type === "count").length).toBe(tries.length);
+  expect((await seen(page)).filter(({ type }) => type === "count").map(({ message }) => message).sort()).toEqual(tries.map(([key]) => `${key} 000`).sort());
 });
 
 test("the same pages do get out of a frame without its protection", async ({ page }) => {

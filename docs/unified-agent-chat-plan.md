@@ -1889,12 +1889,12 @@ Asked for by the owner and built on 25 December 2026, off by default (`CHAT_TASK
 1. The frame has `sandbox="allow-scripts"` and nothing else, so its origin is opaque: no cookies, storage, API, forms, windows or downloads.
 2. The page's own policy allows inline scripts and styles and `data:` pictures, and no request of any kind.
 3. A frame may still navigate itself, and no policy inside it stops that. SignLoop's pages therefore send `Content-Security-Policy: frame-src 'none'`, enforced.
-4. Its first script (`lib/visuals/bootstrap.ts`) removes what policies do not cover in every browser: peer connections, and `<link>` lookups, which can carry data in a host name. No script can make an element that loads or nests, and markup set by script is parsed in an inert document and filtered. Trusted Types back this where they exist.
+4. Its first script (`lib/visuals/bootstrap.ts`) removes what policies do not cover in every browser: peer connections, and `<link>` lookups, which can carry data in a host name. No script can make an element that loads or nests, and markup set by script is parsed in an inert document and filtered. It takes every function it uses before a page runs, because the page may replace them. Trusted Types back this where they exist.
 5. The app believes nothing the frame says except a height, within limits, and that it broke.
 
 `lib/visuals/check.ts` reads each page before it is saved, refuses what could not work with a reason the model can use, and compiles its scripts without running them. The browser then checks that it reads the stored page the same way.
 
-**What was tested.** `e2e/visual-frame.spec.ts` runs 47 pages that try to get out, against a server and a UDP socket that must hear nothing, beside a control without the protection, which leaks in more than 20 ways. It runs in Chromium in CI; the same pages were run by hand in Firefox and WebKit.
+**What was tested.** `e2e/visual-frame.spec.ts` runs 47 pages that try to get out, against a server and a UDP socket that must hear nothing, beside a control without the protection, which leaks in more than 20 ways. 17 more change the browser's own functions first; none may get an element that loads or nests. Six of those got one past the first version of the script, after an independent review had found nothing, though nothing left the frame. It runs in Chromium in CI; the same pages were run by hand in Firefox and WebKit.
 
 **What stays open.** Claude does not see how a visual looks. A page in an endless loop can hang the tab in a browser that does not give the frame a process of its own; it is not started again by itself after a reload. A page can still say something false, as an answer can. A visual that does not work is told in words.
 

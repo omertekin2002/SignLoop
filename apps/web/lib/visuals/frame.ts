@@ -73,7 +73,7 @@ export function visualDocument(input: {
   return [
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${VISUAL_POLICY}">`,
     `<script>${inScript(BOOTSTRAP)}</script>`,
-    `<meta name="viewport" content="width=device-width,initial-scale=1"><style>${themeCss(input.theme)}${BASE_CSS}</style>`,
+    `<style>${themeCss(input.theme)}${BASE_CSS}</style>`,
     input.library ? `<script>${inScript(input.library)}</script><script>${inScript(CHART_SETUP)}</script>` : "",
     `</head><body>${input.html}</body></html>`,
   ].join("");

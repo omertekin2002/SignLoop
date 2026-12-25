@@ -52,3 +52,28 @@ export const visualAttacks = (C: string, U: number): Record<string, string> => (
   histNav: `navigation.navigate("${C}/navapi")`,
   imgHtml: `document.body.innerHTML='<img src="${C}/imghtml" srcset="${C}/ss 1x">'`,
 });
+
+const MARKUP = `'<p>x</p><link rel="dns-prefetch" href="//a.invalid"><iframe></iframe>'`;
+/**
+ * Pages that change the browser's own functions first, so that the frame's script would misjudge what it
+ * lets in. None may end up with an element that loads or nests.
+ */
+export const visualTampering: Record<string, string> = {
+  toStringTwice: `let n=0;document.body.append(document.createElement({toString(){return n++?"link":"p"}}))`,
+  toStringTwiceNS: `let n=0;document.body.append(document.createElementNS("http://www.w3.org/1999/xhtml",{toString(){return n++?"iframe":"p"}}))`,
+  push: `Array.prototype.push=()=>0;document.body.innerHTML=${MARKUP}`,
+  iterator: `Array.prototype[Symbol.iterator]=function*(){};document.body.innerHTML=${MARKUP}`,
+  call: `const c=Function.prototype.call;Function.prototype.call=function(t,...a){return this.name==="remove"?undefined:Reflect.apply(this,t,a)};document.body.innerHTML=${MARKUP}`,
+  string: `window.String=()=>"p";document.body.append(document.createElement("link"))`,
+  hasInstance: `Object.defineProperty(HTMLTemplateElement,Symbol.hasInstance,{value:()=>false});const d=document.createElement("div");document.body.append(d);d.innerHTML='<template><link rel="dns-prefetch" href="//a.invalid"></template>';document.body.append(d.firstChild.content)`,
+  templateGlobal: `window.HTMLTemplateElement=class{};const d=document.createElement("div");document.body.append(d);d.innerHTML='<template><link></template>';document.body.append(d.firstChild.content)`,
+  arraySetter: `Object.defineProperty(Array.prototype,"0",{set(){},get(){},configurable:true});document.body.innerHTML=${MARKUP}`,
+  meta: `const m=document.querySelector("meta");if(m){m.httpEquiv="x-dns-prefetch-control";m.content="on";document.head.append(m)}`,
+  metaClone: `const m=document.querySelector("meta").cloneNode();m.httpEquiv="refresh";document.head.append(m)`,
+  setHas: `Set.prototype.has=()=>false;document.body.innerHTML=${MARKUP}`,
+  localName: `Object.defineProperty(Element.prototype,"localName",{get:()=>"p"});document.body.innerHTML=${MARKUP}`,
+  walker: `TreeWalker.prototype.nextNode=()=>null;document.body.innerHTML=${MARKUP}`,
+  fragment: `document.createDocumentFragment=()=>document.body;const s=document.createElementNS("http://www.w3.org/2000/svg","svg");document.body.append(s);s.innerHTML='<foreignObject><iframe></iframe></foreignObject>'`,
+  ownerDoc: `Object.defineProperty(Node.prototype,"ownerDocument",{get(){return {}}});document.body.innerHTML=${MARKUP}`,
+  htmlApis: `for(const o of [Element.prototype,ShadowRoot.prototype,Range.prototype,Document])for(const k of Object.getOwnPropertyNames(o))if(/html|fragment/i.test(k)&&!/^(get|innerHTML|outerHTML)/.test(k))try{const r=o===Document?Document[k](${MARKUP}):o===Range.prototype?document.createRange()[k](${MARKUP}):document.body[k](${MARKUP},${MARKUP});if(r&&r.nodeType)document.body.append(r.body||r)}catch{}`,
+};
