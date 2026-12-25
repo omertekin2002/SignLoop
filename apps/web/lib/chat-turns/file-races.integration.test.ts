@@ -488,7 +488,7 @@ database("races of shared files", { timeout: 20_000 }, () => {
       const store = blob.storeInBlob;
       const shareAs = (lease: typeof t.lease) =>
         shareFiles(
-          { lease, onContracts() {}, onShared() {}, onRefused() {} },
+          { lease, onContracts() {}, onShared() {}, onRefused() {}, onWrongBase() {} },
           [{ path: "outputs/big.txt" }],
           new AbortController().signal,
         );
@@ -819,14 +819,18 @@ database("races of shared files", { timeout: 20_000 }, () => {
 
   /** One file that is sound, and one that is refused for a formula. */
   const both = python(text("outputs/buyer.csv", "a\n1"), text("outputs/seller.csv", "a\n=1"));
-  it.each([
-    ["Both attached.", "it says that 2 files are attached, and there is 1"],
-    ["buyer.csv and seller.csv are attached.", "seller.csv is not attached"],
-  ])("does not let the answer claim a file that was refused: %s", async (answer, open) => {
+  it("does not let the answer claim a file that was refused", async () => {
     const o = await owner();
-    inOrder([{ calls: [both, share("outputs/buyer.csv", "outputs/seller.csv")] }, { calls: [share("outputs/buyer.csv")] }, { text: answer }]);
+    inOrder([{ calls: [both, share("outputs/buyer.csv", "outputs/seller.csv")] }, { text: "buyer.csv and seller.csv are attached." }]);
     await ask(o, "Give me the two separate schedules.");
-    expect(await last(o)).toMatchObject({ files: [{ name: "buyer.csv" }], turn: { status: "partial", checks: { files: 1, open: [open] } } });
+    expect(await last(o)).toMatchObject({
+      files: [{ name: "buyer.csv" }],
+      turn: { status: "partial", checks: { files: 1, open: ["seller.csv is not attached"] } },
+    });
+    // What was refused is no debt while the answer does not claim it.
+    inOrder([{ calls: [python(text("outputs/other.csv", "a\n=1")), share("outputs/other.csv")] }, { text: "other.csv was refused because of a formula." }]);
+    await ask(o, "Again");
+    expect((await last(o)).turn).toMatchObject({ status: "completed" });
   });
 
   it("tells the model when a chat has no room for another file, and loses nothing", async () => {
@@ -855,7 +859,7 @@ database("races of shared files", { timeout: 20_000 }, () => {
   const uploadsCounted = async () =>
     Number((await db().query("SELECT coalesce(sum(used),0) AS used FROM chat_monthly_usage WHERE metric='blob_uploads'")).rows[0].used);
   const shareBig = (lease: Awaited<ReturnType<typeof suite.turn>>["lease"]) =>
-    shareFiles({ lease, onContracts() {}, onShared() {}, onRefused() {} }, [{ path: "outputs/big.txt" }], new AbortController().signal);
+    shareFiles({ lease, onContracts() {}, onShared() {}, onRefused() {}, onWrongBase() {} }, [{ path: "outputs/big.txt" }], new AbortController().signal);
   const writeBig = (turn: Awaited<ReturnType<typeof suite.turn>>) => hostOf(turn).run('Path("outputs/big.txt").write_bytes(b"x" * 100000)');
 
   it("uses an upload that a lost host had finished without saying so, and leaves any other to its intent", async () => {
@@ -1122,11 +1126,48 @@ database("races of shared files", { timeout: 20_000 }, () => {
     },
   );
 
-  it.each([[{ calls: [python(text("outputs/a.csv", "a\n=1")), share("outputs/a.csv")] }], []])("never lets an answer hand over what is not there", async (...steps) => {
+  const formula = { calls: [python(text("outputs/a.csv", "a\n=1")), share("outputs/a.csv")] };
+  const nothing = "it says that a file is attached, and there is none";
+  it.each<[string, Reply[], string]>([
+    ["The updated spreadsheet is attached.", [formula], "a.csv is not attached"],
+    ["a.csv is attached, now with the new column.", [formula], "a.csv is not attached"],
+    ["It's attached.", [formula], "a.csv is not attached"],
+    ["Attached.", [], nothing],
+    ["I've created the PDF with the final wording.", [], nothing],
+    [
+      "I've attached the spreadsheet and the PDF letter.",
+      [{ calls: [python(text("outputs/b.csv", "a\n1"), text("outputs/letter.pdf", "no")), share("outputs/b.csv", "outputs/letter.pdf")] }],
+      nothing,
+    ],
+    ["The file is ready.", [{ calls: [{ name: "create_file", input: { name: "terms", format: "pdf", content: "\u4e00" } }] }], "a file is not attached"],
+  ])("does not let an answer hand over what is not there: %s", async (answer, steps, open) => {
     const o = await owner();
-    inOrder([...(steps as Reply[]), { text: "It's attached." }]);
-    await ask(o, "Go");
-    expect((await last(o)).turn).toMatchObject({ status: "partial", checks: { open: ["it says that a file is attached, and there is none"] } });
+    // Neither an older version nor an upload excuses it.
+    await makeCsv(o, "a\n1");
+    await db().query(
+      "INSERT INTO chat_files(thread_id,filename,media_type,file_data,text_content) VALUES ($1,'contract.txt','text/plain','a','a')",
+      [o.threadId],
+    );
+    inOrder([...steps, { text: answer }]);
+    await ask(o, "Go on");
+    expect((await last(o)).turn).toMatchObject({ status: "partial", checks: { open: [open] } });
+  });
+
+  it.each<[string, Reply[]]>([
+    ["The fee schedule is attached as Exhibit B and forms part of the agreement.", []],
+    ["Attached hereto as Schedule 1 is the price list, which forms part of this Agreement.", []],
+    ["Ücret tablosu sözleşmenin sonunda, ekte yer alıyor.", []],
+    ["I've attached bundle.pdf, which I built from draft.docx.", [{ calls: [file("bundle", "pdf")] }]],
+    ["Both are now attached.", [{ calls: [file("seller", "pdf")] }]],
+    // Another file is refused after the one it means, or that one is asked for again by a wrong path.
+    ["The spreadsheet is attached.", [{ calls: [python(text("outputs/final.csv", "a\n1"), text("outputs/raw.csv", "a\n=1")), share("outputs/final.csv", "outputs/raw.csv")] }]],
+    ["final.csv is attached.", [{ calls: [python(text("outputs/final.csv", "a\n1")), share("outputs/final.csv")] }, { calls: [share("final.csv")] }]],
+  ])("asks nothing more of a good answer: %s", async (answer, steps) => {
+    const o = await owner();
+    const model = inOrder([...steps, { text: answer }]);
+    await ask(o, "What does clause 9 say about fees?");
+    expect((await last(o)).turn).toMatchObject(done);
+    expect(model.doStreamCalls).toHaveLength(steps.length + 1);
   });
 
   it("does not take a link that leads nowhere for a file", async () => {
@@ -1312,6 +1353,24 @@ database("races of shared files", { timeout: 20_000 }, () => {
     await finish(await queue(o.threadId, { type: "queue_send_now", itemId: item!.id }));
     await afterwards();
     expect(promptText(model.doStreamCalls[0]!)).toContain(file.id);
+  });
+
+  it.each(["switched off", "closed"])("does not answer about a version without a turn while turns are %s", async (how) => {
+    const o = await owner();
+    const file = await makeCsv(o, "amount\n10");
+    const before = (await threadOf(o)).messages.length;
+    const model = inOrder([{ text: "Changed." }]);
+    if (how === "closed") await db().query("SELECT set_chat_turn_controls(false, NULL)");
+    else vi.stubEnv("CHAT_TASK_TURNS", "0");
+    try {
+      const refused = await POST(chatRequest(o, "Change this", { artifactRefs: [ref(file)] }));
+      expect([refused.status, await refused.json()]).toMatchObject([409, { code: "files_off" }]);
+    } finally {
+      await db().query("SELECT set_chat_turn_controls(true, NULL)");
+    }
+    expect(model.doStreamCalls).toHaveLength(0);
+    vi.stubEnv("CHAT_TASK_TURNS", "1");
+    expect((await threadOf(o)).messages).toHaveLength(before);
   });
 
   it.each([

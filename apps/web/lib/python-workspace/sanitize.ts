@@ -195,7 +195,33 @@ async function checkPdf(data: Buffer): Promise<string> {
 }
 
 const ACTIVE_MARKUP =
-  /<\s*(?:script|iframe|object|embed|link|base|form|foreignObject|animate|set)\b|<\s*meta[^>]+http-equiv|\son[a-z]+\s*=|javascript:|(?:src|href|srcset|poster|data|action)\s*=\s*["']?\s*(?!#|data:image\/(?:png|jpeg|webp);)[^\s"'>]*[:/]|url\(\s*["']?\s*(?!#|data:image)|@import/i;
+  /<\s*(?:script|iframe|object|embed|link|base|form|foreignObject|animate|set)\b|\son[a-z]+\s*=|javascript:|url\(\s*["']?\s*(?!#|data:image)|@import/i;
+
+const ADDRESS = /(?:src|href|srcset|poster|data|action)\s*=\s*["']?\s*(?!#|data:image\/(?:png|jpeg|webp);)/gi;
+/** Markup that runs, loads or sends something. What reaches to the end of a tag or a value is read once,
+ * not again from every place where one could begin. */
+function isActive(markup: string): boolean {
+  if (ACTIVE_MARKUP.test(markup)) return true;
+  for (const part of markup.split(">")) {
+    const meta = part.search(/<\s*meta/i);
+    if (meta >= 0 && /http-equiv/i.test(part.slice(meta + 5))) return true;
+  }
+  const rest = /[\s"'>]/g;
+  let end = -1;
+  let mark = -1;
+  for (const { index, 0: start } of markup.matchAll(ADDRESS)) {
+    const from = index + start.length;
+    if (from > end) {
+      rest.lastIndex = from;
+      end = rest.exec(markup)?.index ?? markup.length;
+      const value = markup.slice(from, end);
+      mark = from + Math.max(value.lastIndexOf(":"), value.lastIndexOf("/"));
+      if (mark < from) mark = -1;
+    }
+    if (mark >= from) return true;
+  }
+  return false;
+}
 
 function checkWebp(data: Buffer) {
   must(data.length >= 20 && data.readUInt32LE(4) + 8 === data.length, "The picture is damaged.");
@@ -246,7 +272,7 @@ async function check(name: string, data: Buffer, depth: number, room: Room): Pro
     case ".svg":
     case ".html": {
       const markup = text(data, "The page");
-      must(!ACTIVE_MARKUP.test(markup), "The page runs code or loads something from outside itself. Make it static and self-contained.");
+      must(!isActive(markup), "The page runs code or loads something from outside itself. Make it static and self-contained.");
       if (ending === ".svg") readXml(data);
       return done(markup, true);
     }

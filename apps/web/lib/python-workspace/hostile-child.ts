@@ -41,6 +41,21 @@ const FILES: Record<string, () => [name: string, data: Buffer]> = {
     book(Array.from({ length: 2_000 }, (_, n) => `<row r="${n + 1}"><c r="IV${n + 1}"><v>1</v></c></row>`).join(""), { sheets: 40, parts: 40 }),
   ],
   "one sheet under many names": () => ["a.xlsx", book(row("<c><v>1</v></c>".repeat(100)).repeat(300), { sheets: 256 })],
+  // Not a matter of memory: these kept the function busy for minutes.
+  "a deck whose titles have 7,000 paragraphs": () => [
+    "a.pptx",
+    zip({
+      "ppt/presentation.xml": `<p:presentation xmlns:p="p" xmlns:r="${OFFICE}"><p:sldIdLst>${Array.from({ length: 40 }, (_, n) => `<p:sldId id="${n + 256}" r:id="r${n}"/>`).join("")}</p:sldIdLst></p:presentation>`,
+      "ppt/_rels/presentation.xml.rels": relations(Array.from({ length: 40 }, (_, n) => [`r${n}`, "slide", `slides/slide${n + 1}.xml`])),
+      ...Object.fromEntries(
+        Array.from({ length: 40 }, (_, n) => [
+          `ppt/slides/slide${n + 1}.xml`,
+          `<p:sld xmlns:p="p" xmlns:a="a"><p:sp><p:ph type="title"/>${Array.from({ length: 7_000 }, (_, m) => `<a:p><a:r><a:t>${(m * 7_919 + n).toString(36)} title of a slide</a:t></a:r></a:p>`).join("")}</p:sp></p:sld>`,
+        ]),
+      ),
+    }),
+  ],
+  "a page of tags that never close": () => ["a.html", Buffer.from(`<p>${"<meta src=a".repeat(60_000)}`)],
 };
 
 const kind = process.argv[2]!;

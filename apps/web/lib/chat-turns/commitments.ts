@@ -46,7 +46,7 @@ const sentences = (text: string) =>
     .split(/(?<=[.!?])\s+|\n+/u);
 
 /** Whether the answer says that something of this kind was done. */
-export const claims = (answer: string, kind: Kind): boolean =>
+const claims = (answer: string, kind: Kind): boolean =>
   sentences(answer).some((sentence) => CLAIM.test(sentence) && !UNDONE.test(sentence) && NOUNS[kind].test(sentence));
 
 export function commitmentGaps(input: {
@@ -104,35 +104,4 @@ export function commitmentGaps(input: {
       (kind) => `The user asked for ${LABELS[kind]}, and no tool was called for it.`,
     ),
   ];
-}
-
-const COUNTS: Record<string, number> = { both: 2, two: 2, three: 3, four: 4, five: 5, ikisi: 2, üçü: 3 };
-const COUNTED =
-  /\b(both|two|three|four|five)(?: of them)?(?: (?:separate )?(?:files?|documents?|pdfs?|spreadsheets?|versions|schedules|letters|charts))?(?: are)?(?: now)? attached\b(?! to\b)|\battached (?:the )?(both|two|three|four|five)\b|(?:^|\s)(ikisi|üçü)(?: de)? ekte/iu;
-/** The answer hands something over itself. "The lease is attached" can also mean what its owner sent. */
-const HANDS_OVER = /^\W*(?:(?:it|they|both)(?:['’]s| is| are)? )?(?:now )?attached\b(?! to\b)|\bI(?:['’]ve| have)?(?: now| just| also)? attached\b/iu;
-const MAY_HAND_OVER = /\b(?:is|are) (?:now )?attached\b(?! to\b)|\bekte\b/iu;
-const FILE_NAME = /[\p{L}\p{N}_][\p{L}\p{N}_.-]*\.(?:pdf|docx|xlsx|pptx|csv|tsv|txt|md|json|xml|html|svg|zip|png|jpe?g|webp|py)\b/giu;
-/** Another reply, or what its owner sent. */
-const ELSEWHERE = /\b(?:above|you|your|yours)\b|\byukarıda/iu;
-
-/**
- * What the answer says it hands over and does not: `delivered` are the names of the files this reply and
- * those it goes on from gave their owner, one for each file, and `others` of every other file of the chat.
- */
-export function fileClaimGaps(answer: string, delivered: readonly string[], others: readonly string[]): { count?: number; name?: string }[] {
-  const has = (name: string) => [...delivered, ...others].some((known) => known.toLowerCase().endsWith(name.toLowerCase()));
-  const gaps: { count?: number; name?: string }[] = [];
-  let empty = false;
-  for (const sentence of sentences(answer)) {
-    if (UNDONE.test(sentence) || ELSEWHERE.test(sentence)) continue;
-    const counted = COUNTED.exec(sentence);
-    const count = counted ? COUNTS[(counted[1] ?? counted[2] ?? counted[3])!.toLowerCase()]! : 0;
-    const hands = HANDS_OVER.test(sentence);
-    if (delivered.length && count > delivered.length) gaps.push({ count });
-    if (count || hands || MAY_HAND_OVER.test(sentence))
-      for (const [name] of sentence.matchAll(FILE_NAME)) if (!has(name)) gaps.push({ name });
-    empty ||= !delivered.length && (count > 0 || hands || (!others.length && (MAY_HAND_OVER.test(sentence) || claims(sentence, "file"))));
-  }
-  return empty && !gaps.length ? [{}] : gaps;
 }

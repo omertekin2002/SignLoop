@@ -179,6 +179,9 @@ export type TurnWork = {
     /** The last message its owner had added then. A later one may have made the file needless. */
     inbox: number;
   })[];
+  /** Files that were not shared in this reply, and how many it had delivered by then. The answer may not
+   * say that one of them is there (file-claims.ts). Nothing else is held against it. */
+  refusedFiles?: { name: string; after: number }[];
   review?: TurnReview;
   /** A ceiling was reached: the answer that follows is the turn's last, and it is partial. */
   limited?: true;

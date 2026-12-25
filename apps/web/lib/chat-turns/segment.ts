@@ -286,6 +286,8 @@ function workspacePrivate({ session, context }: Pick<SegmentInput, "session" | "
   );
 }
 
+const MAX_REFUSED = 40;
+
 /** Sharing files, in a turn that may: each shown at once. */
 export function sharingOf(
   { session, emit }: Pick<SegmentInput, "session" | "emit">,
@@ -303,7 +305,14 @@ export function sharingOf(
     },
     onShared: (file) => emit({ type: "file", file }),
     refusedContent: () => session.work.refusedContent ?? [],
-    onRefused: (content) => {
+    onRefused: (names, noFile) => {
+      const after = session.turn.files.length;
+      // The file itself was delivered, and then asked for once more by a wrong path.
+      const refused = names.filter((name) => !noFile || !session.turn.files.some((file) => file.name === name));
+      const known = session.work.refusedFiles ?? [];
+      session.work = { ...session.work, refusedFiles: [...known, ...refused.map((name) => ({ name, after }))].slice(-MAX_REFUSED) };
+    },
+    onWrongBase: (content) => {
       const others = (session.work.refusedContent ?? []).filter(({ digest }) => digest !== content.digest);
       session.work = { ...session.work, refusedContent: [...others, { ...content, inbox: Math.max(session.heard, session.work.consumedInbox) }] };
     },
@@ -413,6 +422,7 @@ async function runDeferredCalls(input: SegmentInput): Promise<boolean> {
       ...work,
       usage: session.work.usage,
       ...(session.work.refusedContent ? { refusedContent: session.work.refusedContent } : {}),
+      ...(session.work.refusedFiles ? { refusedFiles: session.work.refusedFiles } : {}),
       faults: 0,
       checkpoint: {
         ...checkpoint,

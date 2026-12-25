@@ -50,6 +50,8 @@ it("reads the words around a file's name", () => {
     "Bir grafik tasarım teklifi hazırla",
     "I need a PDF. Is that what clause 4 says?",
     "I need a deck.",
+    "I need a PDF of the signed lease before I can pay.",
+    "We need a Word version of their terms.",
     "I want a PDF of the lease from the landlord.",
     "Write an email with the PDF attached",
   ])

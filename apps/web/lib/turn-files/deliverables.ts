@@ -140,7 +140,7 @@ function readOrder(verb: string, rest: string, wanted: Counts) {
   const hands = starts(HAND, verb);
   const wish = verb === "want";
   // What a wish names may be somebody else's to make, and what was left out may say so.
-  if (wish && /\bfrom\b/iu.test(made)) return;
+  if (wish && /\b(?:from|before|by|until|of (?:the |a )?signed|of (?:their|his|her))\b/iu.test(made)) return;
   const told = /^(?:explaining|that (?:shows|lists|explains|compares|tracks))\b/iu.exec(made.slice(reach))?.[0] ?? "…";
   const subject = wish && own.length < made.trimEnd().length ? `${own} ${told}` : own;
   if (starts(MAKE, verb) || hands || /^show$/iu.test(verb) || (wish && !BARE_DECK.test(own))) {
