@@ -2,7 +2,7 @@
 // the real pass schedule (`driveSession`), with local Chromium over a temporary directory, as
 // `observation.test.ts` does for `OBSERVE`. Every response still comes from the bundle and the
 // fills: the program's route aborts anything else, so the synthetic addresses are never fetched.
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
@@ -15,6 +15,7 @@ import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { chromium, type BrowserServer } from "@playwright/test";
 import {
   SESSION_SEED,
   SESSION_SITE,
@@ -48,26 +49,85 @@ const playwright = pathToFileURL(
   createRequire(import.meta.url).resolve("@playwright/test"),
 ).href;
 
-/** `SESSION` with local Chromium instead of the VM's packaged one. */
-export const LOCAL_SESSION = (() => {
+/** The flags `SESSION` and `OBSERVE` launch with; `localProgram` refuses a program that differs. */
+const BROWSER_ARGS = [
+  "--disable-webgl",
+  "--disable-gpu",
+  "--disable-dev-shm-usage",
+  "--no-pings",
+];
+
+let sharedBrowser: Promise<BrowserServer> | null = null;
+
+/** The address of this worker's one Chromium, launched on first use. Each pass connects to it and
+ * opens contexts of its own, which end with its connection. Playwright kills it if the worker exits
+ * without `closeSharedBrowserServer`. */
+export async function getSharedBrowserWsEndpoint(): Promise<string> {
+  sharedBrowser ??= chromium.launchServer({
+    headless: true,
+    args: BROWSER_ARGS,
+  });
+  return (await sharedBrowser).wsEndpoint();
+}
+
+export async function closeSharedBrowserServer(): Promise<void> {
+  const pending = sharedBrowser;
+  sharedBrowser = null;
+  await (await pending?.catch(() => null))?.close();
+}
+
+/** Runs at most `limit` pieces of work at once; the others wait their turn. */
+export function createConcurrencyLimiter(limit: number) {
+  let free = limit;
+  const waiting: (() => void)[] = [];
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    if (free > 0) free -= 1;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      return await work();
+    } finally {
+      // A waiting piece takes this place directly, so a newcomer cannot slip in between.
+      const next = waiting.shift();
+      if (next) next();
+      else free += 1;
+    }
+  };
+}
+
+/** A VM program with local Chromium instead of the VM's packaged one: the shared browser when
+ * `SIGNLOOP_TEST_BROWSER_WS` names it, otherwise a browser the program launches itself. */
+export function localProgram(source: string): string {
+  const args =
+    "args: [" +
+    BROWSER_ARGS.map((arg) => JSON.stringify(arg)).join(", ") +
+    "],";
   const swaps: [string, string][] = [
     ['import chromium from "@sparticuz/chromium";', ""],
     [
       'import { chromium as playwright } from "playwright-core";',
       "import test from " +
         JSON.stringify(playwright) +
-        "; const playwright = test.chromium;",
+        "; const shared = process.env.SIGNLOOP_TEST_BROWSER_WS; const playwright = shared ? { launch: ({ timeout }) => test.chromium.connect(shared, { timeout }) } : test.chromium;",
     ],
     ["executablePath: await chromium.executablePath(),", ""],
     ["chromiumSandbox: true,", ""],
+    [args, args],
   ];
-  let program = SESSION;
+  let program = source;
   for (const [from, to] of swaps) {
-    if (!program.includes(from)) throw Error("SESSION changed: " + from);
+    if (!program.includes(from)) throw Error("The program changed: " + from);
     program = program.replace(from, to);
   }
   return program;
-})();
+}
+
+export const LOCAL_SESSION = localProgram(SESSION);
+
+export type LocalMachineOptions = {
+  /** Each pass launches its own Chromium, with its profile in the machine's directory so
+   * `browserProcesses` can find it, instead of connecting to the shared one. */
+  freshBrowser?: boolean;
+};
 
 export type LocalMachine = SessionMachine & {
   dir: string;
@@ -78,8 +138,18 @@ export type LocalMachine = SessionMachine & {
   close(): Promise<void>;
 };
 
+/** The ids of the running Chromium processes whose profile is under `dir`. */
+export const browserProcesses = (dir: string): string[] =>
+  spawnSync("pgrep", ["-f", "--", "--user-data-dir=" + dir], {
+    encoding: "utf8",
+  })
+    .stdout.split("\n")
+    .filter(Boolean);
+
 /** A `SessionMachine` over a fresh temporary directory holding the local program. */
-export async function localMachine(): Promise<LocalMachine> {
+export async function localMachine(
+  options: LocalMachineOptions = {},
+): Promise<LocalMachine> {
   const dir = await mkdtemp(join(tmpdir(), "signloop-test-session-"));
   await mkdir(join(dir, "result"));
   await writeFile(join(dir, "session.mjs"), LOCAL_SESSION);
@@ -102,6 +172,9 @@ export async function localMachine(): Promise<LocalMachine> {
       // The same two arguments `SESSION_LAUNCH` hands the program on the VM.
       const time = passTime(timeoutMs);
       runs.push({ pass, timeoutMs });
+      const wsEndpoint = options.freshBrowser
+        ? undefined
+        : await getSharedBrowserWsEndpoint();
       return new Promise((resolve) => {
         execFile(
           process.execPath,
@@ -112,7 +185,13 @@ export async function localMachine(): Promise<LocalMachine> {
             // On the VM a pass that outlives its command is killed outright (`unshare
             // --kill-child`), so it never gets to write anything; the same here.
             killSignal: "SIGKILL",
-            env: { NODE_ENV: "test", HOME: homedir() },
+            env: {
+              NODE_ENV: "test",
+              HOME: homedir(),
+              ...(wsEndpoint
+                ? { SIGNLOOP_TEST_BROWSER_WS: wsEndpoint }
+                : { TMPDIR: dir }),
+            },
           },
           (error) =>
             resolve({

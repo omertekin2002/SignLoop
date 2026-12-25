@@ -311,7 +311,7 @@ export const STALL_HTML = `<!doctype html><html lang="en"><head><title>Report</t
 <button type="button" id="show" aria-expanded="false">Show report</button>
 <script>document.getElementById("show").onclick = (event) => {
   event.currentTarget.setAttribute("aria-expanded", "true");
-  setTimeout(() => { for (;;) {} }, 0);
+  setTimeout(() => { for (;;) {} }, 200);
 };</script>
 </body></html>`;
 

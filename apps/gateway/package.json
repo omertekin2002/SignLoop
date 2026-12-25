@@ -8,7 +8,8 @@
     "build:vercel": "tsc --noEmit && bun scripts/build-vercel.ts",
     "serve:vercel": "node --experimental-strip-types scripts/serve-vercel-output.ts",
     "lint": "eslint --max-warnings 0",
-    "check-types": "tsc --noEmit",
+    "check-types": "node ../../node_modules/typescript-native/bin/tsc --noEmit",
+    "check-types:tsc": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {

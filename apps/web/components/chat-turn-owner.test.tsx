@@ -65,6 +65,15 @@ const open = () =>
       <Host />
     </QueryClientProvider>,
   );
+// Passes time at once instead of waiting for it.
+async function withFakeClock(run: (advance: (ms: number) => Promise<void>) => Promise<void>) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    await run((ms) => act(async () => void (await vi.advanceTimersByTimeAsync(ms))));
+  } finally {
+    vi.useRealTimers();
+  }
+}
 const box = () => screen.getByRole("textbox", { name: "Chat message" });
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const question = message("q", 1, "user", "What changed?", { turnId: ids.turn });
@@ -192,22 +201,28 @@ describe("the queue", () => {
   });
 
   it("sends the next message itself when the reply ends and nothing else will", async () => {
-    liveChat({}, [queued(1)]);
-    open();
-    await screen.findByText("So far");
-    await waitFor(() => expect(server.follows).toHaveLength(1));
-    server.settle(settled("Done."));
-    server.threads[ids.thread]!.queue = [queued(1, { blocked: "handoff_off" })];
-    await act(async () => server.follows[0]!.stream.send({ type: "done", seq: 2, status: "completed", messageId: "a" }));
-    await waitFor(() => expect(server.queued).toMatchObject([{ body: { type: "queue_send_now", itemId: op(1) } }]), { timeout: 3_000 });
+    await withFakeClock(async (advance) => {
+      liveChat({}, [queued(1)]);
+      open();
+      await screen.findByText("So far");
+      await waitFor(() => expect(server.follows).toHaveLength(1));
+      server.settle(settled("Done."));
+      server.threads[ids.thread]!.queue = [queued(1, { blocked: "handoff_off" })];
+      await act(async () => server.follows[0]!.stream.send({ type: "done", seq: 2, status: "completed", messageId: "a" }));
+      await screen.findByText("Done.");
+      await advance(700);
+      await waitFor(() => expect(server.queued).toMatchObject([{ body: { type: "queue_send_now", itemId: op(1) } }]), { timeout: 3_000 });
+    });
   });
 
   it("does not start old messages just because a chat was opened", async () => {
-    server.chat({ messages: [question, settled("Done.")], queue: [queued(1, { blocked: "handoff_off" })] });
-    open();
-    await screen.findByText("Ready to send.");
-    await act(() => new Promise((resolve) => setTimeout(resolve, 1_000)));
-    expect(server.queued).toEqual([]);
+    await withFakeClock(async (advance) => {
+      server.chat({ messages: [question, settled("Done.")], queue: [queued(1, { blocked: "handoff_off" })] });
+      open();
+      await screen.findByText("Ready to send.");
+      await advance(1_000);
+      expect(server.queued).toEqual([]);
+    });
   });
 });
 
