@@ -15,7 +15,12 @@ export default {
   content: [
     "./app/**/*.{ts,tsx}",
     "./components/**/*.{ts,tsx}",
-    "./lib/**/*.{ts,tsx}",
+    // The only lib modules that hold class names; the rest is server code whose words and SQL
+    // matched utilities nobody uses. Add a module here when it starts to hold class names
+    // (lib/tailwind-content.test.ts looks for them).
+    "./lib/utils.ts",
+    "./lib/contract-sections.ts",
+    "!./**/*.test.{ts,tsx}",
   ],
   prefix: "",
   theme: {
