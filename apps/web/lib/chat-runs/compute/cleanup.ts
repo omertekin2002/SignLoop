@@ -74,13 +74,14 @@ export async function acknowledgeRemoval(name: string) {
   await sql.query("DELETE FROM chat_sandbox_cleanup WHERE name=$1", [name]);
 }
 
-/** Called even while new starts are disabled. A lost sweep claim expires.
+/** Called even while new starts are disabled. A lost sweep claim expires. Claims only this
+ * runtime's machines (sl-c-): a workspace machine (sl-w-) can be live past its first due time.
  * A very early 404 may race a still-pending create, so keep the intent. */
 export async function reclaimSandboxes() {
   await ensureSchema();
   const { rows } = await sql.query<{ name: string; aged: boolean }>(
     `WITH due AS (
-      SELECT name FROM chat_sandbox_cleanup WHERE due_at<=clock_timestamp()
+      SELECT name FROM chat_sandbox_cleanup WHERE due_at<=clock_timestamp() AND name LIKE 'sl-c-%'
       ORDER BY due_at,name FOR UPDATE SKIP LOCKED LIMIT 4
     ) UPDATE chat_sandbox_cleanup c SET attempts=c.attempts+1,
       due_at=clock_timestamp()+make_interval(secs=>least(3600,60*(1+c.attempts)))

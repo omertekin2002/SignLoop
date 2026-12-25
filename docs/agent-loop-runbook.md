@@ -1,6 +1,6 @@
 # Background task runbook
 
-How an operator stops new background tasks, retires a deployment, rolls back, and keeps development machines out of production's task work. Every control lives in the database (migrations [040](../apps/web/db/migrations/040_chat_task_controls.sql) and [041](../apps/web/db/migrations/041_chat_task_drain_report.sql)), so it binds every deployment, including code built before it. Turning a `CHAT_TASK_*` switch off still works as before; these controls add what a switch cannot do: stop one deployment while another keeps serving.
+How an operator stops new background tasks, retires a deployment, rolls back, and keeps development machines out of production's task work. Every control lives in the database (migrations [040](../apps/web/db/migrations/040_chat_task_controls.sql), [041](../apps/web/db/migrations/041_chat_task_drain_report.sql) and [044](../apps/web/db/migrations/044_chat_turns.sql)), so it binds every deployment, including code built before it. Turning a `CHAT_TASK_*` switch off still works as before; these controls add what a switch cannot do: stop one deployment while another keeps serving.
 
 Recovery, the hourly maintenance call and the providers are described in [provider-data-and-plan.md](provider-data-and-plan.md); hosted trials use this runbook through [hosted-trials.md](hosted-trials.md).
 
@@ -10,7 +10,8 @@ One row, `chat_task_controls`, read by triggers:
 
 | Control | Default | Effect |
 |---|---|---|
-| `starts_open` | `true` | `false` refuses every new run: accepting a task, a queued follow-up and, later, "Continue in background". Work in flight, Stop, owner commands, read-backs, settlement, promoting an accepted follow-up and recovery continue. Owners see "New background tasks are paused. Quick replies still work." in place of the reply-mode menu. |
+| `starts_open` | `true` | `false` refuses every new task (`runtime_version` 1-3): accepting a task, a queued follow-up and, later, "Continue in background". Work in flight, Stop, owner commands, read-backs, settlement, promoting an accepted follow-up and recovery continue. Owners see "New background tasks are paused. Quick replies still work." in place of the reply-mode menu. |
+| `turn_starts_open` | `true` | The same for unified turns (`runtime_version` 4), which nothing starts yet. Neither switch affects the other. Set it by psql with `SELECT * FROM set_chat_turn_controls(false, 'why');` (both arguments are required; `NULL` keeps a value). The operator route does not take it yet. |
 | `min_worker_contract` | `0` | Workers with a lower contract are refused new operations, and their live leases end. |
 | `draining_deployments` | none | Soft stop: these deployments are refused new operations; an operation in flight finishes and commits. |
 | `fenced_deployments` | none | Hard stop: refused, and their live leases end. |
@@ -18,7 +19,7 @@ One row, `chat_task_controls`, read by triggers:
 
 Each run also has `required_contract`, the oldest worker contract that may advance it. Code that stores run state older workers would mishandle raises it, and a trigger keeps the larger value, so it never falls.
 
-**Worker identity.** Every operation is claimed by inserting its attempt, and the attempt records the claiming worker: its contract (`TASK_WORKER_CONTRACT` in [runtime-fence.ts](../apps/web/lib/chat-runs/runtime-fence.ts): the fence is contract 1, long jobs 2 and escalation 3, so it is 3 today) and its deployment (Vercel's `VERCEL_DEPLOYMENT_ID`, a `dpl_…` ID, or `local` anywhere else). Code built before migration 040 records nothing and counts as contract 0 with no deployment. A refused worker claims nothing, binds no scheduler and records no wait, so it never delays recovery by an allowed deployment. Its Workflow run ends at its next step.
+**Worker identity.** Every operation is claimed by inserting its attempt, and the attempt records the claiming worker: its contract (`TASK_WORKER_CONTRACT` in [runtime-fence.ts](../apps/web/lib/chat-runs/runtime-fence.ts): the fence is contract 1, long jobs 2, escalation 3 and unified turns 4, so it is 4 today) and its deployment (Vercel's `VERCEL_DEPLOYMENT_ID`, a `dpl_…` ID, or `local` anywhere else). Code built before migration 040 records nothing and counts as contract 0 with no deployment. A refused worker claims nothing, binds no scheduler and records no wait, so it never delays recovery by an allowed deployment. Its Workflow run ends at its next step.
 
 **Release.** After a change, the release ends the leases of hard-stopped workers (their late commits fail; the next allowed claim retires the attempt, and an effect that was executing becomes "unknown" and is read back by ID, never repeated) and frees every unleased run whose latest operation a refused worker claimed, so recovery restarts it on an allowed deployment. An owner wait (paused, or waiting for an approval) stays frozen until the owner answers or it expires.
 
@@ -29,7 +30,7 @@ Each run also has `required_contract`, the oldest worker contract that may advan
 `/api/internal/chat-task-controls` on the deployment that serves the production domain.
 
 - **Secret.** `CHAT_TASK_OPERATOR_SECRET`, at least 32 random characters, held apart from `CHAT_TASK_DISPATCH_SECRET` and `CRON_SECRET`. Setting it in production is an owner step. Without it, or with a wrong bearer, the route answers 404 like a missing page.
-- **`GET`** returns `{ self, controls, report }`. `self` is the serving deployment's identity, `{ "contract": 3, "deployment": "dpl_…" }`.
+- **`GET`** returns `{ self, controls, report }`. `self` is the serving deployment's identity, `{ "contract": 4, "deployment": "dpl_…" }`.
 - **`POST`** takes a JSON object of at most 2 KiB with any of `startsOpen` (boolean), `minWorkerContract` (integer), `drain`, `fence`, `restore` (deployment IDs) and `note`. It applies the change, runs the release (retried up to three times on a deadlock), and, after a drain, fence or contract change, a release that freed a run, or `{}`, runs one bounded recovery sweep (it claims at most 16 runs and answers within 15 seconds), so released runs restart within seconds rather than at the next hourly sweep. It returns `{ self, controls, released, swept, report }`. `{}` changes nothing and only releases and sweeps.
 - **Refusals.** 400 for an invalid change, 413 above 2 KiB, 415 for a body that is not JSON. 409 `Refusing to stop the deployment serving this request.` for a drain or fence of `self.deployment`, or a `minWorkerContract` above `self.contract`. 409 `Local workers stay fenced on production.` for `{"restore": "local"}` on production. 503 when the database cannot be reached; a 503 after a change may have applied it, so `GET` and repeat `POST {}`.
 - **`restore`** removes a deployment from both lists.
@@ -53,7 +54,7 @@ The same changes work by psql, without the app, for an emergency or when the rou
 ```sql
 SELECT * FROM set_chat_task_controls(p_starts_open => false, p_note => 'Paused for the deploy');
 SELECT * FROM release_chat_task_workers();
-SELECT chat_task_drain_report(3);  -- the argument is the serving deployment's contract (TASK_WORKER_CONTRACT)
+SELECT chat_task_drain_report(4);  -- the argument is the serving deployment's contract (TASK_WORKER_CONTRACT)
 ```
 
 `set_chat_task_controls` takes `p_starts_open`, `p_min_worker_contract`, `p_drain`, `p_fence`, `p_restore` and `p_note`; a missing argument keeps its value. psql never protects the serving deployment, so compare with `GET`'s `self` first.
@@ -63,10 +64,10 @@ SELECT chat_task_drain_report(3);  -- the argument is the serving deployment's c
 Counts, worker identities and opaque run IDs only, across every owner; never a task's text, an owner or a receipt.
 
 - `controls`: the row above.
-- `runs`: active runs by status, `queued`, `stopping`, `waitingOnOwner`, `byRequiredContract` and `parked` (runs that need a newer contract than the serving deployment's).
+- `runs`: active runs by status, `queued`, `stopping`, `waitingOnOwner`, `byRequiredContract`, `byRuntimeVersion` (1-3 are tasks, 4 is unified turns) and `parked` (runs that need a newer contract than the serving deployment's).
 - `effects`: `executing`, `unknown` (awaiting read-back by any allowed worker), `approvedPending`, `proposed`.
 - `jobs`: computation jobs running, `synchronous` and `submitted`.
-- `readGroupsUnfolded`, `delegationsOpen`, `sandboxCleanup` (`pending`, `overdue`), `dispatch` (`starting`, `due`).
+- `readGroupsUnfolded`, `delegationsOpen`, `sandboxCleanup` (`pending`, `overdue`), `dispatch` (`starting`; `due`, the tasks the sweep would claim now; and `dueByRuntimeVersion`, every kind).
 - `workers[]`: one entry per worker identity among active runs' operations, with `openAttempts`, `liveLeases`, `boundRunsLastAdvanced`, `executingEffects`, `lastClaimAt`, `allowed`, `hardFenced` and `readyToRetire`. Contract 0 with a `null` deployment is code from before migration 040.
 - `outstandingRunIds`: up to 20 runs with an executing or unknown effect, a live lease of a refused worker, or a parked state.
 
@@ -104,6 +105,10 @@ Preview databases copy production's row when they are created. Previews claim wi
    5. If `runs.parked` is above 0, the earlier deployment's contract is below those runs' `required_contract`. They are safe and untouched: no older worker can claim them, so nothing is lost. They resume when a deployment with that contract serves again (roll forward with a fixed build). Their owners see them waiting, and a Stop is recorded at once but settles only then. Never lower `required_contract`. To avoid parking, before rolling back a deploy that raised the contract, turn off the switch that creates such runs and wait, when time allows, until `byRequiredContract` above the target reaches 0.
    6. Reopen starts if procedure 1 ran. `POST {"restore": "<bad id>"}` only after the bad code is gone.
 5. **Contract-raising deploy.** Nothing global is needed for safety, because runs that use the new state require the new contract. To retire all older code afterwards: `POST {"minWorkerContract": N}`.
+5b. **Rolling back past contract 4.** Applies once a build has written unified turns; none does yet. The oldest safe target is the compatibility release, the first build whose `self.contract` is 4. Anything older reads a live turn as a task: its thread view throws, and its commands can lock the row. Migrations 044-047 stay applied after any rollback, and older code works with them.
+   1. `SELECT * FROM set_chat_turn_controls(false, 'Rolling back');`, then follow procedure 4 with the compatibility release as the target.
+   2. Live turns park. The question is saved, the chat shows a **Parked** card with no controls, and that chat accepts no other message. Their worker contract keeps every older build from claiming them. Expired owner waits stay expired.
+   3. `runs.byRuntimeVersion["4"]` counts them. Settle them by rolling forward, never by SQL: recovery continues each from its last checkpoint.
 6. **Code built before migration 040.** `POST {"minWorkerContract": 1}` fences it (it claims as contract 0).
 7. **Never stop the serving deployment.** The route refuses; psql users compare with `GET`'s `self` first.
 

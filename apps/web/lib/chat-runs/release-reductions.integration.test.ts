@@ -260,6 +260,10 @@ const sandboxSuccess = (fields: Partial<Execution> = {}, seconds = 4) => ({
   seconds,
 });
 
+// Each scenario runs a whole task through three reductions, about 5 seconds on a busy machine. One that
+// times out keeps running and holds the service's slots, which fails the suites after it.
+vi.setConfig({ testTimeout: 30_000 });
+
 database("L220 • three context reductions release checks (R1-R3)", () => {
   setupTaskDatabase();
 

@@ -319,6 +319,7 @@ database("task drain report and operator changes", () => {
       "runs.waitingOnOwner": 1,
       "runs.byRequiredContract.0": 9,
       "runs.byRequiredContract.2": 1,
+      "runs.byRuntimeVersion.1": 10,
       "runs.parked": 1,
       "effects.executing": 1,
       "effects.unknown": 1,
@@ -333,6 +334,7 @@ database("task drain report and operator changes", () => {
       "dispatch.starting": 1,
       // The accepted run, and Stop, which makes its run due at once.
       "dispatch.due": 2,
+      "dispatch.dueByRuntimeVersion.1": 2,
     });
     expect(report.controls).toMatchObject({
       startsOpen: true,

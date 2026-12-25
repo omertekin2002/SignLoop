@@ -313,13 +313,14 @@ export async function getInferenceQuota(
   };
 }
 
+/** Claims only objects in Blob: this cleanup would drop another store's row without deleting it. */
 export async function claimStorageDeletions(limit = 20) {
   await ensureSchema();
   const token = randomUUID();
   return (
     await sql<{ id: string; storageKey: string; token: string }>`
     WITH pending AS (
-      SELECT id FROM storage_deletions WHERE available_at <= now()
+      SELECT id FROM storage_deletions WHERE backend = 'blob' AND available_at <= now()
         AND (lease_until IS NULL OR lease_until <= now())
       ORDER BY available_at, created_at, id LIMIT ${Math.max(1, Math.min(100, Math.trunc(limit)))} FOR UPDATE SKIP LOCKED
     ) UPDATE storage_deletions d SET lease_token = ${token}, lease_until = now() + interval '15 minutes'
@@ -3222,7 +3223,7 @@ async function deleteOwnedAndScrubChatReplay(
       if (affected.rowCount) {
         const threads=affected.rows.map(t=>t.id);
         await client.query(
-          `DELETE FROM chat_admissions WHERE slot_kind='task' AND token IN (
+          `DELETE FROM chat_admissions WHERE slot_kind IN ('task','turn') AND token IN (
              SELECT slot_token FROM chat_runs WHERE thread_id=ANY($1::uuid[])
                AND focus_json->>'contractId'=ANY($2::text[]) AND slot_token IS NOT NULL)`,[threads,contractIds]);
         await client.query(
@@ -3668,7 +3669,10 @@ const DELETE_ACCOUNT_STATEMENTS = [
   "DELETE FROM chat_messages m USING chat_threads t WHERE t.id = m.thread_id AND t.user_id = $1",
   // Cascades to chat_attachments, chat_files, chat_file_objects (private cleanup outbox) and tasks (chat_runs), whose commands,
   // events, actions, attempts, source captures, draft files and frozen browser page cache
-  // (chat_browser_copies, an operational cache never exported) cascade from the run in turn. The
+  // (chat_browser_copies, an operational cache never exported) cascade from the run in turn, and so
+  // do a unified turn's events, replay bodies and inbox. The thread also takes its queue, workspace
+  // (chat_sandbox_sessions, chat_python_cells, chat_workspace_files), previews and upload bindings;
+  // its machines' cleanup intents stay and become due at once. The
   // thread row locks before its runs, and a worker still writing a run is waited for and swept.
   // Its delayed writes then fail their foreign keys or match no row, so nothing is recreated.
   "DELETE FROM chat_threads WHERE user_id = $1",
@@ -3680,6 +3684,7 @@ const DELETE_ACCOUNT_STATEMENTS = [
   "DELETE FROM context_documents d USING projects p WHERE p.id = d.project_id AND p.user_id = $1",
   "DELETE FROM projects WHERE user_id = $1",
   "DELETE FROM user_settings WHERE user_id = $1",
+  "DELETE FROM push_subscriptions WHERE user_id = $1",
   // Lease keys are `<kind>:<owner>:<uuid>`; strip the 37-character `:<uuid>` to compare exactly.
   `DELETE FROM generation_operations
    WHERE left(entity_key, length(entity_key) - 37) IN ('contract:' || $1, 'chat:' || $1)`,
@@ -3718,7 +3723,7 @@ export async function deleteAccountForUser(
     }
     // Admission rows are keyed by the one-way hash of the owner ID.
     await client.query("DELETE FROM chat_admissions WHERE principal = $1", [principal]);
-    await client.query("DELETE FROM chat_request_budgets WHERE bucket IN ($1, 'tasks:' || $1, 'sandbox:' || $1)", [principal]);
+    await client.query("DELETE FROM chat_request_budgets WHERE bucket IN ($1, 'tasks:' || $1, 'sandbox:' || $1, 'cells:' || $1)", [principal]);
     if (!options.keepLogin) {
       await client.query(
         `INSERT INTO revoked_auth_identities(provider, subject_hash)
@@ -4140,7 +4145,8 @@ const ACCOUNT_EXPORT_QUERIES = {
     FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id
     WHERE t.user_id = $1 ORDER BY a.created_at, a.id`,
   // Only named JSON fields are read from a task's input and checkpoint. Its ledgers below follow
-  // the task's order, so each groups under its task in one pass.
+  // the task's order, so each groups under its task in one pass. A unified turn is not a task: its
+  // question and answer are messages, and its own records join the export with their first writer.
   chatRuns: `SELECT r.id, r.thread_id AS "threadId", r.status, r.last_message AS "statusMessage",
       r.budget_minutes AS "budgetMinutes", r.goal_version AS "goalVersion",
       CASE WHEN jsonb_typeof(r.input_json->'text') = 'string' THEN r.input_json->>'text' END AS "requestText",
@@ -4152,7 +4158,7 @@ const ACCOUNT_EXPORT_QUERIES = {
       r.assistant_message_id AS "assistantMessageId", r.created_at AS "createdAt",
       r.started_at AS "startedAt", r.deadline_at AS "deadlineAt", r.completed_at AS "completedAt"
     FROM chat_runs r JOIN chat_threads t ON t.id = r.thread_id
-    WHERE t.user_id = $1 ORDER BY r.created_at, r.id`,
+    WHERE t.user_id = $1 AND r.runtime_version < 4 ORDER BY r.created_at, r.id`,
   chatRunInstructions: `SELECT c.run_id AS "runId", c.body->>'type' AS kind,
       CASE WHEN jsonb_typeof(c.body->'text') = 'string' THEN c.body->>'text' END AS text,
       c.created_at AS "createdAt"
@@ -5805,7 +5811,7 @@ export async function deleteChatThreadForUser(input: {
   // and would hold the owner's and the service's capacity until it expired. Free those slots in the
   // same transaction, after the thread row lock: slot tokens change only under that lock (lockRun
   // in lib/chat-runs/store.ts), so the fresh read after it sees every live attempt's token. Only
-  // the owner's task slots named by this thread's runs are freed, never an interactive slot. This
+  // the owner's task and turn slots named by this thread's runs are freed, never an interactive slot. This
   // takes no admission lock: an admission waiting on one of these rows waits for nothing else here.
   const { principal } = admissionLimits(input.userId);
   const client = await sql.connect();
@@ -5821,7 +5827,7 @@ export async function deleteChatThreadForUser(input: {
     }
     await client.query(
       `DELETE FROM chat_admissions
-       WHERE slot_kind = 'task' AND principal = $2
+       WHERE slot_kind IN ('task', 'turn') AND principal = $2
          AND token IN (SELECT slot_token FROM chat_runs WHERE thread_id = $1 AND slot_token IS NOT NULL)`,
       [input.threadId, principal],
     );

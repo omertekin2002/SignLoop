@@ -9,6 +9,7 @@ import {
   canonicalDigest,
   charge,
   insertRun,
+  isTurn,
   lockRun,
   milestone,
   RunError,
@@ -81,12 +82,17 @@ export async function submitCommand(
     commandSchema.parse(submission);
   const fingerprint = canonicalDigest(action);
   return runTransaction(async (db) => {
-    const thread = await db.query<{ threadId: string }>(
-      `SELECT t.id AS "threadId" FROM chat_threads t JOIN chat_runs r ON r.thread_id=t.id
+    const thread = await db.query<{
+      threadId: string;
+      runtimeVersion: number;
+    }>(
+      `SELECT t.id AS "threadId", r.runtime_version AS "runtimeVersion" FROM chat_threads t JOIN chat_runs r ON r.thread_id=t.id
         WHERE r.id=$1 AND t.user_id=$2`,
       [id, userId],
     );
     if (!thread.rows[0]) throw new RunError("gone");
+    // Before any lock: a unified turn's worker must never wait for a command that cannot apply.
+    if (isTurn(thread.rows[0])) throw new RunError("parked");
     const run = await lockRun(db, {
       userId,
       id,

@@ -14,7 +14,7 @@ export type { ClaimIdentity } from "./types";
  * runs that use that state, in the same transaction as the write. A trigger keeps the larger value,
  * so a run's required contract never falls.
  */
-export const TASK_WORKER_CONTRACT = 3;
+export const TASK_WORKER_CONTRACT = 4;
 
 /** Workers that probe and collect submitted long jobs (compute/collect.ts). beginJob raises a run's
  * required contract to this when it stores a long job's receipt; an older worker would deny the
@@ -25,6 +25,12 @@ export const LONG_JOB_CONTRACT = 2;
  * (escalation.ts, settlement.ts). escalateTurn stores this as the run's required contract; an
  * older worker would append a second turn with the same turn ID, which stores nothing. */
 export const ESCALATION_CONTRACT = 3;
+
+/** Workers that know unified turns (runtime version 4, "kind 4"). Migration 044 refuses a kind-4 run
+ * that requires less, so an older worker can never claim one. This build claims none either: it
+ * leaves their rows alone, shows a live one as parked (store.ts, parkedSnapshot), and is the
+ * oldest build a deployment that wrote them may roll back to. */
+export const TURN_CONTRACT = 4;
 
 /** A deployment identifier as migration 040 accepts it. */
 export const DEPLOYMENT_ID = /^[A-Za-z0-9_.:-]{1,128}$/;

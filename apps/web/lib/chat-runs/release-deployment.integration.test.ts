@@ -25,6 +25,7 @@ import {
   acceptRun,
   claimDispatches,
   confirmDispatch,
+  getRunEvents,
   getRunSnapshot,
   loadWorkerRun,
 } from "./store";
@@ -1089,9 +1090,11 @@ database("WP5 L218 • deployment change scenarios (D1-D8b)", () => {
     };
     expect(await confirmDispatch(futureIdentity)).toBe(true);
 
-    // Promote the run to future runtime_version 99 and make it due now.
+    // Promote the run to future runtime_version 99, in the shape migration 044 requires of every
+    // version from 4 on, and make it due now.
     await db().query(
-      "UPDATE chat_runs SET runtime_version=99, recover_at=now(), delivery_until=NULL WHERE id=$1",
+      `UPDATE chat_runs SET runtime_version=99, required_contract=4, budget_minutes=NULL, host='background',
+        user_message_id=gen_random_uuid(), recover_at=now(), delivery_until=NULL WHERE id=$1`,
       [accepted.id],
     );
     const before = await runFootprint(accepted.id);
@@ -1108,13 +1111,20 @@ database("WP5 L218 • deployment change scenarios (D1-D8b)", () => {
     expect(await world.as("A", () => wakeTask(accepted.id))).toBe("idle");
     expect(diffFootprints(before, await runFootprint(accepted.id))).toEqual([]);
 
-    // Owner's snapshot and new device still read it; intruder sees nothing.
-    const { snapshot } = await world.as("A", () =>
-      newDevice(owner.userId, accepted.id),
+    // A new device of the owner still reads it, as parked and with no progress of A's kind to follow;
+    // intruder sees nothing.
+    const snapshot = await world.as("A", () =>
+      getRunSnapshot(owner.userId, accepted.id),
     );
+    expect(await getRunEvents(owner.userId, accepted.id, 0)).toMatchObject({
+      lastSeq: 0,
+      finished: false,
+      events: [],
+    });
     expect(snapshot).toMatchObject({
       id: accepted.id,
-      status: "starting",
+      status: "waiting",
+      parked: true,
     });
     const intruder = await taskOwner();
     expect(await getRunSnapshot(intruder.userId, accepted.id)).toBeNull();

@@ -121,6 +121,15 @@ export function taskFailure(error: unknown) {
           },
           409,
         );
+      case "parked":
+        return taskJson(
+          {
+            error:
+              "This reply is parked until SignLoop's next update. Its question is saved.",
+            code: "parked",
+          },
+          409,
+        );
       case "exhausted":
         return taskJson(
           {

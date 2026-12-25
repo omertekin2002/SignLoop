@@ -768,7 +768,7 @@ export function ChatTaskCard({
   const statusLabel = task
     ? approving
       ? "Needs your approval"
-      : recheck ? "Outcome unknown" : labels[task.status]
+      : recheck ? "Outcome unknown" : task.parked && !isFinished(task.status) ? "Parked" : labels[task.status]
     : undefined;
   const [deciding, setDeciding] = useState<ApprovalChoice>();
   // The request just answered. Once the snapshot shows its answer, focus moves on.
@@ -798,7 +798,7 @@ export function ChatTaskCard({
     refocus(card.current, progress.current, choice.operationId);
   }
   const controls = task
-    ? !isFinished(task.status) && task.status !== "stopping"
+    ? !task.parked && !isFinished(task.status) && task.status !== "stopping"
     : !!connection;
   const dismissed = useRef<Editor | null>(null);
   useEffect(() => {
@@ -875,7 +875,7 @@ export function ChatTaskCard({
               <span className="text-sm font-semibold text-primary-text">
                 {statusLabel ?? "Loading task"}
               </span>
-              {state && <BudgetClock {...state} />}
+              {state && !state.task.parked && <BudgetClock {...state} />}
               {task && task.requirements.length > 0 && (
                 <span className="text-xs text-muted-foreground">
                   {checkedSummary(task.requirements)}
