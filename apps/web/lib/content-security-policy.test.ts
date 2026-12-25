@@ -3,6 +3,7 @@ import {
   CSP_REPORT_PATH,
   contentSecurityPolicy,
   contentSecurityPolicyDirectives,
+  FRAME_POLICY,
 } from "@/lib/content-security-policy.js";
 import { nextConfig } from "@/next.config.js";
 
@@ -24,6 +25,7 @@ describe("contentSecurityPolicy", () => {
       "font-src": ["'self'", "data:"],
       "connect-src": ["'self'", "https://vercel.com"],
       "object-src": ["'none'"],
+      "frame-src": ["'none'"],
       "base-uri": ["'self'"],
       "frame-ancestors": ["'none'"],
       "form-action": ["'self'"],
@@ -49,12 +51,14 @@ describe("next.config.js headers", () => {
     return Object.fromEntries(rules[0]!.headers.map(({ key, value }) => [key, value]));
   };
 
-  it("sends the policy report-only, never enforced", async () => {
+  it("enforces only that nothing is framed, and sends the rest report-only", async () => {
     const headers = await headersFor("phase-production-build");
     expect(headers["Content-Security-Policy-Report-Only"]).toBe(
       contentSecurityPolicy({ dev: false }),
     );
-    expect(headers).not.toHaveProperty("Content-Security-Policy");
+    // A visual's sealed frame depends on it (lib/visuals/frame.ts): without it, it could go elsewhere.
+    expect(headers["Content-Security-Policy"]).toBe(FRAME_POLICY);
+    expect(FRAME_POLICY).toBe("frame-src 'none'");
   });
 
   it("uses the development policy only under next dev", async () => {

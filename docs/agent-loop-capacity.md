@@ -328,6 +328,18 @@ The server holds a file in memory while it looks at it, one at a time in a reply
 | 5,000 | `DOWNLOADS.leastMs` | With less time left than this, nothing is requested |
 | 1,024 | `DOWNLOADS.previewBytes` | What the model is shown of a text file |
 
+## 13. Visuals
+
+Limits of `CHAT_TASK_TURN_VISUALS`, all in [chat-visuals.ts](../apps/web/lib/chat-visuals.ts) and checked row by row by [check.test.ts](../apps/web/lib/visuals/check.test.ts). A page lies in PostgreSQL as text, at most about 600 KB after it is written out again, and usually a few.
+
+| Value | Constant | Bounds |
+| ---: | --- | --- |
+| 100,000 | `VISUAL_LIMITS.html` | Characters of one page |
+| 120 | `VISUAL_LIMITS.title` | Characters of its title |
+| 2,000 | `VISUAL_LIMITS.description` | Characters of what it says in words |
+| 6 | `VISUAL_LIMITS.perReply` | Visuals of one reply |
+| 100 | `VISUAL_LIMITS.perChat` | Visuals of one chat |
+
 ## Sources
 
 Fetched on 16 December 2026: [Workflow pricing and limits](https://vercel.com/docs/workflows/pricing) (updated 16 September 2026); [Hobby plan](https://vercel.com/docs/plans/hobby) (updated 12 November 2026); [Sandbox pricing and quotas](https://vercel.com/docs/sandbox/pricing) (updated 10 September 2026). Blob, Functions and Neon figures as recorded in [provider-data-and-plan.md](provider-data-and-plan.md) on the same day.

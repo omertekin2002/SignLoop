@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { ChatPlanCard } from "@/components/chat-plan-card";
 import { ChatPythonCell, TurnDisplays } from "@/components/chat-python-cell";
+import { TurnVisuals } from "@/components/chat-visual";
 import { Button } from "@/components/ui/button";
 import { SignLoopMark } from "@/components/brand";
 import {
@@ -282,12 +283,17 @@ export function ChatTurnActivity({ view }: { view: TurnView }) {
   );
 }
 
-/** The charts and tables of a reply that its text does not show itself. */
+/** The visuals, charts and tables of a reply that its text does not show itself. */
 export function ChatTurnDisplays({ view }: { view: TurnView }) {
   const answer = useMessage((state) =>
     state.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
   );
-  return view.cells?.length ? <TurnDisplays cells={view.cells} answer={answer} /> : null;
+  return (
+    <>
+      {view.visuals?.length ? <TurnVisuals visuals={view.visuals} answer={answer} /> : null}
+      {view.cells?.length ? <TurnDisplays cells={view.cells} answer={answer} /> : null}
+    </>
+  );
 }
 
 /** What the owner can do about a reply from its message. Null where replies are only shown. */

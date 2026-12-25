@@ -20,6 +20,7 @@ import type {
   TurnToolActivity,
 } from "@/lib/chat-turn-events";
 import type { ChatPlan } from "@/lib/chat-plan";
+import { parseTurnVisuals, type TurnVisual } from "@/lib/chat-visuals";
 import { parseTurnCells, type TurnCell, type TurnWorkspace } from "@/lib/chat-cells";
 import { isContractToolName } from "@/lib/contract-evidence";
 import { isRecord } from "@/lib/utils";
@@ -50,6 +51,7 @@ export type TurnView = {
   effects: TurnEffect[];
   /** Its first answer was corrected after a check. */
   revised?: boolean;
+  visuals?: TurnVisual[];
   cells?: TurnCell[];
   workspace?: TurnWorkspace;
   /** What was checked before it ended. */
@@ -75,6 +77,7 @@ export function liveTurnView(turn: LiveTurn, measuredAt: number): TurnView {
     questions: turn.questions,
     approvals: turn.approvals,
     effects: turn.effects,
+    ...(turn.visuals?.length ? { visuals: turn.visuals } : {}),
     ...(turn.cells?.length ? { cells: turn.cells } : {}),
     ...(turn.workspace ? { workspace: turn.workspace } : {}),
   };
@@ -158,6 +161,7 @@ export function savedTurnView(message: {
     effects: turn.effects ?? [],
     ...(turn.revised ? { revised: true } : {}),
     ...(isRecord(turn.checks) && typeof turn.checks.files === "number" ? { checks: turn.checks } : {}),
+    ...(turn.visuals?.length ? { visuals: parseTurnVisuals(turn.visuals) } : {}),
     ...(turn.cells?.length ? { cells: parseTurnCells(turn.cells) } : {}),
     ...(turn.workspace ? { workspace: turn.workspace } : {}),
     ...(turn.continuation ? { continuation: turn.continuation } : {}),
@@ -478,6 +482,7 @@ const SUMMARIES: Record<string, (n: number) => string> = {
   read_file: (n) => `read ${counted(n, "file", "files")}`,
   create_file: (n) => `created ${counted(n, "file", "files")}`,
   generate_image: (n) => `made ${counted(n, "image", "images")}`,
+  show_visual: (n) => `made ${counted(n, "visual", "visuals")}`,
   share_files: (n) => `shared files${n === 1 ? "" : ` ${n} times`}`,
   python: (n) => `ran ${counted(n, "Python cell", "Python cells")}`,
 };

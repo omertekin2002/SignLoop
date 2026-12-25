@@ -9,6 +9,7 @@ import {
   type TurnWorkspace,
 } from "@/lib/chat-cells";
 import type { EndStatus, RunStatus } from "@/lib/chat-runs/types";
+import type { TurnVisual } from "@/lib/chat-visuals";
 
 // A unified turn's live events and the state they fold into. The browser and the server use the
 // same reducer, so a reloaded page shows what the live one did. Browser-safe: this module and what
@@ -94,6 +95,7 @@ export type TurnEventBody =
   | { type: "tool"; activity: TurnToolActivity }
   | { type: "plan"; plan: ChatPlan | null }
   | { type: "file"; file: ChatFileInfo }
+  | { type: "visual"; visual: TurnVisual }
   /** Python cells and the machine they run on. */
   | CellEvent
   | { type: "steer"; id: string; text: string; state: TurnSteer["state"]; step?: number; refs?: ChatFileInfo[] }
@@ -150,6 +152,8 @@ export type LiveTurn = {
   effortTrail: EffortEntry[];
   plan: ChatPlan | null;
   files: ChatFileInfo[];
+  /** Absent in a turn that shows none. */
+  visuals?: TurnVisual[];
   /** Absent in a turn that has run no Python. */
   cells?: TurnCell[];
   workspace?: TurnWorkspace;
@@ -260,6 +264,7 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
         commentary: turn.commentary.filter((item) => item.step < event.step),
         toolActivity: turn.toolActivity.filter((item) => kept.has(item.id)),
         ...(turn.cells ? { cells: turn.cells.filter((item) => kept.has(item.callId)) } : {}),
+        ...(turn.visuals ? { visuals: turn.visuals.filter((item) => kept.has(item.callId)) } : {}),
         // The step that read them runs again, and reads them again.
         steers: turn.steers.map((item) =>
           item.step !== undefined && item.step >= event.step
@@ -354,6 +359,11 @@ export function foldTurnEvent(turn: LiveTurn, event: TurnEventBody): LiveTurn {
           event.file,
         ],
       };
+    case "visual":
+      return {
+        ...turn,
+        visuals: [...(turn.visuals ?? []).filter(({ id }) => id !== event.visual.id), event.visual],
+      };
     case "host":
       return { ...turn, segment: event.segment };
     case "done": {
@@ -422,6 +432,8 @@ export type SettledTurn = {
   steers?: TurnSteer[];
   questions?: OwnerQuestion[];
   effects?: TurnEffect[];
+  /** What it shows inside its answer. The pages are read from the chat. */
+  visuals?: TurnVisual[];
   /** The Python cells it ran. Their code and output are read from the chat. */
   cells?: TurnCell[];
   /** Only when Python was refused, and why. */

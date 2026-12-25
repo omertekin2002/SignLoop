@@ -204,6 +204,15 @@ With `CHAT_TASK_TURN_FILES=1` replies attach files with versions and previews, a
 - **Without R2**, shared files over 64 KiB go to Vercel Blob. `SELECT used FROM chat_monthly_usage WHERE metric='blob_uploads' ORDER BY month DESC LIMIT 1;` says how many this month, of at most 1,000. A row of `chat_file_uploads` is room taken by an upload that is not finished; it goes with its row of `storage_deletions`, within a day at most.
 - **Rolling back.** Such turns require contract 8. An older deployment leaves them alone, and shows files without their versions.
 
+### Visuals
+
+With `CHAT_TASK_TURN_VISUALS=1` replies can show small pages inside the answer (`chat_visuals`).
+
+- **Stop it:** `CHAT_TASK_TURN_VISUALS=0` and a redeploy. A reply under way is told so. Visuals already made still show.
+- **Take every one out of view,** for example if a page gets out of its frame: `DELETE FROM chat_visuals;`. This cannot be undone. Replies keep their words, and each place says that the visual is gone.
+- **Never** serve a page as `text/html`, relax the frame's `sandbox`, or remove the enforced `frame-src 'none'` header while visuals exist.
+- **Rolling back.** Such turns require contract 10. An older deployment leaves them alone, and shows only the words of finished ones.
+
 ### Notifications
 
 With `CHAT_TASK_TURN_PUSH=1`, `WEB_PUSH_VAPID_PRIVATE_KEY` and `WEB_PUSH_SUBJECT`, owners can turn on Web Push in Settings. Without the key or the subject the setting is not offered and nothing is sent.

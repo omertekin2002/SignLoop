@@ -3292,6 +3292,22 @@ async function purgeSharedFiles(client: VercelPoolClient, userId: string, contra
     );
 }
 
+/** Visuals follow the same rule: one made since the contract reached the chat may hold its text. */
+async function purgeVisuals(client: VercelPoolClient, userId: string, contractIds: string[]) {
+  const { rows } = await client.query<{ id: string }>(
+    `DELETE FROM chat_visuals v USING chat_threads t
+     WHERE t.id=v.thread_id AND t.user_id=$1 AND v.created_at>=${CONTRACT_REACHED_CHAT} RETURNING v.id`,
+    [userId, contractIds],
+  );
+  if (!rows.length) return;
+  await client.query(
+    `UPDATE chat_messages m SET metadata_json=jsonb_set(m.metadata_json,'{turn,visuals}',${WITHOUT_FILES("m.metadata_json#>'{turn,visuals}'")})
+     FROM chat_threads t WHERE t.id=m.thread_id AND t.user_id=$1 AND jsonb_typeof(m.metadata_json#>'{turn,visuals}')='array'
+       AND EXISTS (SELECT 1 FROM jsonb_path_query(m.metadata_json,'$.turn.visuals[*].id') AS v(id) WHERE id#>>'{}'=ANY($2::text[]))`,
+    [userId, rows.map(({ id }) => id)],
+  );
+}
+
 /**
  * What a chat's Python workspace may have made of the contracts in $2, deleted with them. From the
  * moment a contract first reached the chat, by an attachment, a reply that read it or its focus, any
@@ -3338,6 +3354,7 @@ async function deleteOwnedAndScrubChatReplay(
       // First, while the runs still say which contracts they read.
       await forgetNames(client, userId, contractIds, CONTRACT_REACHED_CHAT);
       await purgeSharedFiles(client, userId, contractIds);
+      await purgeVisuals(client, userId, contractIds);
       await client.query(PURGE_CONTRACT_WORKSPACE, [userId, contractIds]);
       // Drop private reads, approvals and unfinished drafts, including queued
       // work. Existing visible replies and their downloads follow the saved
@@ -3798,7 +3815,7 @@ export async function deleteProjectForUser(input: {
 // context documents queues their stored objects in the storage_deletions outbox (012's triggers).
 const DELETE_ACCOUNT_STATEMENTS = [
   "DELETE FROM chat_messages m USING chat_threads t WHERE t.id = m.thread_id AND t.user_id = $1",
-  // Cascades to chat_attachments, chat_files, chat_file_objects (private cleanup outbox) and tasks (chat_runs), whose commands,
+  // Cascades to chat_attachments, chat_visuals, chat_files, chat_file_objects (private cleanup outbox) and tasks (chat_runs), whose commands,
   // events, actions, attempts, source captures, draft files and frozen browser page cache
   // (chat_browser_copies, an operational cache never exported) cascade from the run in turn, and so
   // do a unified turn's events, replay bodies and inbox. The thread also takes its queue, workspace
@@ -3970,7 +3987,9 @@ export type AccountExportCell = {
   error: string | null;
 };
 
+export type AccountExportVisual = { id: string; threadId: string; title: string; description: string; createdAt: string };
 export type AccountExportData = {
+  chatVisuals?: AccountExportVisual[];
   workspaceFiles?: AccountExportWorkspaceFile[];
   pythonCells?: AccountExportCell[];
   chatTurns?: AccountExportTurn[];
@@ -4342,6 +4361,9 @@ const ACCOUNT_EXPORT_QUERIES = {
       f.size_bytes AS "sizeBytes", f.warning, f.created_at AS "createdAt", s.base_revision AS "basedOnRevision", s.state AS "check"
     FROM chat_files f JOIN chat_threads t ON t.id = f.thread_id LEFT JOIN chat_shared_files s ON s.id = f.id
     WHERE t.user_id = $1 ORDER BY f.created_at, f.id`,
+  chatVisuals: `SELECT v.id, v.thread_id AS "threadId", v.title, v.description, v.created_at AS "createdAt"
+    FROM chat_visuals v JOIN chat_threads t ON t.id = v.thread_id
+    WHERE t.user_id = $1 ORDER BY v.created_at, v.id`,
   chatImages: `SELECT a.id, a.thread_id AS "threadId", octet_length(a.image_data) AS "sizeBytes",
       a.created_at AS "createdAt"
     FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id
@@ -4501,7 +4523,9 @@ export async function getAccountExportForUser(userId: string): Promise<AccountEx
     });
     const workspaceFiles = await read<AccountExportWorkspaceFile>(ACCOUNT_EXPORT_QUERIES.workspaceFiles);
     const pythonCells = await read<AccountExportCell>(ACCOUNT_EXPORT_QUERIES.pythonCells);
+    const chatVisuals = await read<AccountExportVisual>(ACCOUNT_EXPORT_QUERIES.chatVisuals);
     const data: AccountExportData = {
+      ...(chatVisuals.length ? { chatVisuals } : {}),
       ...(workspaceFiles.length ? { workspaceFiles } : {}),
       ...(pythonCells.length ? { pythonCells } : {}),
       ...(turns.length ? { chatTurns: turns } : {}),

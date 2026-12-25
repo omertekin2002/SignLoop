@@ -1467,6 +1467,7 @@ All live in `lib/chat-runs/policy.ts`, default off, read exactly `"1"`, and chai
 | `CHAT_TASK_TURN_HANDOFF` | `canWork` (acts only on turns) | Background continuation. Off means an accepted turn waits and `continue_inline` resumes it |
 | `CHAT_TASK_TURN_PYTHON` | `CHAT_TASK_TURNS` | The workspace and its tools |
 | `CHAT_TASK_TURN_DOWNLOADS` | `CHAT_TASK_TURN_PYTHON` | The server fetches public files into the workspace (`download_to_workspace`) |
+| `CHAT_TASK_TURN_VISUALS` | `CHAT_TASK_TURNS` | Replies show small pages inside the answer, in a sealed frame (`show_visual`) |
 | `CHAT_TASK_TURN_BROWSER` | `CHAT_TASK_TURNS` | Browser sessions on the baked image |
 | `CHAT_TASK_TURN_FILES` | `CHAT_TASK_TURNS` | New deliverable types, previews, version families |
 | `CHAT_TASK_TURN_REVIEW` | `CHAT_TASK_TURNS` | Tier-2 reviewer |
@@ -1879,6 +1880,24 @@ How it fits together: a focused page that shows a reply reports it, and `seen.ts
 
 **13.2 Retirement.** After 14 stable days of M3 owner production and the §13.4 drain, delete the composer choice, escalation, route branch, compute module (after its 30-day window), routing code (archived), and legacy-only UI, and only if calendar no longer needs the legacy worker. **Pass when** the drain report shows zero active kinds 1-3 for 7 days, old paused replies and approvals are gone or expired, and the owner approves retiring the S pin.
 
+### Visuals inside a reply
+
+Asked for by the owner and built on 25 December 2026, off by default (`CHAT_TASK_TURN_VISUALS`). `show_visual` takes a title, the same in words, and one page of HTML, styles and plain scripts; the answer places it with `![…](visual:<8 characters>)`, and one it does not place stands before the answer. `read_visual` gives an earlier page back so that it can be changed, because a saved reply keeps no page in the model's record. Migration 051 adds `chat_visuals`; the worker contract is 10 and `TURN_POLICY_VERSION` 10.
+
+**What holds a page in.** It can be hostile: text in a contract or web page may have steered the model. No layer relies on the one before it.
+
+1. The frame has `sandbox="allow-scripts"` and nothing else, so its origin is opaque: no cookies, storage, API, forms, windows or downloads.
+2. The page's own policy allows inline scripts and styles and `data:` pictures, and no request of any kind.
+3. A frame may still navigate itself, and no policy inside it stops that. SignLoop's pages therefore send `Content-Security-Policy: frame-src 'none'`, enforced.
+4. Its first script (`lib/visuals/bootstrap.ts`) removes what policies do not cover in every browser: peer connections, and `<link>` lookups, which can carry data in a host name. No script can make an element that loads or nests, and markup set by script is parsed in an inert document and filtered. Trusted Types back this where they exist.
+5. The app believes nothing the frame says except a height, within limits, and that it broke.
+
+`lib/visuals/check.ts` reads each page before it is saved, refuses what could not work with a reason the model can use, and compiles its scripts without running them. The browser then checks that it reads the stored page the same way.
+
+**What was tested.** `e2e/visual-frame.spec.ts` runs 47 pages that try to get out, against a server and a UDP socket that must hear nothing, beside a control without the protection, which leaks in more than 20 ways. It runs in Chromium in CI; the same pages were run by hand in Firefox and WebKit.
+
+**What stays open.** Claude does not see how a visual looks. A page in an endless loop can hang the tab in a browser that does not give the frame a process of its own; it is not started again by itself after a reload. A page can still say something false, as an answer can. A visual that does not work is told in words.
+
 ## 15. Tests and evals
 
 ### 15.1 Unit
@@ -1997,7 +2016,7 @@ Dated decisions are settled. Other rows are recommendations. See the [initial to
 | 25 | Rollback window past contract 4 | 14 days from M3 owner production enablement. The floor is the compatibility release. Expired waits and approvals stay expired |
 | 26 | Python in temporary chats and for signed-out users | No in release 1 |
 | 27 | Dropping the `requestedWrite` regex on kind 4, relying on signed approval | Drop |
-| 28 | Interactive charts (hover values, "switch to interactive chart") | Later; static PNG plus **Show data** when a dataset is attached |
+| 28 | Interactive charts (hover values, "switch to interactive chart") | **Settled 25 December 2026.** The owner asked for visuals inside the reply, for their own account first. Built as pages the model writes, in a frame without internet ([visuals](#visuals-inside-a-reply)) |
 | 29 | Free-text "check with me" as an enforceable checkpoint | Best effort until the owner confirms the server rule in §4.9 |
 | 30 | Shared inference caps | **Settled 21 December 2026.** 4 per account, 8 service-wide. Leave room for inline replies (§12.2). |
 | 31 | AGPL commercial licences for excluded tools (Ghostscript, PyMuPDF, MuPDF, borb, LexNLP, YAKE) | Keep them excluded. Use the recommended replacements in the toolset |

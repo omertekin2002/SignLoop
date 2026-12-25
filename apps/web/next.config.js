@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants.js";
 import { withWorkflow } from "workflow/next";
-import { contentSecurityPolicy } from "./lib/content-security-policy.js";
+import { FRAME_POLICY, contentSecurityPolicy } from "./lib/content-security-policy.js";
 import {
   ENGLISH_MODEL_DIRECTORY,
   ENGLISH_MODEL_FILE,
@@ -106,6 +106,9 @@ export const nextConfig = (phase) => ({
             key: "Permissions-Policy",
             value: "camera=(), geolocation=(), microphone=()",
           },
+          // Enforced: a visual's sealed frame (lib/visuals/frame.ts) holds a page the model wrote, and
+          // could otherwise still leave for another address with text in it. SignLoop frames nothing else.
+          { key: "Content-Security-Policy", value: FRAME_POLICY },
           // Report-only until production reports are clean; lib/content-security-policy.js.
           {
             key: "Content-Security-Policy-Report-Only",

@@ -184,6 +184,7 @@ export function taskServerEnv(
     // The server would really go to the web for it.
     CHAT_TASK_TURN_DOWNLOADS: "0",
     CHAT_TASK_TURN_FILES: options.turns ? "1" : "0",
+    CHAT_TASK_TURN_VISUALS: options.turns ? "1" : "0",
     // Its extra model call has no place in scripts that count steps.
     CHAT_TASK_TURN_REVIEW: "0",
     CHAT_TASK_TURN_PUSH: options.turns ? "1" : "0",

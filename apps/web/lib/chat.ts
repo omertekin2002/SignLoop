@@ -61,7 +61,7 @@ export type ChatMessage = Omit<EngineChatMessage, "images"> & {
 };
 export type ChatToolName =
   CoreChatToolName | ContractToolName | DocumentToolName | PlanToolName | "find_tools" | "ask_owner" | "set_effort"
-  | "python" | "workspace_files" | "view_image" | "share_files" | "download_to_workspace";
+  | "python" | "workspace_files" | "view_image" | "share_files" | "download_to_workspace" | "show_visual" | "read_visual";
 export type ChatToolActivity = EngineChatToolActivity<ChatToolName>;
 export type ChatReply = EngineChatReply<ChatToolName> & {
   files?: GeneratedChatFile[];

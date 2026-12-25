@@ -64,6 +64,7 @@ export function turnFromCheckpoint(row: FoldedRow): LiveTurn {
     effortTrail: saved?.effortTrail ?? [],
     plan: saved?.plan ?? null,
     files: saved?.files ?? [],
+    ...(saved?.visuals?.length ? { visuals: saved.visuals } : {}),
     ...(saved?.cells?.length ? { cells: saved.cells } : {}),
     ...(saved?.workspace ? { workspace: saved.workspace } : {}),
     steers: row.owner?.steers ?? [],

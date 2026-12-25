@@ -9,6 +9,7 @@ import {
   isWorkerFenced,
   EFFORT_CONTRACT,
   DOWNLOAD_CONTRACT,
+  VISUALS_CONTRACT,
   FILES_CONTRACT,
   OWNER_CONTRACT,
   WORKSPACE_CONTRACT,
@@ -21,6 +22,7 @@ import {
 } from "@/lib/inference-policy";
 import { ensureSchema } from "@/lib/server-db";
 import { insertHostFile, VersionError } from "@/lib/turn-files/versions";
+import type { NewVisual } from "@/lib/visuals/tool";
 import {
   cancelOpenActions,
   finishOutbound,
@@ -97,6 +99,7 @@ export type CheckpointWrite = {
   bodies: readonly StoredBody[];
   files: readonly GeneratedChatFile[];
   images: readonly { id: string; base64: string }[];
+  visuals?: readonly NewVisual[];
   /** What the step asked its owner, saved with it. */
   actions?: readonly NewAction[];
   /** Approved requests whose results are in this step. */
@@ -130,7 +133,7 @@ export async function checkpointTurn(
   lease: TurnLease,
   write: CheckpointWrite,
 ): Promise<Saved> {
-  const { events, bodies, files, images, actions = [], sent = [], startPlan } = write;
+  const { events, bodies, files, images, visuals = [], actions = [], sent = [], startPlan } = write;
   let { work } = write;
   const save = async (db: Pick<VercelPoolClient, "query">): Promise<Saved> => {
     // A contract recorded since by someone else, such as a message that names a file, stays recorded.
@@ -153,7 +156,9 @@ export async function checkpointTurn(
         JSON.stringify(events),
         JSON.stringify(work),
         JSON.stringify(bodies),
-        work.setup?.downloads
+        work.setup?.visuals
+          ? VISUALS_CONTRACT
+          : work.setup?.downloads
           ? DOWNLOAD_CONTRACT
           : work.setup?.files
           ? FILES_CONTRACT
@@ -173,6 +178,7 @@ export async function checkpointTurn(
     !work.contracts.length &&
     !files.length &&
     !images.length &&
+    !visuals.length &&
     !actions.length &&
     !sent.length &&
     !startPlan
@@ -211,6 +217,11 @@ export async function checkpointTurn(
       await db.query(
         "INSERT INTO chat_attachments(id,thread_id,image_data) VALUES ($1,$2,decode($3,'base64'))",
         [image.id, lease.threadId, image.base64],
+      );
+    for (const { id, title, description, html, chart } of visuals)
+      await db.query(
+        "INSERT INTO chat_visuals(id,thread_id,run_id,title,description,html,chart) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        [id, lease.threadId, lease.id, title, description, html, chart],
       );
     if (work.setup?.files) {
       const { privateThread } = work.setup;

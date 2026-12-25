@@ -13,6 +13,7 @@ import {
   turnPushEnabled,
   turnReviewEnabled,
   turnHandoffOwners,
+  turnVisualsEnabled,
   turnsEnabled,
 } from "./policy";
 
@@ -39,6 +40,7 @@ const SWITCHES = [
   "CHAT_TASK_TURN_PYTHON",
   "CHAT_TASK_TURN_DOWNLOADS",
   "CHAT_TASK_TURN_FILES",
+  "CHAT_TASK_TURN_VISUALS",
   "CHAT_TASK_TURN_REVIEW",
   "CHAT_TASK_TURN_PUSH",
 ] as const;
@@ -79,6 +81,7 @@ const CASES = [
   { fn: turnPythonEnabled, own: "CHAT_TASK_TURN_PYTHON", parents: ["CHAT_TASK_TURNS"] },
   { fn: turnDownloadsEnabled, own: "CHAT_TASK_TURN_DOWNLOADS", parents: ["CHAT_TASK_TURNS", "CHAT_TASK_TURN_PYTHON"] },
   { fn: turnFilesEnabled, own: "CHAT_TASK_TURN_FILES", parents: ["CHAT_TASK_TURNS"] },
+  { fn: turnVisualsEnabled, own: "CHAT_TASK_TURN_VISUALS", parents: ["CHAT_TASK_TURNS"] },
   { fn: turnReviewEnabled, own: "CHAT_TASK_TURN_REVIEW", parents: ["CHAT_TASK_TURNS"] },
   { fn: turnPushEnabled, own: "CHAT_TASK_TURN_PUSH", parents: ["CHAT_TASK_TURNS"] },
 ] as const;

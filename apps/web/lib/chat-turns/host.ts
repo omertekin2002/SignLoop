@@ -3,6 +3,7 @@ import {
   ReplayLimitError,
 } from "@repo/chat-engine/chat-agent-history";
 import { providerRetryHint } from "@repo/chat-engine/retry-hint";
+import { withoutVisualPages } from "@/lib/visuals/tool";
 import { IMAGE_INPUT_UNAVAILABLE } from "@repo/chat-engine/routing";
 import type { ChatPauseReason } from "@repo/chat-engine/chat";
 import { verifyFigures } from "@repo/chat-engine/web-citations";
@@ -315,7 +316,7 @@ export async function runTurnHost(input: {
       provider,
       model,
       agentMessages: compactAgentMessages(
-        saved.messages.filter((message) => message.role !== "user"),
+        withoutVisualPages(saved.messages.filter((message) => message.role !== "user")),
       ),
       contractEvidence:
         withQuoteCheckEvidence(state.contractEvidence, quoteChecks) ?? [],

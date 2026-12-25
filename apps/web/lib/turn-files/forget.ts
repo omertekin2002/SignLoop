@@ -11,7 +11,7 @@ type Saved = {
 };
 
 /** Tools whose activity is nothing but names of files. */
-const NAMING = new Set(["share_files", "create_file", "view_image", "download_to_workspace"]);
+const NAMING = new Set(["share_files", "create_file", "view_image", "download_to_workspace", "show_visual"]);
 const GONE = "a file that has since been deleted";
 
 /** The parts of a saved reply that name one of these files, without them. Null when none does. */
