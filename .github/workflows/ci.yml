@@ -217,17 +217,11 @@ jobs:
             -c "SELECT pg_reload_conf();"
           createdb -h localhost -U signloop_e2e signloop_test
 
+          # The list comes from the script itself, so a suite added there cannot be missed here. If
+          # that line ever changes shape, the list is empty and the job fails below.
           shopt -s nullglob
-          suites=(
-            lib/server-db.integration.test.ts
-            lib/auth-identity.integration.test.ts
-            lib/contract-notes.integration.test.ts
-            lib/clarify-decisions.integration.test.ts
-            lib/contract-revisions.integration.test.ts
-            lib/chat-runs/*.integration.test.ts
-            lib/chat-turns/*.integration.test.ts
-            lib/python-workspace/*.integration.test.ts
-          )
+          suites=()
+          eval "$(grep '^suites=(.*)$' db/test-integration.sh)"
 
           # Deterministic LPT bin-packing across TOTAL_SHARDS so every file runs in exactly
           # one shard. arms.integration.test.ts (~63s) gets an explicit heavy weight so its
@@ -261,7 +255,7 @@ jobs:
             for (const file of buckets[shard - 1]) console.log(file);
           ' "$SHARD" "$TOTAL_SHARDS" "${suites[@]}")
 
-          if [ "${#shard_suites[@]}" -eq 0 ]; then
+          if [ "${#suites[@]}" -eq 0 ] || [ "${#shard_suites[@]}" -eq 0 ]; then
             echo "No integration suites assigned to shard ${SHARD}/${TOTAL_SHARDS}." >&2
             exit 1
           fi
