@@ -19,8 +19,8 @@ const evalForbiddenModules = [
 /** @type {import("eslint").Linter.Config[]} */
 export default [
   ...nextJsConfig,
-  // Playwright writes its HTML report and traces here.
-  globalIgnores(["playwright-report/**", "test-results/**", ".workflow-vitest/**", ".workflow-data/**", "app/.well-known/workflow/**"]),
+  // Playwright writes its HTML report and traces here. public/visuals holds a built library.
+  globalIgnores(["public/visuals/**", "playwright-report/**", "test-results/**", ".workflow-vitest/**", ".workflow-data/**", "app/.well-known/workflow/**"]),
   {
     files: ["db/**/*.js", "scripts/**/*.mjs"],
     languageOptions: { globals: { process: "readonly" } },

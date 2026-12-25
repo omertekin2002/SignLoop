@@ -14,7 +14,7 @@ export type { ClaimIdentity } from "./types";
  * runs that use that state, in the same transaction as the write. A trigger keeps the larger value,
  * so a run's required contract never falls.
  */
-export const TASK_WORKER_CONTRACT = 9;
+export const TASK_WORKER_CONTRACT = 10;
 
 /** Workers that probe and collect submitted long jobs (compute/collect.ts). beginJob raises a run's
  * required contract to this when it stores a long job's receipt; an older worker would deny the
@@ -59,6 +59,11 @@ export const FILES_CONTRACT = 8;
  * contract to this: an older worker would refuse a deferred or approved download as an unknown tool, and
  * change the menu in the middle of the reply. */
 export const DOWNLOAD_CONTRACT = 9;
+
+/** Workers that show visuals inside an answer (lib/visuals/). Every checkpoint of a turn with the tool on
+ * its menu raises the run's required contract to this: an older worker would change the menu in the middle
+ * of the reply, and end it without what it shows. */
+export const VISUALS_CONTRACT = 10;
 
 /** A deployment identifier as migration 040 accepts it. */
 export const DEPLOYMENT_ID = /^[A-Za-z0-9_.:-]{1,128}$/;

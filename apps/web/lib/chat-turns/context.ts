@@ -19,7 +19,7 @@ import {
   getRecentChatMessagesForThreadForUser,
   type ChatMessageRecord,
 } from "@/lib/server-db";
-import { turnDownloadsEnabled, turnFilesEnabled, turnPythonEnabled } from "@/lib/chat-runs/policy";
+import { turnDownloadsEnabled, turnFilesEnabled, turnPythonEnabled, turnVisualsEnabled } from "@/lib/chat-runs/policy";
 import { recordForFiles, type WorkspaceContract } from "@/lib/python-workspace/contracts";
 import { workspaceImage } from "@/lib/python-workspace/image";
 import { pythonNote } from "@/lib/python-workspace/note";
@@ -90,6 +90,7 @@ async function newSetup(
         }
       : {}),
     ...(files ? { files } : {}),
+    ...(turnVisualsEnabled(owner.userId) ? { visuals: true as const } : {}),
     focus: focus?.contract ?? null,
     plan: plan ?? null,
     privateThread,

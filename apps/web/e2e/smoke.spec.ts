@@ -236,7 +236,7 @@ test("responses carry the security headers from next.config.js", async ({ reques
   expect(headers["x-frame-options"]).toBe("DENY");
   expect(headers["referrer-policy"]).toBe("strict-origin-when-cross-origin");
   expect(headers["permissions-policy"]).toBe("camera=(), geolocation=(), microphone=()");
-  // Report-only until production reports are clean; nothing enforces a policy yet.
+  // Report-only until production reports are clean. Only that nothing is framed is enforced.
   const policy = headers["content-security-policy-report-only"] ?? "";
   for (const directive of [
     "default-src 'self'",
@@ -248,7 +248,10 @@ test("responses carry the security headers from next.config.js", async ({ reques
     expect(policy).toContain(directive);
   // A production build never allows eval().
   expect(policy).not.toContain("'unsafe-eval'");
-  expect(headers).not.toHaveProperty("content-security-policy");
+  for (const path of ["/", "/privacy", "/sample", "/dashboard"])
+    expect((await request.get(path, { maxRedirects: 0 })).headers()["content-security-policy"], path).toBe("frame-src 'none'");
+  // Files of the API carry a stricter policy of their own, which nothing may replace.
+  expect((await request.get("/api/projects")).headers()).not.toHaveProperty("content-security-policy");
 });
 
 test("the landing page raises no CSP violations, through the whole 3D scroll", async ({ page }) => {

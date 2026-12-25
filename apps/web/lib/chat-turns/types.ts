@@ -2,6 +2,7 @@ import type { ChatResumeState } from "@repo/chat-engine/chat";
 import type { ChatFileInfo } from "@/lib/chat-files-constants";
 import type { ChatPlan } from "@/lib/chat-plan";
 import type { TurnCell, TurnWorkspace } from "@/lib/chat-cells";
+import type { TurnVisual } from "@/lib/chat-visuals";
 import type { PythonConsent } from "@/lib/python-workspace/tools";
 import type { ClaimIdentity, RunStatus } from "@/lib/chat-runs/types";
 import type { AdmissionRejection } from "@/lib/inference-policy";
@@ -63,6 +64,8 @@ export type TurnSetup = {
   downloads?: true;
   /** Files are shared, versioned, and checked before the reply ends. */
   files?: true;
+  /** Small pages are shown inside the answer (lib/visuals/). */
+  visuals?: true;
 };
 
 export type TurnUsage = {
@@ -106,6 +109,7 @@ export type TurnCheckpoint = {
   effortTrail: EffortEntry[];
   files: ChatFileInfo[];
   plan: ChatPlan | null;
+  visuals?: TurnVisual[];
   /** Python cells, and how the workspace stands. */
   cells?: TurnCell[];
   workspace?: TurnWorkspace;

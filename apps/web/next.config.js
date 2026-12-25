@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants.js";
 import { withWorkflow } from "workflow/next";
-import { contentSecurityPolicy } from "./lib/content-security-policy.js";
+import { FRAME_POLICY, contentSecurityPolicy } from "./lib/content-security-policy.js";
 import {
   ENGLISH_MODEL_DIRECTORY,
   ENGLISH_MODEL_FILE,
@@ -114,6 +114,13 @@ export const nextConfig = (phase) => ({
             }),
           },
         ],
+      },
+      {
+        // Enforced on every page: a visual's sealed frame (lib/visuals/frame.ts) holds a page the model
+        // wrote, and could otherwise still leave for another address with text in it. SignLoop frames
+        // nothing else. Not on the API, where files are sent with a stricter policy of their own.
+        source: "/((?!api/).*)",
+        headers: [{ key: "Content-Security-Policy", value: FRAME_POLICY }],
       },
     ];
   },

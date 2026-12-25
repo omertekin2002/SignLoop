@@ -23,7 +23,9 @@ import { Lexer } from "marked";
 import { cn } from "@/lib/utils";
 import { FigureReference, TableReference } from "@/components/chat-python-cell";
 import { normalizeAssistantMarkdown } from "@/lib/assistant-markdown";
+import { VisualReference } from "@/components/chat-visual";
 import { FIGURE_ID } from "@/lib/chat-cells";
+import { VISUAL_ID } from "@/lib/chat-visuals";
 // Loaded with this lazy chunk, so the ~24KB stylesheet arrives only once assistant markdown renders.
 import "katex/dist/katex.min.css";
 
@@ -37,7 +39,7 @@ function markdownUrlTransform(url: string): string {
   }
 
   // Charts and tables of this chat. What an id stands for is looked up when it is drawn.
-  if (FIGURE_ID.test(url)) return url;
+  if (FIGURE_ID.test(url) || VISUAL_ID.test(url)) return url;
 
   return defaultUrlTransform(url);
 }
@@ -127,6 +129,7 @@ const MarkdownImage = ({
     return null;
   }
   if (FIGURE_ID.test(src)) return <FigureReference id={src} alt={alt} />;
+  if (VISUAL_ID.test(src)) return <VisualReference id={src} alt={alt} />;
 
   const isInlineImage =
     /^data:image\/(?:png|jpe?g|gif|webp|avif);base64,/i.test(src) ||
@@ -177,7 +180,7 @@ const markdownComponents: Components = {
   // A chart brings its own controls and table, which cannot stand inside a paragraph.
   p: ({ node, ...props }) =>
     node?.children.some(
-      (child) => child.type === "element" && child.tagName === "img" && FIGURE_ID.test(String(child.properties.src)),
+      (child) => child.type === "element" && child.tagName === "img" && (FIGURE_ID.test(String(child.properties.src)) || VISUAL_ID.test(String(child.properties.src))),
     ) ? (
       <div className="my-4">{props.children}</div>
     ) : (

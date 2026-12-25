@@ -97,6 +97,10 @@ export function turnDownloadsEnabled(userId: string) {
 export function turnFilesEnabled(userId: string) {
   return process.env.CHAT_TASK_TURN_FILES === "1" && turnsEnabled(userId);
 }
+/** Replies show small pages inside their answer, in a sealed frame (lib/visuals/). */
+export function turnVisualsEnabled(userId: string) {
+  return process.env.CHAT_TASK_TURN_VISUALS === "1" && turnsEnabled(userId);
+}
 /** A second, read-only model call checks larger deliverables. It acts only where files are checked. */
 export function turnReviewEnabled(userId: string) {
   return process.env.CHAT_TASK_TURN_REVIEW === "1" && turnsEnabled(userId);

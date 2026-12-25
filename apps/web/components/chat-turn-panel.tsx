@@ -102,7 +102,9 @@ import {
   type TurnReplyStream,
 } from "@/lib/chat-turn-client";
 import { ChatDisplaysContext, collectDisplays } from "@/components/chat-python-cell";
+import { ChatVisualsContext, collectVisuals } from "@/components/chat-visual";
 import { parseTurnCells } from "@/lib/chat-cells";
+import { parseTurnVisuals } from "@/lib/chat-visuals";
 import {
   AUTO_WAIT_ANNOUNCEMENT,
   needsContinue,
@@ -572,6 +574,14 @@ export function ChatTurnPanel({
         ...(shown?.turn.cells ?? []),
       ]),
     [savedMessages, shown?.turn.cells],
+  );
+  const visuals = useMemo(
+    () =>
+      collectVisuals([
+        ...(savedMessages ?? []).flatMap(({ turn }) => parseTurnVisuals(turn?.visuals)),
+        ...(shown?.turn.visuals ?? []),
+      ]),
+    [savedMessages, shown?.turn.visuals],
   );
   const isRunning =
     Boolean(shown) || (Boolean(pendingHere || replyHere) && !replyDone);
@@ -1685,6 +1695,7 @@ export function ChatTurnPanel({
           <ChatApprovalContext.Provider value={approvalContext}>
             <TurnActionsContext.Provider value={turnActions}>
             <ChatDisplaysContext.Provider value={displays}>
+            <ChatVisualsContext.Provider value={visuals}>
             <ArtifactsContext.Provider value={artifacts}>
               {detail?.hasMore && (
                 <Button
@@ -1866,6 +1877,7 @@ export function ChatTurnPanel({
                 />
               ) : null}
             </ArtifactsContext.Provider>
+            </ChatVisualsContext.Provider>
             </ChatDisplaysContext.Provider>
             </TurnActionsContext.Provider>
           </ChatApprovalContext.Provider>

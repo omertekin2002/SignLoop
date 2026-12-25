@@ -169,6 +169,7 @@ export async function settleInTransaction(
     ...(await ownerRecord(db, row, work)),
     ...(work.repairs ? { revised: true as const } : {}),
     ...(end.checks ? { checks: end.checks.record } : {}),
+    ...(turn.visuals?.length ? { visuals: turn.visuals } : {}),
     ...(turn.cells?.length
       ? {
           // One the end cut off may still be saved a moment later. The page asks for its row.

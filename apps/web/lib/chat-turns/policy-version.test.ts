@@ -27,6 +27,8 @@ import { shareTool } from "../turn-files/share";
 import { deferrableExtension, TOO_LONG_ERROR } from "./deferred";
 import { askOwnerExtension } from "../turn-tools/ask-owner";
 import { EFFORT_NOTES, effortExtension } from "../turn-tools/effort-tool";
+import { VISUAL_LIMITS } from "../chat-visuals";
+import { PAGE_NOT_KEPT, VISUAL_ERRORS, visualExtension } from "../visuals/tool";
 import { SEARCH_FIRST_ERROR } from "../turn-tools/egress";
 import { PLAN_FIRST_ERROR } from "../turn-tools/long-work";
 import { addedPrompt } from "./inbox";
@@ -35,7 +37,7 @@ import { LONG_WORK, TURN_LIMITS, TURN_REPLAY, WRAP_UP_AT } from "./limits";
 import * as note from "./note";
 import { TURN_POLICY_VERSION } from "./policy-version";
 
-/** For TURN_POLICY_VERSION 9, in a turn without a Python workspace, where it is also what versions 4
+/** For TURN_POLICY_VERSION 10, in a turn without a Python workspace, where it is also what versions 4
  * to 7 told. After an intended change to these inputs, raise the version and update
  * this together. Saved tasks have their own pin (chat-runs/policy-version.test.ts). */
 const PINNED_TURN_POLICY_DIGEST =
@@ -96,7 +98,7 @@ async function sent(workspace: ChatToolExtension[] = []) {
 }
 
 it("pins what a unified turn tells the model, its menu and its limits", async () => {
-  expect(TURN_POLICY_VERSION).toBe(9);
+  expect(TURN_POLICY_VERSION).toBe(10);
   const { instructions, tools } = await sent();
   // Contract changes are always offered, and only ever proposed. Nothing finds more tools.
   expect(tools.map(({ name }) => name)).toEqual([
@@ -172,4 +174,17 @@ it("pins what fetching files adds, and that it changes nothing else", async () =
   const changed = withDownloads.tools.filter((item) => !without.tools.some((other) => canonicalDigest(other) === canonicalDigest(item)));
   expect(changed.map(({ name }) => name)).toEqual(["python", "download_to_workspace"]);
   expect(canonicalDigest({ changed, off: DOWNLOADS_OFF, limits: DOWNLOADS })).toBe(PINNED_DOWNLOADS_DIGEST);
+});
+
+it("pins what visuals add, and that they change no other tool", async () => {
+  const [plain, visuals] = [
+    await sent(),
+    await sent([visualExtension({ mayAdd: async () => null, onVisual: () => {}, read: async () => null })]),
+  ];
+  const added = visuals.tools.filter(({ name }) => !plain.tools.some((item) => item.name === name));
+  expect(added.map(({ name }) => name)).toEqual(["show_visual", "read_visual"]);
+  expect(visuals.tools.filter((item) => !added.includes(item))).toEqual(plain.tools);
+  expect(
+    canonicalDigest({ added, instructions: visuals.instructions, errors: VISUAL_ERRORS, kept: PAGE_NOT_KEPT, limits: VISUAL_LIMITS }),
+  ).toBe("04ea1a8fe4461caf241203f46172a14b3e05fe14172d46d4a5564f613d155c74");
 });

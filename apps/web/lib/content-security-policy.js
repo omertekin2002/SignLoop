@@ -5,6 +5,12 @@
 // CSP_REPORT_PATH and block nothing. Enforcing it is a later change, once the reports are clean.
 // The policy is static (no nonce), so pages can stay statically rendered.
 
+/**
+ * The one directive that is enforced already. It also governs where a frame may go by itself, which no
+ * sandbox and no policy inside the frame can stop.
+ */
+export const FRAME_POLICY = "frame-src 'none'";
+
 /** Where browsers POST violation reports (app/api/csp-report/route.ts). */
 export const CSP_REPORT_PATH = "/api/csp-report";
 
@@ -36,6 +42,7 @@ export function contentSecurityPolicyDirectives({ dev }) {
     "font-src": ["'self'", "data:"],
     "connect-src": ["'self'", VERCEL_BLOB_UPLOAD_ORIGIN],
     "object-src": ["'none'"],
+    "frame-src": ["'none'"],
     "base-uri": ["'self'"],
     "frame-ancestors": ["'none'"],
     // Forms submit in script; sign-in and sign-out leave for WorkOS through links and

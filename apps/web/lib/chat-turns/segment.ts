@@ -69,6 +69,8 @@ import {
 import type { SharingTurn } from "@/lib/turn-files/share";
 import { SHARING } from "@/lib/turn-files/limits";
 import { countShared, FULL } from "@/lib/turn-files/versions";
+import { visualMayAdd, visualPage } from "@/lib/visuals/store";
+import { visualExtension, type NewVisual } from "@/lib/visuals/tool";
 import { isOutboundTool } from "@repo/chat-engine/outbound-policy";
 import { effortExtension } from "@/lib/turn-tools/effort-tool";
 import { encodeStep, loadSteps, withoutPictures, type StepBody } from "./bodies";
@@ -518,6 +520,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
   const calls = { ...session.work.calls };
   let files: GeneratedChatFile[] = [];
   let images: { id: string; base64: string }[] = [];
+  let visuals: NewVisual[] = [];
+  let visualsTaken = 0;
   let imageLinks = "";
   let stepHasText = false;
   let guard: ChatToolContext["egressGuard"] | undefined;
@@ -768,6 +772,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         type: "file",
         file: savedChatFile(setup.files ? { ...file, check: "draft" } : file, lease.threadId),
       });
+    for (const { id, callId, title } of visuals)
+      emit({ type: "visual", visual: { id, callId, title, url: `/api/chat/threads/${lease.threadId}/visuals/${id}` } });
     if (imageLinks) emit({ type: "delta", step: step + 1, text: imageLinks });
     // A model can end without a word after narrating its last tool call. A note without a call is an
     // answer that a message or a check replaced, and must not come back.
@@ -827,6 +833,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
       state.webSearch?.attemptedQueries ?? [],
       session.turn.files.map(({ id }) => id),
       session.turn.plan?.items ?? [],
+      ...(session.turn.visuals?.length ? [session.turn.visuals.map(({ id }) => id)] : []),
       ...(session.turn.cells?.length ? [cellsKey(session.turn)] : []),
     ]);
     const bodies = encodeStep(body);
@@ -868,6 +875,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
         effortTrail: session.turn.effortTrail,
         files: session.turn.files,
         plan: session.turn.plan,
+        ...(session.turn.visuals?.length ? { visuals: session.turn.visuals } : {}),
         ...cellState(session.turn),
         state,
         model: done.model,
@@ -883,6 +891,7 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     const versions = await saveWork(input, next, bodies, {
       files,
       images,
+      visuals,
       actions: asked.actions,
       sent,
     });
@@ -903,6 +912,8 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
     room.taken -= unsavedFiles;
     unsavedFiles = 0;
     images = [];
+    visuals = [];
+    visualsTaken = 0;
     imageLinks = "";
     stepHasText = false;
     deferred = [];
@@ -1091,6 +1102,26 @@ export async function runSegment(input: SegmentInput): Promise<SegmentResult> {
             raised = change;
           },
         }),
+        ...(setup.visuals
+          ? [
+              visualExtension({
+                // Counted before anything is awaited: a step can make several at once.
+                mayAdd: () => {
+                  visualsTaken += 1;
+                  return visualMayAdd(lease, (session.turn.visuals?.length ?? 0) + visualsTaken, visualsTaken);
+                },
+                onVisual: (visual) => visuals.push(visual),
+                read: async (ref) => {
+                  // It may quote what the chat had read when it was made.
+                  adopt(await recordForTurn(lease));
+                  const page = await visualPage(lease, ref);
+                  if (!(await isLeaseCurrent(lease))) throw new TurnFencedError();
+                  if (page) for (const text of [page.title, page.description, page.html]) guard?.addContractText(text);
+                  return page;
+                },
+              }),
+            ]
+          : []),
         ...(extraTools.length
           ? [
               deferrableExtension(

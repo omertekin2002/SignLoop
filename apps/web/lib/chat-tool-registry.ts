@@ -93,6 +93,9 @@ export const CHAT_TOOL_REGISTRY = {
   share_files: describe("chat", "Attach workspace files", "download references", "local", "draft"),
   // And only when it may fetch files (lib/python-workspace/downloads.ts).
   download_to_workspace: describe("public", "Fetch a public file into the workspace", "path and preview", "network"),
+  // Only unified turns that may show pages in their answer offer these two (lib/visuals/tool.ts).
+  show_visual: describe("chat", "Show a chart, diagram or small page", "its place in the answer", "local", "draft"),
+  read_visual: describe("chat", "Read an earlier visual", "its page"),
   update_plan: describe(
     "chat",
     "Keep a checklist",

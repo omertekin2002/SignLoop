@@ -10,6 +10,7 @@ import {
   type AccountExportCell,
   type AccountExportData,
 } from "@/lib/server-db";
+import { getVisualForUser } from "@/lib/visuals/store";
 
 export const EXPORT_ROOT = "signloop-export";
 
@@ -28,7 +29,7 @@ export function notebookOf(cells: readonly Pick<AccountExportCell, "cell" | "des
     .join("\n");
 }
 
-function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurns: boolean, hasQueue: boolean, hasWorkspace: boolean): string {
+function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurns: boolean, hasQueue: boolean, hasWorkspace: boolean, hasVisuals: boolean): string {
   const lines = [
     "SignLoop data export",
     `Exported: ${exportedAt.toISOString()}`,
@@ -98,6 +99,9 @@ function readme(exportedAt: Date, missing: string[], unlinked: string[], hasTurn
     "files/chats/<chat id>/           Files and generated images from saved chats.",
     ...(hasWorkspace
       ? ["files/chats/<chat id>/workspace/   Files of its Python workspace, charts and logs included."]
+      : []),
+    ...(hasVisuals
+      ? ["files/chats/<chat id>/visuals/   Pages that replies showed, as text. Inspect one before running it."]
       : []),
     "files/chats/<chat id>/tasks/<task id>/   Every file version a background task saved.",
     "files/chats/<chat id>/tasks/<task id>/screenshots/   Its browser screenshots, by source id.",
@@ -196,6 +200,7 @@ export function createAccountExport(input: {
   const messages = groupBy(data.chatMessages, "threadId");
   const chatFiles = groupBy(data.chatFiles, "threadId");
   const chatImages = groupBy(data.chatImages, "threadId");
+  const visuals = groupBy(data.chatVisuals ?? [], "threadId");
   const runs = groupBy(data.chatRuns, "threadId");
   const turns = groupBy(data.chatTurns ?? [], "threadId");
   const queue = groupBy(data.chatQueue ?? [], "threadId");
@@ -226,6 +231,20 @@ export function createAccountExport(input: {
         getChatImageForUser(userId, thread.id, image.id),
       ),
     })),
+    ...(visuals.has(thread.id)
+      ? {
+          visuals: visuals.get(thread.id)!.map(({ id, title, description, createdAt }) => ({
+            title,
+            description,
+            createdAt,
+            // The page as the model wrote it. As text, so that opening it runs nothing.
+            path: archive.addFile(["files", "chats", thread.id, "visuals"], `${title}.html.txt`, async () => {
+              const page = await getVisualForUser(userId, thread.id, id);
+              return page && Buffer.from(page.html);
+            }),
+          })),
+        }
+      : {}),
     ...(turns.has(thread.id)
       ? {
           turns: turns.get(thread.id)!.map(({ liveReply, ...turn }) => ({
@@ -334,6 +353,6 @@ export function createAccountExport(input: {
       ...(data.calendarConnection ? { "calendar.json": data.calendarConnection } : {}),
       "settings.json": data.settings,
     },
-    readme: (missing) => readme(exportedAt, missing, unlinked, Boolean(data.chatTurns?.length), Boolean(data.chatQueue?.length), Boolean(data.pythonCells?.length || data.workspaceFiles?.length)),
+    readme: (missing) => readme(exportedAt, missing, unlinked, Boolean(data.chatTurns?.length), Boolean(data.chatQueue?.length), Boolean(data.pythonCells?.length || data.workspaceFiles?.length), Boolean(data.chatVisuals?.length)),
   });
 }

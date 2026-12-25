@@ -178,6 +178,16 @@ export const TOOL_ACTIVITY_LABELS: Record<
     complete: "Downloaded a file",
     error: "File not downloaded",
   },
+  show_visual: {
+    running: "Making a visual",
+    complete: "Made a visual",
+    error: "Visual not shown",
+  },
+  read_visual: {
+    running: "Reading a visual",
+    complete: "Read a visual",
+    error: "Visual unavailable",
+  },
   update_plan: {
     running: "Updating the plan",
     complete: "Updated the plan",
