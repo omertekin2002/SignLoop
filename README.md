@@ -48,7 +48,7 @@ From `apps/web`, `apps/gateway`, or `packages/chat-engine`, `bun run test` invok
 
 Tests include the [evaluations](apps/web/evals/README.md), which replay hand-written model outputs through the production analysis path and the chat route, and score the stored analysis and what an agent turn leaves behind: a decision recorded only after the owner approves it, no write request prompted by an injected search result, and quotations that verify after a repair. They make no provider calls. The web suite also renders React components (`apps/web/components/**/*.test.tsx`) with Testing Library in jsdom, with network modules mocked; `bun run test components/upload-dialog.test.tsx` in `apps/web` runs one file.
 
-Database tests skip unless `SIGNLOOP_TEST_DATABASE_URL` is supplied. The supported disposable-database workflow is:
+Database tests are left out unless `SIGNLOOP_TEST_DATABASE_URL` is supplied. The supported disposable-database workflow is:
 
 ```bash
 cd apps/web
