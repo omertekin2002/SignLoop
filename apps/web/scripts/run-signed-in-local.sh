@@ -105,7 +105,7 @@ cleanup() {
       >/dev/null 2>&1 || echo "run-signed-in-local: could not stop the task server; check port 3103" >&2
   fi
   if [[ -n "$pg_container" ]]; then
-    docker rm -f "$pg_container" >/dev/null 2>&1
+    docker rm -fv "$pg_container" >/dev/null 2>&1
   fi
   if [[ -n "$pg_cluster" ]]; then
     "$pg_bin/pg_ctl" -D "$pg_cluster/data" -m immediate stop >/dev/null 2>&1
