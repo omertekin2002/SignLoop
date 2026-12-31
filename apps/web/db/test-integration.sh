@@ -117,7 +117,7 @@ if command -v docker >/dev/null 2>&1; then
   container_name="signloop-test-pg-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   password="test-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
   cleanup_docker() {
-    docker rm -f "$container_name" >/dev/null 2>&1 || true
+    docker rm -fv "$container_name" >/dev/null 2>&1 || true
   }
   trap cleanup_docker EXIT
   trap 'exit 130' INT

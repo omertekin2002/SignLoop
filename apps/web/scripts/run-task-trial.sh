@@ -65,7 +65,7 @@ fi
 if command -v docker >/dev/null 2>&1; then
   name="signloop-task-trial-$$"
   password="trial-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
-  trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+  trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
   docker run -d --rm --name "$name" \
     -e POSTGRES_USER=signloop_test -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=signloop_test \
     -p "127.0.0.1:$port:5432" postgres:16 >/dev/null
